@@ -292,9 +292,10 @@ async def _graph(
         reason = await _not_serving(org, namespace, docs, state, disabled=disabled)
     serving = methods.class_scan("documents") if reason else vi.HNSW
     if not reason:
-        # A failed rebuild whose searches still read the graph it was to replace says
-        # why it failed.
-        reason = rules.failed_reason(index)
+        # A rebuild whose searches still read the graph it is to replace says why it
+        # has not replaced it: held for the budget, with the setting that holds it, or
+        # failed.
+        reason = rules.rebuild_reason(index)
     phase: methods.MethodPhase = "queued" if follows_default else state.phase
     built = {} if follows_default else index.detail
     ready = not (disabled or follows_default) and rules.graph_ready(

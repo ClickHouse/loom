@@ -736,16 +736,16 @@ def slot_value(row: Mapping[str, Any]) -> str:
     return HELD if reason == CACHE_TOO_SMALL else value
 
 
-def serves_graph(row: Mapping[str, Any]) -> bool:
+def keeps_old_graph(row: Mapping[str, Any]) -> bool:
     """Whether a state row is a `build` row, not `ready`, of a build that keeps the graph
-    it replaces serving (`IndexState.serving_graph`): by the `serves_graph` the read
+    it replaces serving (`IndexState.serving_graph`): by the `keeps_old_graph` the read
     selects (Postgres's) or else its `detail`'s (ClickHouse's). The detail of a row of
     any other slot is never parsed."""
     value = str(row.get("value") or "")
     if row.get("slot") != BUILD or value in ("", READY):
         return False
-    if "serves_graph" in row:
-        return bool(row["serves_graph"])
+    if "keeps_old_graph" in row:
+        return bool(row["keeps_old_graph"])
     try:
         detail = json.loads(row.get("detail") or "{}")
     except ValueError:

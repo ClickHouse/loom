@@ -1396,9 +1396,12 @@ at info when the row first names it:
    half filled.
 3. Fill: copy the namespace's live chunks of the serving model at the index's width
    into the staging table, in batches of about 40,000 chunk rows along `source_uri`,
-   with one `INSERT INTO loom.chunk_vectors_staging SELECT … FROM loom.chunks` each that
-   skips the keys the table holds, at the `background` traffic class's priority. No
-   vector passes through the server and the part is written without its graph. A batch
+   with one `INSERT INTO loom.chunk_vectors_staging SELECT … FROM loom.chunk_ivf` each,
+   at the `background` traffic class's priority. The statement picks on `loom.chunks`
+   the live chunks whose keys the table lacks and takes each one's vector from its row
+   of the coded copy `loom.chunk_ivf`, joined on the key: a chunk stores no vector of
+   its own once its copy holds it. No vector passes through the server and the part is
+   written without its graph. A batch
    ends on an address, and the statement carries a row limit of one batch, so a document
    with more chunks than a batch is copied by several statements over the same range
    before the cursor moves. Before each statement the worker reads the state again,
@@ -1453,8 +1456,8 @@ at info when the row first names it:
    check compares the distances as well: an exact neighbour nearer than the farthest of
    them is found by its key, and any other kept key that is no farther than the farthest
    counts for one of the neighbours at that distance. The exact scan names a key once,
-   at its nearest row: `chunks` can hold a key in two live rows, and the staging table
-   holds it once. A check scores one sample, drawn when it starts. A pass whose budget
+   at its nearest row: `loom.chunk_ivf` can hold a key in two live rows, and the staging
+   table holds it once. A check scores one sample, drawn when it starts. A pass whose budget
    runs out between two sampled vectors writes the keys still to search and what the
    others found into the `build` row, and the next pass goes on with those keys while
    the staging table holds every one of them; otherwise the check starts again with a
@@ -1469,7 +1472,12 @@ at info when the row first names it:
    `ALTER TABLE loom.chunk_vectors REPLACE PARTITION ID … FROM loom.chunk_vectors_staging`,
    which swaps a partition's parts at once, graphs and all, drop the index table's
    partitions of the namespace that the staging table has none for, and drop the
-   staging rows. No search reads the index from the swap to the `ready` row.
+   staging rows. No search reads the index from the swap to the `ready` row. A pass that
+   finds the `build` row moved on since it read it moves nothing: another pass swapped
+   first. A staging table that no longer holds every partition the check passed, under
+   a row no pass moved on, lost one with no swap, as when the retention TTL of the
+   memory index's staging table expires every row of a partition: the build goes back to
+   the fill, and the graphs a partition lacks and the check run again.
 8. Catch up: once the state cache period and a write's time limit (90 s under the
    defaults) have passed since the later of the method row and the swap, walk the
    namespace again and copy into the index table what a write left out, until one walk

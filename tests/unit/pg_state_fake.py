@@ -192,7 +192,7 @@ class FakePg:
                     "reason": row["detail"].get("reason"),
                     "model": row["detail"].get("model"),
                     "total": row["detail"].get("total"),
-                    "serves_graph": slot == vi.BUILD
+                    "keeps_old_graph": slot == vi.BUILD
                     and vi.serving_graph(row["value"], row["detail"]) is not None,
                 }
                 for o, ns, slot in keys

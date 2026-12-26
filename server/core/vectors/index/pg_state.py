@@ -170,8 +170,8 @@ WRITE_PURGE_DUE = (
 )
 
 # A `build` row, not `ready`, of a build that keeps the graph it replaces serving
-# (`domain.serves_graph`), of the table aliased `b`.
-_SERVES_GRAPH = (
+# (`domain.keeps_old_graph`), of the table aliased `b`.
+_KEEPS_OLD_GRAPH = (
     f"COALESCE(b.slot = '{BUILD}' AND b.value <> '{READY}' "
     f"AND b.detail ->> '{SERVING}' = '{HNSW}' "
     f"AND jsonb_typeof(b.detail -> '{GRAPH}') = 'object', false)"
@@ -183,7 +183,7 @@ _SERVES_GRAPH = (
 STATE = (
     "SELECT namespace, slot, value, detail ->> 'reason' AS reason, "
     "detail ->> 'model' AS model, (detail ->> 'total')::bigint AS total, "
-    f"{_SERVES_GRAPH} AS serves_graph FROM loom.chunk_vector_state b WHERE org = $1"
+    f"{_KEEPS_OLD_GRAPH} AS keeps_old_graph FROM loom.chunk_vector_state b WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
 _NOW_MS = "(SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) AS now_ms"
@@ -214,7 +214,7 @@ FILL_STARTS_ORG = _FILL_STARTS.replace("<of>", "")
 FILL_STARTS = _FILL_STARTS.replace("<of>", " AND namespace = ANY($3::text[])")
 # A build row's recorded graph bytes, of the graph that serves beside a build where one
 # does; a figure that is not a whole number counts 0.
-_FACTS = f"(CASE WHEN {_SERVES_GRAPH} THEN b.detail -> '{GRAPH}' ELSE b.detail END)"
+_FACTS = f"(CASE WHEN {_KEEPS_OLD_GRAPH} THEN b.detail -> '{GRAPH}' ELSE b.detail END)"
 _RECORDED = (
     f"CASE WHEN jsonb_typeof({_FACTS} -> '{GRAPH_BYTES}') = 'number' "
     f"AND ({_FACTS} ->> '{GRAPH_BYTES}') ~ '^[0-9]+$' "
@@ -229,7 +229,7 @@ GRAPH_BYTES_HELD = (
     f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1 AND b.namespace = $2), 0) "
     "AS namespace_bytes FROM loom.chunk_vector_state b "
     f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}' "
-    f"OR {_SERVES_GRAPH}) "
+    f"OR {_KEEPS_OLD_GRAPH}) "
     "AND EXISTS (SELECT 1 FROM loom.chunk_vector_state m WHERE m.org = b.org "
     f"AND m.namespace = b.namespace AND m.slot = '{METHOD}' AND m.value = '{HNSW}')"
 )

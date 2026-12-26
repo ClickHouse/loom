@@ -1045,6 +1045,32 @@ async def test_a_failed_rebuild_whose_old_graph_still_serves_says_why_it_failed(
     assert "; HNSW keeps serving." in scope.detail
 
 
+async def test_a_held_rebuild_whose_old_graph_still_serves_names_what_holds_it(
+    world: World,
+) -> None:
+    """A worn rebuild held for the memory budget keeps the graph it is to replace
+    serving: the scope serves that graph, held, with the sentence and the setting that
+    hold the rebuild."""
+    limit = "vector_index_memory_budget_bytes"
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(
+        vi.HELD,
+        reason=vi.REASON_BUDGET,
+        limit=limit,
+        serving=vi.HNSW,
+        graph={"estimate": 2560, "rows": 300_000},
+    )
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason, scope.budget_limit) == (
+        "hnsw",
+        "held",
+        vi.HELD,
+        limit,
+    )
+    assert scope.detail == rules.detail(vi.HELD, serving="hnsw", limit=limit)
+    assert scope.detail.startswith("The build is held: its loaded bytes would pass")
+
+
 async def test_a_row_of_the_release_before_reports_the_namespaces_own_model(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

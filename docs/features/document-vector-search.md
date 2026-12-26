@@ -203,7 +203,8 @@ setting and the graph's own need, and no other namespace. Graphs grow as a names
 does, so the build checks again once it has filled the index: past the budget or the
 share it writes `held` and drops nothing. Writes keep copying into the held index and
 searches scan; a held rebuild of a worn index whose stamp was fresh keeps serving that
-index's graph for an hour from the build's start. Each pass checks again, so the build
+index's graph for an hour from the build's start, and its status still says the build is
+held and names the setting. Each pass checks again, so the build
 goes on once there is room and a build slot is free; while its graphs fit and no slot is
 free, its row names the bound in flight. An
 index that has been ready keeps its room and keeps serving when its graphs

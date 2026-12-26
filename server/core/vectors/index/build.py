@@ -21,9 +21,9 @@ age. Nothing is kept between passes, so another process continues a build where 
 says it is. Two passes that overlap are harmless: the fill copies only rows the index
 lacks, a partition drop of an empty partition does nothing, a row two fills both
 inserted fails the uniqueness check, which starts the build again, and a swap that
-finds the staging table without the partitions the recall check passed, which the
-other pass moved in and dropped, moves and drops nothing. A pass that was stopped, or
-whose process no longer holds a fresh lease, writes and drops nothing more.
+finds the build row moved on by the other pass, which may have moved the staging
+table's partitions in and dropped them, moves and drops nothing. A pass that was
+stopped, or whose process no longer holds a fresh lease, writes and drops nothing more.
 
 A namespace's turn, by its `build` row:
 
@@ -60,7 +60,8 @@ A namespace's turn, by its `build` row:
     asking for the build and the staging table still holding every partition the check
     passed, it moves the staging table's parts into the index table
     (`REPLACE PARTITION`) and drops the index table's partitions the staging table had
-    none for;
+    none for. A staging table that lost a checked partition with no swap, as a
+    retention TTL can empty one, sends the build back to `fill`;
   - `catch_up`: once every write that began before the swap has ended, it copies
     into the index table what writes put in meanwhile, walking until a walk copies
     nothing, counts every key once, and writes `ready`.
@@ -132,9 +133,10 @@ from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.vectors.index import budget, staging
+from server.core.vectors.index import budget, methods, staging
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import graph_class
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.settings import settings
 
@@ -745,12 +747,18 @@ class _Turn:
         audited."""
         return int(self.detail.get(_INSERTED) or 0)
 
-    async def still_asked(self) -> bool:
+    async def still_asked(self, *, unmoved: bool = False) -> bool:
         """Whether the state, read now, still asks for this build: the method is
         `hnsw` and the newest reset is the one the build names, with no erasure's drop
-        to come."""
+        to come. With `unmoved`, the `build` row must also still say the value and the
+        phase the turn read: no pass that overlapped this one moved the build on."""
         with own_write_reads():
             now = await index_state.build_state(self.plane.spec, *self.scope)
+        if unmoved and (now.build, now.detail.get("phase")) != (
+            self.state.build,
+            self.state.detail.get("phase"),
+        ):
+            return False
         return (
             now.method == vi.HNSW
             and now.reset == self.detail.get("reset")
@@ -1103,7 +1111,7 @@ async def _merge(turn: _Turn) -> str | None:
         return refused
     d["phase"] = vi.PHASE_MATERIALIZE
     await turn.write(vi.BUILDING)
-    for pid in parts["ids"]:
+    for pid in parts["lacking"]:
         await _ask(turn, pid, [])
     return await turn.write(vi.BUILDING)
 
@@ -1199,12 +1207,14 @@ async def _replace(turn: _Turn) -> str:
     with the staging table still holding every partition the recall check passed
     (`_CHECKED_PARTITIONS`), the row is written stamped as a fill, so that an erasure's
     drop waits the swap out, each staging partition replaces the index table's of its
-    id, and the index table's partitions it has none for are dropped. A staging table
-    without them was swapped in and dropped by a pass that overlapped this one: the
-    turn moves and drops nothing, and the row that pass wrote goes on. The catch-up
-    waits from the stamp the next row writes for every write that began before the
-    swap, which may have put its row in the partition the swap replaced. The staging
-    rows are dropped once the row says so."""
+    id, and the index table's partitions it has none for are dropped. A row that moved
+    on since the turn read it was written by a pass that overlapped this one, which
+    may have swapped the partitions in and dropped them: the turn moves and drops
+    nothing, and the row that pass wrote goes on. A staging table that no longer holds
+    the checked partitions under an unmoved row lost one with no swap, and the build
+    fills it again (`_refill`). The catch-up waits from the stamp the next row writes
+    for every write that began before the swap, which may have put its row in the
+    partition the swap replaced. The staging rows are dropped once the row says so."""
     plane, env, d = turn.plane, turn.env, turn.detail
     org, namespace = turn.scope
     if vi.GRAPH in d:
@@ -1216,11 +1226,12 @@ async def _replace(turn: _Turn) -> str:
         if turn.state.detail.get("phase") == vi.PHASE_REPLACE:
             return "waiting"
         return await turn.write(vi.BUILDING)
-    if not await turn.still_asked():
-        return "waiting"
     ids = await plane.store.partition_ids(org, namespace, model=env.model, staged=True)
-    if ids != d.get(_CHECKED_PARTITIONS):
+    # Read after the partitions: a pass that swaps writes its row before it drops them.
+    if not await turn.still_asked(unmoved=True):
         return "waiting"
+    if ids != d.get(_CHECKED_PARTITIONS):
+        return await _refill(turn)
     await turn.write(vi.BUILDING, vi.FILL_STARTED_AT)
     for pid in ids:
         plane.hooks.check_stop()
@@ -1232,6 +1243,20 @@ async def _replace(turn: _Turn) -> str:
     written = await turn.write(vi.BUILDING, vi.DROPPED_AT)
     await _drop_partitions(plane, org, namespace, plane.spec.staging_table)
     return written
+
+
+async def _refill(turn: _Turn) -> str:
+    """Send the build back to `fill`: the staging table lost a partition the recall
+    check passed, or holds one it did not, and no pass swapped them in, as when a
+    retention TTL expired every row of a partition. The walk copies what the staging
+    table lacks again, then the merge, the graphs and the checks run anew; a partition
+    whose parts all kept their graphs is not asked for them again."""
+    d = turn.detail
+    for key in (_STAGED_PARTS, _CHECKED_PARTITIONS, _ASKED, "checked_recall"):
+        d.pop(key, None)
+    d["phase"] = vi.PHASE_FILL
+    turn.restart_walk()
+    return await turn.write(vi.BUILDING)
 
 
 def _counted(d: dict[str, Any]) -> dict[str, int]:
@@ -1286,10 +1311,14 @@ async def _fail(turn: _Turn, reason: str, *, cause: str = "") -> str:
     the `cause` ClickHouse gave, record the failure in the audit log and drop its
     staging rows. The audit row comes before the drop: no later pass records the
     failure again, and the hourly sweep drops staging rows a failed drop left. A graph
-    the build was to replace keeps serving."""
+    the build was to replace keeps serving; otherwise the class's scan serves, which the
+    audit row names as the status does."""
     plane, d = turn.plane, turn.detail
     org, namespace = turn.scope
     d["reason"] = reason
+    serving = d.get(vi.SERVING)
+    if serving != vi.HNSW:
+        serving = methods.class_scan(graph_class(plane.spec.index_table))
     written = await turn.write(vi.FAILED)
     record_failed(plane.spec.index_name, reason)
     log.warning(
@@ -1309,7 +1338,7 @@ async def _fail(turn: _Turn, reason: str, *, cause: str = "") -> str:
             "method": vi.HNSW,
             "reason": reason,
             "recall": d.get("checked_recall"),
-            "serving": d.get(vi.SERVING, vi.BRUTE_FORCE),
+            "serving": serving,
         },
     )
     await _drop_partitions(plane, org, namespace, plane.spec.staging_table)

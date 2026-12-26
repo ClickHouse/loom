@@ -122,7 +122,7 @@ class World:
             "value": self.row.get("build"),
             "detail": self.row.get("build_detail"),
         }
-        return [(NS, vi.BUILD)] if spec != MEMORY_INDEX and vi.serves_graph(row) else []
+        return [(NS, vi.BUILD)] if spec != MEMORY_INDEX and vi.keeps_old_graph(row) else []
 
     def wrote(self) -> list[tuple[str, str, str]]:
         """(namespace, slot, value) of each row written, in order."""

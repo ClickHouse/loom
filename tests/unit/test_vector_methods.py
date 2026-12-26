@@ -259,8 +259,8 @@ def test_a_build_that_keeps_its_graph_serving_serves_hnsw(store: str, value: str
     serving = {"namespace": NS, "slot": vi.BUILD, "value": value}
     scanning = {"namespace": "other", "slot": vi.BUILD, "value": value}
     if store == "postgres":
-        serving |= {"reason": None, "serves_graph": True}
-        scanning |= {"reason": None, "serves_graph": False}
+        serving |= {"reason": None, "keeps_old_graph": True}
+        scanning |= {"reason": None, "keeps_old_graph": False}
     else:
         serving["detail"] = json.dumps(detail)
         scanning["detail"] = json.dumps({**detail, vi.SERVING: vi.BRUTE_FORCE})

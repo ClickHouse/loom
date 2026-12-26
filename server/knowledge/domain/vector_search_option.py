@@ -390,11 +390,24 @@ def _failed(index: vi.IndexState) -> bool:
     )
 
 
+def _held(index: vi.IndexState) -> bool:
+    """Whether the build row says the build of the newest reset is held for the memory
+    budget. A held row of an older reset is begun again by the next pass."""
+    return index.held() and index.detail.get("reset") == index.reset
+
+
 def failed_reason(index: vi.IndexState) -> str:
     """Why the build of the newest reset failed, as its row names it, one of
     `vi.GRAPH_FAIL_REASONS`; '' when it did not fail or names none of them."""
     reason = str(index.detail.get("reason") or "")
     return reason if _failed(index) and reason in vi.GRAPH_FAIL_REASONS else ""
+
+
+def rebuild_reason(index: vi.IndexState) -> str:
+    """Why a rebuild whose searches still read the graph it is to replace has not
+    replaced it: held for the memory budget (`vi.HELD`), or failed (`failed_reason`);
+    '' while it is under way."""
+    return vi.HELD if _held(index) else failed_reason(index)
 
 
 def graph_ready(index: vi.IndexState, *, model: str, width: int) -> bool:
@@ -417,8 +430,7 @@ def not_serving(
         return ""
     if index.reset_pending:
         return REASON_ERASURE
-    if index.held() and index.detail.get("reset") == index.reset:
-        # A held row of an older reset is begun again by the next pass.
+    if _held(index):
         return vi.HELD
     if index.build == vi.QUEUED:
         # A queued row names no reset: it waits for a slot whichever reset is newest.

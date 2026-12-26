@@ -55,7 +55,7 @@ from server.core import governance_journal
 from server.core.ch import statement_timeout_var
 from server.core.governance_journal import GovernanceBypass
 from server.core.schema import vector_index_ddl
-from server.core.vectors.index import budget, staging
+from server.core.vectors.index import budget, methods, staging
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -1257,7 +1257,8 @@ async def test_a_graph_mutation_that_failed_fails_the_build(
                 "method": "hnsw",
                 "reason": vi.MATERIALIZE_FAILED,
                 "recall": None,
-                "serving": vi.BRUTE_FORCE,
+                # The scan the status names, as the class reads it.
+                "serving": methods.class_scan("documents"),
             },
         )
     ]
@@ -1531,6 +1532,45 @@ async def test_a_pass_that_read_the_build_before_another_swapped_it_moves_nothin
     assert len(ch.builds) == written and _drops(ch) == drops
     assert len(ch.statements(REPLACE)) == 1 and sorted(ch.index[SCOPE]) == swapped
     assert _swapped(ch)
+
+
+async def test_a_checked_partition_gone_before_the_swap_sends_the_build_back_to_fill(
+    ch: _CH,
+) -> None:
+    """A staging partition the recall check passed can leave before the swap with no
+    pass moving it in, as when a retention TTL expires every row of it. The swap moves
+    and drops nothing, and the build goes back to `fill` rather than waiting for a
+    partition that never comes back: the walk copies the rows again, the graphs and
+    the checks run anew, and the build then swaps."""
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    await build.run_once()  # begins, the old graph serving
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+    await build.run_once()  # drops the staging rows, fills, asks for the graphs
+    ch.elapse(60)
+    await build.run_once()  # the checks pass, and searches turn to the scan
+    assert ch.state().detail["phase"] == vi.PHASE_REPLACE
+    pid = ch.pid(SCOPE)
+    ch.staging[SCOPE] = []  # every row of the checked partition expired
+    ch.staged_graphs.discard(pid)
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+    drops, asked = _drops(ch), len(ch.statements(MATERIALIZE))
+
+    await build.run_once()
+
+    value, detail, _ = ch.builds[-1]
+    assert (value, detail["phase"], detail["cursor"]) == (vi.BUILDING, vi.PHASE_FILL, "")
+    assert not {"checked_partitions", "checked_recall", "asked"} & set(detail)
+    assert ch.statements(REPLACE) == [] and _drops(ch) == drops
+    ch.elapse(60)
+    await build.run_once()  # fills again and asks for the graphs
+    assert len(ch.statements(MATERIALIZE)) == asked + 1
+    ch.elapse(60)
+    await build.run_once()  # the checks pass on the new graphs, and the swap runs
+    assert _swapped(ch) and len(ch.statements(REPLACE)) == 1
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(3) + _doc(4) + _doc(5))
 
 
 async def test_the_graph_a_rebuild_keeps_serving_is_recorded_as_its_parts_grow(ch: _CH) -> None:

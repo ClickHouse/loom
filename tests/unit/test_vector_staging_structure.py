@@ -24,7 +24,7 @@ from server.core.vectors.index.domain import MATERIALIZE_FAIL_SECONDS, IndexSpec
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as docs_repo
 from server.memory.domain.vector_index import MEMORY_INDEX
-from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, VECTOR, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, ROOT, VECTOR, ddl, run
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 SPECS = (DOCUMENT_INDEX, MEMORY_INDEX)
@@ -85,6 +85,8 @@ _CHUNKS = (
     f"embedding_dim, embedding, doc_version) SELECT 'o', {{ns:String}}, "
     f"concat('doc://', toString(number)), 0, 'text', 'm', 3072, {VECTOR}, 1 FROM numbers(4)"
 )
+# The fill takes each chunk's vector from its copy row.
+_COPIES = ("chunks", "chunk_supersessions", "chunk_ivf")
 _STAGED_ROWS = "SELECT count() AS n FROM loom.chunk_vectors_staging WHERE namespace = {ns:String}"
 _INDEX_ROWS = "SELECT count() AS n FROM loom.chunk_vectors WHERE namespace = {ns:String}"
 
@@ -98,13 +100,14 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
     graphs, its state reads that partition's mutation only, bounded by a read of
     ClickHouse's clock before it was created and not by a later time, and the swap
     moves that partition's parts into the index table."""
-    tables = ("chunks", "chunk_supersessions", "chunk_vectors", "chunk_vectors_staging")
-    ch = _Local(tmp_path, *tables)
+    ch = _Local(tmp_path, *_COPIES, "chunk_vectors", "chunk_vectors_staging")
     # The fill's own setting: its parts are written without a graph.
     skip = docs_repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"]
     pids: dict[str, str] = {}
     for ns in ("docs", "other"):
         ch.run(_CHUNKS, ns=ns)
+    ch.run(COPIED_CHUNKS)
+    for ns in ("docs", "other"):
         span = {"org": "o", "ns": ns, "model": "m", "dim": 3072}
         for after, upto in (("", "doc://1"), ("doc://1", "doc://9")):
             fill = f"SET materialize_skip_indexes_on_insert = {skip}"
@@ -155,8 +158,9 @@ def test_a_killed_graph_mutation_leaves_the_mutations_read(tmp_path: Path) -> No
     the read of a partition's graph mutations no longer lists the one the build sent,
     which is how the build reads the kill. One clickhouse-local run, with the merges
     stopped, keeps the mutation under way until it is killed."""
-    ch = _Local(tmp_path, "chunks", "chunk_supersessions", "chunk_vectors_staging")
+    ch = _Local(tmp_path, *_COPIES, "chunk_vectors_staging")
     ch.run(_CHUNKS, ns="docs")
+    ch.run(COPIED_CHUNKS)
     skip = docs_repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"]
     span = {"org": "o", "ns": "docs", "model": "m", "dim": 3072, "after": "", "upto": "doc://9"}
     fill = f"SET materialize_skip_indexes_on_insert = {skip}"

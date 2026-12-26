@@ -94,7 +94,7 @@ from server.core.vectors.index.domain import (
     IndexState,
     build_targets,
     index_state,
-    serves_graph,
+    keeps_old_graph,
     slot_value,
     writable_slot,
 )
@@ -116,8 +116,8 @@ _PENDING_DETAIL = (
 # A reset whose newest row is an erasure's with its partition drop to come.
 _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
 # A `build` row, not `ready`, of a build that keeps the graph it replaces serving
-# (`domain.serves_graph`): its graph's figures are under `GRAPH`.
-_SERVES_GRAPH = (
+# (`domain.keeps_old_graph`): its graph's figures are under `GRAPH`.
+_KEEPS_OLD_GRAPH = (
     f"(value != '{READY}' AND JSONExtractString(detail, '{SERVING}') = '{HNSW}' "
     f"AND JSONType(detail, '{GRAPH}') = 'Object')"
 )
@@ -331,12 +331,12 @@ def sql(spec: IndexSpec) -> StateSql:
         graph_bytes_held=(
             "SELECT sum(bytes) AS deployment, sumIf(bytes, org = {org:String}) AS org_bytes, "
             "sumIf(bytes, org = {org:String} AND namespace = {ns:String}) AS namespace_bytes "
-            f"FROM (SELECT org, namespace, if({_SERVES_GRAPH}, "
+            f"FROM (SELECT org, namespace, if({_KEEPS_OLD_GRAPH}, "
             f"JSONExtractUInt(detail, '{GRAPH}', '{GRAPH_BYTES}'), "
             f"JSONExtractUInt(detail, '{GRAPH_BYTES}')) AS bytes "
             f"FROM {t} FINAL "
             f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
-            f"OR {_SERVES_GRAPH}) "
+            f"OR {_KEEPS_OLD_GRAPH}) "
             f"AND (org, namespace) IN (SELECT org, namespace FROM {t} FINAL "
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}'))"
         ),
@@ -376,7 +376,7 @@ async def read_state(
     """The newest row of every slot of the org's namespaces, each with the `model` and
     `total` of its detail; from Postgres, each one's namespace, slot, value, the `reason`,
     `model` and `total` of its detail and whether it serves a graph beside a build
-    (`serves_graph`)."""
+    (`keeps_old_graph`)."""
     if in_postgres(spec):
         return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
@@ -715,7 +715,7 @@ class SlotVectors(NamedTuple):
 class SlotValues(dict[tuple[str, str], str]):
     """The value of each `(namespace, slot)` of an org's state as this release reads it
     (`slot_value`), and the `(namespace, slot)` of each `build` row whose build keeps the
-    graph it replaces serving (`serving_graphs`, `domain.serves_graph`, which parses the
+    graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`, which parses the
     detail of no other slot's row)."""
 
     def __init__(
@@ -732,7 +732,7 @@ class SlotValues(dict[tuple[str, str], str]):
         keys = [(str(r.get("namespace") or ""), str(r.get("slot") or "")) for r in rows]
         return cls(
             dict(zip(keys, map(slot_value, rows), strict=True)),
-            (key for key, row in zip(keys, rows, strict=True) if serves_graph(row)),
+            (key for key, row in zip(keys, rows, strict=True) if keeps_old_graph(row)),
         )
 
 

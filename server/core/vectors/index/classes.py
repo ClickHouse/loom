@@ -163,6 +163,15 @@ def class_of(table: str, column: str = "embedding") -> VectorClass:
     return found
 
 
+def graph_class(table: str) -> VectorClass:
+    """The class whose graph index tables (`ClassTables.graph`) include `table`,
+    `loom.`-qualified. Raises ValueError for a table no class builds a graph in."""
+    for cls, tables in CLASS_TABLES.items():
+        if any(table in t.graph for t in tables):
+            return cls
+    raise ValueError(f"{table} is no graph index table of a vector class")
+
+
 def columns_of(cls: VectorClass) -> list[tuple[str, str]]:
     """The (table, column) pairs of a class, its base column first."""
     return [key for key, found in VECTOR_COLUMNS.items() if found == cls]
