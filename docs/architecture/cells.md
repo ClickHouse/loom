@@ -1892,7 +1892,7 @@ below are what a cell answers once a move writes them.
   issuers leave the routing table, `loom cell each` and the fingerprint reservations skip
   it, and its name is never registered again.
 
-The ClickHouse migration `448_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
+The ClickHouse migration `449_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
 build that reads these states: a step of a move that writes one waits until every live
 process of both cells reports that version or later. It waits as well for the build that
 sends every mutation of an org's rows through `ch.mutate_org`
