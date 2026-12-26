@@ -21,6 +21,7 @@ import {
   TIER_WORDS,
   wordItems,
   wordLines,
+  wordRows,
   wordsOf,
 } from "./catalogCard";
 import { listTimeTitle } from "./format";
@@ -171,16 +172,32 @@ describe("the admin lines", () => {
     expect(wordLines({ search: { declared: false, proven: false, proven_at: null, reason: "" } })).toEqual([]);
   });
 
+  // Fails when the card, the Library row and the Contract section could print a source's
+  // words in the server's order, which differs from answer to answer, or drop a word this
+  // build has no label for.
+  it("orders the words by their labels, then a later word under its id", () => {
+    const declared = { declared: true, proven: false, proven_at: null, reason: "" };
+    const words = { tickets: declared, facets: declared, listing: declared };
+    expect(wordLines(words)).toEqual([
+      "Listing: declared, not proven",
+      "Facets: declared, not proven",
+      "tickets: declared, not proven",
+    ]);
+    const { claimed, unclaimed } = wordRows({ ...words, search: { ...declared, declared: false } });
+    expect(claimed.map((row) => row.word)).toEqual(["listing", "facets", "tickets"]);
+    expect(unclaimed).toEqual([{ word: "search", label: "Search", view: { ...declared, declared: false } }]);
+  });
+
   // Fails when a proven person listing's line on the card leaves out its flag, or its
   // title is not what the flag means.
   it("titles a proven person listing's line with what its flag means", () => {
     const view = { declared: true, proven: true, proven_at: null, reason: "", enumeration_complete: false };
     expect(wordItems({ person_listing: view, listing: { ...view, enumeration_complete: null } })).toEqual([
+      { word: "Listing: proven", title: "" },
       {
         word: "Lists only what each person may open: proven · enumeration incomplete",
         title: ENUMERATION_WORDS.incomplete.title,
       },
-      { word: "Listing: proven", title: "" },
     ]);
   });
 });

@@ -4,7 +4,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import type { WordView } from "../../api/catalog";
 import { Word } from "../../components/CardClocks";
 import { Summary } from "../../components/ui";
-import { WORD_LABELS } from "../../lib/catalogCard";
+import { wordRows } from "../../lib/catalogCard";
 import { wordLine, wordTitle } from "../../lib/sourceContract";
 
 export const SLOW = "Still running. The request stays recorded; this section shows the report when it lands.";
@@ -23,22 +23,6 @@ export interface Refusal {
   digest: string;
   words: string;
   notApplied: boolean;
-}
-
-/** The capability words in the card's order, then any word this build has no label for,
- *  under its id, split into the words the source claims and the rest. */
-export function wordRows(words: Record<string, WordView>) {
-  const known = Object.keys(WORD_LABELS).filter((word) => Object.hasOwn(words, word));
-  const later = Object.keys(words).filter((word) => !Object.hasOwn(WORD_LABELS, word));
-  const rows = [...known, ...later].map((word) => ({
-    word,
-    label: Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word,
-    view: words[word],
-  }));
-  return {
-    claimed: rows.filter((row) => row.view.declared || row.view.proven),
-    unclaimed: rows.filter((row) => !row.view.declared && !row.view.proven),
-  };
 }
 
 /** The words a source claims, each with its state as the card prints it, and the words it

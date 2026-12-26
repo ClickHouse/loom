@@ -4,6 +4,7 @@ import { inspectKnowledgeSource, requestQualification } from "../../api/knowledg
 import { ModeAdvicePanel } from "../../components/ModeAdvicePanel";
 import { UnreadLine } from "../../components/ReadFailure";
 import { MetaList, MetaRow } from "../../components/ui";
+import { wordRows } from "../../lib/catalogCard";
 import { humanizeError } from "../../lib/errorWords";
 import { listTimeTitle } from "../../lib/format";
 import { useAbortableEffect, useMounted, useVisiblePoll } from "../../lib/hooks";
@@ -19,7 +20,7 @@ import {
   revisionQualified,
 } from "../../lib/sourceContract";
 import { DeletionAction, ModeChoices } from "./ContractControls";
-import { type Refusal, type Wait, WaitControls, WordsTable, wordRows } from "./ContractParts";
+import { type Refusal, type Wait, WaitControls, WordsTable } from "./ContractParts";
 import { Revision } from "./ContractRevision";
 
 /** What the Contract section says for a server that sends no contract. */
@@ -187,6 +188,7 @@ export function Contract({
             scope={scope}
             name={name}
             dataSets={contract.data_sets}
+            permissionsS={contract.lag_bounds.permissions_s}
             rolling={rolling}
             onChanged={onChanged}
           />

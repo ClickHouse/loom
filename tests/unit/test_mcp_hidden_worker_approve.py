@@ -1,6 +1,6 @@
 """Approving a source worker profile is a person's act: no MCP connection calls
-`knowledge.source.worker_approve`, its refusal names the command a person runs, and HTTP
-still serves it."""
+`knowledge.source.worker_approve`, its refusal names the dashboard's view and the command
+a person uses, and HTTP still serves it."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import re
 import pytest
 
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.transport import mcp_call, mcp_op
 from server.transport.http import build_router
 
@@ -20,8 +21,9 @@ _ARGUMENTS = {"org": "acme", "namespace": "team", "worker_id": "w", "profile_dig
 
 @pytest.mark.parametrize("toolset", [None, "all", "core", "coding", "tracker", "readonly"])
 def test_an_approval_is_refused_on_every_connection(toolset: str | None) -> None:
-    """Fails when any toolset routes the approval, or its refusal names no command, names
-    an op the agent could call instead, or offers to add a source."""
+    """Fails when any toolset routes the approval, or its refusal names neither the
+    dashboard's view nor the command, names an op hidden from MCP, or offers to add a
+    source."""
     req = {
         "jsonrpc": "2.0",
         "id": 7,
@@ -32,8 +34,10 @@ def test_an_approval_is_refused_on_every_connection(toolset: str | None) -> None
     assert resp is not None
     body = resp["result"]["structuredContent"]
     assert resp["result"]["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    assert "Library → Sources → Worker profiles" in body["instead"]
     assert "`loom knowledge source worker-approve`" in body["instead"]
     assert "by its digest" in body["instead"] and "Add a source" not in body["instead"]
+    assert not any(op in body["instead"] for op in _MCP_HIDDEN_OPS)
     assert mcp_op.hidden_refusal(NAME, toolset)["instead"] == body["instead"]
 
 

@@ -85,11 +85,25 @@ export function rungsUpTo(ceiling: string): string[] {
   return RUNG_ORDER.slice(0, (RUNG_ORDER as readonly string[]).indexOf(ceiling) + 1);
 }
 
-/** The amount a rolling or a cache choice carries, with the bounds the server checks. */
-export const RUNG_AMOUNT: Readonly<Record<string, { label: string; min: number; max: number; help: string }>> = {
-  rolling: { label: "Days", min: 1, max: 3650, help: "1 to 3650 days" },
-  cache: { label: "TTL (seconds)", min: 60, max: 86_400, help: "60 to 86400 seconds" },
+/** The amount a rolling or a cache choice carries, with the bounds the server's request
+ *  checks. */
+export const RUNG_AMOUNT: Readonly<Record<string, { label: string; min: number; max: number; unit: string }>> = {
+  rolling: { label: "Days", min: 1, max: 3650, unit: "days" },
+  cache: { label: "TTL (seconds)", min: 60, max: 86_400, unit: "seconds" },
 };
+
+/** The bounds of the amount a choice of `name` carries, with their help ("1 to 3650 days"),
+ *  or null for a rung that carries none. A cache keeps a result no longer than the source's
+ *  permission lag bound, `permissionsS`, which the server refuses past. */
+export function rungAmount(
+  name: string,
+  permissionsS: number,
+): { label: string; min: number; max: number; help: string } | null {
+  if (!Object.hasOwn(RUNG_AMOUNT, name)) return null;
+  const { label, min, max, unit } = RUNG_AMOUNT[name];
+  const top = name === "cache" ? Math.min(max, permissionsS) : max;
+  return { label, min, max: top, help: `${min} to ${top} ${unit}` };
+}
 
 /** An admin's choice as the server takes it: null for "Use computed"; rolling carries its
  *  days and cache its time to live, and any other rung neither. */

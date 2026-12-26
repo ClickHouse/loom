@@ -11,6 +11,7 @@ import {
   qualifyFinished,
   revisionQualified,
   revisionRefusalLine,
+  rungAmount,
   rungChoice,
   rungsUpTo,
   rungText,
@@ -89,7 +90,7 @@ describe("wordLine and wordTitle of a proven person listing", () => {
   });
 });
 
-describe("rungChoice and rungsUpTo", () => {
+describe("rungChoice, rungsUpTo and rungAmount", () => {
   // Fails when an admin's choice is sent in another shape than the server's RungChoice: a
   // rolling rung without its days, a cache without its time to live, or an amount on any
   // other rung.
@@ -106,6 +107,20 @@ describe("rungChoice and rungsUpTo", () => {
     expect(rungsUpTo("cache")).toEqual(["none", "live", "cache"]);
     expect(rungsUpTo("index")).toEqual(["none", "live", "cache", "rolling", "index"]);
     expect(rungsUpTo("delegated")).toEqual([]);
+  });
+
+  // Fails when a cache may keep a result past the permission lag bound, which the server
+  // refuses, or the help names other bounds than the amount takes.
+  it("bounds a cache's time to live by the permission lag bound", () => {
+    expect(rungAmount("cache", 3600)).toEqual({
+      label: "TTL (seconds)",
+      min: 60,
+      max: 3600,
+      help: "60 to 3600 seconds",
+    });
+    expect(rungAmount("cache", 172_800)).toMatchObject({ max: 86_400, help: "60 to 86400 seconds" });
+    expect(rungAmount("rolling", 3600)).toEqual({ label: "Days", min: 1, max: 3650, help: "1 to 3650 days" });
+    expect(rungAmount("index", 3600)).toBeNull();
   });
 });
 
