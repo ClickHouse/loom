@@ -15,6 +15,7 @@ from bench import graph_read_cost as grc
 from server.core.hashing import sha256_value_json
 from server.memory.app import projections
 from server.memory.domain.graph_quality import canonical_entity_text, canonical_relation
+from server.memory.store import entity_type_rows
 from server.memory.store import rows as memory_rows
 from server.memory.store.inserts import check_memory_rows
 from tests.unit.clock_fake import ManualClock
@@ -22,6 +23,7 @@ from tests.unit.clock_fake import ManualClock
 NOW = datetime(2030, 1, 1, 12, 0, 0)
 SMALL = grc.Fixture("hub-test", rows=1000, relations=1)
 WIDE = grc.Fixture("relations-test", rows=1000, relations=10)
+TYPED = grc.Fixture("typed-test", rows=1000, relations=0, typed=True)
 
 
 @functools.cache
@@ -128,14 +130,190 @@ def test_a_tenth_of_the_rows_are_tombstoned_and_a_tenth_revised() -> None:
         assert sum(s.revised for s in mine) == 1
 
 
+TYPED_SMALL = grc.FIXTURES["typed-small"]
+
+
+def test_the_typed_fixture_rows_are_built_by_the_servers_row_builders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a type row is written by hand, or does not name the stored row, value
+    and writer it types, which the vote checks it by."""
+    calls: list[tuple[Any, ...]] = []
+    real = entity_type_rows.type_rows
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(entity_type_rows, "type_rows", counted)
+    fixture = grc.Fixture("typed-test", rows=1000, relations=0, typed=True)
+    built = grc.fixture_rows(fixture, "acme", range(fixture.rows), now=NOW)
+
+    # The type rows first, as a load cut short then holds no row with missing types.
+    assert list(built) == list(fixture.tables) and fixture.tables[0] == grc.TYPE_ROWS
+    check_memory_rows(built["loom.memory"])
+    types = built[grc.TYPE_ROWS]
+    assert len(calls) == fixture.rows and len(types) == 4 * fixture.rows
+    rows = {r["memory_id"]: r for r in built["loom.memory"]}
+    assert len(rows) == fixture.rows
+    for t in types:
+        row = rows[t["memory_id"]]
+        assert (t["org"], t["namespace"]) == ("acme", fixture.name)
+        written = (t["content_sha256"], t["agent"], t["user_id"], t["session_id"])
+        assert written == (row["content_sha256"], row["agent"], row["user_id"], row["session_id"])
+        assert t["memory_key"] == row["memory_key"] and t["entity"] in row["entities"]
+        assert t["entity_type"] == grc.entity_type(int(t["entity"][1:]), fixture.entities)
+    # Every row is live, and each search document is a typed row's.
+    assert all(r["tombstoned_at"] is None for r in rows.values())
+    documented = {r["memory_key"] for r in built["loom.memory_embeddings"]}
+    assert documented == {f"row/{i:07d}" for i in range(0, fixture.rows, fixture.document_step)}
+
+
+def test_a_typed_fixture_accepts_forty_types_in_three_levels() -> None:
+    assert len(grc.TYPES) == 40
+    depth = {name: 0 for name, parent in grc.TYPES.items() if parent is None}
+    for name, parent in grc.TYPES.items():
+        if parent is not None:
+            # A parent is registered before its child.
+            assert parent in depth, name
+            depth[name] = depth[parent] + 1
+    assert sorted(depth.values()) == [0] * 4 + [1] * 12 + [2] * 24
+    assert depth[grc.SET_TYPE] == 2 and depth[grc.RANKED_TYPE] == 0
+    assert grc.TYPES[grc.TYPES[grc.SET_TYPE] or ""] == grc.RANKED_TYPE
+    # A root is accepted with no parent, any other type under its own.
+    assert grc.type_body("acme", "typed", grc.RANKED_TYPE, None) == {
+        "org": "acme",
+        "namespace": "typed",
+        "kind": "entity_type",
+        "name": grc.RANKED_TYPE,
+        "status": "accepted",
+    }
+    assert grc.type_body("acme", "typed", "customer", "company")["parent_type"] == "company"
+
+
+def test_typed_small_types_two_million_rows_and_bounds_its_set_type() -> None:
+    """Fails when an entity is named by other than four rows, when the set type's
+    entities pass the most a leg binds or the root's do not, when they sit together in the
+    type rows' key range, whose granules ClickHouse's condition cache would skip once a
+    call found them without the type, or when too few search documents name the set type
+    for its search to answer."""
+    from server.memory.app.type_filter import TYPE_SET_MAX
+
+    n = TYPED_SMALL.entities
+    assert (TYPED_SMALL.rows, n) == (500_000, 500_000)
+    named = [0] * n
+    for i in range(n):
+        for index in grc.typed_entities(i, n):
+            named[index] += 1
+    assert set(named) == {4}
+    assert 4 * TYPED_SMALL.rows == 2_000_000
+    types = [grc.entity_type(index, n) for index in range(n)]
+    leaves = {t: types.count(t) for t in set(types)}
+    assert len(leaves) == 24 and leaves[grc.SET_TYPE] == TYPE_SET_MAX
+    # A granule of 128 type rows holds 32 entities: about half of them hold one of the
+    # type, where the first 10,000 entities would fill 313 granules of 15,625.
+    granules = [types[at : at + 32] for at in range(0, n, 32)]
+    holding = sum(grc.SET_TYPE in granule for granule in granules)
+    assert 0.4 < holding / len(granules) < 0.6
+    under_root = {
+        t for t, parent in grc.TYPES.items() if grc.TYPES.get(parent or "") == grc.RANKED_TYPE
+    }
+    assert sum(leaves[t] for t in under_root) > TYPE_SET_MAX
+    step = TYPED_SMALL.document_step
+    typed_documents = [
+        i
+        for i in range(0, TYPED_SMALL.rows, step)
+        if grc.SET_TYPE in {types[index] for index in grc.typed_entities(i, n)}
+    ]
+    # Some documents and not all, so the set narrows the legs' pool.
+    assert 100 <= len(typed_documents) <= len(range(0, TYPED_SMALL.rows, step)) // 2
+
+
+def test_the_typed_searches_ask_by_their_type_another_question_each_call() -> None:
+    by = {read.name: read for read in grc.reads_of(TYPED_SMALL)}
+    bodies = {
+        name: [read.body(TYPED_SMALL, c) for c in range(grc.CALLS)] for name, read in by.items()
+    }
+    assert {b.get("entity_type") for b in bodies["memory.search with no type"]} == {None}
+    assert {b["entity_type"] for b in bodies["memory.search by a type set"]} == {grc.SET_TYPE}
+    assert {b["entity_type"] for b in bodies["memory.search by a type checked on ranked hits"]} == {
+        grc.RANKED_TYPE
+    }
+    # The same questions with and without a type, a different one each call, naming no
+    # entity: a name no ranked row holds would leave the pool empty.
+    asked = [b["query"] for b in bodies["memory.search with no type"]]
+    assert len(set(asked)) == grc.CALLS
+    assert not [q for q in asked if " e0" in q]
+    assert all([b["query"] for b in bodies[name]] == asked for name in by)
+    assert by["memory.search with no type"].steps == ()
+    assert by["memory.search by a type set"].steps == grc.TYPE_STEPS
+
+
+async def test_a_steps_reads_are_its_tagged_statements_a_request() -> None:
+    """Fails when a step's line counts statements of other steps, or its rows and bytes
+    are not the mean a request."""
+    sent: list[dict[str, Any]] = []
+
+    class _CH:
+        async def execute(self, sql: str) -> None:
+            return None
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params)
+            return [
+                {"read_rows": 300, "read_bytes": 30, "ms": 40.0},
+                {"read_rows": 100, "read_bytes": 10, "ms": 20.0},
+            ]
+
+    got = await grc._reads_of(_CH(), "memory.search", ["r1", "r2"], "search.type_set")
+    assert got == {"read_rows": 200, "read_bytes": 20, "p50_ms": 20.0, "p95_ms": 40.0}
+    assert sent[0]["step"] == "search.type_set" and sent[0]["op"] == "memory.search "
+    await grc._reads_of(_CH(), "memory.search", ["r1", "r2"])
+    assert sent[1]["step"] == ""
+
+
+async def test_each_call_on_the_typed_fixture_reads_past_the_condition_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a typed search's call can read the type rows through the query condition
+    cache an earlier call filled, which skips the granules that held no entity of the
+    type, or when a graph read drops the cache its committed baseline ran with."""
+    order: list[str] = []
+
+    class _CH:
+        async def execute(self, sql: str) -> None:
+            order.append(sql)
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"read_rows": 1_000, "read_bytes": 1_000, "ms": 1.0}]
+
+    def call(http: Any, op: str, body: dict[str, Any]) -> tuple[float, str, dict[str, Any]]:
+        order.append("call")
+        return 1.0, f"r{len(order)}", {"results": [{}], "rows": [{}]}
+
+    monkeypatch.setattr(grc, "_call", call)
+    by_type = grc.reads_of(TYPED_SMALL)[1]
+    await grc._measure_one(None, _CH(), "acme", TYPED_SMALL, by_type)  # type: ignore[arg-type]
+    drop = "SYSTEM DROP QUERY CONDITION CACHE"
+    assert order[: 2 * grc.CALLS] == [drop, "call"] * grc.CALLS
+    order.clear()
+    hub = grc.FIXTURES["hub-small"]
+    await grc._measure_one(None, _CH(), "acme", hub, grc.reads_of(hub)[0])  # type: ignore[arg-type]
+    assert order.count("call") == grc.CALLS and drop not in order
+
+
 def _measure(p50: float, p95: float, read_rows: int) -> dict[str, Any]:
     return {"calls": 50, "p50_ms": p50, "p95_ms": p95, "read_rows": read_rows, "read_bytes": 1}
 
 
 def _result(over: dict[tuple[str, str], dict[str, Any]] | None = None) -> dict[str, Any]:
+    steps = {step: _measure(5.0, 8.0, 100) for step in grc.TYPE_STEPS}
     reads = {
-        fixture: {read.name: _measure(10.0, 20.0, 1000) for read in grc.READS}
-        for fixture in grc.FIXTURES
+        name: {
+            read.name: _measure(10.0, 20.0, 1000) | ({"steps": steps} if read.steps else {})
+            for read in grc.reads_of(fixture)
+        }
+        for name, fixture in grc.FIXTURES.items()
     }
     for (fixture, read), measure in (over or {}).items():
         reads[fixture][read] = measure
@@ -143,7 +321,13 @@ def _result(over: dict[tuple[str, str], dict[str, Any]] | None = None) -> dict[s
 
 
 def test_the_report_names_every_read_and_fixture() -> None:
-    assert set(grc.FIXTURES) == {"hub-large", "relations-large", "hub-small", "relations-small"}
+    assert set(grc.FIXTURES) == {
+        "hub-large",
+        "relations-large",
+        "hub-small",
+        "relations-small",
+        "typed-small",
+    }
     assert grc.FIXTURES["hub-large"].rows == 1_000_000
     assert grc.FIXTURES["relations-large"].rows * grc.FIXTURES["relations-large"].relations == (
         10_000_000
@@ -156,13 +340,26 @@ def test_the_report_names_every_read_and_fixture() -> None:
         "facts.path",
         "memory.search",
     }
-    assert len(grc.READS) == 9
+    assert len(grc.READS) == 12
+    assert [read.name for read in grc.reads_of(grc.FIXTURES["typed-small"])] == [
+        "memory.search with no type",
+        "memory.search by a type set",
+        "memory.search by a type checked on ranked hits",
+    ]
 
     table = grc.report(_result())
 
-    for fixture in grc.FIXTURES:
+    for name, fixture in grc.FIXTURES.items():
         for read in grc.READS:
-            assert f"| `{read.name}` | `{fixture}` |" in table, (read.name, fixture)
+            line = f"| `{read.name}` | `{name}` |"
+            # A read runs on the fixtures of its kind alone, and is reported there alone.
+            assert (line in table) is (read.typed == fixture.typed), (read.name, name)
+    # A typed search's added statements each have a line, which no bar holds.
+    judged = grc.report(_result(), _result())
+    for step in grc.TYPE_STEPS:
+        line = f"| `memory.search by a type set`: `{step}` | `typed-small` | 100 | 1 | 5.0 ms"
+        assert f"{line} | 8.0 ms |\n" in table + "\n", step
+        assert f"{line} | 8.0 ms |  |" in judged, step
     # A fixture the run left out is named as missing, never as a row of zeros.
     partial = _result()
     del partial["reads"]["hub-large"]
@@ -171,7 +368,7 @@ def test_the_report_names_every_read_and_fixture() -> None:
 
 def test_a_read_that_returns_nothing_is_a_harness_error() -> None:
     for read in grc.READS:
-        body = read.body(SMALL, 0)
+        body = read.body(TYPED if read.typed else SMALL, 0)
         assert "org" not in body and "namespace" not in body
         with pytest.raises(grc.HarnessError, match=read.name):
             grc.answered(read, SMALL, {"rows": [], "related": [], "nodes": [], "path": []})

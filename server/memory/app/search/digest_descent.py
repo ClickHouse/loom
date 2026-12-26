@@ -10,7 +10,7 @@ from server.core import label_scope, tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search.context import SearchContext, entity_names_for
 from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
@@ -104,9 +104,10 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 "model": ctx.embedder.model_name,
             }
             label = await label_scope.scope(input.org, [ns])
-            sql = digest_descent_sql(
-                " AND ".join(_digest_descent_where(leg_input(input, ns), params, label))
+            where = _digest_descent_where(
+                leg_input(input, ns), params, label, entity_names_for(ctx, ns)
             )
+            sql = digest_descent_sql(" AND ".join(where))
             # A scan of a session's vectors, on the request's slot; a refusal drops the
             # session's rows, as any error does.
             try:

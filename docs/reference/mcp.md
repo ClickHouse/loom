@@ -227,11 +227,11 @@ whether it got it: the SDKs' toolset helper refuses a connection whose echo diff
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer:
 
-| Mode                 | Bearer required on                                                                                                                                                                                                       |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                                                                              |
-| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                                                                            |
-| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, and a bot's token whose flags the server does not enforce, which are refused |
+| Mode                 | Bearer required on                                                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                                                                                                                   |
+| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                                                                                                                 |
+| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, a bearer the server cannot check yet and a bot's token whose flags the server does not enforce, which are refused |
 
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
@@ -240,8 +240,9 @@ behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` w
 `error_description` that starts with the reason when a token was sent). The JSON-RPC error
 frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
 `expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
-claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
-list has not loaded, is HTTP `503` with `Retry-After` instead, so the client
+claim condition of its end-user issuer. A token that cannot be checked yet, for example
+because the revocation list or the signing keyring has not loaded, is HTTP `503` with
+`Retry-After` and `code: AUTH_UNAVAILABLE` instead, in `open` mode too, so the client
 keeps the token and retries; so is a bot's token whose flags this server does not enforce,
 with `reason: bot_flags_pending` and `Retry-After: 30`.
 **Why a 401 and not a JSON-RPC error:** clients key their
@@ -702,6 +703,18 @@ names what was not searched,
 the sections left out
 ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
 
+`entity_type` keeps only the memory rows naming an entity of that accepted type or a
+subtype. The text names what was not searched,
+`Not searched (entity_type filters memories only): knowledge, profile, conversations, tracker`
+(with `reviewed_only` beside it, the line names `reviewed_only`),
+and adds a line for each namespace the type was checked on ranked results in
+(`entity_type account checked on ranked results alone in ops, so fewer results may show.`)
+or not searched in (`entity_type account is not an accepted entity type in ops; ops not searched.`), and
+one when hits could not be type-checked
+([memories of one entity type](../features/unified-search.md#memories-of-one-entity-type)).
+A toolset with a `coding` or `atomic` part, and `context` alone, do not list it; a call
+that sends it is served.
+
 The text prints the other definitions of a disputed definition under it, each as an
 item with its own writer and a lead that prefers none, and the first such item names
 `memory.definitions.disputes`, the read that lists every definition of the name. When
@@ -909,6 +922,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `explain`             | hidden | Every section unwithheld, with each memory hit's ranking terms.                                   |
 | `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
 | `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
+| `entity_type`         | hidden | Only memory naming an entity of this type or a subtype.                                           |
 | `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
 | `include_superseded`  | hidden | Also memories a later write replaced, each labelled as replaced.                                  |
 | `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
@@ -1094,50 +1108,50 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The budget test counts it as 5,640 tokens and `estimate_value` as 5,981.
+The default listing is 9 tools, 22,546 bytes (22.5 KB) and 5,636 tokens. The budget test counts it as 5,652 tokens and `estimate_value` as 5,996.
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| Default: `core`, `standard` | 9 | 22,497 | 22.5 | 5,624 |
-| `core`, `compact` | 9 | 14,062 | 14.1 | 3,515 |
-| `core`, `full` | 9 | 107,944 | 107.9 | 26,986 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,344 | 36.3 | 9,086 |
-| `coding`, `standard` | 24 | 42,482 | 42.5 | 10,620 |
-| `coding`, `compact` | 24 | 29,716 | 29.7 | 7,429 |
+| Default: `core`, `standard` | 9 | 22,546 | 22.5 | 5,636 |
+| `core`, `compact` | 9 | 14,136 | 14.1 | 3,534 |
+| `core`, `full` | 9 | 107,993 | 108.0 | 26,998 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,393 | 36.4 | 9,098 |
+| `coding`, `standard` | 24 | 42,454 | 42.5 | 10,613 |
+| `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 15,998 | 16.0 | 3,999 |
-| `coding`, `plugin` | 21 | 26,809 | 26.8 | 6,702 |
-| `coding`, `plugin`, `mode=memory` | 7 | 10,610 | 10.6 | 2,652 |
+| `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
+| `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
-| `atomic`, `standard` | 11 | 24,792 | 24.8 | 6,198 |
-| `tasks`, `standard` | 16 | 19,254 | 19.3 | 4,813 |
-| `tracker`, `standard` | 16 | 24,804 | 24.8 | 6,201 |
-| `readonly`, `standard` | 53 | 69,499 | 69.5 | 17,374 |
-| `assistant`, `standard` | 38 | 71,991 | 72.0 | 17,997 |
-| `all`, `standard` | 87 | 138,976 | 139.0 | 34,744 |
+| `atomic`, `standard` | 11 | 24,735 | 24.7 | 6,183 |
+| `tasks`, `standard` | 16 | 19,332 | 19.3 | 4,833 |
+| `tracker`, `standard` | 16 | 24,853 | 24.9 | 6,213 |
+| `readonly`, `standard` | 53 | 69,548 | 69.5 | 17,387 |
+| `assistant`, `standard` | 38 | 72,053 | 72.1 | 18,013 |
+| `all`, `standard` | 87 | 139,025 | 139.0 | 34,756 |
 | `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
-| `core+context`, `standard` | 11 | 30,261 | 30.3 | 7,565 |
-| `coding+context`, `standard` | 26 | 51,680 | 51.7 | 12,920 |
+| `core+context`, `standard` | 11 | 30,310 | 30.3 | 7,577 |
+| `coding+context`, `standard` | 26 | 51,652 | 51.7 | 12,913 |
 
 Other combinations of the selectors:
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| `atomic`, `compact` | 11 | 19,548 | 19.5 | 4,887 |
-| `tasks`, `compact` | 16 | 14,148 | 14.1 | 3,537 |
-| `tracker`, `compact` | 16 | 14,914 | 14.9 | 3,728 |
-| `readonly`, `compact` | 53 | 54,070 | 54.1 | 13,517 |
-| `assistant`, `compact` | 38 | 57,457 | 57.5 | 14,364 |
-| `all`, `compact` | 87 | 103,021 | 103.0 | 25,755 |
+| `atomic`, `compact` | 11 | 19,516 | 19.5 | 4,879 |
+| `tasks`, `compact` | 16 | 14,251 | 14.3 | 3,562 |
+| `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
+| `readonly`, `compact` | 53 | 54,144 | 54.1 | 13,536 |
+| `assistant`, `compact` | 38 | 57,519 | 57.5 | 14,379 |
+| `all`, `compact` | 87 | 103,095 | 103.1 | 25,773 |
 | `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
-| `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
-| `coding+context`, `compact` | 26 | 39,571 | 39.6 | 9,892 |
-| `all`, `full` | 87 | 631,651 | 631.7 | 157,912 |
-| `coding+tracker`, `standard` | 34 | 53,540 | 53.5 | 13,385 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 104 | 161,831 | 161.8 | 40,457 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 92,354 | 92.4 | 23,088 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,108 | 44.1 | 11,027 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 106 | 162,866 | 162.9 | 40,716 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,695 | 26.7 | 6,673 |
+| `core+context`, `compact` | 11 | 21,846 | 21.8 | 5,461 |
+| `coding+context`, `compact` | 26 | 39,568 | 39.6 | 9,892 |
+| `all`, `full` | 87 | 631,700 | 631.7 | 157,925 |
+| `coding+tracker`, `standard` | 34 | 53,512 | 53.5 | 13,378 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 104 | 161,880 | 161.9 | 40,470 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 92,403 | 92.4 | 23,100 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,157 | 44.2 | 11,039 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 106 | 162,915 | 162.9 | 40,728 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
 <!-- prettier-ignore-end -->

@@ -1085,7 +1085,9 @@ def test_the_text_names_the_sections_not_searched() -> None:
 
     def lines(payload: dict[str, Any], reviewed_only: bool = False, **arguments: Any) -> list[str]:
         asked = {"query": "freeze", **arguments}
-        out = search_answer(payload, asked, "team", reviewed_only=reviewed_only)
+        out = search_answer(
+            payload, asked, "team", narrowed="reviewed_only" if reviewed_only else None
+        )
         return str(out["content"][0]["text"]).splitlines()
 
     text = lines(_reviewed_payload(), reviewed_only=True)
@@ -1137,6 +1139,92 @@ def test_the_text_of_a_reviewed_only_search_reads_the_validated_flag() -> None:
 
 
 _NOT_RUN_SECTIONS = ("knowledge", "profile", "conversations")
+
+
+def _typed_payload(type_check: dict[str, Any] | None = None) -> dict[str, Any]:
+    """An `entity_type` answer as the fan-out assembles it: a `reviewed_only` one's
+    sections, each naming the type filter, and the memory section's `type_check`."""
+    payload = _reviewed_payload()
+    for name in _NOT_RUN_SECTIONS:
+        payload[name] = {"results": [], "skipped": "entity_type"}
+    payload["memory"]["type_check"] = type_check or {"ranked_only": [], "skipped": []}
+    return payload
+
+
+def test_the_text_of_a_typed_search_names_what_it_did_not_search() -> None:
+    """Fails when a typed answer reads as complete: the corpora the type left out, each
+    namespace checked on its ranked results or not searched, and the hits left out
+    unchecked are each named."""
+    check = {"ranked_only": ["team"], "skipped": ["ops"], "partial": True}
+    text = str(_rendered(_typed_payload(check), entity_type="account")["content"][0]["text"])
+    assert text.splitlines()[:5] == [
+        "loom_search 'q': 2 memory hits.",
+        "Not searched (entity_type filters memories only): knowledge, profile, "
+        "conversations, tracker",
+        "entity_type account checked on ranked results alone in team, so fewer results may show.",
+        "entity_type account is not an accepted entity type in ops; ops not searched.",
+        "Some hits could not be type-checked and were left out.",
+    ]
+    # A check with nothing to say adds no line; reviewed_only beside it names itself.
+    plain = str(_rendered(_typed_payload(), entity_type="account")["content"][0]["text"])
+    assert plain.splitlines()[2:3] != ["Some hits could not be type-checked and were left out."]
+    assert not any(line.startswith("entity_type") for line in plain.splitlines())
+    both = _rendered(_typed_payload(), entity_type="account", reviewed_only=True)
+    assert str(both["content"][0]["text"]).splitlines()[:2] == [
+        "loom_search 'q': 2 memory hits verified by another person.",
+        "Not searched (reviewed_only): knowledge, profile, conversations, tracker",
+    ]
+
+
+@pytest.mark.parametrize(
+    "toolset", ["core", "tasks", "tracker", "readonly", "all", "coding", "atomic"]
+)
+def test_every_tier_serves_entity_type_and_names_what_it_left_unsearched(
+    monkeypatch: pytest.MonkeyPatch, toolset: str
+) -> None:
+    """A `loom_search` call that sends `entity_type`, on each tier whether its listing
+    shows the field or not (`coding`, `atomic`). Fails when a tier drops or refuses the
+    field, names it in `ignored_args`, or the text leaves out what the type did not search."""
+    import server.transport.mcp_call as mcp_call
+    from server.memory.app.loom_search import handler as handler_mod
+    from server.transport import mcp_tools
+
+    _make_harness(monkeypatch)
+    sent: list[str | None] = []
+
+    async def _sections(plan: SearchPlan, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+        sent.append(plan.input.entity_type)
+        payload = _typed_payload()
+        return payload, Coverage.model_validate(payload.pop("coverage"))
+
+    for mod in (handler_mod, mcp_tools):
+        monkeypatch.setattr(mod, "search_sections", _sections, raising=False)
+    params = {"name": "loom_search", "arguments": {"query": "q", "entity_type": "account"}}
+    result = asyncio.run(
+        mcp_call._call_tool(1, params, _principal(), "claude-code", "s1", toolset)
+    )["result"]
+    assert result["isError"] is False, result
+    assert "ignored_args" not in result["structuredContent"]
+    assert sent == ["account"]
+    assert (
+        "\nNot searched (entity_type filters memories only): knowledge, profile, "
+        "conversations, tracker\n" in result["content"][0]["text"]
+    )
+
+
+def test_the_mcp_search_tool_schema_describes_entity_type() -> None:
+    """Fails when the listed field lacks its description: before its first answer, a model
+    learns only from it what the field keeps, and that it serves memories alone. Where it
+    is listed is the listing budget's test."""
+    from server.transport import mcp_tools
+
+    tools = asyncio.run(mcp_tools._tools_descriptor(toolset="core"))
+    (search,) = [d for d in tools if d["name"] == "loom_search"]
+    assert search["inputSchema"]["properties"]["entity_type"] == {
+        "type": "string",
+        "description": "Only memories naming an entity of this type or a subtype.",
+    }
+    assert "entity_type" not in search["inputSchema"]["required"]
 
 
 def test_an_answer_at_another_time_counts_the_sections_its_legs_searched() -> None:

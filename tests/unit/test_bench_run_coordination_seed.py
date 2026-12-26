@@ -250,9 +250,11 @@ def test_decision_records_copy_the_handlers_record_under_keys_and_runs_of_their_
         "schema_id": "6f0e2c1e-0000-4000-8000-000000000000",
         "schema_name": "decision",
         "record_json": json.dumps(record),
+        "source_class": "asserted",
     }
     rows = decision_record_rows("o", "team-0", 50, template, now=NOW)
     assert all(set(r) == _columns("memory_records") for r in rows)
+    assert {r["source_class"] for r in rows} == {"asserted"}
     assert len({r["memory_key"] for r in rows}) == 50 and {r["status"] for r in rows} == {"active"}
     bodies = [json.loads(r["record_json"]) for r in rows]
     assert {b["category"] for b in bodies} == {"c"}
