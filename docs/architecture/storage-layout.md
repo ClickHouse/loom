@@ -2409,11 +2409,9 @@ the write's time (`write` in `server/auth/pg_revocation.py`). `namespace_grants`
 reach across orgs, which SCIM deprovisioning reads case-folded (`_orgs_beyond` in
 `server/auth/scim.py`); the sign-up check and the grant map read it within one org
 (`refuse_empowered` in `server/auth/self_signup.py`, `_read_in_postgres` in
-`server/core/grant_cache.py`). The restricted-grant widening at sign-in reads the person's
-live grants in every org by this index, keeps the org's, then reads each grant's namespace
-by its key (`widen_with_restricted_grants` in `server/auth/login.py`). `namespaces` keys by
-`(org, namespace)`, with indexes for the reads of one person's accounts, so sign-in, a
-refresh, the alias and grant-map reads and SCIM's owner checks read that person's rows
+`server/core/grant_cache.py`). `namespaces` keys by `(org, namespace)`, with indexes for
+the reads of one person's accounts, so sign-in, a refresh, the alias and grant-map reads
+and SCIM's owner checks read that person's rows
 (`schemas/pg_migrations/122_namespaces_person_indexes.sql`). A cached generic plan takes
 `org = $1` for the average org's few rows, so beside many small orgs a read led by `org` can
 still read the whole of a large one. So a read of one person's rows in one org probes each
@@ -2422,15 +2420,14 @@ person index with the org and one spelling in its condition: one probe per index
 (`each_spelling` in `server/core/pg_registry.py`), each in a subquery the planner cannot
 join to the org's rows. The released spellings' index has no org, so the grant map reads
 those rows in every org, then keeps the org's; its check of who else holds a person's
-verified alias reads the org's accounts, and runs only for a person with one. The widening
-starts from the person's grants, so no plan of it reads the org either. Each index keys an
-email by its first 128 characters (`loom.email_key`), which fit an index entry beside the
-longest org name a cell holds (`cell.ORG_MAX_BYTES`, 2,048 bytes), and each read compares
-the whole value beside the key (`equals` in `server/core/pg_registry.py`), since ClickHouse
-holds an email of any length. Without a cell an org name has no such bound: a row whose org
-is past it and whose email key is long in bytes can pass an index entry's limit, and
-Postgres refuses its write and stops the boot copy on it. The indexes: `contact_email` and
-`owner_email` over the active rows, for the deployment IdP's sign-in and SCIM's
+verified alias reads the org's accounts, and runs only for a person with one. Each index
+keys an email by its first 128 characters (`loom.email_key`), which fit an index entry
+beside the longest org name a cell holds (`cell.ORG_MAX_BYTES`, 2,048 bytes), and each read
+compares the whole value beside the key (`equals` in `server/core/pg_registry.py`), since
+ClickHouse holds an email of any length. Without a cell an org name has no such bound: a row
+whose org is past it and whose email key is long in bytes can pass an index entry's limit,
+and Postgres refuses its write and stops the boot copy on it. The indexes: `contact_email`
+and `owner_email` over the active rows, for the deployment IdP's sign-in and SCIM's
 deactivation, which name no org; `owner_email` and `contact_email` folded within an org, on
 the expression the reads compare (`folded`: ASCII letters folded alone, as ClickHouse's
 `lower()` does), each read keeping its exact match beside the folded key where
