@@ -525,10 +525,11 @@ most. A bot reads the classes its own grants list, an agent of a bot no more tha
 A trusted caller is a party of each op call and download it carries for another subject,
 read by the grants of its own subject as a person audience is, an agent of a bot no more
 than its bot. With no grant of its own on the namespace it reads no class, except
-through the grants it is also read by there: on a collection its groups' and everyone's,
-there or on a collection above; elsewhere an inheriting service account's creator's. An
-admin of the namespace is a party like any other, so an admin's read run through a bot
-or narrowed to an audience shows only the classes that bot or audience reads too.
+through the grants it is also read by there: on a collection its own on a collection
+above, and its groups' and everyone's there or above; elsewhere an inheriting service
+account's creator's. An admin of the namespace is a party like any other, so an admin's
+read run through a bot or narrowed to an audience shows only the classes that bot or
+audience reads too.
 
 A grant lists its classes in `grants.create`'s `field_classes`; a write that leaves the
 field out keeps the classes of the subject's live grant, `[]` clears them, and a
