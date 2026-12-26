@@ -2296,11 +2296,12 @@ class OverloadedError(LoomServerError):
     replica does not read public grants, a live source's add, rotate or remove while a
     live replica lacks the live source tables, a `decision.record` that sends `owner`,
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
-    preview record holds a derived document, memory or shadow row, and a
+    preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`), and a `content.screen_terms.set` while a live replica lacks the
-    outbound screen's terms table; a live source's add, rotate or remove while another change of
-    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    (`delegation.revoke`), a `content.screen_terms.set` while a live replica lacks the
+    outbound screen's terms table, and a `learnings.review` promote of a proposed live
+    operation, which a later build approves; a live source's add, rotate or remove while
+    another change of the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); an archive import's undo while a document
