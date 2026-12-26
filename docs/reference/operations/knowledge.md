@@ -2037,7 +2037,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `created_by` | `str` | Token subject of whoever added it (a connected source's owner); '' with auth off. |
 | `created_at` | `str` | When it was added, ISO UTC. |
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
-| `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
+| `documents` | `list[KnowledgeSourceDocument]` | The source's live documents a read serves the caller, most recently ingested first, at most 200. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 | `permission_evidence` | `str` | Whether the read check holds a current listing of the provider's permissions (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no person owns, the namespace's administrators; '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |

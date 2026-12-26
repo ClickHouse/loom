@@ -29,6 +29,9 @@ _MUTATION_RE = re.compile(
 # the inventory honest without trying to parse Python string concatenation.
 _EXPECTED_MUTATIONS = Counter(
     {
+        # The clear pass empties the chunk vectors the coded copy holds, one partition a
+        # pass, not waited for, while the table has no other unfinished mutation.
+        ("server/knowledge/store/chunk_vector_clear.py", "chunks", "UPDATE"): 1,
         # An offline restore clears every raw crawl version's approval, so no restored
         # history reactivates delegated source authority; a root-secret reseal rewrites
         # every raw version's sealed approval, so no old part keeps the retired seal.

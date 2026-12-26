@@ -249,8 +249,8 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vector copy step of a user's or a namespace's erasure, and its re-verify
     (`before`, the rows written before the census): the (namespace, model) pairs that
     hold an erased row; for a user's erasure but not its re-verify, the delete of the
-    document centroids the copy back-fill trained, then the read of the namespaces where
-    the user wrote a document; the read of a generation's centroids; a namespace's
+    document centroids an earlier copy back-fill trained, then the read of the namespaces
+    where the user wrote a document; the read of a generation's centroids; a namespace's
     clusters that hold an erased row and the mean of each cluster's rows left; the reads
     of the latest generation and its span, and the delete of every other generation; for
     a user's erasure but not its re-verify, in a namespace whose clusters a purge
@@ -281,10 +281,10 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
         where, params = erased.where, dict(erased.params)
         await vector_copy.erased_namespaces(ORG, where=where, params=params, ch=ch)
         if user and before is None:
-            # A user's erasure first deletes the document centroids the copy back-fill
-            # trained, under no legal hold's filter (`saga_steps._forget_centroids`), then
-            # reads the namespaces where the user wrote a document
-            # (`saga_steps._clustered_of`); a re-verify does neither.
+            # A user's erasure first deletes the document centroids an earlier copy
+            # back-fill trained, under no legal hold's filter
+            # (`saga_steps._forget_centroids`), then reads the namespaces where the user
+            # wrote a document (`saga_steps._clustered_of`); a re-verify does neither.
             with erasure_mutations.doc_filter_scope(None):
                 await memory.delete_document_centroids(ORG, ["n", "n2"], ch=ch)
             await memory.with_documents_of(ORG, "alice", ["n", "n2"], ch=ch)

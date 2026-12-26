@@ -155,11 +155,11 @@ LEGS: dict[str, Any] = {
 async def _legs(ch_client: Any, org: str, *namespaces: str) -> dict[str, set[str]]:
     """The addresses each leg over `loom.chunks` returns for the org's home and
     `namespaces`, run in the test process: the vector leg asked with a stored chunk's
-    own vector, the lexical leg and the exact-key leg."""
+    own vector, which its copy row holds, the lexical leg and the exact-key leg."""
     from server.knowledge.app import search
 
     ((model, vector),) = ch_client.query(
-        "SELECT embedding_model, embedding FROM loom.chunks WHERE org = {org:String}"
+        "SELECT embedding_model, embedding FROM loom.chunk_ivf WHERE org = {org:String}"
         " AND namespace = {ns:String} LIMIT 1",
         parameters={"org": org, "ns": HOME},
     ).result_rows

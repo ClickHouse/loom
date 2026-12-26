@@ -181,7 +181,7 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   the server sets the latch at boot, and the first run's undeclared clients are refused.
   The third run then skips the cases that make a mirrored assignment. CI runs those
   against servers with mirrored sources on: the numbered parts', the tenant-isolation
-  job's, the oldest ClickHouse release's and the isolation gates part's third server.
+  job's, the oldest ClickHouse release's and the isolation gates part's second server.
   Against a database whose latch a run already set, the first run's undeclared clients
   are refused and the latch case skips: run `make test` on a fresh database.
 - Run the server with `LOOM_BACKGROUND_WORKERS=off`: tests that exercise a worker call its
