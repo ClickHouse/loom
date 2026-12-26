@@ -4497,7 +4497,6 @@ class Scenario:
         if "namespaces_read" in models.read_text():
             print("  skip  answer sets: N-1 reads the loom object")
             return
-        scope = {"org": self.org, "namespace": self.ident["namespace"]}
         token = self.granted_asker("gate-asker@example.com")
         if token is None:
             return
@@ -4509,7 +4508,7 @@ class Scenario:
         echo = ("namespaces_read", "namespaces_unread_count")
         status, answer = self.chat("N", token, body)
         self.check(
-            status == 200 and [answer.get(k) for k in echo] == [[scope["namespace"]], 1],
+            status == 200 and [answer.get(k) for k in echo] == [[self.ident["namespace"]], 1],
             f"N answers over the home namespace and counts the name it left out ({status})",
         )
         status, answer = self.chat("N-1", token, body)
