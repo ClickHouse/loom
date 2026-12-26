@@ -2293,19 +2293,18 @@ class OverloadedError(LoomServerError):
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
     a `namespace.restore` whose snapshot's grants list one before every live replica
     serves field classes, a `grants.create` to `public` (its dry run too) while a live
-    replica does not read public grants, a live source's add, rotate or remove while a
-    live replica lacks the live source tables, a `decision.record` that sends `owner`,
-    `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
-    preview record holds a derived document, memory or shadow row, and a
-    group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`), and a `content.screen_terms.set` while a live replica lacks the
-    outbound screen's terms table; a live source's add, rotate or remove while another change of
-    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
-    written); an archive import
-    while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
-    `retry_after_s` 60; nothing was written); an archive import's undo while a document
-    under the job's addresses still waits on its publication to ClickHouse (`reason:
-    "publication_pending"`, `retry_after_s` 30; nothing was counted or written); a
+    replica does not read public grants, a live source's add, rotate or remove while a live
+    replica lacks the live source tables, a `decision.record` that sends `owner`, `due` or
+    `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose preview record
+    holds a derived document, memory or shadow row, and a group consent
+    (`delegation.admin_consent.set`) or a member's opt-out of one (`delegation.revoke`), and
+    a `content.screen_terms.set` while a live replica lacks the outbound screen's terms
+    table; a live source's add, rotate or remove while another change of the namespace's
+    live sources holds their claim (`retry_after_s` 1; nothing was written); an archive
+    import while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs
+    (`reason: "busy"`, `retry_after_s` 60; nothing was written); an archive import's undo
+    while a document under the job's addresses still waits on its publication to ClickHouse
+    (`reason: "publication_pending"`, `retry_after_s` 30; nothing was counted or written); a
     `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
