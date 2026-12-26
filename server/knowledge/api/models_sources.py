@@ -2397,8 +2397,10 @@ class KnowledgeSourceSync(BaseModel):
     # needed was refused for a reason of the moment, or failed), out_of_time (its model
     # reads ran past the pass's read deadline), too_large_for_pass (it ran out of a
     # whole pass's read time) or failed:<error>; or why documents wait: over_cap,
-    # switched_off, switch_unread, no_model, held, held:<code> or pass_bound. '' when
-    # none.
+    # switched_off, switch_unread, no_model, held, held:<code>, pass_bound or
+    # label:<reason> (label:rollout_incomplete until every live build stores a decision's
+    # label and keeps its removals on its record, label:derivation_pending until the label
+    # state can be read). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,

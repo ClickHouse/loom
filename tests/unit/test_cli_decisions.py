@@ -351,9 +351,9 @@ def _extract_copy(
 
     from server.erasure.app import speaker_saga
     from server.knowledge.app import document_reads
+    from server.knowledge.store import sources as source_store
     from server.memory.app import labels
     from server.memory.domain.labels import LabelSet
-    from server.knowledge.store import sources as source_store
 
     parser = argparse.ArgumentParser()
     cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))

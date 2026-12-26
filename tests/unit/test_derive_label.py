@@ -109,3 +109,20 @@ async def test_a_label_waits_for_every_build_to_store_it(world: Any) -> None:
         await labels.derive_label(ORG, "t", [_row()])
     plain = await labels.derive_label(ORG, "s", [_row("s")])
     assert (plain.entries, plain.reach_removed) == ((), ())
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "removed"),
+    [("n", "u", "n#0:everyone"), ("k", "t", "k#0:default_label")],
+)
+async def test_a_row_derived_from_a_namespace_every_reader_reads_names_none(
+    world: Any, source: str, target: str, removed: str
+) -> None:
+    """Fails when a row derived into another namespace (a decision mined `--into repo`)
+    from one every reader of the target reads anyway, through a grant to everyone (`n`) or
+    the target's default label (`k` for `t`), names the source: such a decision would not
+    be mined, though it keeps no reader of the target from the document. The source is
+    dropped as a removal instead."""
+    label = await labels.derive_label(ORG, target, [_row(source)])
+    assert (label.entries, label.reach_removed) == ((), (removed,))
+    assert not label.stored_apart
