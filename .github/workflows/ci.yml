@@ -419,7 +419,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@961a8e45a3ae849149af53b34416217adc8851da
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -1089,7 +1089,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@961a8e45a3ae849149af53b34416217adc8851da
         with:
           component: Dashboard
           working-directory: frontend
@@ -3108,7 +3108,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@961a8e45a3ae849149af53b34416217adc8851da
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -3173,7 +3173,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@961a8e45a3ae849149af53b34416217adc8851da
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript
