@@ -148,6 +148,7 @@ class CanonicalRow:
     temporal_anchor: str = ""
     temporal_confidence: float = 0.0
     source_resource_id: str = ""
+    entities: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -173,6 +174,7 @@ class CanonicalRow:
             temporal_anchor=_s(r, "temporal_anchor"),
             temporal_confidence=float(r.get("temporal_confidence") or 0.0),
             source_resource_id=_s(r, "source_resource_id"),
+            entities=tuple(str(e) for e in (r.get("entities") or []) if e),
         )
 
 
@@ -514,7 +516,8 @@ async def canonical_rows_by_ids(
         ch,
         f"""
         SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type,
-               value, tags, version, agent, session_id, user_id, run_id, source_class, sensitivity,
+               value, tags, entities, version, agent, session_id, user_id, run_id,
+               source_class, sensitivity,
                toString(temporal_anchor) AS temporal_anchor, temporal_confidence,
                source_resource_id,
                content_sha256, verified_by, verified_sha256, toString(created_at) AS created_at,

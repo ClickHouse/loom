@@ -178,9 +178,9 @@ async def test_a_page_is_kept_for_the_page_ttl_by_default(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("appears", [True, False])
+@pytest.mark.parametrize("appears_after", [0.2, 1.2, None])
 async def test_an_immediate_continuation_waits_briefly_for_its_insert(
-    monkeypatch: pytest.MonkeyPatch, appears: bool
+    monkeypatch: pytest.MonkeyPatch, appears_after: float | None
 ) -> None:
     content = _encode(1, 2, [search_hit("b", 0.8)])
     key = sp.page_blob_key(content)
@@ -189,13 +189,13 @@ async def test_an_immediate_continuation_waits_briefly_for_its_insert(
 
     async def flush(seconds: float) -> None:
         delays.append(seconds)
-        if appears and len(delays) == 2:
+        if appears_after is not None and sum(delays) >= appears_after:
             ch.blob = content
 
     monkeypatch.setattr("asyncio.sleep", flush)
     handle = sp.make_handle(key, 0)
     page = await sp.read_parked(ch, "o", "n", handle)
-    assert (page is not None) is appears
+    assert (page is not None) is (appears_after is not None)
     assert len(delays) >= 2 and 0 < sum(delays) <= 1.5
     assert len(ch.queries) == len(delays) + 1
     assert all(params == {"org": "o", "ns": "n", "key": key} for _, params in ch.queries)

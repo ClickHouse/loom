@@ -104,6 +104,7 @@ def _substitute(h: Any, row: CanonicalRow, ns: str) -> _MemorySearchHit:
         resolved_from=str(h.memory_key),
     )
     out._row_tags = row.tags
+    out._row_entities = row.entities
     out._row_agent = row.agent
     out._row_scope = "private"
     out._row_identity = (row.agent, row.user_id, row.session_id)

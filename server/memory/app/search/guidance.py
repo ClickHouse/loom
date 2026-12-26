@@ -464,6 +464,8 @@ async def _unconfirmed_names(
     keys: dict[int, IdentityKey],
     heads: dict[IdentityKey, dict[str, Any]] | None,
     evidence: dict[int, dict[str, Any]],
+    *,
+    replacing_name: bool,
 ) -> set[int]:
     """A match and any row that might take its place must still qualify.
     A change in reviewers can leave the text and its digest intact."""
@@ -472,6 +474,8 @@ async def _unconfirmed_names(
         for i, hit in enumerate(hits)
         if _fact_row(hit) and not hit.governed and hit.score_components.get("named_match")
     }
+    # Replacements are checked after the original names have been read.
+    current_required = bool(named) or replacing_name
     denied = named - evidence.keys()
     if rule := hard_tag_filter(input):
         denied.update(
@@ -492,10 +496,12 @@ async def _unconfirmed_names(
             # A replacement may have changed both its text and its tags.
             # Keep a leg's own unfiltered answer only on a failed head read.
             if (hit._reviewed and heads is not None) or (
-                named and (heads is not None or hit._reviewed or rule or demote)
+                current_required and (heads is not None or hit._reviewed or rule or demote)
             ):
                 denied.add(i)
-        elif hit._reviewed and (named or int(row.get("version") or 0) != doc_version(hit)):
+        elif hit._reviewed and (
+            current_required or int(row.get("version") or 0) != doc_version(hit)
+        ):
             reviews[i] = key
     if reviews:
         passed = await reviewed_indexes(input.org, hits, reviews, heads or {})
@@ -512,6 +518,7 @@ async def _head_evidence(
     label_keys: dict[int, IdentityKey],
     timeout_s: float,
     parked: bool,
+    replacing_name: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]], dict[tuple[str, str], dict[str, Any]] | None]:
     """The indexes of the hits their heads deny, hit index -> the evidence of each hit its
     head holds, and the `loom.shared` heads of `shared_keys` (None when unread). On a
@@ -538,7 +545,9 @@ async def _head_evidence(
     if parked:
         denied |= await _label_denied(input, hits, label_keys, rows)
     evidence.update(shared_evidence)
-    denied |= await _unconfirmed_names(input, hits, keys, rows, evidence)
+    denied |= await _unconfirmed_names(
+        input, hits, keys, rows, evidence, replacing_name=replacing_name
+    )
     return denied, evidence, shared
 
 
@@ -693,6 +702,7 @@ async def attach_search_guidance(
     snapshot_only: bool = False,
     same_parked_scope: bool = False,
     reviewed_only: bool = False,
+    replacing_name: bool = False,
 ) -> list[_MemorySearchHit]:
     """Project authorization-scoped evidence for the served window.
 
@@ -738,6 +748,7 @@ async def attach_search_guidance(
         shared_keys,
         label_keys=label_keys,
         timeout_s=timeout_s,
+        replacing_name=replacing_name,
         parked=parked,
     )
     denied |= denied_heads

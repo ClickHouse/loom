@@ -347,6 +347,13 @@ async def validate(ctx: SearchContext) -> list[Any]:
     tail = ctx.page_tail[: len(page) + extra]
     checked = page + tail
     stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)
+    if named and len(tail) < len(ctx.page_tail) and len(checked) - sum(stale) < len(page):
+        # The first ordinary replacements can be as stale as the named rows.
+        # Only a short window pays for a second batch.
+        remaining = ctx.page_tail[len(tail) :]
+        stale.extend(await stale_flags(ctx.input.org, ctx.input.namespace, remaining))
+        checked.extend(remaining)
+        tail = ctx.page_tail
     gone_hits = [h for h, s in zip(checked, stale, strict=True) if s]
     gone_ids = {id(h) for h in gone_hits}
     kept = [h for h in page if id(h) not in gone_ids]

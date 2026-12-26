@@ -426,6 +426,67 @@ async def test_refilling_a_lost_match_does_not_need_a_scope_demotion(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("places", [0, 1, 3])
+@pytest.mark.parametrize("alternative", ["same_session", "elsewhere", "past_rejections"])
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_only_surviving_matches_count_against_the_first_page(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    places: int,
+    alternative: str,
+    rejected: bool,
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", places)
+    key = "accounts/review"
+    old = [f"expired{i}" for i in range(3)] if alternative == "past_rejections" else []
+    tags = (ELSEWHERE,) if alternative == "elsewhere" else (HERE,)
+    _hold(world, **{**dict.fromkeys(old, (HERE,)), "guide": tags, key: (HERE,)})
+    world.hits_by_ns["ns"] = [
+        replace(
+            hit,
+            status="active",
+            content_excerpt=body,
+            distance=1.0 - score,
+            rank_score=score,
+            identity=("a", "-", "work"),
+            session_id="work",
+        )
+        for hit, (body, score) in zip(
+            world.hits_by_ns["ns"],
+            [
+                *((f"Send the notice to region {i}.", 0.95 - i / 100) for i in range(len(old))),
+                ("Tell the payments team about the overdue renewal.", 0.85),
+                ("Inspect the dashboard for a delayed charge.", 0.62),
+            ],
+            strict=True,
+        )
+    ]
+    world.heads = {
+        k: {"version": 2, "status": "rejected"} for k in [*old, *([key] if rejected else [])]
+    }
+    cap: dict[str, Any] = (
+        {"diversify": "session", "diversify_session_cap": 1}
+        if alternative == "same_session"
+        else {}
+    )
+    asked = _asked(
+        query=key, top_k=1, paging=True, key_match_mode="always", retrieval_budget="deep", **cap
+    )
+    out = await handler.handle_memory_search_op(asked)
+    assert _keys(out) == (["guide"] if rejected else [key])
+    assert not out.abstain
+    if rejected:
+        assert not out.next_page
+    else:
+        assert out.next_page
+        rest = await handler.handle_memory_search_op(
+            asked.model_copy(update={"page": out.next_page})
+        )
+        assert _keys(rest) == ["guide"]
+        assert not rest.next_page
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("count", [2, 5])
 @pytest.mark.parametrize("bodies", ["none", "excerpt"])
 async def test_a_verified_match_keeps_the_warning_and_answer_on_later_pages(
@@ -1423,9 +1484,11 @@ async def test_a_near_tie_by_key_waits_for_the_precision_check(
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("match", ["path", "symbol"])
 @pytest.mark.parametrize("first", ["removed", "changed"])
+@pytest.mark.parametrize("places", [1, 3])
 async def test_a_second_named_fact_cannot_hide_a_current_answer_past_the_window(
-    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, match: str, first: str
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, match: str, first: str, places: int
 ) -> None:
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", places)
     _hold(world, guide=(HERE,), other=(HERE,), next=(HERE,))
     guide, old, second = world.hits_by_ns["ns"]
     query = "accounts/review" if match == "path" else "AccountSweep"

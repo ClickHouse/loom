@@ -192,6 +192,27 @@ async def test_an_exact_key_uses_the_entities_of_the_unpublished_version(has_acc
     assert [h.memory_key for h in kept] == ([key] if has_account else [])
 
 
+async def test_a_canonical_serves_its_own_entities_with_its_version() -> None:
+    from server.identity.app.request_scope import request_scope
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app.handlers import handle_memory_get
+    from server.memory.store import canonical_rows_by_ids
+
+    org, ns = await _namespace(
+        "canonical-type", {"guide": ("For acme renewals, check the current invoice.", "account")}
+    )
+    current = await handle_memory_get(
+        MemoryGetInput(org=org, namespace=ns, agent=AGENT, memory_key="guide")
+    )
+    assert current.found and current.memory_id
+    [canonical] = await canonical_rows_by_ids(org, [ns], [current.memory_id], scope=request_scope())
+    assert (canonical.memory_key, canonical.version, canonical.entities) == (
+        "guide",
+        current.version,
+        ("acme",),
+    )
+
+
 async def test_a_name_cannot_promote_an_untyped_row_over_the_requested_accounts() -> None:
     """The same key can be a lookup and a reference in an account's notes."""
     key = "payments/invoices/retry"
