@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -23,8 +23,26 @@ class Topic:
     names: frozenset[str]
     types: frozenset[tuple[str, str]]
     simple: frozenset[str]
+    families: frozenset[tuple[str, str]]
     compounds: frozenset[tuple[str, ...]]
     members: tuple[tuple[frozenset[str], frozenset[str]], ...]
+
+
+def _families(types: set[str], methods: dict[str, set[str]]) -> frozenset[tuple[str, str]]:
+    """At least three distinct variants on the same declared type."""
+    result: set[tuple[str, str]] = set()
+    for owner in types:
+        name = owner.split("::")[-1]
+        if not name.isalpha() or len(name) < 4:
+            continue
+        variants = {
+            _spelling(method, all_words=True)
+            for method in methods.get(owner, set())
+            if not method.startswith("_")
+        }
+        actions = Counter(parts[0] for parts in variants if len(parts) >= 2 and len(parts[0]) >= 4)
+        result.update((_root(name), action) for action, count in actions.items() if count >= 3)
+    return frozenset(result)
 
 
 def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
@@ -34,6 +52,7 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
     names: set[str] = set()
     types: set[tuple[str, str]] = set()
     simple: set[str] = set()
+    declared: set[str] = set()
     compounds = set()
     for name, qualified, kind in declarations:
         parts = qualified.split("::")
@@ -41,7 +60,9 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
         for owner in parts[1:-1]:
             names.update(_parts(owner))
         if kind in ("method", "function") and len(parts) > 2:
-            functions[qualified.rsplit("::", 1)[0]].add(name.lower())
+            functions[qualified.rsplit("::", 1)[0]].add(name)
+        if kind in ("class", "struct", "interface"):
+            declared.add(qualified)
         if kind in ("method", "function", "class", "struct", "interface", "enum"):
             terms = _spelling(name, all_words=True)
             if name.isalpha() and len(name) >= 4:
@@ -51,7 +72,7 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
                     types.add((terms[0], terms[1]))
                 compounds.add(terms)
     members = tuple(
-        (frozenset(_parts(k.rsplit("::", 1)[-1])), frozenset(v))
+        (frozenset(_parts(k.rsplit("::", 1)[-1])), frozenset(name.lower() for name in v))
         for k, v in functions.items()
         if len(v) >= 2
     )
@@ -62,6 +83,7 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
         frozenset(names),
         frozenset(types),
         frozenset(simple),
+        _families(declared, functions),
         frozenset(compounds),
         members,
     )
@@ -108,6 +130,31 @@ def _sibling(modules: tuple[Topic, ...], words: set[str]) -> tuple[str, ...]:
     return ()
 
 
+def _supports(words: list[str], module: Topic) -> bool:
+    # One word names the file and the other occurs in a declaration.
+    first, second = words
+    for a, b in ((first, second), (second, first)):
+        if _root(a) == _root(b) or not _terms((_root(b),)) or _root(b) == _root(module.stem):
+            continue
+        if (
+            _root(a) == _root(module.stem) or (len(module.stem) >= 5 and a.startswith(module.stem))
+        ) and _root(b) in module.names:
+            return True
+    return False
+
+
+def _variants(modules: tuple[Topic, ...], terms: set[str]) -> dict[str, set[str]]:
+    """Collect distinct owners. The same word cannot name the type and the action."""
+    groups: dict[str, set[str]] = defaultdict(set)
+    for module in modules:
+        for owner, action in module.families:
+            if owner in terms and any(
+                action in (word, word.removesuffix("ation")) for word in terms - {owner}
+            ):
+                groups[module.path].add(owner)
+    return groups
+
+
 def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     """Check competing filenames and directories before suggesting a declaration."""
     words = re.findall(r"[a-zA-Z]{3,}", query.lower())
@@ -117,6 +164,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     directories: set[str] = set()
     competing: set[str] = set()
     winner = ""
+    pair = re.fullmatch(r"[a-zA-Z]{3,} [a-zA-Z]{3,}", query)
     for module in modules:
         stem = module.stem
         if module.directories & roots:
@@ -130,7 +178,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             competing.add(module.path)
         if key in roots or (len(stem) >= 4 and any(w.startswith(stem) for w in words)):
             competing.add(module.path)
-            if key in module.names:
+            if key in module.names or (pair and _supports(words, module)):
                 winner = module.path
     terms = set(_terms(roots))
     phrases = [
@@ -145,7 +193,11 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         return tuple(named) if len(named) == 1 and competing | alternatives <= named else ()
     competing.update(directories)
     if winner:
-        return (winner,) if competing == {winner} else ()
+        if competing != {winner}:
+            return ()
+        if pair and any(m.path != winner and m.compounds.intersection(phrases) for m in modules):
+            return ()
+        return (winner,)
     exact = set(words)
     # A pair of operations named on one type is more specific than a
     # compound containing only two words of the question.
@@ -154,6 +206,17 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         for m in modules
         if any(owner & terms and len(names & exact) >= 2 for owner, names in m.members)
     }
+    if not (methods or competing) and (families := _variants(modules, terms)):
+        if len(families) != 1:
+            return ()
+        path, owners = next(iter(families.items()))
+        for module in modules:
+            if module.path != path and (
+                any(_root(word) in owners for word in module.simple)
+                or _declared(module, terms, phrases, set())
+            ):
+                return ()
+        return (path,)
     hits = methods or {m.path for m in modules if _declared(m, terms, phrases, competing)}
     if not (hits or competing) and len(terms) >= 2:
         return _sibling(modules, {w.removesuffix("s") for w in words})

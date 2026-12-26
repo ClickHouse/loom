@@ -374,3 +374,49 @@ def test_overlapping_names_keep_the_order_of_whole_identifiers():
         "Can pkg.parser::read_frame_header use read_frame twice, then read_frame?",
         expected_commit=_HEAD,
     ) == ("pkg/parser.py", "pkg/reader.py")
+
+
+def test_both_words_of_a_short_topic_must_have_evidence():
+    owner = _file("src/billing.py", _symbol("TaxReceipt", "src.billing::TaxReceipt", kind="class"))
+    catalog = _catalog(owner)
+    for q in ("billing receipts", "receipt billing"):
+        assert catalog.shortlist(q, expected_commit=_HEAD) == ("src/billing.py",)
+    for q in ("billing", "billing event", "how billing uses receipts", "billing with"):
+        assert not catalog.shortlist(q, expected_commit=_HEAD)
+    alternative = _file("lib/tax.py", _symbol("billing_receipts"))
+    assert not _catalog(owner, alternative).shortlist("billing receipts", expected_commit=_HEAD)
+    for competitor in ("pkg/receipt.py", "pkg/receipt/core.ts", "pkg/billing.go"):
+        assert not _catalog(owner, _file(competitor)).shortlist(
+            "billing receipts", expected_commit=_HEAD
+        )
+
+
+def _packet_methods(path: str, *methods: str, include_type: bool = True):
+    scope = path.rsplit(".", 1)[0].replace("/", ".") + "::Packet"
+    rows = [_symbol(m, scope + "::" + m, kind="method") for m in methods]
+    if include_type:
+        rows.append(_symbol("Packet", scope, kind="class"))
+    return _file(path, *rows)
+
+
+def test_variants_of_an_action_need_one_declared_type():
+    query = "How does packet validation work?"
+    methods = ("validHeader", "validLength", "validChecksum")
+    parser = _packet_methods("lib/decode.py", *methods)
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    for item in (
+        _packet_methods("lib/decode.py", *methods, include_type=False),
+        _packet_methods("lib/decode.py", *methods[:2], methods[1]),
+        _packet_methods("lib/decode.py", *methods[:2], "_valid_secret"),
+        _packet_methods("lib/decode.py", *methods[:2], "validate_other"),
+    ):
+        assert not _catalog(item).shortlist(query, expected_commit=_HEAD)
+    for competitor in (
+        _packet_methods("lib/open.py", "valid_header", "valid_length", "valid_value"),
+        _packet_methods("lib/other.py", "valid_name"),
+        _file("lib/protect.py", _symbol("packet_validation")),
+        _file("lib/validation.py"),
+        _file("pkg/packet/process.py"),
+    ):
+        assert not _catalog(parser, competitor).shortlist(query, expected_commit=_HEAD)
+    assert not _catalog(parser).shortlist("how a packet invalidates work", expected_commit=_HEAD)
