@@ -1111,9 +1111,9 @@ The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The bud
 | `atomic`, `standard` | 11 | 24,792 | 24.8 | 6,198 |
 | `tasks`, `standard` | 16 | 19,254 | 19.3 | 4,813 |
 | `tracker`, `standard` | 16 | 24,804 | 24.8 | 6,201 |
-| `readonly`, `standard` | 54 | 73,571 | 73.6 | 18,392 |
+| `readonly`, `standard` | 53 | 69,499 | 69.5 | 17,374 |
 | `assistant`, `standard` | 38 | 71,991 | 72.0 | 17,997 |
-| `all`, `standard` | 89 | 146,411 | 146.4 | 36,602 |
+| `all`, `standard` | 87 | 138,976 | 139.0 | 34,744 |
 | `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
 | `core+context`, `standard` | 11 | 30,261 | 30.3 | 7,565 |
 | `coding+context`, `standard` | 26 | 51,680 | 51.7 | 12,920 |
@@ -1125,18 +1125,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 19,548 | 19.5 | 4,887 |
 | `tasks`, `compact` | 16 | 14,148 | 14.1 | 3,537 |
 | `tracker`, `compact` | 16 | 14,914 | 14.9 | 3,728 |
-| `readonly`, `compact` | 54 | 57,034 | 57.0 | 14,258 |
+| `readonly`, `compact` | 53 | 54,070 | 54.1 | 13,517 |
 | `assistant`, `compact` | 38 | 57,457 | 57.5 | 14,364 |
-| `all`, `compact` | 89 | 108,613 | 108.6 | 27,153 |
+| `all`, `compact` | 87 | 103,021 | 103.0 | 25,755 |
 | `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
 | `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
 | `coding+context`, `compact` | 26 | 39,571 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 673,281 | 673.3 | 168,320 |
+| `all`, `full` | 87 | 631,641 | 631.6 | 157,910 |
 | `coding+tracker`, `standard` | 34 | 53,540 | 53.5 | 13,385 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 169,266 | 169.3 | 42,316 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,426 | 96.4 | 24,106 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 104 | 161,831 | 161.8 | 40,457 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 92,354 | 92.4 | 23,088 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,108 | 44.1 | 11,027 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 170,301 | 170.3 | 42,575 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 106 | 162,866 | 162.9 | 40,716 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,695 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 

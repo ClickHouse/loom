@@ -2225,6 +2225,7 @@ jobs:
           tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
           tests/integration/test_memory_clean_up.py::test_a_listed_memory_expires_at_the_version_listed
           tests/integration/test_clean_up_auto.py::test_a_misleading_memory_expires_once_and_an_undo_brings_it_back
+          tests/integration/test_clean_up_auto.py::test_deleted_only_says_which_deleted_rows_a_restore_would_refuse
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py

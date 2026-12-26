@@ -33002,9 +33002,19 @@ class ScopeStatus(TypedDict, total=False):
     budget_limit: NotRequired[str]
     built_at: NotRequired[Optional[str]]
     verified_at: NotRequired[Optional[str]]
+    replicas: NotRequired[list["ReplicaWarmth"]]
     ivf: NotRequired[Optional["VectorIvfStatus"]]
     refused: NotRequired[dict[str, str]]
     warnings: NotRequired[list["ScopeWarning"]]
+
+
+class ReplicaWarmth(TypedDict, total=False):
+    "One ClickHouse replica and whether it holds the scope's graph loaded."
+
+    replica: Required[str]
+    warm: Required[bool]
+    warmed_at: NotRequired[Optional[str]]
+    warmup_seconds: NotRequired[Optional[float]]
 
 
 class VectorIvfStatus(TypedDict, total=False):
@@ -38350,6 +38360,7 @@ class MemoryListEntry(TypedDict, total=False):
     expired: NotRequired[bool]
     valid_at: NotRequired[Optional[str]]
     tombstoned_at: NotRequired[Optional[str]]
+    restore_refused: NotRequired[bool]
     status: NotRequired[str]
     pinned: NotRequired[bool]
     verified_by: NotRequired[str]

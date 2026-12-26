@@ -1056,8 +1056,8 @@ _INDEX_BUILD_ROWS = rows_by_substring(
 async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the index build: its state read and write, the walk and its
     counts, the fill of the staging table, its parts, the graphs' mutation and its
-    state, the swap, the checks, the reads of a stored vector's candidates, the read
-    that loads the graphs, the fleet read and the delete of a stray `build` row."""
+    state, the swap, the checks, the reads of a stored vector's candidates, the reads
+    that load the graphs, the fleet read and the delete of a stray `build` row."""
     from server.core import instances
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
@@ -1098,7 +1098,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     own = ("doc://a", 0, 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
-    await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.warm(ORG, NS, **read, ch=ch)
     await V.staging_load_probe(ORG, NS, **read, ch=ch)
     await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
@@ -1176,7 +1176,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     own = ("agent", "a", "-", "-", "k", 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
-    await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.warm(ORG, NS, **read, ch=ch)
     await V.staging_load_probe(ORG, NS, **read, ch=ch)
     await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
@@ -1201,6 +1201,23 @@ async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     budget._managed = None
     await budget.part_room("chunk_vectors", 1, ch=ch)
     await budget.service_parts(ch=ch)
+
+
+async def _vector_index_warm(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of whether a graph is loaded on every replica: the replicas' starts,
+    the replicas whose searches missed the vector index cache, the searches of each
+    namespace, and the warm-up read of each index, on every replica or on the one server."""
+    from server.core.vectors.index import warm
+    from server.knowledge.store import vector_index as docs
+    from server.memory.store import vector_index as memory
+
+    warm.reset()
+    await warm.replicas(ch=ch)
+    await warm.evicted_replicas("loom.chunk_vectors", seconds=160, ch=ch)
+    await warm.read_shares([ORG], ch=ch)
+    read: dict[str, Any] = {"model": "m", "count": 160, "candidate_list": 256, "seconds": 60}
+    await docs.warm(ORG, NS, of=("doc://a", 0, 1), **read, ch=ch)
+    await memory.warm(ORG, NS, of=("agent", "a", "-", "-", "k", 1), **read, ch=ch)
 
 
 # The candidate statement finds one index row, so the keyed read renders.
@@ -5033,6 +5050,12 @@ def cases() -> list[Case]:
             _vector_index_budget,
             {"ch_cluster": ("", "default")},
             _BUDGET_ROWS,
+        ),
+        Case(
+            "vector_index_warm",
+            "server.core.vectors.index.warm",
+            _vector_index_warm,
+            {"ch_cluster": ("", "default")},
         ),
         Case(
             "vector_index_read",
