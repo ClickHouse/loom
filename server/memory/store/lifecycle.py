@@ -35,6 +35,7 @@ from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.protection import MemoryProtectedError, protected_sql
 from server.memory.domain.record_kinds import KINDS, planned_experiment
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish, protection_gate
@@ -1225,8 +1226,17 @@ async def _write_dependents(
                 documented=documented,
                 on_commit=on_commit,
             )
-    except (pg_memory.AdmissionContendedError, MemoryProtectedError):
+    except pg_memory.AdmissionContendedError:
         return set(), True
+    except MemoryProtectedError:
+        # A flagged summary is still served, and refused each time while its key holds a
+        # protected memory under the other name: it is left, and the rest are written.
+        served = [h for h, r in zip(read, rows, strict=True) if holds_fact(r)]
+        apart = await protection_gate.held_apart(served, ch=ch)
+        if not apart:
+            return set(), True
+        rest = [k for k in keys if k not in apart]
+        return await _write_dependents(rest, change, skip=skip, ch=ch)
     except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))

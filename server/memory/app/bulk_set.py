@@ -207,8 +207,8 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     retryably: a coded store error passes as it is (503 `POSTGRES_UNAVAILABLE` or
     `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is a 503
     `BACKEND_UNAVAILABLE`. A pass after a refused one (`BatchRetry.protected`) reads each
-    key under its other name too: one held there by a memory a person stands behind is
-    skipped as one held here is."""
+    key under its other name too: one whose place there a memory a person stands behind
+    holds (`protection.held_apart`) is skipped as one held here is."""
     import server.memory.store as memory_repo
 
     writer = Identity(**{field: getattr(input, field) for field in Identity.model_fields})
@@ -238,8 +238,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             ),
         )
         held, state.pinned_holders = reads
-        apart = [held.pop(k) for k in beside if k in held]
-        state.retry.protected.update(r.memory_key for r in apart if protection.is_protected(r))
+        for k in keys if beside else ():
+            if protection.held_apart(held.get(k), held.pop(other_name(k), None)):
+                state.retry.protected.add(k[5])
         state.pinned_holders |= await _kept_scope_holders(ch, writer, input, held.values())
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
@@ -1869,8 +1870,8 @@ async def _write_batch(
     commit; a batch whose scope or keys changed meanwhile starts over, reusing its
     vectors and contexts: until LOOM_PG_ADMISSION_DEADLINE_MS for a moved namespace, at
     most LOOM_PG_ADMISSION_ROUNDS passes for a head or policy that keeps changing. Under
-    either authority a commit refused for a memory protected meanwhile starts over without
-    that key, in the same number of passes."""
+    either authority a commit refused for a protected memory starts over without that key,
+    in the same number of passes past the first such refusal."""
     if strict_append:
         _require_append_authority()
     once = functools.partial(
@@ -1887,18 +1888,18 @@ async def _write_batch(
     retry = BatchRetry()
     head_moves = 0
     spent = blacklist_guard.regex_work_spent()
-    while True:
+    while head_moves < settings.pg_admission_rounds:
         blacklist_guard.rewind_regex_work(spent)
         try:
             with protection.unanswered():
                 return await once(input, embedder, retry)
-        except (HeadMoved, protection.MemoryProtectedError) as e:
-            if isinstance(e, protection.MemoryProtectedError):
-                # Protected since the pass read its head or the rule: the next one skips it.
-                retry.protected.add(str(e.extra["memory_key"]))
+        except protection.MemoryProtectedError as e:
+            # Protected since the pass read its head or the rule, or held under the key's
+            # other name, which only the pass after a first refusal reads: that one is free.
+            head_moves += bool(retry.protected)
+            retry.protected.add(str(e.extra["memory_key"]))
+        except HeadMoved:
             head_moves += 1
-            if head_moves >= settings.pg_admission_rounds:
-                break
         except AdmissionMoved:
             if retry.passed():
                 break

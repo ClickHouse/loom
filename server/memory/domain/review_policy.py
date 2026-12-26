@@ -121,7 +121,8 @@ def is_person(actor: str) -> bool:
     return actor.startswith(trust.HUMAN_PREFIX)
 
 
-def _served(row: Any) -> bool:
+def is_served(row: Any) -> bool:
+    """Whether keyed reads serve the row: undeleted, `active` or `conflicted`."""
     return (
         row is not None
         and row_field(row, "status") in SERVED_STATUSES
@@ -139,7 +140,7 @@ def shared_scope(row: Any) -> bool:
 
 def candidate(row: Any) -> bool:
     """Whether the rule judges the row: one the whole namespace is served."""
-    return shared_scope(row) and _served(row)
+    return shared_scope(row) and is_served(row)
 
 
 def applies(user_id: str, session_id: str) -> bool:
@@ -224,7 +225,7 @@ def decides(user_id: str, session_id: str, *, dry_run: bool) -> bool:
 def holds_fact(row: Any) -> bool:
     """A live row its key holds as an accepted fact (`reads.keys_holding_facts`): one it
     serves, or one marked a duplicate of another row, which serves nothing."""
-    return _served(row) or (
+    return is_served(row) or (
         row is not None
         and row_field(row, "status") == "duplicate"
         and row_field(row, "tombstoned_at") is None
@@ -283,7 +284,7 @@ def enforce_policy(
             continue
         head = heads.get(row_identity(row))
         target = heads.get(other_name(row_identity(row))) if compared(row, rules) else None
-        if any(_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
+        if any(is_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
             continue
         if permitted(head, row):
             continue

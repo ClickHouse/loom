@@ -24,6 +24,7 @@ session's turns lands after the `run.complete` its session end sent.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -33,6 +34,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.shielded import finish_cleanup
 from server.memory.app import webhooks
 from server.memory.domain.webhook_events import memory_change
+from server.memory.store import protection_gate
 
 log = logging.getLogger(__name__)
 
@@ -217,13 +219,19 @@ async def apply(
                 "version": version,
             }
 
-        n = await memory_repo.write_versions_by_ids(
-            org,
-            [str(r["memory_id"]) for r in act],
-            _update,
-            namespace=namespace,
-            ch=ch,
-        )
+        async def _write(held: Callable[[Any], bool]) -> int:
+            revised.clear()  # what a refused write would have revised
+            mirrors.clear()
+            return await memory_repo.write_versions_by_ids(
+                org,
+                [str(r["memory_id"]) for r in act],
+                _update,
+                namespace=namespace,
+                ch=ch,
+                skip=held,
+            )
+
+        n = await protection_gate.rejudged_apart(_write, "expire", ch=ch)
         # The count is the memory rows revised, whatever becomes of their mirror.
         if mode == "demote":
             counts.demoted = n

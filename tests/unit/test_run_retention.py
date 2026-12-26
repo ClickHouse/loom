@@ -122,7 +122,7 @@ def test_demote_writes_scaled_confidence_and_mirrors_it(monkeypatch) -> None:
     mirrored: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_write(
-        org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+        org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None, **_: Any
     ) -> int:
         changed = update(_Existing(0.8))
         versions.append(changed["version"])
@@ -178,7 +178,7 @@ def test_expire_sets_expiry_and_demote_post_action(monkeypatch) -> None:
     mirrored: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_write(
-        org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+        org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None, **_: Any
     ) -> int:
         changed = update(_Existing(0.8))
         versions.append(changed["version"])
@@ -337,7 +337,7 @@ class _Store:
         return [_row(memory_id=mid, memory_key=h.memory_key) for mid, h in self.heads.items()]
 
     async def write_versions_by_ids(
-        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None, **_: Any
     ) -> int:
         for mid in ids:
             changed = update(self.heads[mid])

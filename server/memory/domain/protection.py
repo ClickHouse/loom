@@ -25,14 +25,13 @@ from typing import Any, Final, Literal
 from server.core.datetimes import naive_utc_now, to_naive_utc, to_naive_utc_second
 from server.core.errors import LoomServerError
 from server.core.hashing import served_row_value
-from server.core.naming import target_of
 from server.memory.domain import fact_scope, trust
 from server.memory.domain.conflicts import ConflictResult, refused_advice
 from server.memory.domain.labels import row_label
 from server.memory.domain.memory_stage import row_stage
 from server.memory.domain.proposal_review import other_name, row_field, row_identity, rule_scope
 from server.memory.domain.record_kinds import SET_ASIDE
-from server.memory.domain.review_policy import holds_fact
+from server.memory.domain.review_policy import holds_fact, is_served
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
@@ -95,7 +94,7 @@ class RefusedChange:
     its `next`."""
 
     org: str
-    namespace: str
+    namespace: str  # the memory is stored under: a target or its derived shadow
     memory_id: str
     memory_key: str
     version: int
@@ -341,18 +340,22 @@ def enforce_protection(
         if (held := held_by(head, now=now)) and (action := refused_change(row, head)):
             raise refusal(head, held, action, row=row)
         other = heads.get(other_name(key)) if compared(row, protection) else None
-        if (held := held_by(other, now=now)) and not _newer(head, other, now):
+        if held := held_apart(head, other, now=now):
             raise refusal(other, held, refused_change(row, other) or "text", row=row)
 
 
-def _newer(head: Any, other: Any, now: datetime) -> bool:
-    """Whether `head` is the current version of the key it shares with `other`, which it has
-    under its other name."""
-    return (
-        holds_fact(head)
+def held_apart(head: Any, other: Any, *, now: datetime | None = None) -> HeldBy:
+    """What protects `other`, the head a key has under its other name than that of `head`,
+    from a row that would be served in place of `head` (None for none): '' where reads serve
+    `head`, the newer of the two, already."""
+    if (
+        other is not None
+        and is_served(head)
         and not expired(head, now)
         and int(row_field(head, "version") or 0) > int(row_field(other, "version") or 0)
-    )
+    ):
+        return ""
+    return held_by(other, now=now)
 
 
 def refusal(
@@ -380,7 +383,7 @@ def change_of(
     held = [head] if written is None else [head, written]
     return RefusedChange(
         org=str(row_field(head, "org")),
-        namespace=target_of(str(row_field(head, "namespace"))),
+        namespace=str(row_field(head, "namespace")),
         memory_id=str(row_field(head, "memory_id")),
         memory_key=str(row_field(head, "memory_key")),
         version=int(row_field(head, "version") or 0),

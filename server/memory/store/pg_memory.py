@@ -19,8 +19,8 @@ namespace takes, are taken by the commit's one write statement (`_WRITE`) and he
 through the COMMIT after it. A write that misses keeps what it locked: a commit of one
 namespace judges again holding its row and heads, taking no head another transaction
 holds (NOWAIT); otherwise, or when one does, it rolls back to its savepoint, letting go
-of them, before it judges again. A namespace's first commit inserts its row one
-statement earlier (`_NEW_SCOPES`). A redaction and an erasure page lock their heads
+of them, before it judges again. The first commit that judges a namespace inserts its
+row one statement earlier (`_NEW_SCOPES`). A redaction and an erasure page lock their heads
 before the generation rows too.
 """
 
@@ -1068,25 +1068,25 @@ async def _with_keys(conn: Any, heads: Sequence[Mapping[str, Any]]) -> list[Mapp
 
 
 def _generations_sql(p: int) -> str:
-    """Each namespace's generation, 0 before its first commit, read with no row lock:
-    one array in the order of the namespaces, whose orgs and scopes are parameters `$p`
-    and `$p+1`."""
+    """Each namespace's generation, NULL for one with no generation row, read with no row
+    lock: one array in the order of the namespaces, whose orgs and scopes are parameters
+    `$p` and `$p+1`."""
     return f"""
-    SELECT coalesce(array_agg(coalesce(g.generation, 0) ORDER BY s.n), '{{}}') AS generations
+    SELECT coalesce(array_agg(g.generation ORDER BY s.n), '{{}}') AS generations
     FROM unnest(${p}::text[], ${p + 1}::text[]) WITH ORDINALITY AS s(org, scope, n)
     LEFT JOIN loom.scope_generations g ON g.org = s.org AND g.scope = s.scope
     """
 
 
-# A commit's judgement, one statement: each written namespace's generation ($7, $8), read
+# A commit's judgement, one statement: each judged namespace's generation ($7, $8), read
 # at the statement's snapshot, and each key's head, locked in key order (`_LOCK_HEADS`),
 # with its seq. It returns one row for each locked head, each carrying the generations
 # array, or a single row with NULL head columns when no key has a head. A lock returns
 # the head's newest version: one a commit wrote after the snapshot, which a lock that
-# waited for that commit always finds, has a seq past the snapshot's generation. When
-# every key of those namespaces has a head, the commit then reads the generations again
-# (`_GENERATIONS`); a key with no head has no lock, and a commit that created it since the
-# snapshot must make the write miss.
+# waited for that commit always finds, has a seq past the snapshot's generation. The
+# commit then reads the generations again (`_GENERATIONS`) and takes that of a namespace
+# whose every key has a head; a key with no head has no lock, and a commit that created it
+# since the snapshot must make the write miss.
 _JUDGE = f"""
 SELECT g.generations, h.*
 FROM ({_generations_sql(7)}) g
@@ -1097,7 +1097,8 @@ _JUDGE_NOWAIT = _JUDGE.replace("FOR UPDATE OF c", "FOR UPDATE OF c NOWAIT")
 # The generations again, read after `_JUDGE` locked the heads.
 _GENERATIONS = _generations_sql(1)
 
-# A namespace's first commit: its generation row at 0, which `_WRITE` then advances.
+# A namespace's generation row at 0, before the first commit that judges it: `_WRITE` locks
+# it, and advances it when the commit writes there.
 _NEW_SCOPES = """
 INSERT INTO loom.scope_generations (org, scope, generation)
 SELECT org, scope, 0 FROM unnest($1::text[], $2::text[]) AS s(org, scope)
@@ -1408,35 +1409,53 @@ def _version_delivery_targets(
     ]
 
 
-# A commit's judgement: each scope's generation, and each locked head by key.
-_Judgement = tuple[dict[tuple[str, str], int], dict[IdentityKey, dict[str, Any]]]
+# A commit's judgement: each judged scope's generation, None for one with no generation row,
+# and each locked head by key.
+_Judgement = tuple[dict[tuple[str, str], int | None], dict[IdentityKey, dict[str, Any]]]
 
 
 async def _judge(
-    conn: Any, scopes: list[tuple[str, str]], keys: list[IdentityKey], *, wait: bool = True
+    conn: Any,
+    scopes: list[tuple[str, str]],
+    keys: list[IdentityKey],
+    beside: Sequence[IdentityKey] = (),
+    *,
+    wait: bool = True,
 ) -> _Judgement:
-    """`_JUDGE`: each scope's generation, and the head of each of `keys` that has one,
-    decoded, locked in key order by the commit's transaction `conn`. Without `wait`, a
-    head another transaction holds raises LockNotAvailableError (`_JUDGE_NOWAIT`)."""
-    orgs, names = [s[0] for s in scopes], [s[1] for s in scopes]
-    got = await conn.fetch(_JUDGE if wait else _JUDGE_NOWAIT, *_key_arrays(keys), orgs, names)
-    judged = dict(zip(scopes, map(int, got[0]["generations"]), strict=True))
+    """`_JUDGE`: each scope's generation, and the head of each of `keys` and `beside` that
+    has one, decoded, locked in key order by the commit's transaction `conn`. `beside`: the
+    other names `admit` compares the rows with. Where one has no head nothing holds it, so
+    its namespace is judged with `scopes`, and a head created there since makes the write
+    miss. Without `wait`, a head another transaction holds raises LockNotAvailableError
+    (`_JUDGE_NOWAIT`)."""
+    asked = sorted({*scopes, *(k[:2] for k in beside)})
+    locking = sorted({*keys, *beside})
+    orgs, names = [s[0] for s in asked], [s[1] for s in asked]
+    got = await conn.fetch(_JUDGE if wait else _JUDGE_NOWAIT, *_key_arrays(locking), orgs, names)
+    read = dict(zip(asked, got[0]["generations"], strict=True))
     heads = [h for h in got if h["row"] is not None]
-    newer = any(h["seq"] > judged.get((h["org"], h["namespace"]), math.inf) for h in heads)
-    locked_keys = {identity_key(h) for h in heads}
-    if newer and all(k in locked_keys for k in keys if k[:2] in judged):
+    found = {identity_key(h) for h in heads}
+    unheld = {k[:2] for k in locking if k not in found}
+    if any(
+        h["seq"] > (read[scope] or 0)
+        for h in heads
+        if (scope := (h["org"], h["namespace"])) in read and scope not in unheld
+    ):
         # A head written after the statement's snapshot: read the generations as they
-        # are now, under the heads' locks, or the write would miss for it. Not when a key
-        # of a judged namespace has no head: nothing holds it, and a newer generation could
-        # hide its creation.
-        generations = await conn.fetchval(_GENERATIONS, orgs, names)
-        judged = dict(zip(scopes, map(int, generations), strict=True))
+        # are now, under the heads' locks, or the write would miss for it. Not that of a
+        # scope where a key has no head: a newer one could hide the key's creation.
+        now = zip(asked, await conn.fetchval(_GENERATIONS, orgs, names), strict=True)
+        read |= {scope: generation for scope, generation in now if scope not in unheld}
+    judged = {s: g for s, g in read.items() if s in scopes or s in unheld}
     locked = await _with_keys(conn, heads)
     return judged, {identity_key(h): decode_head(h) for h in locked}
 
 
 async def _judge_again(
-    conn: Any, scopes: list[tuple[str, str]], keys: list[IdentityKey]
+    conn: Any,
+    scopes: list[tuple[str, str]],
+    keys: list[IdentityKey],
+    beside: Sequence[IdentityKey],
 ) -> tuple[_Judgement, bool]:
     """`_judge` after a write that missed, and whether the try still holds what that write
     locked. It judges holding them, taking no head another transaction holds; when one
@@ -1445,10 +1464,16 @@ async def _judge_again(
     import asyncpg
 
     try:
-        return await _judge(conn, scopes, keys, wait=False), True
+        return await _judge(conn, scopes, keys, beside, wait=False), True
     except asyncpg.exceptions.LockNotAvailableError:
         await conn.execute(_RETRY)
-        return await _judge(conn, scopes, keys), False
+        return await _judge(conn, scopes, keys, beside), False
+
+
+async def _add_scopes(conn: Any, first: list[tuple[str, str]]) -> None:
+    """`_NEW_SCOPES`: the generation rows of the judged scopes that have none."""
+    if first:
+        await conn.execute(_NEW_SCOPES, [s[0] for s in first], [s[1] for s in first])
 
 
 async def _judge_gap(
@@ -1605,15 +1630,11 @@ async def _write(
     return True
 
 
-def _checked_keys(
-    keys: list[IdentityKey], admission: Admission | None, beside: Sequence[IdentityKey]
-) -> tuple[list[IdentityKey], list[IdentityKey]]:
-    """The keys the commit rechecks, the written ones and the admission's guard heads, and
-    the keys whose heads it locks, each once: those and `beside`, the other names `admit`
-    compares the rows with."""
-    guards = admission.head_keys if admission is not None else ()
-    checked = sorted({*keys, *guards}) if guards else keys
-    return checked, sorted({*checked, *beside}) if beside else checked
+def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[IdentityKey]:
+    """The written keys and the admission's guard heads, each head locked once."""
+    if admission is None or not admission.head_keys:
+        return keys
+    return sorted(set(keys) | set(admission.head_keys))
 
 
 def _judged_scopes(
@@ -1624,7 +1645,8 @@ def _judged_scopes(
     no head (`Admission.absent_keys`). `_WRITE` advances a namespace it writes no row of by
     none, so a commit there since the capture is checked as one in a written namespace is,
     and one since the judgement makes the write miss. A guard key read with a head is held
-    by its row lock alone, and a policy scope by `check_policy`."""
+    by its row lock alone, and a policy scope by `check_policy`. The judgement adds the
+    namespace of a key's other name that has no head (`_judge`)."""
     if admission is None:
         return sorted(per_scope)
     read = (s for s in admission.generations if s[1] not in POLICY_SCOPE_NAMES)
@@ -1683,7 +1705,8 @@ async def commit_versions(
         raise ValidationError("'*' and '' are not namespace names")
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
-    check_keys, judged_keys = _checked_keys(keys, admission, other_names(stored, rules, protection))
+    check_keys = _checked_keys(keys, admission)
+    beside = other_names(stored, rules, protection)
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
@@ -1714,9 +1737,10 @@ async def commit_versions(
             # checked against what the write read, and a row not embedded over one that
             # was owes its vectors' retirement (`_replaces_vectors`).
             if kept:
-                (judged, current), kept = await _judge_again(conn, scopes, judged_keys)
+                (read, current), kept = await _judge_again(conn, scopes, check_keys, beside)
             else:
-                judged, current = await _judge(conn, scopes, judged_keys)
+                read, current = await _judge(conn, scopes, check_keys, beside)
+            judged = {s: generation or 0 for s, generation in read.items()}
             admit(
                 stored,
                 current,
@@ -1740,9 +1764,7 @@ async def commit_versions(
                 await refusals.record_postgres(conn, stored)
             await _judge_gap(conn, scopes, judged, admission)
             seqs = _numbered(stored, judged)
-            first = [s for s in scopes if not judged[s]]
-            if first:
-                await conn.execute(_NEW_SCOPES, [s[0] for s in first], [s[1] for s in first])
+            await _add_scopes(conn, [s for s, generation in read.items() if generation is None])
             # `slim`, after the head locks: Postgres makes each memory's key, and the rows
             # are stored sealed under it. A try rolled back to the savepoint makes them again.
             if await _write(
@@ -1776,10 +1798,10 @@ async def commit_versions(
                 )
             # A write that missed keeps what it locked, the generation row too when it
             # waited for it, so a commit of one namespace judges again holding them,
-            # taking no head another transaction holds: its next write then lands. A
-            # batch of several namespaces lets go, since holding one row while waiting
-            # for another could deadlock.
-            kept = len(scopes) == 1
+            # taking no head another transaction holds: its next write then lands. One
+            # that judges several lets go, since holding one row while waiting for another
+            # could deadlock.
+            kept = len(judged) == 1
             if not kept:
                 await conn.execute(_RETRY)
         await _commit_followers(conn, caused)

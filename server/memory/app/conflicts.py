@@ -79,7 +79,7 @@ from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
-from server.memory.store import refusals
+from server.memory.store import protection_gate, refusals
 from server.memory.store import usage as usage_store
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
@@ -1319,7 +1319,9 @@ async def mark_peers_conflicted(
     under `expected_sha256` no longer the judged write), and no peer is touched;
     `clear` when no peer was live, and for a derived shadow's rows, which are never
     flagged: no operation settles a pair stored there and the conflict resolver reads
-    none."""
+    none. A row whose key holds a protected memory under its other name is left as one
+    retired is, never refused (`protection_gate.rejudged_apart`): the new row's write
+    stands."""
     import server.memory.store as memory_repo
 
     if is_shadow(namespace):
@@ -1391,14 +1393,16 @@ async def mark_peers_conflicted(
             "conflict_with": _merged(row.conflict_with, live),
         }
 
-    marked = await memory_repo.write_versions_by_ids(
-        org,
-        [new_memory_id],
-        lambda row: _new(row) | version(row),
-        namespace=namespace,
-        skip=_skip_new,
-        strong=True,
-        judged=judged_skip is not None,
+    marked = await protection_gate.rejudged_apart(
+        lambda held: memory_repo.write_versions_by_ids(
+            org,
+            [new_memory_id],
+            lambda row: _new(row) | version(row),
+            namespace=namespace,
+            skip=lambda row: _skip_new(row) or held(row),
+            strong=True,
+            judged=judged_skip is not None,
+        )
     )
     if not marked:
         return "moved"
@@ -1408,21 +1412,23 @@ async def mark_peers_conflicted(
     # every column, but they were read before the new row was marked: a peer revised
     # or retired in the meantime would be written back over at a higher version,
     # undoing that change. Reading just before the write keeps that window small.
-    await memory_repo.write_versions_by_ids(
-        org,
-        live,
-        lambda row: {
-            "status": "proposed" if row.status == "proposed" else "conflicted",
-            "conflict_with": _merged(row.conflict_with, [new_memory_id]),
-            # A judged peer lands above the row read, never above a later revision.
-            **({"version": int(row.version) + 1} if peer_sha256 is not None else {}),
-        },
-        # Retired (or, judged, revised or pinned) between the read above and this
-        # write: left as it is.
-        namespace=namespace,
-        skip=_peer_moved,
-        strong=True,
-        judged=peer_sha256 is not None,
+    await protection_gate.rejudged_apart(
+        lambda held: memory_repo.write_versions_by_ids(
+            org,
+            live,
+            lambda row: {
+                "status": "proposed" if row.status == "proposed" else "conflicted",
+                "conflict_with": _merged(row.conflict_with, [new_memory_id]),
+                # A judged peer lands above the row read, never above a later revision.
+                **({"version": int(row.version) + 1} if peer_sha256 is not None else {}),
+            },
+            # Retired (or, judged, revised or pinned) between the read above and this
+            # write: left as it is.
+            namespace=namespace,
+            skip=lambda row: _peer_moved(row) or held(row),
+            strong=True,
+            judged=peer_sha256 is not None,
+        )
     )
     return "conflict"
 
@@ -1447,14 +1453,16 @@ async def mark_judged_write(
     def _moved(row: Any) -> bool:
         return row.status not in _MARKABLE or judged_skip(row)
 
-    marked = await memory_repo.write_versions_by_ids(
-        org,
-        [memory_id],
-        lambda row: update(row) | version(row),
-        namespace=namespace,
-        skip=_moved,
-        strong=True,
-        judged=True,
+    marked = await protection_gate.rejudged_apart(
+        lambda held: memory_repo.write_versions_by_ids(
+            org,
+            [memory_id],
+            lambda row: update(row) | version(row),
+            namespace=namespace,
+            skip=lambda row: _moved(row) or held(row),
+            strong=True,
+            judged=True,
+        )
     )
     return bool(marked)
 
@@ -1562,16 +1570,22 @@ async def mark_restaters(
         )
         return {"status": "conflicted", "conflict_with": list(named), "version": version}
 
-    written = await memory_repo.write_versions_by_ids(
-        org,
-        [*peer_values, successor_id],
-        change,
-        namespace=namespace,
-        skip=skip,
-        strong=True,
-        judged=True,
-        guard_sha256={successor_id: successor_sha},
-    )
+    async def write(apart: Callable[[Any], bool]) -> int:
+        nonlocal held
+        held = False
+        flagged.clear()  # what a refused write would have flagged
+        return await memory_repo.write_versions_by_ids(
+            org,
+            [*peer_values, successor_id],
+            change,
+            namespace=namespace,
+            skip=lambda row: skip(row) or apart(row),
+            strong=True,
+            judged=True,
+            guard_sha256={successor_id: successor_sha},
+        )
+
+    written = await protection_gate.rejudged_apart(write)
     return MarkedRestaters(flagged if written else {}, list(already), not held)
 
 

@@ -4,6 +4,7 @@ run in one order and a check added later cannot be added to one authority only."
 from __future__ import annotations
 
 import ast
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -137,7 +138,7 @@ class _Conn:
             return rows
         if "loom.memory_current c" in sql:
             stored = {"row": sealed(self.head), "content_key": CONTENT_KEY}
-            return [{**self.head, **stored, "seq": 5, "generations": [5]}]
+            return [{**self.head, **stored, "seq": 5, "generations": [5] * len(args[-1])}]
         return [{"written": True, "idempotency_held": False, "org": None}]
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
@@ -255,6 +256,74 @@ async def test_a_commit_holds_a_key_under_both_of_its_names(
             own = write_fence.lease_name(identity_key(new))
             target = write_fence.lease_name((*both[0],))
             assert fenced.pop() == {own, target}, "an unlabelled row's own key is its target's"
+
+
+async def test_a_memory_created_under_the_other_name_since_the_judgement_is_met(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key has no head to lock under its shadow's name, so an agent's commit judges the
+    shadow's generation too, whose row it adds once. The write that took the memory's place
+    unseen misses, and the next judgement meets the memory. A person's commit, which no
+    protection judges, names its own namespace alone."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.memory.domain import protection
+    from server.memory.store import pg_memory
+
+    created = pg_memory.encode_row(
+        store.build_memory_version_row(_row(namespace="ns~derived", pinned=True))
+    )
+    head = {**created, "row": sealed(created), "content_key": CONTENT_KEY, "seq": 1}
+
+    class Conn(_Conn):
+        def __init__(self) -> None:
+            super().__init__(created, refused=False, erasure=False)
+            self.judged = iter(
+                [[{"generations": [5, None], "row": None}], [{**head, "generations": [5, 1]}]]
+            )
+            self.scopes: list[tuple[str, ...]] = []
+            self.added: list[Any] = []
+            self.writes: list[pg_memory._WriteArgs] = []
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            if sql == pg_memory._JUDGE:
+                self.scopes.append(tuple(args[-1]))
+                rows = next(self.judged)
+                return [{**r, "generations": r["generations"][: len(args[-1])]} for r in rows]
+            if sql == pg_memory._WRITE:
+                fields = len(pg_memory._WriteArgs._fields)
+                self.writes.append(pg_memory._WriteArgs(*args[:fields]))
+                return [{"written": len(self.scopes[0]) == 1, "org": None}]
+            return await super().fetch(sql, *args)
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            if sql == pg_memory._NEW_SCOPES:
+                self.added.append(args)
+
+    async def commit(judged: protection.Protection) -> Conn:
+        conn = Conn()
+
+        @asynccontextmanager
+        async def transaction() -> Any:
+            yield conn
+
+        monkeypatch.setattr(pg, "transaction", transaction)
+        row = store.build_memory_version_row(_row(), value="new")
+        with pytest.raises(MemoryProtectedError) if judged else nullcontext():
+            await pg_memory.commit_versions(
+                [row], [{}], writer="process:bot", rules={("o", "ns"): ""}, protection=judged
+            )
+        return conn
+
+    agents = await commit(frozenset({("o", "ns")}))
+    assert agents.scopes == [("ns", "ns~derived")] * 2
+    assert agents.added == [(["o"], ["ns~derived"])]
+    (missed,) = agents.writes
+    assert (missed.scopes, missed.judged, missed.advances) == (["ns", "ns~derived"], [5, 0], [1, 0])
+    persons = await commit(protection.NONE)
+    assert (persons.scopes, persons.added) == ([("ns",)], [])
+    assert [w.scopes for w in persons.writes] == [["ns"]]
 
 
 def _wrote(sent: list[str]) -> list[str]:

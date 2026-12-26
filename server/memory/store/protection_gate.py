@@ -14,11 +14,15 @@ from server.core.ch import current_query_tag
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import protection
-from server.memory.domain.proposal_review import other_name, row_field, rule_scope
+from server.memory.domain.proposal_review import (
+    other_name,
+    row_field,
+    row_identity,
+    rule_scope,
+)
 from server.memory.domain.protection import Action, MemoryProtectedError, Protection
 from server.memory.store import pg_memory
 from server.memory.store.reads import memory_rows_by_identity_keys
-from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import metrics
 from server.settings import settings
 
@@ -104,15 +108,15 @@ async def refuse_row(
             protection.enforce_protection([row], dict(enumerate(heads)), protection=rule)
 
 
-async def held_apart(
-    keys: Sequence[IdentityKey], *, ch: _CHClient | None = None
-) -> dict[IdentityKey, MemoryRow]:
-    """The memory a person stands behind that each of `keys` holds under its other name, by
-    the key asked: a row written under the key would take its place."""
-    heads = await memory_rows_by_identity_keys(
-        [other_name(k) for k in keys], ch=ch, sequential=True
-    )
-    return {other_name(k): head for k, head in heads.items() if protection.is_protected(head)}
+async def held_apart(heads: Iterable[Any], *, ch: _CHClient | None = None) -> set[tuple[str, ...]]:
+    """The identity keys of those of `heads` over which a served row would take the place of
+    a memory a person stands behind, which the key holds under its other name
+    (`protection.held_apart`)."""
+    own = {other_name(row_identity(head)): head for head in heads}
+    others = await memory_rows_by_identity_keys(list(own), ch=ch, sequential=True)
+    return {
+        row_identity(own[k]) for k, other in others.items() if protection.held_apart(own[k], other)
+    }
 
 
 async def left_to[R](heads: Sequence[R], action: Action) -> list[R]:
@@ -147,11 +151,42 @@ async def rejudged[T](write: Callable[[], Awaitable[T]]) -> T:
     """`write`, one batch of an operation over many memories: it reads its heads and the rule,
     leaves the rows the rule protects and commits the rest whole. A commit refused for a row
     protected since runs it again, which leaves that row too, at most
-    LOOM_PG_ADMISSION_ROUNDS times in all; past them, 503 ADMISSION_CONTENDED."""
-    for _ in range(settings.pg_admission_rounds):
+    LOOM_PG_ADMISSION_ROUNDS times past the first; then 503 ADMISSION_CONTENDED."""
+    for _ in range(1 + settings.pg_admission_rounds):
         with suppress(MemoryProtectedError), protection.unanswered():
             return await write()
     raise pg_memory.AdmissionContendedError("memories of the batch kept turning protected")
+
+
+async def rejudged_apart[T](
+    write: Callable[[Callable[[Any], bool]], Awaitable[T]],
+    action: Action = "text",
+    *,
+    ch: _CHClient | None = None,
+) -> T:
+    """`rejudged` for a batch whose rows are served, so that one may take the place of a
+    memory its key holds under the other name (`held_apart`). `write` asks the test it is
+    given of each head it would write over, and leaves one the test is true for. It is true
+    for none until a refused commit has the other names read, so a batch no commit refuses
+    sends no statement more."""
+    heads: list[Any] = []
+    apart: set[tuple[str, ...]] = set()
+
+    def held(head: Any) -> bool:
+        heads.append(head)
+        if row_identity(head) not in apart:
+            return False
+        count_skipped(action)
+        return True
+
+    async def once() -> T:
+        nonlocal apart
+        if heads:
+            apart = await held_apart(heads, ch=ch)
+            heads.clear()
+        return await write(held)
+
+    return await rejudged(once)
 
 
 def count_skipped(action: Action, n: int = 1) -> None:

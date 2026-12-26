@@ -423,9 +423,10 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 - **A write that carries a [label](../../architecture/labels.md) is judged as any other.** An
   agent that read another namespace is refused the same way, and by `memory.copy_to` and
   `memory.cross_promote` into the namespace. Saying the same text again is refused too, since
-  the labelled memory would have fewer readers than the one it replaces. The refusal has no
-  `next`: the request would show the memory's readers a text they may not read. A person's
-  own labelled write passes.
+  the labelled memory would have fewer readers than the one it replaces. Where the write's
+  label names a namespace that the memory's label does not, the refusal has no `next`: the
+  request would show the memory's readers a text they may not read. A person's own labelled
+  write passes.
 - **A memory the caller may not read** is held too. The refusal then says that the key is
   held, with an empty `memory_id`, and nothing else of the memory.
 - **A call over many memories goes on.** It leaves each protected memory it would change in
@@ -488,11 +489,12 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   out, and the refusal says to add it as `value`. An agent can add a `reason`, up to 1,000
   characters.
 - **No `next`** is sent to a person or a worker, to a repository's member who writes its
-  team rules without the writer role, for a memory the caller may not read, for a text
-  written from a namespace the memory's readers may not read, for a text that no request
-  stores (below), for a write refused because its text is close to a pinned memory under
-  another key, for one memory of a call over many, or before every replica can store a
-  request.
+  team rules without the writer role, for a memory the caller may not read, for a memory
+  stored apart from its namespace because of its
+  [label](../../architecture/labels.md#one-current-version-per-key), for a text written from
+  a namespace the memory's readers may not read, for a text that no request stores (below),
+  for a write refused because its text is close to a pinned memory under another key, for
+  one memory of a call over many, or before every replica can store a request.
 - **What is refused.** A memory that is neither pinned nor protected answers 409
   `NOT_PROTECTED`: the agent changes it itself. A text the [blacklist](#refusal-the-blacklist)
   refuses is refused here too. So is one that was deleted or erased for the memory's user

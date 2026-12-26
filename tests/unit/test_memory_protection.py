@@ -157,17 +157,20 @@ def test_a_row_is_judged_against_the_memory_its_key_holds_under_either_name(
             judge(row)
         change = refused.value.change
         assert change is not None
-        assert (change.namespace, change.memory_id) == ("team", head.memory_id)
+        assert (change.namespace, change.memory_id) == (holds, head.memory_id)
         assert change.apart == bool(label)
     # A row that takes no memory's place changes none: what its key serves stays.
     for retired in ({"tombstoned_at": NOW}, {"status": "superseded"}, {"status": "proposed"}):
         row = _next(head, namespace=stores, value=OTHER, **retired)
         assert not admission.other_names([row], {}, TEAM_RULE)
         judge(row)
-    # A newer live version under the row's own name is the current one, and not protected.
+    # A newer served version under the row's own name is the current one, and not protected.
     own = _head(namespace=stores, version=5)
     judge(_next(own, value=OTHER), own)
-    for older in (_head(namespace=stores, version=0), own.model_copy(update={"expires_at": PAST})):
+    assert not p.held_apart(own, head)
+    for passed in ({"version": 0}, {"expires_at": PAST}, {"status": "duplicate"}):
+        older = own.model_copy(update=passed)
+        assert p.held_apart(older, head)
         with pytest.raises(p.MemoryProtectedError):
             judge(_next(own, value=OTHER), older)
 

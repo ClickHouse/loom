@@ -13,6 +13,7 @@ from server.memory.domain import protection, review_policy
 from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.review_policy import INDEPENDENT, NamespaceRules
 from server.memory.store import build_memory_version_row, protection_gate, review_gate
+from server.memory.store.rows import identity_key
 from server.settings import settings
 from tests.unit.test_memory_verify import _row
 
@@ -118,6 +119,36 @@ async def test_a_labelled_row_is_refused_before_its_commit(ch: _Namespaces) -> N
             await protection_gate.refuse_row(row, [_row(namespace=held, pinned=True)])
         assert refused.value.extra["refused_action"] == "text"
         assert ch.asked == [["guarded"]]
+
+
+async def test_a_batch_leaves_the_rows_held_apart_after_one_refused_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With one round: the first refusal, which has the other names read, spends none. A key
+    whose own head is served and newer than the protected memory beside it is written."""
+    monkeypatch.setattr(settings, "pg_admission_rounds", 1)
+    held, newer, free = (_row(memory_key=k, version=v) for k, v in (("a", 1), ("b", 9), ("c", 1)))
+    beside = {
+        identity_key(r): r
+        for r in (_row(memory_key=k, namespace="ns~derived", pinned=True, version=5) for k in "ab")
+    }
+    asked: list[list[Any]] = []
+    passes: list[list[str]] = []
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        asked.append(sorted(keys))
+        return {k: beside[k] for k in keys if k in beside}
+
+    async def write(apart: Any) -> int:
+        passes.append([r.memory_key for r in (held, newer, free) if not apart(r)])
+        if "a" in passes[-1]:
+            raise protection.refusal(next(iter(beside.values())), "pin", "text")
+        return len(passes[-1])
+
+    monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", heads)
+    assert await protection_gate.rejudged_apart(write) == 2
+    assert passes == [["a", "b", "c"], ["b", "c"]]
+    assert [[(k[1], k[5]) for k in keys] for keys in asked] == [[("ns~derived", k) for k in "abc"]]
 
 
 async def test_a_pass_judges_its_write_by_one_read(ch: _Namespaces) -> None:

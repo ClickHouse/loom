@@ -1421,8 +1421,9 @@ of the target reads a draft stored apart. A labelled `memory.set` the review rul
 hold as a proposal, or that sends `proposed`, is refused 403 `review_required` for the
 same reason, and every other labelled write the rule covers is refused so at its commit: a
 shadow has no rules of its own, and its rows answer to the target's review rule and
-[memory protection](security.md#memory-protection). A document at the address the caller is not served is written over as none,
-and the reply's `chunks_superseded` counts none of its chunks.
+[memory protection](security.md#memory-protection). A document at the address the caller is
+not served is written over as none, and the reply's `chunks_superseded` counts none of its
+chunks.
 No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
 `write_method` and `write_slot` refuse one, and a chunk write takes no copy row of a
 shadow's chunk (`vector_copy.holds`), which keeps its own vector, so no index, cluster or

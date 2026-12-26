@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -159,6 +160,25 @@ async def test_next_is_bound_to_the_version_read(asked: list[dict[str, Any]]) ->
     assert _NEW not in str(refusal) and _NEW not in repr(refusal.change)
 
 
+def _any_head(_: Any) -> bool:
+    return True
+
+
+async def test_a_refusal_reads_once_whether_its_caller_may_read_the_memory(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[tuple[str, str]] = []
+
+    async def readable(org: str, namespace: str) -> Any:
+        reads.append((org, namespace))
+        return _any_head
+
+    monkeypatch.setattr(app, "_readable", readable)
+    refusal = _refused(_head(), _NEW)
+    await app.explain(refusal)
+    assert "next" in refusal.extra and reads == [("o", "n")]
+
+
 async def test_a_change_with_no_text_asks_for_the_action_alone(
     asked: list[dict[str, Any]],
 ) -> None:
@@ -206,6 +226,7 @@ async def test_rejected_answer_has_no_next(
         "store",
         "one of many",
         "written from elsewhere",
+        "stored in the shadow",
     ],
 )
 async def test_nothing_is_offered_that_could_not_be_filed(
@@ -238,6 +259,9 @@ async def test_nothing_is_offered_that_could_not_be_filed(
         text = "the card is 4111 1111 1111 1111"
     elif why == "labelled":
         head = _head(sensitivity="high")
+    elif why == "stored in the shadow":  # where a request finds no memory, read or not
+        head = _head(namespace="n~derived")
+        monkeypatch.setattr(app, "_readable", AsyncMock(return_value=_any_head))
     elif why == "blacklisted":
         monkeypatch.setattr(app.blacklist_guard, "find_match", blocked)
     elif why == "surrogate":

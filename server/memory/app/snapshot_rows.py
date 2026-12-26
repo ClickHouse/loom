@@ -40,6 +40,7 @@ from server.memory.domain.labels import LabelSet
 from server.memory.domain.proposal_review import other_name
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.refused_rows import RefusedRows
+from server.memory.domain.review_policy import holds_fact
 from server.memory.store import pg_memory, protection_gate, refusals
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import KeyInNamespace, identity_key, key_in_namespace
@@ -348,8 +349,12 @@ async def without_protected[R: Mapping[str, Any]](
     heads = await store.memory_rows_by_identity_keys(
         [*own, *map(other_name, own)], ch=ch, sequential=True
     )
-    protected = {k for k, head in heads.items() if protection.is_protected(head)}
-    kept = [r for r, k in zip(rows, own, strict=True) if protected.isdisjoint({k, other_name(k)})]
+    kept = [
+        r
+        for r, k in zip(rows, own, strict=True)
+        if not protection.is_protected(head := heads.get(k))
+        and not (holds_fact(r) and protection.held_apart(head, heads.get(other_name(k))))
+    ]
     if left := len(rows) - len(kept):
         protection_gate.count_skipped("text", left)
     return kept, len(rows) - len(kept)

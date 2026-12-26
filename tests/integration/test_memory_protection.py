@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import json
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
@@ -37,6 +39,7 @@ from server.memory.api.models_import import MemoryImportInput
 from server.memory.app import (
     blacklist_sweep,
     bulk_set,
+    conflicts,
     decision_review,
     handlers,
     key_supersession,
@@ -46,7 +49,7 @@ from server.memory.app import (
 )
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import protection
-from server.memory.store import MemoryRow, lifecycle, protection_gate, reads
+from server.memory.store import MemoryRow, lifecycle, pg_memory, protection_gate, reads
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.rows import build_memory_version_row, next_version
 from server.observability import metrics
@@ -836,9 +839,9 @@ def test_rule_turned_on_before_a_bulk_commit(
 SHADOW = f"{NS}~derived"
 
 
-def _stored(team: _Team, namespace: str) -> MemoryRow:
-    """The row stored at KEY under `namespace`, whoever may read it."""
-    key = (team.org, namespace, AGENT, "-", "-", KEY)
+def _stored(team: _Team, namespace: str, memory_key: str = KEY) -> MemoryRow:
+    """The row stored at a key under `namespace`, whoever may read it."""
+    key = (team.org, namespace, AGENT, "-", "-", memory_key)
     read = functools.partial(reads.memory_rows_by_identity_keys, [key], sequential=True)
     return _in_process.run(read)[key]
 
@@ -864,9 +867,11 @@ async def _batch(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
 def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     team: _Team,
     change: Callable[[_Team, datetime, NamespaceSnapshotOutput], Awaitable[int]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ann replaced a memory from what she read elsewhere, and verified it: a row in the
-    target would take its place. The rest of the batch is changed."""
+    target would take its place. The rest of the batch is changed, with one round too."""
+    monkeypatch.setattr(settings, "pg_admission_rounds", 1)
     team.set("bot")
     plain = team.set("bot", memory_key=PLAIN)["memory_id"]
     as_of = datetime.now(UTC)
@@ -879,6 +884,101 @@ def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     assert _stored(team, SHADOW) == before[0]
     assert team.call("ann", "memory.get", agent=AGENT, memory_key=KEY)["value"] == OTHER
     assert team.head(plain).version > before[1]
+
+
+def _held_apart(team: _Team) -> tuple[MemoryRow, MemoryRow]:
+    """A live row at KEY in the target beside the newer memory of the shadow that ann
+    verified, as a restore of the target alone leaves them: the row and the memory."""
+    team.set("bot")
+    old = _stored(team, NS)
+    team.call("ann", "memory.verify", memory_id=_from_elsewhere(team, OTHER))
+    memory = _stored(team, SHADOW)
+    back = build_memory_version_row(old, version=memory.version - 1)
+
+    async def restore() -> None:
+        with protection.exempt("restore"):
+            await insert_memory_versions([back])
+
+    _in_process.run(restore)
+    return _stored(team, NS), memory
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_a_touch_of_many_keys_leaves_one_its_shadow_holds_protected(team: _Team) -> None:
+    """This process reads no shadow, as an agent that may not read the memory does."""
+    plain = team.set("bot", memory_key=PLAIN)["memory_id"]
+    apart = _held_apart(team)
+    now = datetime.now(UTC)
+    taken = NamespaceSnapshotOutput(**team.call("bot", "namespace.snapshot"))
+    assert _in_process.run(lambda: _touch(team, now, taken)) == 1
+    assert team.head(plain).expires_at is not None
+    assert (_stored(team, NS), _stored(team, SHADOW)) == apart
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_a_conflict_mark_leaves_a_peer_its_shadow_holds_protected(team: _Team) -> None:
+    """The write whose verdict names the peer has landed: its call is not refused."""
+    new = team.set("bot", SLOW, memory_key=PLAIN)["memory_id"]
+    apart = _held_apart(team)
+    marked = conflicts.mark_peers_conflicted(
+        org=team.org, namespace=NS, new_memory_id=new, peer_ids=[str(apart[0].memory_id)]
+    )
+    assert _in_process.run(lambda: marked) == "conflict"
+    assert team.head(new).status == "conflicted"
+    assert (_stored(team, NS), _stored(team, SHADOW)) == apart
+
+
+def test_a_refusal_over_a_memory_stored_apart_offers_no_request(team: _Team) -> None:
+    """`memory.suggest_change` finds no memory in the derived shadow."""
+    plain = team.set("ann", memory_key=PLAIN)["memory_id"]
+    team.call("ann", "memory.verify", memory_id=plain)
+
+    def refused(memory_id: str, key: str) -> dict[str, Any]:
+        r = team.post("bot", "memory.set", **_note(SLOW, memory_key=key))
+        team.refused(memory_id, "text", r)
+        said = r.json()
+        return dict(said.get("detail", said))
+
+    wait_until(
+        lambda: "next" in refused(plain, PLAIN), max_wait=60, description="requests to be held"
+    )
+    mine = _from_elsewhere(team, TEXT)
+    team.call("ann", "memory.verify", memory_id=mine)
+    assert "next" not in refused(mine, KEY)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="on ClickHouse both names' fences are held")
+@pytest.mark.usefixtures("as_agent")
+def test_a_memory_pinned_under_the_other_name_between_the_judgement_and_the_write_is_held(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key has no head under either name when the agent's commit judges it, so there is
+    none to lock."""
+    team.call("ann", "memory.set", **_note(SLOW), namespace="elsewhere")
+    team.set("ann", memory_key=PLAIN, labels=["elsewhere"])
+    model = _stored(team, SHADOW, PLAIN)
+
+    def first_row(**over: Any) -> dict[str, Any]:
+        fresh = {"memory_key": KEY, "memory_id": str(uuid.uuid4()), "version": next_version()}
+        return build_memory_version_row(model, **fresh, **over)
+
+    persons, sent = first_row(pinned=1), []
+    write = pg_memory._write
+
+    async def late(conn: Any, **args: Any) -> bool:
+        if not sent:
+            sent.append(persons)
+            with protection.exempt("restore"):
+                await insert_memory_versions([persons])
+        return await write(conn, **args)
+
+    monkeypatch.setattr(pg_memory, "_write", late)
+    agents = first_row(namespace=NS, input_namespaces=[], label_set_id=0)
+    with pytest.raises(protection.MemoryProtectedError):
+        _in_process.run(lambda: insert_memory_versions([agents]))
+    assert sent and str(_stored(team, SHADOW).memory_id) == persons["memory_id"]
+    with pytest.raises(KeyError):
+        _stored(team, NS)
 
 
 @pytest.mark.usefixtures("as_agent")

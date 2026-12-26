@@ -2075,22 +2075,25 @@ and in every scope.
   protected memory there is refused whatever it says, its text unchanged too: a labelled
   copy has fewer readers. So is a change that adds a namespace to a protected memory's
   label. A retired row, a tombstone and a proposal take no memory's place and are judged
-  against their own head alone. A protected memory older than a live version under the other
-  name is not the current one and holds nothing there.
+  against their own head alone. A protected memory older than the version reads serve under
+  the other name is not the current one and holds nothing there (`protection.held_apart`).
 - **Both names in one commit section.** The commit reads the two heads in the statement that
   reads the rows' own. Under Postgres it locks both. On ClickHouse a row stored in a shadow
   takes the fence of its key in the target beside its own, and a row of the target takes its
   own alone, so any two writes of the key wait for each other. A stored memory that a person
-  pins or verifies between a handler's read and its commit is found there. Under Postgres two
-  first writes of one key at once, one under each name, have no head to lock: the newer is
-  served.
+  pins or verifies between a handler's read and its commit is found there. Under Postgres a
+  key with no head under the other name has none to lock, so the commit judges that name's
+  namespace by its generation too: a memory created there before the commit's write makes
+  the write miss, and the row is judged again against it
+  ([the write path](storage-authority.md#the-write-path)).
 - **What a labelled caller is told.** The refusal of a text whose label names a namespace the
   memory's does not carries no `next` (`RefusedChange.apart`): a request holds the text, and
-  the memory's readers read it. A refusal over a memory the caller may not read has an empty
-  `memory_id`, `version` 0 and `refused_action: "text"` whatever the write said
-  (`MemoryProtectedError.withhold`), so the caller's own text is not compared with the
-  memory's for them, and an entry of a call over many that reports the refusal says no more.
-  It does say that a protected memory holds the key.
+  the memory's readers read it. A refusal over a memory stored in the shadow carries none
+  either: a request finds only a memory of the namespace itself. A refusal over a memory the
+  caller may not read has an empty `memory_id`, `version` 0 and `refused_action: "text"`
+  whatever the write said (`MemoryProtectedError.withhold`), so the caller's own text is not
+  compared with the memory's for them, and an entry of a call over many that reports the
+  refusal says no more. It does say that a protected memory holds the key.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
@@ -2137,10 +2140,15 @@ and in every scope.
   commit stays behind it: a row that turns protected in between refuses its batch there.
   The batch is then read and judged again (`protection_gate.rejudged`; every supersession
   goes through `RetirementTracker.retire`, which calls it), and the row is one more row
-  left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
-  `ADMISSION_CONTENDED`, with the batches before it written. The second pass of a
-  `memory.bulk_set` and of a rollback reads each key under its other name too, and a restore
-  does on every pass, so a key whose shadow holds a protected memory is one more left.
+  left. A batch refused again in each of `LOOM_PG_ADMISSION_ROUNDS` passes past its first
+  refusal answers 503 `ADMISSION_CONTENDED`, with the batches before it written.
+- **A key held under its other name.** A batch reads the other names once a commit has
+  refused it (`protection_gate.rejudged_apart`), and a restore on every pass, so an
+  unrefused batch sends no statement more. A key where a row would take the place of a
+  protected memory is one more left by `memory.bulk_set`, a rollback and a `memory.touch` of
+  many keys. A write that only marks a row leaves it as well: a conflict flag, a verdict, a
+  run's retention and the flag on a summary whose source is gone. The write that led to the
+  mark stands.
 - **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
   by a store function, for one of seven causes: what a stored review record says
   (`review_record`), the label of a secret the sensitivity sweep's detector reads

@@ -2561,7 +2561,9 @@ async def handle_memory_touch(
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
     if input.memory_keys:
-        return await protection_gate.rejudged(functools.partial(_touch, input, failed=failed))
+        return await protection_gate.rejudged_apart(
+            lambda held: _touch(input, failed=failed, held=held), "expire"
+        )
     return await _touch(input, expected_version=expected_version, failed=failed)
 
 
@@ -2570,8 +2572,9 @@ async def _touch(
     *,
     expected_version: int | None = None,
     failed: FailedMirrors | None = None,
+    held: Callable[[Any], bool] | None = None,
 ) -> MemoryTouchOutput:
-    """One pass of `handle_memory_touch`."""
+    """One pass of `handle_memory_touch`, which leaves a head `held` is true for."""
     import server.memory.store as memory_repo
 
     own = failed is None
@@ -2621,7 +2624,8 @@ async def _touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at, leaves)
+    free = {k: r for k, r in by_key.items() if held is None or not held(r)}
+    touch_rows, touched, versions = _touch_rows(input, wanted, free, new_expires_at, leaves)
     if touch_rows:
 
         def revived() -> None:
