@@ -319,6 +319,13 @@ A single call matching a helper declaration hit can shorten the caller
 to its signature and call site. Names alone cannot establish a call
 relationship. Pass `compress_callers=False` to keep more of the caller.
 
+Pass `compact=True` to omit weak matches for a second method or a called
+helper. In a long body, repeated words in the question can narrow the
+window around matching identifiers. This can hide useful context, and
+reallocating space between methods can yield a longer excerpt. Leave
+`compact` off for the usual selection. The `compress_callers` option
+works independently.
+
 Supply exactly the named repository-relative `.py` files, each at most
 256 KiB in UTF-8, and a question of at most 4,096 characters. The parser
 limits each file to 65,536 tokens and each logical line to 1,024 tokens.
