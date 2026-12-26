@@ -481,11 +481,11 @@ async def _store_label_state(w: _SetWrite) -> None:
     is refused here as its commit would refuse it, and so is one that repeats a version its
     request is not served (`early_admission.refuse_hidden_text`). A dry run stores none."""
     input = w.input
+    if w.pair is not None and not input.dry_run:
+        await early_admission.refuse_hidden_text(w.memory_row, w.pair)
     if w.label is not None and not input.dry_run:
-        if w.pair is not None:
-            if labels.carries_label(w.label):
-                await protection_gate.refuse_row(w.memory_row, w.pair.live)
-            await early_admission.refuse_hidden_text(w.memory_row, w.pair)
+        if w.pair is not None and labels.carries_label(w.label):
+            await protection_gate.refuse_row(w.memory_row, w.pair.live)
         await labels.record_write(
             input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
         )
@@ -922,12 +922,13 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool, verdict: 
 
 
 async def _refuse_as_commit(w: _SetWrite, ch: Any) -> None:
-    """A dry run of a write that would insert its row: the refusal the commit gives the
-    row by its admission (`early_admission.admit_served`: a required suite, which nothing
-    before the commit reads), then by its refused-value check (`refusals.check_rows`), in the
-    commit's order. A merge and a pinned rejection insert no row, and are answered before
-    it as the write answers them."""
-    if w.pair is not None:
+    """A dry run of a write that would insert its row: the refusal the commit's
+    refused-value check gives the row (`refusals.check_rows`), which nothing before the
+    commit reads. The commit runs that check after its admission, so a dry run runs it
+    after every other refusal it answers. For an entry of a batch (`_admitted`) that is the
+    admission's too, since a batch answers what a required suite holds. A merge and a
+    pinned rejection insert no row, and are answered before it as the write answers them."""
+    if w.input._admitted and w.pair is not None:
         await early_admission.admit_served(w.memory_row, w.pair, ch=ch)
     await refusals.check_rows(ch, [w.memory_row])
 

@@ -64,11 +64,10 @@ async def held_now(
     against its key's head, not only the newest row of a key: a batch that names a key
     twice gets an answer for each entry. `heads` are the heads the caller already read
     for the rows' identity keys; with None, only the heads of the rows the suites would
-    hold are read, so a row that restates what its key serves is not held; the target's
-    heads of the held rows of a derived shadow are read either way, for the commit compares
-    those with them too. One
-    selections statement a namespace, and counts only for a key a required suite
-    covers. A candidate the suites did not answer for raises 503. It never raises the
+    hold are read, so a row that restates what its key serves is not held. The target's head
+    of a held row of a derived shadow is read either way, since the commit compares the row
+    with it too. One selections statement a namespace, and counts only for a key a required
+    suite covers. A candidate the suites did not answer for raises 503. It never raises the
     commit's refusal: the caller decides what a held row means."""
     by_scope: dict[tuple[str, str], dict[tuple[str, str], None]] = {}
     for org, namespace, key, sha in suite_gate.pairs(rows):

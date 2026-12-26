@@ -24582,6 +24582,9 @@ def test_a_labelled_write_answers_to_the_required_suite_of_its_target(
         assert stored["input_namespaces"] == ["elsewhere"], stored
 
 
+_ENTRY = ("memory_key", "value", "labels")
+
+
 def test_a_labelled_write_that_changes_no_served_text_answers_to_no_suite(
     control_plane_url, mint_test_token
 ) -> None:
@@ -24607,13 +24610,30 @@ def test_a_labelled_write_that_changes_no_served_text_answers_to_no_suite(
             out = queue.call(op, {**served, "labels": ["elsewhere"]}, "first")
             assert out["input_namespaces"] == ["elsewhere"], out
         queue.call("memory.set", {**apart, "labels": ["elsewhere"]}, "first")
-        said = []
+        copy = {"from_org": queue.org, "from_namespace": "apart", "from_agent": "helper"}
+        copy |= {"to_namespace": memory_suites.NS, "target_agent": "helper", "target_key": unread}
         for value in (hidden, "Net revenue leaves out tax."):
-            for more in ({}, {"dry_run": True}, {"labels": ["apart", "elsewhere"]}):
-                body = {**apart, "value": value, "labels": ["apart"], **more}
-                r = queue.post("memory.set", body, "second")
-                said.append((r.status_code, r.json()["detail"]["code"]))
-        assert said == [(409, "CHECKS_REQUIRED")] * 6, said
+            key = "notes/" + sha256_value(value)[:8]
+            source = {"agent": "helper", "memory_key": key, "value": value}
+            queue.call(
+                "memory.set", {**source, "namespace": "apart", "labels": ["apart"]}, "second"
+            )
+            body = {**apart, "value": value, "labels": ["apart"]}
+            wider = {**body, "labels": ["apart", "elsewhere"]}
+            batch = {"agent": "helper", "entries": [{k: body[k] for k in _ENTRY}]}
+            said = [
+                queue.post(op, sent, "second")
+                for op, sent in (
+                    ("memory.set", body),
+                    ("memory.set", wider),
+                    ("memory.pin", body),
+                    ("memory.copy_to", {**copy, "memory_key": key}),
+                )
+            ]
+            codes = [(r.status_code, r.json()["detail"]["code"]) for r in said]
+            assert codes == [(409, "CHECKS_REQUIRED")] * 4, codes
+            [held] = queue.call("memory.bulk_set", batch, "second")["skipped_checks_required"]
+            assert (held["memory_key"], held["state"]) == (unread, "missing"), held
 
 
 def test_an_imports_dry_run_names_the_labelled_entry_a_required_suite_holds(
