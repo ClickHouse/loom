@@ -181,9 +181,9 @@ async def test_namespace_get_serves_the_opt_out_list_exactly_with_the_whole_set(
 ) -> None:
     """The dashboard's Answers tab (`ChecklistControl` in FieldControl.tsx) lets a caller
     save the set only when `namespace.get` served them the attribution opt-out list: a set
-    served filtered would lose, on save, every member the caller was not shown. One admin
-    check serves both, so the list comes exactly with the whole set, and a check that fails
-    serves neither."""
+    served filtered would lose, on save, every member the caller was not shown. To a request
+    that names no audience, as the dashboard's, one admin check serves both, so the list
+    comes exactly with the whole set, and a check that fails serves neither."""
 
     async def is_admin(*_a: Any, **_kw: Any) -> bool:
         if isinstance(admin, Exception):

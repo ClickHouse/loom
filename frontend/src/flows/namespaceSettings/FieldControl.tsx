@@ -17,8 +17,8 @@ import {
   ANSWERS_TAB_TOO_MANY,
 } from "../../lib/answerSetWords";
 import { useEveryCollection } from "../../lib/collectionPlaces";
+import { commaEntries } from "../../lib/format";
 import { isCollectionName } from "../../lib/namespace";
-import { preferredEntries } from "../../lib/sourceArchive";
 import { useStore } from "../../lib/state";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
 import {
@@ -175,11 +175,12 @@ function TextControl({ field, text, edit, disabled }: FieldControlProps) {
  * subject (`namespace.list_mine` and `collection.list`), its draft the checked names as
  * text. A stored member in neither list is listed too, in its kind's group and marked, so
  * an admin, who reads the stored set whole, can take it off. The server's limit, the
- * subject counted, bounds it as Ask AI's picker. `namespace.get` serves the whole set only
- * to a caller it reads as an admin, the one it serves the attribution opt-out list (null to
- * anyone else; `tests/unit/test_answer_defaults.py` holds the two together): a set served
- * without that list holds only the members the caller reads, and a save would drop the
- * others unseen, so it is locked and says only an admin changes it.
+ * subject counted, bounds it as Ask AI's picker. `namespace.get`, asked with no audience,
+ * serves the whole set only to a caller it reads as an admin, the one it serves the
+ * attribution opt-out list (null to anyone else; `tests/unit/test_answer_defaults.py` holds
+ * the two together): a set served without that list holds only the members the caller
+ * reads, and a save would drop the others unseen, so it is locked and says only an admin
+ * changes it.
  */
 function ChecklistControl({ field, subject, info, admin, text, edit, disabled }: FieldControlProps) {
   const mine = useStore((s) => s.myNamespaces);
@@ -204,7 +205,7 @@ function ChecklistControl({ field, subject, info, admin, text, edit, disabled }:
       unlisted: new Set(held.filter((n) => n !== home && !listed.has(n) && !past(n))),
     };
   }, [stored, mine, collections, home]);
-  const chosen = preferredEntries(text);
+  const chosen = commaEntries(text);
   const change = (name: string, on: boolean) => {
     const next = on ? [...chosen, name] : chosen.filter((n) => n !== name);
     // Stored names keep their stored order, so checking one back leaves nothing to save.
