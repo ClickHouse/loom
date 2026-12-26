@@ -371,16 +371,16 @@ def test_a_tsconfig_whose_compiler_options_are_null_is_patched(tmp_path: Path) -
 def test_a_patch_killed_at_any_step_leaves_a_config_at_its_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, survived: int, again: bool
 ) -> None:
-    """A pass killed before the backup, or the patched config, takes its name leaves the
-    project's config at `web/tsconfig.json`. The next pass patches it, writing nothing
-    through a part a kill left that is a link, and the restore gives the project's back,
-    with nothing of either pass beside it, as it does where it runs right after the kill."""
+    """A pass stopped before the backup, or the patched config, takes its name leaves the
+    project's config at `web/tsconfig.json`. The next pass patches it, and the restore gives
+    the project's back, with nothing of either pass beside it, as it does where it runs
+    right after the stop."""
     _workspace(tmp_path)
     tsconfig, source = tmp_path / "web" / "tsconfig.json", tmp_path / "web" / "tsconfig.src.json"
     if kind == "link":
         tsconfig.rename(source)
         tsconfig.symlink_to("tsconfig.src.json")
-    original = tsconfig.read_bytes()
+    original, held = tsconfig.read_bytes(), sorted((tmp_path / "web").iterdir())
     paths = _load("scip_ts_paths")
     packages = paths.workspace_packages(tmp_path)
     replace, done = Path.replace, []
@@ -401,7 +401,36 @@ def test_a_patch_killed_at_any_step_leaves_a_config_at_its_name(
     _run(tmp_path, "--restore")
     assert tsconfig.is_symlink() == (kind == "link")
     assert tsconfig.read_bytes() == original
-    assert not [*tmp_path.rglob("*.scip-bak"), *tmp_path.rglob("*.scip-part")]
+    assert sorted((tmp_path / "web").iterdir()) == held
+
+
+@pytest.mark.parametrize("aliased", [True, False], ids=["nothing-to-add", "patched"])
+@pytest.mark.parametrize("linked", [True, False], ids=["the-config-s-target", "beside-it"])
+def test_a_project_file_named_like_a_temporary_one_is_kept(
+    tmp_path: Path, linked: bool, aliased: bool
+) -> None:
+    """The project's own `web/tsconfig.json.scip-part`, beside the config or the file the
+    config links to, is the same after a patch and after the restore, whether the patch
+    wrote entries or an alias of the project's left it none to write."""
+    _workspace(tmp_path)
+    tsconfig = tmp_path / "web" / "tsconfig.json"
+    named = tmp_path / "web" / "tsconfig.json.scip-part"
+    if aliased:
+        tsconfig.write_text(json.dumps({"compilerOptions": {"paths": {"*": ["src/*"]}}}))
+    if linked:
+        tsconfig.rename(named)
+        tsconfig.symlink_to(named.name)
+    else:
+        named.write_text("the project's\n")
+    original, held = tsconfig.read_bytes(), named.read_bytes()
+    entries = sorted(tsconfig.parent.iterdir())
+
+    assert f"patched {0 if aliased else 1} tsconfig(s)" in _run(tmp_path)
+    assert named.read_bytes() == held
+    assert f"restored {0 if aliased else 1} tsconfig(s)" in _run(tmp_path, "--restore")
+    assert named.read_bytes() == held
+    assert tsconfig.is_symlink() == linked and tsconfig.read_bytes() == original
+    assert sorted(tsconfig.parent.iterdir()) == entries
 
 
 def test_restore_puts_back_a_link_whose_target_is_gone(tmp_path: Path) -> None:

@@ -36,6 +36,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from collections.abc import Callable, Container, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, Protocol
@@ -586,11 +587,6 @@ def _backup(tsconfig: Path) -> Path:
     return tsconfig.with_name(tsconfig.name + ".scip-bak")
 
 
-def _part(tsconfig: Path) -> Path:
-    """Where `_patch` writes a file before it takes its name."""
-    return tsconfig.with_name(tsconfig.name + ".scip-part")
-
-
 def _parse_tsconfig(text: str) -> dict[str, Any] | None:
     cfg = jsonc(text)
     return cfg if isinstance(cfg, dict) else None
@@ -858,8 +854,9 @@ def _patch(
     """Write the workspace entries into one tsconfig; whether it changed. The project's
     own is copied to its backup, a link as the link it is, and the patched one is a new
     file at its name: written through a link, it would change the file the link leads to,
-    which another config can read and no backup here holds. Each is written beside its name
-    (`_part`) and then takes it, so a kill leaves a whole file at both."""
+    which another config can read and no backup here holds. Each is written in a directory
+    of this call's own, removed when it ends, and then takes its name, so a kill leaves a
+    whole file at both and no other file of the project is written or removed."""
     cfg_dir = tsconfig.parent
     try:
         cfg, options = _read(tsconfig)
@@ -885,13 +882,13 @@ def _patch(
     print(f"{rel}: +{len(paths)} paths")
     if dry:
         return False
-    part = _part(tsconfig)
-    part.unlink(missing_ok=True)  # a killed pass's can be a link, which a write follows
-    if not os.path.lexists(backup := _backup(tsconfig)):  # else a killed pass's, the project's
-        shutil.copy2(tsconfig, part, follow_symlinks=False)
-        part.replace(backup)
-    part.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-    part.replace(tsconfig)
+    with tempfile.TemporaryDirectory(prefix=".scip-part.", dir=cfg_dir) as own:
+        part = Path(own, tsconfig.name)
+        if not os.path.lexists(backup := _backup(tsconfig)):  # else a killed pass's
+            shutil.copy2(tsconfig, part, follow_symlinks=False)
+            part.replace(backup)
+        part.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        part.replace(tsconfig)
     return True
 
 
@@ -917,7 +914,6 @@ def main() -> int:
     changed = 0
     for tsconfig in configs:
         if args.restore:
-            _part(tsconfig).unlink(missing_ok=True)
             if os.path.lexists(backup := _backup(tsconfig)):
                 backup.replace(tsconfig)
                 changed += 1
