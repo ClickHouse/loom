@@ -507,6 +507,15 @@ def log_requalify(
         )
 
 
+def approved_api_version(detail: Mapping[str, Any], profile_digest: str) -> str:
+    """The upstream API version the stored report of `profile_digest` names: the one its
+    mapping was reviewed against. '' for none, an unreadable report or another digest's."""
+    report = parse_report(detail.get(REPORT_KEY))
+    if report is None or report.spec_digest != profile_digest:
+        return ""
+    return report.api_version
+
+
 def spec_digest(src: KnowledgeSource) -> str:
     """The digest of the spec the source runs: its assigned profile's, a native kind's
     release digest, '' for any other source."""

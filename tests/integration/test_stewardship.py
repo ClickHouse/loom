@@ -67,7 +67,9 @@ class _Team:
         """A row whose text no other row shares: a duplicate is not served, so it is no
         target."""
         value = f"{key} is defined by note {uuid.uuid4().hex}."
-        self.call("memory.set", agent=AGENT, memory_key=key, value=value, **fields)
+        # Waiting stores its search document before a search that follows.
+        body = {"memory_key": key, "value": value, "wait_for_verdict": True}
+        self.call("memory.set", agent=AGENT, **body, **fields)
 
     def grant(self, subject: str, role: str = "writer") -> None:
         self.call("grants.create", subject=subject, role=role)

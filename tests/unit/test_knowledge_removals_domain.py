@@ -212,43 +212,82 @@ _TWO = "22222222-2222-4222-8222-222222222222"
     ("doc_id", "version", "purged", "expected"),
     [
         pytest.param(_ONE, _PURGED_NS - 1, [], False, id="no record"),
-        pytest.param(_ONE, _PURGED_NS + 1, [(_ONE, _PURGED_AT)], True, id="a record names its id"),
         pytest.param(
-            "", _PURGED_NS + 1, [(removals.NIL_DOC_ID, _PURGED_AT)], True, id="no id, the zero UUID"
+            _ONE, _PURGED_NS + 1, [(_ONE, 0, _PURGED_AT)], True, id="a record names its id"
         ),
         pytest.param(
-            "", _PURGED_NS + 1, [(_ONE, _PURGED_AT)], False, id="no id, a record of another"
+            "",
+            _PURGED_NS + 1,
+            [(removals.NIL_DOC_ID, 0, _PURGED_AT)],
+            True,
+            id="no id, the zero UUID",
         ),
         pytest.param(
-            _TWO, _PURGED_NS - 1, [(_ONE, _PURGED_AT)], True, id="written before the record's time"
+            "", _PURGED_NS + 1, [(_ONE, 0, _PURGED_AT)], False, id="no id, a record of another"
         ),
         pytest.param(
-            _TWO, _PURGED_NS, [(_ONE, _PURGED_AT)], False, id="written at the record's time"
+            _TWO,
+            _PURGED_NS - 1,
+            [(_ONE, 0, _PURGED_AT)],
+            True,
+            id="written before the record's time",
         ),
         pytest.param(
-            _TWO, _PURGED_NS + 1, [(_ONE, _PURGED_AT)], False, id="written after the record's time"
+            _TWO, _PURGED_NS, [(_ONE, 0, _PURGED_AT)], False, id="written at the record's time"
         ),
         pytest.param(
             _TWO,
             _PURGED_NS + 1,
-            [(_ONE, _PURGED_AT), (_TWO, _PURGED_AT)],
+            [(_ONE, 0, _PURGED_AT)],
+            False,
+            id="written after the record's time",
+        ),
+        pytest.param(
+            _TWO,
+            _PURGED_NS + 1,
+            [(_ONE, 0, _PURGED_AT), (_TWO, 0, _PURGED_AT)],
             True,
             id="one of two records names its id",
         ),
         pytest.param(
             _TWO,
             _PURGED_NS + 1,
-            [(_ONE, datetime(2026, 5, 1, 9, 0, 0, tzinfo=UTC))],
+            [(_ONE, 0, datetime(2026, 5, 1, 9, 0, 0, tzinfo=UTC))],
             False,
             id="another id and an earlier record",
+        ),
+        pytest.param(_TWO, 7, [(_ONE, 7, _PURGED_AT)], True, id="at the version the record holds"),
+        pytest.param(_TWO, 6, [(_ONE, 7, _PURGED_AT)], True, id="below the version"),
+        pytest.param(
+            _TWO, 8, [(_ONE, 7, _PURGED_AT)], False, id="above the version, before the purge"
+        ),
+        pytest.param(
+            _ONE, 8, [(_ONE, 7, _PURGED_AT)], True, id="above the version, a record names its id"
+        ),
+        pytest.param(
+            _TWO,
+            8,
+            [(_ONE, 7, _PURGED_AT), (_ONE, 0, _PURGED_AT)],
+            True,
+            id="above one record's version, beside a record that holds none",
+        ),
+        pytest.param(
+            _TWO,
+            _PURGED_NS + 1,
+            [(_ONE, _PURGED_NS + 2, _PURGED_AT)],
+            False,
+            id="at or below the version, written after the record's time",
         ),
     ],
 )
 def test_a_stored_row_is_of_a_purged_document_by_its_id_or_by_a_version_before_the_purge(
-    doc_id: str, version: int, purged: list[tuple[str, datetime]], expected: bool
+    doc_id: str, version: int, purged: list[tuple[str, int, datetime]], expected: bool
 ) -> None:
     """A row is of a document a `purged` record stands for when a record names its id (the
-    zero UUID for a row with none) or entered the state after the row's version was
-    written. Fails when a row written after every record at its address, under another
-    id, is matched, or when a row under a named id is not."""
+    zero UUID for a row with none), or entered the state after the row's version was
+    written and holds no version or one at or above the row's. Fails when a row written
+    after every record at its address, under another id, is matched, when a row above
+    the version a record holds is matched by that record's time, when a version alone
+    matches a row written after the record's time, or when a row under a named id is
+    not."""
     assert removals.of_purged_document(doc_id, version, purged) is expected

@@ -147,6 +147,11 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "description": "Supporting source path, document identifier or URL.",
                 },
+                "labels": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Namespaces the fact came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+                },
             },
             "required": ["memory_key", "value"],
             "additionalProperties": False,
@@ -411,7 +416,7 @@ class AgentTools:
                     del a["depth"]
                 else:
                     a["depth"] = _int(a, "depth")
-            op, body = code_request(a)
+            op, body = code_request(a, namespace=self.code_namespace)
             response = await self.agent.call_with_meta(
                 op,
                 {**body, "namespace": self.code_namespace},
@@ -427,6 +432,7 @@ class AgentTools:
                     "data": response.data,
                 },
                 self.max_result_chars,
+                preview_query=body["query"] if body.get("bodies") == "preview" else "",
             )
         out = await self._run(name, a)
         if name in ("loom_remember", "loom_recall", "loom_update"):
@@ -461,10 +467,14 @@ class AgentTools:
     async def _run(self, name: str, a: dict[str, Any]) -> Any:
         call = self._call
         if name == "loom_remember":
-            body: dict[str, Any] = {"memory_key": _str(a, "memory_key"), "value": _str(a, "value")}
+            body: dict[str, Any] = {
+                "memory_key": _str(a, "memory_key"),
+                "value": _str(a, "value"),
+                "wait_for_verdict": True,  # a model acts on the receipt and reads no row again
+            }
             if a.get("memory_type"):
                 body["memory_type"] = str(a["memory_type"])
-            for field in ("files", "tags"):
+            for field in ("files", "tags", "labels"):
                 if field in a and a[field] is not None:
                     body[field] = _strings(a, field)
             if a.get("source_resource_id") not in (None, ""):

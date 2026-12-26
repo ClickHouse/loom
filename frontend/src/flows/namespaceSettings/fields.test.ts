@@ -4,12 +4,15 @@
  *  a dry run's counts are read from any preview the answer holds; an opt-out list read back
  *  holds an entry of the list before only as often as that list did. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onSettingsSaved } from "../../lib/answerSet";
 import { ApiError } from "../../lib/errors";
 import { NotAppliedError } from "../../lib/notApplied";
 import {
   countWords,
   holdsEvery,
+  isDraftRow,
   previewChanged,
+  previewExpired,
   previewCounts,
   saveFields,
   SETTING_FIELDS,
@@ -66,7 +69,11 @@ describe("saveFields", () => {
     answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: HASH } };
     const add = { attribution_opt_out_add: ["p@example.com"] };
     const dry = await saveFields(COLLECTION, add, { dryRun: true });
-    expect(dry).toEqual({ hash: HASH, counts: [{ key: "meeting_maps", n: 2 }] });
+    expect(dry).toEqual({
+      hash: HASH,
+      counts: [{ key: "meeting_maps", n: 2 }],
+      answer: { meeting_maps: 2, preview_sha256: HASH },
+    });
     answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: "" } };
     expect(await saveFields(COLLECTION, add, { previewSha256: HASH })).toBeNull();
     const [first, second] = sent().map(([, body]) => Object.keys(body).sort());
@@ -93,6 +100,23 @@ describe("saveFields", () => {
     expect((archive as NotAppliedError).governance).toBe(false);
     expect((archive as NotAppliedError).message).toContain("Archived since");
   });
+
+  // Fails when a view that keeps the settings read is not told of a write, or is told of a
+  // dry run, which changes nothing.
+  it("tells the settings' readers of each write the server answered, never of a dry run", async () => {
+    const saved: string[] = [];
+    const off = onSettingsSaved((org, namespace) => saved.push(`${org}/${namespace}`));
+    try {
+      await saveFields(NAMESPACE, { assistant_default_namespaces: ["docs"] });
+      answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: HASH } };
+      await saveFields(COLLECTION, { attribution_opt_out_add: ["p@example.com"] }, { dryRun: true });
+      answer = { namespace: "col-plans", ignored_args: ["assistant_default_namespaces"] };
+      await saveFields(COLLECTION, { assistant_default_namespaces: ["docs"] }).catch(() => undefined);
+    } finally {
+      off();
+    }
+    expect(saved).toEqual(["acme/team", "acme/col-plans"]);
+  });
 });
 
 describe("previewCounts", () => {
@@ -110,6 +134,7 @@ describe("previewCounts", () => {
         { key: "first_count", n: 4 },
         { key: "second_count", n: 1 },
       ],
+      answer: { first_count: 4, second_count: 1, note: "x", preview_sha256: HASH },
     });
     expect(
       previewCounts({ attribution_preview: { meeting_maps: 3, mirrored: true, removed: 0, preview_sha256: HASH } }),
@@ -119,6 +144,7 @@ describe("previewCounts", () => {
         { key: "meeting_maps", n: 3 },
         { key: "removed", n: 0 },
       ],
+      answer: { meeting_maps: 3, mirrored: true, removed: 0, preview_sha256: HASH },
     });
     expect(previewCounts({ attribution_preview: { meeting_maps: 3, preview_sha256: "" } })).toBeNull();
     expect(previewCounts({ attribution_preview: null, registered: true })).toBeNull();
@@ -127,15 +153,23 @@ describe("previewCounts", () => {
   });
 });
 
-describe("previewChanged", () => {
+describe("previewChanged and previewExpired", () => {
   const refusal = (reason: string) =>
     new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "changed", detail: { reason } });
 
   // Fails when a stale preview is not told apart from another 409 of the same code.
   it("is the 409 PRECONDITION_FAILED whose reason is preview_changed", () => {
     expect(previewChanged(refusal("preview_changed"))).toBe(true);
+    expect(previewChanged(refusal("preview_required"))).toBe(false);
     expect(previewChanged(refusal("unverified"))).toBe(false);
     expect(previewChanged(new ApiError({ status: 422, code: "PRECONDITION_FAILED", detail: {} }))).toBe(false);
+  });
+
+  // Fails when a confirm whose dry run the server no longer holds is not offered it again.
+  it("tells a dry run the server no longer holds apart as preview_required", () => {
+    expect(previewExpired(refusal("preview_required"))).toBe(true);
+    expect(previewExpired(refusal("preview_changed"))).toBe(false);
+    expect(previewExpired(new ApiError({ status: 422, code: "PRECONDITION_FAILED", detail: {} }))).toBe(false);
   });
 });
 
@@ -183,6 +217,19 @@ describe("text rows", () => {
     expect(storedText(labelled, { ...held, label_person_writes: true })).toBe("on");
     expect(sentValue(labelled, "on")).toEqual({ label_person_writes: true });
     expect(sentValue(labelled, "off")).toEqual({ label_person_writes: false });
+  });
+
+  // Fails when a category is sent in a form the server refuses (upper case, runs of
+  // spaces) or twice, or an emptied list is not sent as [], which restores the defaults;
+  // or when the row is not marked as one only an admin changes, as the server holds it.
+  it("send a list of words as the server stores it", () => {
+    const words = SETTING_FIELDS.find((f) => f.name === "decision_categories")!;
+    expect(words).toMatchObject({ tab: "governance", control: "words", adminOnly: true });
+    expect(isDraftRow(words)).toBe(true);
+    expect(sentValue(words, " Billing,  data   platform, billing ,")).toEqual({
+      decision_categories: ["billing", "data platform"],
+    });
+    expect(sentValue(words, "")).toEqual({ decision_categories: [] });
   });
 
   // Fails when a limit shows on a namespace's settings, whose save would name it ignored,

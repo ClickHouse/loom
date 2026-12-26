@@ -14,6 +14,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -109,7 +111,7 @@ def test_the_harness_passes_the_switch_to_the_converter(
     assert out.exists() is not fails
 
 
-def _converter():
+def _converter() -> ModuleType:
     spec = importlib.util.spec_from_file_location("scip_to_delta_skip", _CONVERTER)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -283,6 +285,67 @@ def _ts_index(tmp_path: Path, *, with_b: bool) -> tuple[Path, Path]:
     out = tmp_path / "index.scip"
     out.write_bytes(index.SerializeToString())
     return out, root
+
+
+def test_missing_typescript_term_source_protects_callers_outside_its_file(tmp_path: Path) -> None:
+    conv = _converter()
+    index, root = _ts_index(tmp_path, with_b=True)
+    caller, target = "pkg/a/a.ts", "pkg/b/b.ts"
+    source = (root / target).read_text()
+
+    def convert(window: set[str] | None = None) -> dict[str, Any]:
+        delta: dict[str, Any] = conv.convert(
+            str(index), window, [], "a" * 40, "", source_root=str(root)
+        )
+        return delta
+
+    complete = convert()
+    assert [e["to_qualified_name"] for e in complete["files"][0]["edges"]] == ["pkg.b.b::helper"]
+    (root / target).unlink()
+    missing = convert()
+    assert missing["skipped_files"] == [caller, target]
+    assert missing["files"] == []
+    window = convert({caller})
+    assert window["skipped_files"] == [caller]
+    assert window["files"] == []
+    assert window["delta_version"] == 2
+    idx = _pb().Index.FromString(index.read_bytes())
+    idx.documents[1].text = source
+    index.write_bytes(idx.SerializeToString())
+    assert convert() == complete
+    assert convert({caller})["files"] == complete["files"][:1]
+    (root / target).write_text("export const helper = 1;\n")
+    assert convert({caller})["skipped_files"] == [caller]
+    (root / target).unlink()
+    idx.documents[1].text = "export const helper = 1;\n"
+    index.write_bytes(idx.SerializeToString())
+    constant = convert()
+    assert constant["skipped_files"] == []
+    assert constant["files"][1]["symbols"][0]["kind"] == "const"
+    assert constant["files"][0]["edges"] == []
+
+
+def test_missing_typescript_kind_skips_calls_but_not_values_after_the_definition(
+    tmp_path: Path,
+) -> None:
+    conv = _converter()
+    index, root = _ts_index(tmp_path, with_b=True)
+    (root / "pkg/b/b.ts").unlink()
+    idx = _pb().Index.FromString(index.read_bytes())
+    target = idx.documents[1].occurrences[0].symbol
+    source = "export function get() { return helper; }"
+    doc = idx.documents.add(relative_path="values.ts", text=source)
+    doc.occurrences.add(
+        symbol="scip-typescript npm fx 0.0.0 `values.ts`/get().", range=[0, 16, 19], symbol_roles=1
+    )
+    start = source.index("helper")
+    doc.occurrences.add(symbol=target, range=[0, start, start + 6])
+    index.write_bytes(idx.SerializeToString())
+    delta = conv.convert(str(index), None, [], "a" * 40, "", source_root=str(root))
+    assert delta["skipped_files"] == ["pkg/a/a.ts", "pkg/b/b.ts"]
+    (value,) = delta["files"]
+    assert value["path"] == "values.ts"
+    assert value["edges"] == []
 
 
 def test_a_document_that_calls_into_a_failed_member_is_skipped_too(tmp_path: Path) -> None:

@@ -21,14 +21,21 @@ from server.settings import settings
 
 
 async def readable_repo(org: str, ref: str) -> Repository | None:
-    """The configured repository `ref` names when the caller reads its trunk code
-    namespace; None for an unknown one and for one the caller cannot read, alike. A
+    """The configured repository of the id that `ref` names, when the caller reads the
+    trunk code namespace of the repository named and of that one; None for an unknown one
+    and for one the caller cannot read, alike. Documents, their anchors and their marks
+    name a repository by its id, and are kept for the first configured of two names over
+    one remote (`repositories_by_id`), so that is the one answered. A
     grant that could not be read refuses. RegistryUnread propagates (a 503 to retry),
     so an unread registry never reads as an unknown name."""
     repo = resolve_repository(org, ref)
     if repo is None:
         return None
-    return repo if await CodeReaders(org).reads(repo.code_namespace) else None
+    readers = CodeReaders(org)
+    if not await readers.reads(repo.code_namespace):
+        return None
+    kept = repositories_by_id(org).get(repo.repo_id, repo)
+    return kept if await readers.reads(kept.code_namespace) else None
 
 
 def configured_repositories(org: str) -> dict[str, Repository]:

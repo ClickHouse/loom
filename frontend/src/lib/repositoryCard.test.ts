@@ -563,6 +563,8 @@ describe("a trunk access change", () => {
     // No listed trunk, or a server that names none: no row gets the trunk's controls.
     expect(trunkOf({ branches: [kept, taking] })).toBeUndefined();
     expect(trunkOf({ branches: [branch({ ...trunk, trunk_namespace: undefined })] })).toBeUndefined();
+    // A branch registered before its trunk names none, though it is the primary namespace.
+    expect(trunkOf({ branches: [branch({ ...trunk, trunk_namespace: "" })] })).toBeUndefined();
     // The trunk the server names wins over the page's branch order: an entry the operator
     // marks the trunk off `main`.
     const develop = branch({

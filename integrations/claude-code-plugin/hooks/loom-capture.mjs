@@ -69,7 +69,7 @@ import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
 import { derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
-import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { appendRecalledStash, retainFor, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -248,6 +248,7 @@ export function buildObservation(event, payload, scope, derivedFromRun = "") {
     // The session's run (loom-run.mjs opens it on the first prompt), so the
     // observation joins the run ledger without the agent doing anything.
     run_id: sessionRunId(payload.session_id) || "-",
+    ...(retainFor() === "expire" ? { demote_after_capture: true } : {}),
     ...(derivedFromRun ? { derived_from_run: derivedFromRun } : {}),
     // Heuristic, zero-token. Server defers embedding/extraction.
     memory_type: "episodic",
@@ -410,6 +411,15 @@ async function main() {
   const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
   const view = offView(payload);
   const { off } = view;
+  // The launcher records the other client's files before detaching this hook.
+  if (
+    (process.env.LOOM_PROMPT_FOCUS === "on" ||
+      process.env.LOOM_PROMPT_OVERLAP === "on" ||
+      process.env.LOOM_PROMPT_REUSE === "on") &&
+    hookClient() === "codex"
+  ) {
+    (await import("../lib/prompt-focus.mjs")).noteFocus(resolvedEvent, payload, view);
+  }
   // The checkout is looked up once, for the run's report and the
   // observation: a Codex hook runs alone, with no process that shares git's
   // answers between scripts.

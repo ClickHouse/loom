@@ -134,6 +134,38 @@ async def test_bulk_set_byte_identical_pinned_reingest_is_unchanged_not_conflict
     assert ch.rows_for("loom.memory") == []
 
 
+@pytest.mark.parametrize("rewrite", [False, True])
+async def test_bulk_restatement_carries_a_timer_only_while_the_value_survives(
+    monkeypatch: pytest.MonkeyPatch,
+    rewrite: bool,
+) -> None:
+    value = "Read the release notes."
+    ch = StubCH(
+        lookup_rows=[
+            {
+                "memory_key": "file-read",
+                "memory_id": "11111111-1111-1111-1111-111111111111",
+                "memory_type": "episodic",
+                "content_sha256": sha256_value(value),
+                "capture_demote_days": 7,
+                "created_at": _ORIGINAL_CREATED_AT,
+            }
+        ]
+    )
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    # Naming a sensitivity writes a revision even with the same value.
+    entry = _BulkSetEntry(
+        memory_key="file-read", value=value, memory_type="episodic", sensitivity="low"
+    )
+    entries = [entry]
+    if rewrite:
+        entries.insert(0, entry.model_copy(update={"value": "Ran the tests."}))
+    await mem_extract.handle_memory_bulk_set(_bulk_input(entries))
+    rows = ch.rows_for("loom.memory")
+    assert rows[-1]["content_sha256"] == sha256_value(value)
+    assert rows[-1]["capture_demote_days"] == (None if rewrite else 7)
+
+
 @pytest.mark.asyncio
 async def test_bulk_set_overwrite_carries_created_at_forward(
     monkeypatch: pytest.MonkeyPatch,

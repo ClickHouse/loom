@@ -18,7 +18,8 @@ import pytest
 
 from server.core import label_scope, rmt_carry
 from server.memory import store as memory_repo
-from server.memory.store import lifecycle, pg_memory, pg_publish
+from server.memory.domain import protection
+from server.memory.store import lifecycle, pg_memory, pg_publish, protection_gate
 from server.memory.store.rows import identity_key
 
 _SHADOW = "ns~derived"
@@ -266,10 +267,18 @@ async def test_a_capped_shadow_summary_its_caller_reads_is_left_as_served(
     carries an entry the caller does not hold is judged as any unread summary."""
     held = "ns#1"
     read = _head("m1", "s:read", ["k1"]).model_copy(
-        update={"namespace": _SHADOW, "label_set_id": 7, "input_namespaces": [held]}
+        update={
+            "namespace": _SHADOW,
+            "label_set_id": label_scope.label_identity([held], 0),
+            "input_namespaces": [held],
+        }
     )
     unread = _head("m2", "s:unread", ["k1"]).model_copy(
-        update={"namespace": _SHADOW, "label_set_id": 8, "input_namespaces": [held, "x#1"]}
+        update={
+            "namespace": _SHADOW,
+            "label_set_id": label_scope.label_identity([held, "x#1"], 0),
+            "input_namespaces": [held, "x#1"],
+        }
     )
     capped = label_scope.LabelScope(
         targets=("ns",),
@@ -631,6 +640,37 @@ async def test_a_batch_whose_head_moved_is_judged_again(monkeypatch: pytest.Monk
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", _moved_once)
     assert await memory_repo.downgrade_consolidated_dependents("o", "ns", "k1", ch=ch) == (1, 0)
     assert len(tries) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_summary_held_under_its_other_name_is_left_and_the_rest_are_flagged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A flagged summary is still served, so the commit refuses the one whose key holds a
+    protected memory under the other name. That is no contention: nothing is read again."""
+    held, free = _head("m1", "s:held", ["k1", "k2"]), _head("m2", "s:free", ["k1", "k2"])
+    protected = held.model_copy(update={"namespace": _SHADOW, "pinned": True, "version": 9})
+    ch = _CH()
+    ch.all_answers.extend([_scan(held, free), [{"memory_key": "k2"}]])
+    out = _wire(monkeypatch, held, free)
+    commit = lifecycle.insert_versions_over_heads
+    tries: list[list[str]] = []
+
+    async def refuses_held(rows, read, **kw):
+        tries.append([r["memory_key"] for r in rows])
+        if "s:held" in tries[-1]:
+            raise protection.refusal(protected, "pin", "text")
+        return await commit(rows, read, **kw)
+
+    async def beside(keys, **_):
+        return {k: protected for k in keys if k == identity_key(protected)}
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", refuses_held)
+    monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", beside)
+    assert await memory_repo.downgrade_consolidated_dependents("o", "ns", "k1", ch=ch) == (0, 1)
+    assert tries == [["s:held", "s:free"], ["s:free"]] and len(ch.calls) == 2
+    assert [(r["memory_key"], r["status"]) for r in out.rows] == [("s:free", "conflicted")]
+    assert [key for key, _ in out.reemits] == ["s:free"]
 
 
 @pytest.mark.asyncio

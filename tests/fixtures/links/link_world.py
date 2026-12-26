@@ -64,7 +64,8 @@ class Head:
     revision: int = 1
     deleted: bool = False
     reach_removed: tuple[str, ...] = ()
-    source_class: str = ""
+    # A writer's own document, unless a case gives it another class or none.
+    source_class: str = "asserted"
     actor: str = ""
 
     def row(self) -> dict[str, Any]:
@@ -130,6 +131,12 @@ class LinkWorld:
     entities: dict[str, Any] = field(default_factory=dict)
     # the mentions of each `entity_read.resolve_links` call
     entity_calls: list[list[Any]] = field(default_factory=list)
+    # record address -> the namespace of the record a read of it serves the reader
+    records: dict[str, str] = field(default_factory=dict)
+    # record address -> the live call its kind binds; any other binds none
+    live: dict[str, Any] = field(default_factory=dict)
+    # the addresses of each `entity_read.live_calls` call
+    live_reads: list[list[str]] = field(default_factory=list)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -367,7 +374,13 @@ class LinkWorld:
             return [self.entities.get(m.address, read.entity_read.UNRESOLVED) for m in links]
 
         monkeypatch.setattr(read, "fleet_at_cached", _every_replica)
+
+        async def live_calls(org: str, addresses: Sequence[str]) -> dict[str, Any]:
+            self.live_reads.append(list(addresses))
+            return {a: self.live[a] for a in addresses if a in self.live and a in self.records}
+
         monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
+        monkeypatch.setattr(read.entity_read, "live_calls", live_calls)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
@@ -439,7 +452,8 @@ class LinkWorld:
             links=links,
         )
         readable = [(n, u) for n, u in named if n == ns or n in self.reach]
-        return _dumped(await item_links_read.read_item_links(inp, readable, call={}), room)
+        walk = await item_links_read.read_item_links(inp, readable, call={}, records={})
+        return _dumped(walk, room)
 
     async def call(self, arguments: Mapping[str, Any], *, room: Any = None) -> dict[str, Any]:
         """The graph a `next` call answers."""

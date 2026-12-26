@@ -50,6 +50,18 @@ async def test_search_leaves_budget_and_bodies_to_the_server_unless_given() -> N
 
 
 @pytest.mark.asyncio
+async def test_visible_ranges_only_travel_on_the_call_that_sets_them() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    hint = dict(path="src/total.py", start_line=1, end_line=2, commit="a" * 40, blob_sha="b" * 40)
+    await c.search("where is total computed", delivered_ranges=[hint])
+    await c.search("where is total computed")
+    given, reset = (body for _, body in ag.transport.calls)
+    assert given["delivered_ranges"] == [hint]
+    assert "delivered_ranges" not in reset
+
+
+@pytest.mark.asyncio
 async def test_search_grep_trace_verify_coverage_wire_fields() -> None:
     ag = _Agent()
     c = CodeClient(ag)  # type: ignore[arg-type]
@@ -134,6 +146,16 @@ async def test_grep_and_symbol_send_at_commit_only_when_given() -> None:
     assert "at_commit" not in grep_unset and grep_given == {**grep_unset, "at_commit": "a" * 40}
     assert "at_commit" not in symbol_unset
     assert symbol_given == {**symbol_unset, "at_commit": "a" * 40}
+
+
+async def test_symbol_only_sends_relationships_when_disabled() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    await c.symbol("DB::f")
+    await c.symbol("DB::f", include_relationships=False)
+    default, location = (body for _, body in ag.transport.calls)
+    assert "include_relationships" not in default
+    assert location == {**default, "include_relationships": False}
 
 
 async def test_review_brief_sends_tier_and_only_the_named_optionals() -> None:
@@ -227,3 +249,14 @@ async def test_symbol_repo_group_asks_for_presence_as_namespaces_does() -> None:
     assert group["presence"] is True and group["namespaces"] == []
     assert group["repo_group"] == "checkout"
     assert listed["presence"] is True and "repo_group" not in listed
+
+
+@pytest.mark.asyncio
+async def test_numbered_bodies_are_opt_in() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    await c.symbol("Cart::run", source_mode="numbered")
+    await c.symbol("Cart::run")
+    given, reset = (body for _, body in ag.transport.calls)
+    assert given["source_mode"] == "numbered"
+    assert "source_mode" not in reset

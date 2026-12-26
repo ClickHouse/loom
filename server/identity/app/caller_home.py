@@ -15,6 +15,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.auth import reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import delegated_candidates, named_claims, readable_named_claims
 from server.auth.gateway import is_end_user
@@ -171,7 +172,10 @@ async def default_and_readable(
     subject's saved pick in the namespace picker, then the token's claims, then the home's
     grants, ranked (`_pick_default`). The gate is asked without platform reach
     (`_gate_view`), so a platform admin's calls land where their own claims and grants
-    reach, as anyone else's do. No step picks or lists a soft-deleted namespace.
+    reach, as anyone else's do. It is asked under the token's own reach where the request
+    has bound none (`reach.token_bound`), so a bot's delegated or strict run lands in a
+    working namespace of the bot as in any namespace it writes. No step picks or lists a
+    soft-deleted namespace.
 
     Fails closed: a read the gate answers with a retry (`BACKEND_NOT_NOW`: a cached
     grant map ClickHouse cannot read, a collection tree the cluster sheds) for a
@@ -181,30 +185,34 @@ async def default_and_readable(
 
     home = home_subject(auth) or "you"
     try:
-        from server.identity.app import namespace_kinds
+        with reach.token_bound(auth, org):
+            from server.identity.app import namespace_kinds
 
-        deleted = await namespace_kinds.deleted(org)  # none when the directory is unreadable
-        if settings.effective_identity_provider() == "single-user":
-            claimed = [ns for ns in await readable_named_claims(auth, org) if ns not in deleted]
-            fallback = "" if settings.default_namespace in deleted else settings.default_namespace
-            return (claimed[0] if claimed else fallback), claimed
-        gate, extra = await _gate_view(auth, org, home)
+            # none when the directory is unreadable
+            deleted = await namespace_kinds.deleted(org)
+            if settings.effective_identity_provider() == "single-user":
+                claimed = [ns for ns in await readable_named_claims(auth, org) if ns not in deleted]
+                fallback = (
+                    "" if settings.default_namespace in deleted else settings.default_namespace
+                )
+                return (claimed[0] if claimed else fallback), claimed
+            gate, extra = await _gate_view(auth, org, home)
 
-        async def admits(ns: str, role: Role) -> bool:
-            return ns not in deleted and await gate(ns, role)
+            async def admits(ns: str, role: Role) -> bool:
+                return ns not in deleted and await gate(ns, role)
 
-        named = [] if auth is None else named_claims(auth, org)
+            named = [] if auth is None else named_claims(auth, org)
 
-        async def readable() -> list[str]:  # asked at most once: first on the assistant
-            return [ns for ns in named if await admits(ns, Role.VIEWER)]
+            async def readable() -> list[str]:  # asked at most once: first on the assistant
+                return [ns for ns in named if await admits(ns, Role.VIEWER)]
 
-        reads = await readable() if assistant else None
-        if reads:
-            return reads[0], []
-        default = await _pick_default(auth, org, home, named, admits, extra)
-        if default:
-            return default, []
-        return "", await readable() if reads is None else reads
+            reads = await readable() if assistant else None
+            if reads:
+                return reads[0], []
+            default = await _pick_default(auth, org, home, named, admits, extra)
+            if default:
+                return default, []
+            return "", await readable() if reads is None else reads
     except BACKEND_NOT_NOW:  # a retry, as the gate raises it
         raise
     except (WrongCellError, *ORG_REFUSED):
@@ -342,9 +350,11 @@ async def _gate_view(auth: Any, org: str, home: str) -> tuple[Admits, list[str]]
 
 async def reaches(auth: Any, org: str, namespace: str) -> bool:
     """Whether `auth` may read `namespace` in `org` by its claims and grants, the reach a
-    saved default is read with (`_gate_view`: no platform reach)."""
-    gate, _ = await _gate_view(auth, org, home_subject(auth) or "you")
-    return await gate(namespace, Role.VIEWER)
+    saved default is read with (`_gate_view`: no platform reach), under the token's own
+    reach where the request has bound none (`reach.token_bound`)."""
+    with reach.token_bound(auth, org):
+        gate, _ = await _gate_view(auth, org, home_subject(auth) or "you")
+        return await gate(namespace, Role.VIEWER)
 
 
 def _among(candidates: list[str], admits: Admits) -> Admits:

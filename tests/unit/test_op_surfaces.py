@@ -8,6 +8,7 @@ here it is tested case by case."""
 
 from __future__ import annotations
 
+import inspect
 import re
 from types import SimpleNamespace
 
@@ -174,7 +175,15 @@ def test_an_op_a_refusal_sends_the_agent_to_is_on_mcp():
 _PERSON_VALUES: dict[str, dict[str, object]] = {
     "blacklist.add": {"scope": "org"},
     "collection.settings_set": {"attribution_opt_out_add": ["ana@example.com"]},
+    "erasure.export": {"scope_type": "speaker"},
     "erasure.request": {"scope_type": "user_id"},
+    "grants.create": {"subject": "public"},
+    "knowledge.source.worker_assign": {
+        "org": "acme",
+        "namespace": "team",
+        "name": "wiki",
+        "profile_digest": "a" * 64,
+    },
     "knowledge.source.exclude": {"mode": "privacy"},
     "namespace.register": {"attribution_opt_out_remove": ["ana@example.com"]},
 }
@@ -192,14 +201,28 @@ def _every_flag_on(model: type, op_name: str = "") -> object:
     return model.model_construct(**flags, **_PERSON_VALUES.get(op_name, {}))
 
 
-def test_a_field_only_a_person_gives_is_a_field_of_its_op_and_mcp_says_what_instead():
+async def test_a_field_only_a_person_gives_is_a_field_of_its_op_and_mcp_says_what_instead(
+    monkeypatch: pytest.MonkeyPatch,
+):
     """`Operation.person_fields` keeps an op on MCP and refuses the call that gives one
-    of the fields; each name must be its input's, and the refusal must say what to do."""
+    of the fields; each name must be its input's, and the refusal must say what to do. A
+    check that reads stored state reads none here: a worker assignment's source is new."""
+    from server.knowledge.store import sources as source_store
+
+    async def no_source(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr(source_store, "get_source", no_source)
     declared = [op for op in ALL_OPERATIONS if op.person_fields is not None]
-    assert {op.name for op in declared} >= {"knowledge.source.update"}
+    assert {op.name for op in declared} >= {
+        "knowledge.source.update",
+        "knowledge.source.worker_assign",
+    }
     for op in declared:
         assert not mcp_op.is_hidden(op.name), op.name
         named = op.person_fields(_every_flag_on(op.input_model, op.name))
+        if inspect.isawaitable(named):
+            named = await named
         assert named and set(named) <= set(op.input_model.model_fields), op.name
         for field in named:  # each field may be the only one a call gives
             assert mcp_op.person_field_refusal(op.name, (field,))["instead"], (op.name, field)

@@ -109,7 +109,14 @@ async def test_the_rules_of_a_name_the_head_lacks_are_empty(
     seams: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    seams.rows = [{"namespace": "ns", "review_policy": "required", "memory_protection": "people"}]
+    seams.rows = [
+        {
+            "namespace": "ns",
+            "review_policy": "required",
+            "memory_protection": "people",
+            "writer_proposals": "",
+        }
+    ]
     rules = await review_gate.read(ch.get_client(), ORG, ["ns", "other"])
     assert rules == {"ns": NamespaceRules("required", "people"), "other": NamespaceRules()}
     assert seams.registry_reads() == []

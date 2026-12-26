@@ -99,7 +99,9 @@ def _keys(out: dict[str, Any]) -> list[str]:
 
 async def _set(client: httpx.AsyncClient, me: dict[str, str], key: str, text: str) -> int:
     body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
-    r = await _post(client, "memory.set", {**body, "memory_key": key, "value": text})
+    # Waits for its search document, which the search that follows reads.
+    body |= {"memory_key": key, "value": text, "wait_for_verdict": True}
+    r = await _post(client, "memory.set", body)
     assert r.status_code == 200, r.text
     return int(r.json()["version"])
 
@@ -524,7 +526,7 @@ async def test_user_dash_reads_every_users_keys_as_todays_search_does(client, me
         ("somebody", "u1", "the Osaka warehouse closes at six on Fridays"),
     ):
         body = {**scope, "memory_key": key, "value": text} | ({"user_id": user} if user else {})
-        r = await _post(client, "memory.set", body)
+        r = await _post(client, "memory.set", body | {"wait_for_verdict": True})
         assert r.status_code == 200, r.text
         written[key] = int(r.json()["version"])
     k = _just_after(max(written.values()))

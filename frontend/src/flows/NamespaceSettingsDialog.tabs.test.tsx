@@ -40,13 +40,18 @@ const info: NamespaceInfo = {
   proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0 },
   curator_mode: "off",
   review_policy: "off",
+  writer_proposals: "off",
   memory_protection: "off",
   clean_up_auto: "",
   archived_on: null,
   preferred_namespaces: [],
   facet_person_grouping: "allow",
+  assistant_default_namespaces: [],
+  assistant_max_namespaces: 16,
   attribution_opt_out: [],
   label_person_writes: false,
+  decision_categories: [],
+  label_settings: null,
   created_at: "",
   updated_at: "",
 };
@@ -106,15 +111,16 @@ describe("NamespaceSettingsDialog tabs", () => {
     });
   });
 
-  // Fails when Answers shows a control, Governance misses its rows, the Vector search tab
-  // is not the method's control, or a tab switch reads a tab's settings again.
+  // Fails when Answers misses the default answer set, Governance misses its rows, the
+  // Vector search tab is not the method's control, or a tab switch reads a tab's settings
+  // again.
   it("each tab holds its own body, and a tab switch reads nothing again", async () => {
     useStore.setState(roleState("admin"));
     const { baseElement } = render(dialog());
     await settle();
     const panel = (name: string) => screen.getByRole("tabpanel", { name });
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Answers" }));
-    expect(panel("Answers")).toHaveTextContent("Nothing to set here yet.");
+    expect(within(panel("Answers")).getByRole("group", { name: "Default answer set" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
     expect(within(panel("Governance")).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));

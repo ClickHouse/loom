@@ -20,7 +20,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from server.code.domain.pr_links import OWNER_PREFIX as CLOSING_OWNER_PREFIX
 from server.core.errors import ValidationError
+from server.knowledge.domain.addresses import parse_entity
 from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
 from server.knowledge.domain.sources import (
     LIVE_CARDS_REVIEW_ROUTE,
@@ -46,8 +48,13 @@ TEXT_OUTCOMES = frozenset({"text_write", "create", "per_entry", "job", "always_d
 # the outcomes whose text an agent's write under Agent drafts holds as a draft
 DRAFT_OUTCOMES = frozenset({"text_write", "per_entry"})
 # the outcomes of the routes that store a caller's text (`knowledge.add`, `.upsert`,
-# `.bulk_add`, `.ingest`): none stores a new document at a catalogue card's address
+# `.bulk_add`, `.ingest`): none stores a new document at a catalogue card's address or
+# an entity record's
 CALLER_TEXT_OUTCOMES = frozenset({"text_write", "per_entry", "job"})
+# The routes that only remove a document: the one way a caller clears a document from an
+# address no caller's route stores at, such as one an import or a build before the
+# refusal stored
+REMOVAL_ROUTES = frozenset({"knowledge.delete", "knowledge.bulk_delete", "knowledge.dedup_resolve"})
 # the outcomes whose act over a live document needs a person under Agent drafts: a draft
 # holds no original for a job, and a promotion held as one would answer as published
 REVIEWED_OVER_LIVE = frozenset({"job", "create"})
@@ -123,6 +130,7 @@ ROUTES: tuple[Route, ...] = (
         "exempt",
         (
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.claim",
             "knowledge.source.remove",
@@ -239,6 +247,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_preview",
             "knowledge.source.worker_assign_preview",
             "knowledge.source.list_org",
+            "knowledge.source.locate",
             "knowledge.legal_hold.list",
             "knowledge.legal_hold.get",
         ),
@@ -274,6 +283,14 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     "knowledge.source.worker.put_identities": (
         "writes a worker source's users as entity records and its groups' members, which "
         "an access list's group entry reads, and no document"
+    ),
+    "knowledge.suites.decision_label": (
+        "claims, labels, adjudicates or gives back the items of a measurement sample, which "
+        "it names by reference, and writes no document"
+    ),
+    "knowledge.suites.decision_sample": (
+        "draws, reads or closes a measurement sample of the namespace's mined decisions and "
+        "documents, which names its items by reference and writes no document"
     ),
 }
 
@@ -361,19 +378,46 @@ def needs_rules(route_name: str, *, actor: str, owner_kind: str) -> bool:
     return not (owner_kind == "repository" and route(route_name).outcome in TEXT_OUTCOMES)
 
 
-def refuse_card_address(route_name: str, uri: str, *, exists: bool) -> None:
-    """ValidationError 422 `card_address` when a write through `route_name` that stores a
-    caller's text would store a new document at a `catalog://` address, which
-    `knowledge.get` reads as a catalogue card: one where no live document is (`exists`).
-    A write over a live document there, which an earlier release stored, is not refused,
-    nor is an internal writer's, such as a speaker erasure's rewrite or a reindex."""
-    if exists or not uri.startswith(CARD_URI_SCHEME):
+def refuse_reserved_address(route_name: str, uri: str, *, exists: bool) -> None:
+    """ValidationError 422 for a caller's act through `route_name` at an address no
+    document belongs at. `closing_address`: any act at a `code:closing/` address, whether
+    or not a document is live there, but an exempt route's (a source's, an import's, an
+    internal rewrite's) and a removal (`REMOVAL_ROUTES`). The code plane owns each
+    change's closing links and derivation record there (`pr_links.OWNER_PREFIX`), and a
+    document an exempt route stores there keeps no record of its own
+    (`item_links_write._at_closing_owner`). Then, for a write that stores a caller's text
+    and would store a new document where no live document is (`exists`), at an address
+    `knowledge.get` reads as something else: `card_address` at a `catalog://` address, a
+    catalogue card's, and `entity_address` at an `entity:<kind>/<key>` address, an entity
+    record's. A write over a live document at one of those two, which an earlier release
+    stored, is not refused, nor is an internal writer's, such as a speaker erasure's
+    rewrite or a reindex."""
+    outcome = route(route_name).outcome
+    if (
+        uri.startswith(CLOSING_OWNER_PREFIX)
+        and outcome != "exempt"
+        and route_name not in REMOVAL_ROUTES
+    ):
+        raise ValidationError(
+            f"A {CLOSING_OWNER_PREFIX} address holds the code plane's closing links of a "
+            "change: store the document at another source_uri.",
+            reason="closing_address",
+            field="source_uri",
+        )
+    if exists or outcome not in CALLER_TEXT_OUTCOMES:
         return
-    if route(route_name).outcome in CALLER_TEXT_OUTCOMES:
+    if uri.startswith(CARD_URI_SCHEME):
         raise ValidationError(
             f"A {CARD_URI_SCHEME} address names a catalogue card, which knowledge.get reads: "
             "store the document at another source_uri.",
             reason="card_address",
+            field="source_uri",
+        )
+    if parse_entity(uri) is not None:
+        raise ValidationError(
+            "An entity:<kind>/<key> address names an entity record, which knowledge.get "
+            "reads: store the document at another source_uri.",
+            reason="entity_address",
             field="source_uri",
         )
 

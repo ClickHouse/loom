@@ -281,9 +281,10 @@ write that stored the row:
   its last transcript file completed (`source_modified_at`, the start when no file says);
   its revision stays the start, so a copy is rewritten only when it changes. A Meet
   export's source date is its last change. Before the document write, after the speaker
-  suppression and the attribution opt-out, it stamps each participant's person identity
-  from the participant's verified email and the record its upstream id names in the
-  source's identity stream ([person identities](entity-identity.md#person-identities)).
+  suppression and the attribution opt-out, `write_item` stamps each participant's person
+  identity from the participant's verified email and, while the source's identity stream
+  is on, the record its upstream id names in that stream
+  ([person identities](entity-identity.md#person-identities)).
 - `writes.commit_text` writes the map once the row is in, under the source's claim. A
   commit that answers `PUBLICATION_PENDING`, or a row in whose older versions were not
   retired, has its row in: the map is written from the same row before the error goes
@@ -390,15 +391,26 @@ now), with `lines` (turn ranges count the whole text), and `turns_cursor` withou
 mirrored copy's marks or the replacers are read. A read without `include_turns` reads no
 turn array.
 
+Each turn's range and each low-confidence span's count the text the read serves as
+`content`, so `content[char_start:char_end]` is the turn's text as served. A default read
+leaves the [hidden passages](../features/knowledge.md#hidden-text) out, each with a
+separator beside it, while the map's ranges count the stored text: the read moves each
+range left by what the cuts before it removed and shrinks it by a cut inside it
+(`hidden_text.ranges_in_served`), and a turn or span that cuts leave out whole is not
+served, as its text is not. The cursor still counts the map's turns, so such a page lists
+fewer than 200. A person's read with `include_hidden` serves the stored text and the map's
+ranges as they are.
+
 A map read that fails fails a read with `include_turns`: an answer without turns would
 read as a meeting that has none. A read without it is served without `discussion`, as a
 failed marks read is served without marks, and `degraded` names `discussion_unread`.
 
 Participant emails go to the namespace's admins only (`authz.row_reach` with the admin
-role); anyone else reads `null`. Each participant that holds person keys carries `person`,
-the person address its reader gets for it: the oldest person record that reader can read
-among those holding the participant's keys, or one key those records hold, `null` when
-there is none or more than 64 of them, a shared identity
+role); anyone else, and every read narrowed to an audience, reads `null`. Each participant
+that holds person keys carries `person`, the person address its reader gets for it: the
+oldest person record that reader can read among those holding the participant's keys, or
+one key those records hold, `null` when there is none or more than 64 of them, a shared
+identity
 ([one person address per reader](entity-identity.md#one-person-address-per-reader)).
 Only keyed participants are looked up, at most 500 a call, so a map written before
 identities were stamped makes no lookup, and neither does a read whose `fields` leave the
@@ -435,7 +447,9 @@ A cited text is placed by where it stands in its document's text:
   path; a chunk without one names no turn), and a narrowed hit by its sentence window.
   Its turns' ranges count code points of the hit's `content`, clipped to it.
 - A synthesized answer's cited chunk by its chunk's start and end, read from the
-  document's chunks. Its ranges count the document's text.
+  document's chunks. Its ranges count the document's stored text, which `knowledge.get`
+  serves as `content` while it leaves no hidden passage out before them: the answer reads
+  no document text to place the cuts.
 - A found quote by its place in the raw text. The check compares a canonical form
   (`compared_text`), so `discussion.raw_index` maps a place in that form back to whole
   words of the raw text, one index per document whatever the number of quotes; a text

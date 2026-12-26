@@ -35,6 +35,7 @@ from server.erasure.domain.scopes import PERSON_COLUMNS
 from server.erasure.store import org_deletions
 from server.erasure.store.ledger import abandoned_since as _abandoned_since
 from server.erasure.store.ledger import trusted_row as _trusted_row
+from server.erasure.store.pg_ledger import abandoned_past_recovery as _abandoned_past_recovery
 from server.knowledge.app import (
     latch_boot,
     legal_holds_boot,
@@ -48,6 +49,7 @@ from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_documents
 from server.memory.app import code_link_cursors, offload_restore
+from server.memory.app import restore_reconcile as memory_reconcile
 from server.memory.store import restore_backlog
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -60,6 +62,7 @@ pytestmark = pytest.mark.usefixtures("no_mirrors")
 _LATER_WRITES = replay.later_writes
 _RESTORE_RESET = index_state.request_restore_reset
 _BUILD_STATES = index_state.build_states
+_RECORD_CARRIED = memory_reconcile.record_carried_removals
 
 
 def _names(steps: Any) -> set[str]:
@@ -95,7 +98,7 @@ async def _no_purged_head(*a: Any, **k: Any) -> knowledge_reconcile.PurgedHeads:
 def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """No knowledge source held or dataset lost, no restored ClickHouse row and no write
     Postgres holds after an erasure it lost, unless a case says so."""
-    from server.erasure.store import ledger
+    from server.erasure.store import ledger, pg_ledger
 
     async def none(*a: Any, **k: Any) -> Any:
         return None
@@ -114,6 +117,9 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ledger, "mirror_mark", none)
     monkeypatch.setattr(ledger, "promote_mirror_mark", none)
     monkeypatch.setattr(ledger, "abandoned_since", no_rows)
+    # No Postgres ledger row for a requeue to reopen, or for a reconcile to name.
+    monkeypatch.setattr(pg_ledger, "reopen", none)
+    monkeypatch.setattr(pg_ledger, "abandoned_past_recovery", no_rows)
     monkeypatch.setattr(knowledge_reconcile, "held_sources", no_sources)
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", no_lost)
     # No head past the restore horizon, behind ClickHouse, or behind a newer row.
@@ -188,8 +194,12 @@ def _republication(monkeypatch: pytest.MonkeyPatch) -> None:
     async def republish(after: datetime, ch: Any) -> restore_backlog.Republished:
         return restore_backlog.Republished(0, 0)
 
+    async def no_removals(*, actor: str) -> int:
+        return 0
+
     monkeypatch.setattr(restore_reconcile, "covers", covers)
     monkeypatch.setattr(restore_reconcile, "republish", republish)
+    monkeypatch.setattr(restore_reconcile, "record_carried_removals", no_removals)
 
 
 @pytest.fixture(autouse=True)
@@ -412,8 +422,9 @@ def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
 def test_the_label_state_step_marks_once_its_label_sets_are_gone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The removal entries go first and mark nothing: a copy restored between the two
-    tables holds no mark, so its replay deletes the label sets too."""
+    """The removal entries and the label sets go first and mark nothing, the mirrors' item
+    sets last: a copy restored between the tables holds no mark, so its replay deletes the
+    rest too."""
     from server.core import pg
     from server.erasure.store import consent, steps_pg
 
@@ -426,7 +437,8 @@ def test_the_label_state_step_marks_once_its_label_sets_are_gone(
             events.append(("commit",))
 
         async def fetchval(self, sql: str, org: str, namespace: str, limit: int) -> int:
-            table = "removals" if "DELETE FROM loom.label_removals" in sql else "sets"
+            tables = {"label_removals": "removals", "label_item_sets": "items"}
+            table = next((t for name, t in tables.items() if f"FROM loom.{name}" in sql), "sets")
             events.append(("delete", table, namespace))
             return 1
 
@@ -446,12 +458,14 @@ def test_the_label_state_step_marks_once_its_label_sets_are_gone(
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
     monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
 
-    assert asyncio.run(steps_pg.delete_pg_label_state_by_namespace("o", ["n~derived", "n"])) == 4
+    assert asyncio.run(steps_pg.delete_pg_label_state_by_namespace("o", ["n~derived", "n"])) == 6
     assert events == [
         ("delete", "removals", "n"), ("commit",),
         ("delete", "removals", "n~derived"), ("commit",),
         ("delete", "sets", "n"), ("commit",),
-        ("delete", "sets", "n~derived"), ("mark",), ("commit",),
+        ("delete", "sets", "n~derived"), ("commit",),
+        ("delete", "items", "n"), ("commit",),
+        ("delete", "items", "n~derived"), ("mark",), ("commit",),
     ]  # fmt: skip
 
 
@@ -1122,6 +1136,7 @@ def test_later_writes_counts_a_session_s_postgres_rows(monkeypatch: pytest.Monke
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "pg_run_reads.delete",
+        "pg_run_read_items.delete",
     }
     after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
     assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
@@ -1313,7 +1328,8 @@ def test_pg_written_after_counts_the_conversation_heads_written_since(
 ) -> None:
     """A message head counts by its version, the commit's clock in microseconds, and in a
     user's scope by its saver or its releaser, whom a release names alone; a thread head
-    counts by its last write. A session counts its own heads the same way."""
+    counts by its last write. A session counts its own heads the same way, its run reads by
+    their first read and their item entries by their newest read."""
     import contextlib
 
     from server.core import pg
@@ -1362,11 +1378,12 @@ def test_pg_written_after_counts_the_conversation_heads_written_since(
     )
     assert asyncio.run(count("o", "n", "s", after, set(PG_ONLY_STEPS))) == 2
     sql, _ = asked.pop()
-    assert sql.count("SELECT count(*)") == 4 and "loom.conversation_threads" in sql
-    assert (
-        "loom.run_reads WHERE org = $1 AND session_namespace = $2 AND session_id = $3 "
-        "AND first_read_at > $4"
-    ) in sql
+    assert sql.count("SELECT count(*)") == 5 and "loom.conversation_threads" in sql
+    for table in ("loom.run_reads", "loom.run_read_items"):
+        assert (
+            f"{table} WHERE org = $1 AND session_namespace = $2 AND session_id = $3 "
+            "AND first_read_at > $4"
+        ) in sql
     assert asyncio.run(count("o", "n", "s", after, {"pg_memory.delete"})) == 0 and not asked
 
 
@@ -1476,7 +1493,7 @@ def test_a_clickhouse_restore_erases_then_republishes_then_redacts(
     async def completed_since(restored: str, after: datetime) -> list[dict[str, Any]]:
         return [{"id": "e1", "org": "o", "scope_type": "user_id", "scope_value": "u"}]
 
-    async def still_open(restored: str) -> list[dict[str, Any]]:
+    async def still_open(restored: str, point: datetime) -> list[dict[str, Any]]:
         return [{"id": "e2", "scope_type": "user_id"}]
 
     async def requeue(entry: Any, restored: str, point: datetime) -> None:
@@ -1541,6 +1558,32 @@ def test_a_clickhouse_restore_erases_then_republishes_then_redacts(
     ]
     # From the margin before the point, as the redactions are.
     assert sent == [point - pg.write_margin()]
+
+
+@pytest.mark.parametrize(("authority", "state"), [(True, "covered"), (False, "refused")])
+def test_a_head_a_replayed_redaction_refuses_after_a_clickhouse_restore(
+    monkeypatch: pytest.MonkeyPatch, authority: bool, state: str
+) -> None:
+    """Under the Postgres authority Postgres holds a refused head's version redacted
+    ("covered"); with none the refused head is the restored copy's own, which `loom
+    reconcile` lists for re-issue ("refused"). Fails when both answer one state."""
+    from types import SimpleNamespace
+
+    import server.memory.store as memory_repo
+    from server.memory.api.models_crud import MemoryRedactOutput
+    from server.memory.app import curation, restore_reconcile
+
+    async def find(*_: Any) -> Any:
+        return SimpleNamespace(namespace="team", user_id="ci", memory_key="k")
+
+    async def refused_head(*_: Any, **__: Any) -> MemoryRedactOutput:
+        return MemoryRedactOutput(redacted=False, refused_head=True)
+
+    monkeypatch.setattr(memory_repo, "find_history_target", find)
+    monkeypatch.setattr(curation, "redact_version", refused_head)
+    monkeypatch.setattr(pg, "enabled", lambda: authority)
+    entry = {"org": "org-a", "memory_id": "m1", "version": 7, "redaction_reason": "leak|ci"}
+    assert asyncio.run(restore_reconcile.replay_redaction(entry, "clickhouse")) == state
 
 
 def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_memory_redact(
@@ -2090,22 +2133,240 @@ def test_a_postgres_reconcile_lists_the_erasures_abandoned_since_the_point(
     assert listing.rows == 3  # the two, beside the one redaction to run again
 
 
-def test_a_clickhouse_reconcile_reads_no_erasure_abandoned_since_the_point(
+def test_a_clickhouse_reconcile_reads_the_abandoned_erasures_of_the_postgres_ledger_alone(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """After a ClickHouse restore the list of the erasures abandoned since the point is
-    not read and no line names it."""
-    from server.erasure.store import ledger
+    """After a ClickHouse restore ClickHouse's list of the erasures abandoned since the
+    point is not read. The Postgres ledger names those requested before the days the
+    recovery worker resumes, read with the point, and their line follows the open one."""
+    from server.erasure.store import ledger, pg_ledger
+
+    point = _now()
+    asked: list[datetime] = []
 
     async def unread(since: datetime) -> list[dict[str, Any]]:
-        raise AssertionError("a ClickHouse restore read the erasures abandoned since")
+        raise AssertionError("a ClickHouse restore read ClickHouse's abandoned erasures")
+
+    async def past_recovery(since: datetime) -> list[dict[str, Any]]:
+        asked.append(since)
+        return []
 
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     monkeypatch.setattr(ledger, "abandoned_since", unread)
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=[]))
+    monkeypatch.setattr(pg_ledger, "abandoned_past_recovery", past_recovery)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=True, ch=_CH(), steps=[]))
     assert rc == 0
-    out = capsys.readouterr().out
-    assert "erasures still open: 1" in out and "erasures abandoned since" not in out
+    assert (
+        "  erasures still open: 1, 0 of them abandoned since the point, left to the recovery "
+        "worker unless the restored ledger shows them ended\n"
+        "  erasures abandoned since, requested before the days the recovery worker resumes: "
+        "0, each to request again\n"
+        "  redactions to run again: 1\n"
+    ) in capsys.readouterr().out
+    assert asked == [point]
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_clickhouse_reconcile_counts_the_erasures_abandoned_since_the_point_with_the_open_ones(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    """After a ClickHouse restore the open erasures are read with the point, and the open
+    line counts those of them the ledger records as abandoned since it. An applied run
+    leaves each to the recovery worker and counts them in its `open_erasures` step; a dry
+    run requeues none."""
+    point = _now()
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    asked: list[tuple[Any, ...]] = []
+    requeued: list[str] = []
+
+    async def still_open(*a: Any) -> list[dict[str, Any]]:
+        asked.append(a)
+        user = {"id": "e2", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
+        namespace = {"id": "e3", "org": "org-b", "scope_type": "namespace", "scope_value": "a"}
+        return [{**user, "abandoned_at": point}, {**namespace, "abandoned_at": None}]
+
+    async def requeue(entry: Any, restored: str, at: datetime) -> None:
+        requeued.append(entry["id"])
+
+    monkeypatch.setattr(replay, "still_open", still_open)
+    monkeypatch.setattr(replay, "requeue", requeue)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=apply, ch=_CH(), steps=steps))
+    assert rc == 0
+    assert (
+        "  erasures still open: 2, 1 of them abandoned since the point, left to the recovery "
+        "worker unless the restored ledger shows them ended\n"
+    ) in capsys.readouterr().out
+    assert asked == [("clickhouse", point)]
+    assert requeued == (["e2", "e3"] if apply else [])
+    if apply:
+        (open_step,) = [step for step in steps if step.step == "open_erasures"]
+        assert open_step.rows == 2
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_clickhouse_reconcile_names_the_abandoned_erasures_the_worker_resumes_no_longer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    """Of two erasures the Postgres ledger records as abandoned since the point of a
+    ClickHouse restore, the open list holds the one requested within the days the recovery
+    worker resumes. The one requested before them is in the ledger's other list and is
+    printed under a line of its own, to request again. An applied run requeues the open
+    list alone and counts it in its `open_erasures` step; the `list` step counts both
+    lists, and the run exits 0."""
+    from server.erasure.store import pg_ledger
+
+    point = _now()
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    session = json.dumps({"namespace": "a", "session_id": "s1"})
+    user = {"id": "e2", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
+    namespace = {"id": "e3", "org": "org-b", "scope_type": "namespace", "scope_value": "a"}
+    older = {"id": "e4", "org": "org-a", "scope_type": "session", "scope_value": session}
+    ledger_rows = {
+        "open": [{**user, "abandoned_at": point}, {**namespace, "abandoned_at": None}],
+        "past recovery": [{**older, "abandoned_at": point}],
+    }
+    asked: list[tuple[str, datetime]] = []
+    requeued: list[str] = []
+
+    def listing(name: str) -> Any:
+        async def read(since: datetime) -> list[dict[str, Any]]:
+            asked.append((name, since))
+            return ledger_rows[name]
+
+        return read
+
+    async def still_open(restored: str, since: datetime) -> list[dict[str, Any]]:
+        return await pg_ledger.still_open(since)
+
+    async def requeue(entry: Any, restored: str, at: datetime) -> None:
+        requeued.append(entry["id"])
+
+    monkeypatch.setattr(pg_ledger, "still_open", listing("open"))
+    monkeypatch.setattr(pg_ledger, "abandoned_past_recovery", listing("past recovery"))
+    monkeypatch.setattr(replay, "still_open", still_open)
+    monkeypatch.setattr(replay, "requeue", requeue)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=apply, ch=_CH(), steps=steps))
+    assert rc == 0
+    assert (
+        "  erasures still open: 2, 1 of them abandoned since the point, left to the recovery "
+        "worker unless the restored ledger shows them ended\n"
+        "  erasures abandoned since, requested before the days the recovery worker resumes: "
+        "1, each to request again\n"
+        f"    erasure e4: org org-a, session {session}\n"
+        "  redactions to run again: 1\n"
+    ) in capsys.readouterr().out
+    assert asked == [("open", point), ("past recovery", point)]
+    assert requeued == (["e2", "e3"] if apply else [])
+    rows = {step.step: step.rows for step in steps}
+    # One completed erasure, the two open ones, the one named and one redaction.
+    assert rows["list"] == 5
+    if apply:
+        assert rows["open_erasures"] == 2
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_the_journal_replay_skips_the_erasure_a_clickhouse_reconcile_names_for_a_new_request(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """Under the Postgres authority after a ClickHouse restore, the journal holds the
+    request record, with no receipt, of an erasure the reconcile names for a new request.
+    The journal's replay skips the record, in a dry run and an apply alike: the one
+    requeue of the run is the open erasure's, and the recovery target is met."""
+    from server.cli import journal_replay
+    from server.core import governance_journal
+    from server.core import governance_journal_store as journal_store
+    from server.erasure.store import pg_ledger
+    from tests.fixtures.governance import (
+        MemoryJournalStore,
+        genesis_pending,
+        journal_env,
+        outbox_row,
+    )
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(journal_replay, "_missing_rows", AsyncMock(return_value=[]))
+    point = _now() - timedelta(hours=1)
+    request = outbox_row(
+        point + timedelta(minutes=30),
+        body={"erasure_id": "e4", "scope_type": "user_id", "scope_value": "u1"},
+        kind="erasure.request",
+        record_id=governance_journal.erasure_record_id("e4"),
+    )
+    st = MemoryJournalStore()
+    genesis = genesis_pending(
+        journal_env(monkeypatch), coverage_start="2026-01-01T00:00:00.000000Z"
+    )
+    asyncio.run(st.append([genesis, journal_store.Pending.from_row({**request, "namespace": ""})]))
+    requeued: list[str] = []
+
+    async def past_recovery(since: datetime) -> list[dict[str, Any]]:
+        named = {"id": "e4", "org": "acme", "scope_type": "user_id", "scope_value": "u1"}
+        return [{**named, "abandoned_at": since}]
+
+    async def requeue(entry: Any, restored: str, at: datetime) -> None:
+        requeued.append(str(entry["id"]))
+
+    monkeypatch.setattr(pg_ledger, "abandoned_past_recovery", past_recovery)
+    monkeypatch.setattr(replay, "requeue", requeue)
+    points = journal_replay.parse_points([point.isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=apply, store=st.kind)
+    journal = journal_replay.JournalRun(points, report, st)
+    run = cli_restore.reconcile(
+        "clickhouse", point, apply=apply, ch=_CH(), steps=[], journal=journal
+    )
+    assert asyncio.run(run) == 0
+    assert [(r.kind, r.status, r.detail) for r in report.restrictive] == [
+        ("erasure.request", "skipped", "named by the reconcile for a new request")
+    ]
+    assert requeued == (["e2"] if apply else [])
+    assert report.recovery_target_met
+
+
+def test_a_postgres_reconcile_hands_the_journal_replay_no_erasure_to_request_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a Postgres restore the erasures ClickHouse records as abandoned since the
+    point are printed for the operator's resume and not handed to the journal's replay
+    as ones to request again; after a ClickHouse restore the ones the Postgres ledger
+    names are, by their ids, beside the ledger's completed and open ones."""
+    from server.cli import journal_replay
+    from server.erasure.store import ledger, pg_ledger
+    from tests.fixtures.governance import MemoryJournalStore
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def abandoned(since: datetime) -> list[dict[str, Any]]:
+        return [{"id": "e4", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}]
+
+    monkeypatch.setattr(ledger, "abandoned_since", abandoned)
+    monkeypatch.setattr(pg_ledger, "abandoned_past_recovery", abandoned)
+    monkeypatch.setattr(journal_replay, "_missing_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(cli_restore, "_journal_ready", AsyncMock(return_value=0))
+    monkeypatch.setattr(cli_restore, "_refusal", AsyncMock(return_value=""))
+    # No Postgres here to count the instance transfers a Postgres restore ends.
+    monkeypatch.setattr(cli_restore, "_transfers", AsyncMock(return_value=0))
+
+    def handed(store: Any) -> tuple[list[str], list[str]]:
+        seen: dict[str, Any] = {}
+
+        async def replayed(restored: str, **k: Any) -> int:
+            seen.update(k)
+            return 0
+
+        points = journal_replay.parse_points([_now().isoformat()])
+        report = journal_replay.new_report(store, points, apply=False, store="bucket")
+        journal = journal_replay.JournalRun(points, report, MemoryJournalStore(), replays=True)
+        monkeypatch.setattr(journal, "replay", replayed)
+        run = cli_restore.reconcile(store, _now(), apply=False, ch=_CH(), steps=[], journal=journal)
+        assert asyncio.run(run) == 0
+        return list(seen["from_ledger"]), list(seen["to_request_again"])
+
+    assert handed("clickhouse") == (["e1", "e2"], ["e4"])
+    assert handed("postgres") == (["e1", "e2"], [])
 
 
 def test_a_dry_run_says_when_every_head_is_republished(
@@ -2460,6 +2721,31 @@ def test_a_postgres_reconcile_whose_step_raises_leaves_its_restore_record(
     assert (mark["listed"], mark["failed"], mark["completed"]) == (listed, failed, False)
 
 
+@pytest.mark.parametrize("refusal", ["point", "originals"])
+def test_an_applied_reconcile_refused_before_it_changes_anything_leaves_no_restore_record(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], refusal: str
+) -> None:
+    """A run refused before its first step, by its arguments or because the bucket walk
+    would lose an original, changed no store: it exits 2 and hands the outbox nothing."""
+    from server.core import pg
+    from server.knowledge.app import originals_restore
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    if refusal == "point":
+        rows = _outbox(monkeypatch)
+        restored, point = "clickhouse", _now() + timedelta(hours=1)
+    else:
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        rows = _outbox(monkeypatch, into="insert_pg")
+        monkeypatch.setattr(settings, "document_s3_bucket", "originals")
+        monkeypatch.setattr(originals_restore, "unnamed_in_bucket", AsyncMock(return_value=2))
+        restored, point = "postgres", _now()
+    run = cli_restore.reconcile(restored, point, apply=True, live=True, ch=_CH(), steps=[])
+    assert asyncio.run(run) == 2
+    assert "loom reconcile: refused:" in capsys.readouterr().err
+    assert rows == []
+
+
 def test_a_refused_restore_record_fails_the_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2505,6 +2791,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "erasures",
                 "open_erasures",
                 "index_reset",
+                "label_removals",
                 "records",
                 "redactions",
                 "documents_ahead",
@@ -3673,6 +3960,199 @@ def test_a_postgres_replay_whose_name_rewrite_fails_leaves_its_row_open_and_name
     assert not any(n.startswith("complete") for n in order)
 
 
+@pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
+def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
+    monkeypatch: pytest.MonkeyPatch, restored: str
+) -> None:
+    """The label reach runs again after a restore of either store, with the plan its
+    request row registered: run with no plan, or not at all after a Postgres restore, it
+    would leave the rows labelled with the erased name that the restore brought back. Its
+    wait rows take the reference of the entry the replay runs."""
+    from server.erasure.app import label_reach, saga_steps
+    from server.erasure.store import pg_ledger, steps_labels
+    from server.memory.app import labels
+
+    order: list[str] = []
+    erased: list[tuple[str, Any, str]] = []
+    _steps(monkeypatch, order)
+    steps = tuple(
+        (n, label_reach.erase_label_reached if n == label_reach.STEP else step)
+        for n, step in saga_steps.NAMESPACE_STEPS
+    )
+    monkeypatch.setattr(saga_steps, "NAMESPACE_STEPS", steps)
+
+    async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
+        assert names == ["r"]
+        return {"other": labels.Reached((), ("r#5:everyone",))}
+
+    async def erase(
+        org: str, erasure_id: str, n: str, r: Any, admitted: Any, *, reference: str
+    ) -> Any:
+        erased.append((n, admitted, reference))
+        return 1, {}
+
+    async def counted(*a: Any, **k: Any) -> int:
+        return 0
+
+    async def none(*a: Any, **k: Any) -> Any:
+        return None
+
+    async def unmarked(org: str, erasure_id: str) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(labels, "label_reached_rows", reached)
+    monkeypatch.setattr(label_reach, "_erase", erase)
+    monkeypatch.setattr(steps_labels, "count_outside", counted)
+    monkeypatch.setattr(pg_ledger, "record", none)
+    monkeypatch.setattr(pg_ledger, "pg_steps", unmarked)
+    monkeypatch.setattr(pg_ledger, "complete", none)
+    monkeypatch.setattr(replay, "checkpoint", none)
+    monkeypatch.setattr(replay.audit, "emit", none)
+    # After a ClickHouse restore the entry is Postgres's ledger row, which keeps the plan.
+    entry = _completed(
+        scope_type="namespace",
+        scope_value="r",
+        detail=json.dumps({"label_reach": "org"}),
+        reference="req-made-up-1",
+    )
+    assert asyncio.run(replay.replay(entry, restored, _now())) == "completed"
+    assert erased == [("other", None, "req-made-up-1")]
+
+
+def test_the_postgres_ledger_row_keeps_the_detail_its_saga_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay after a ClickHouse restore, and the saga the recovery worker resumes after
+    one, read a namespace erasure's reach plan from Postgres's ledger row."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    plan = json.dumps({"label_reach": {"other": [0]}})
+    stored: dict[str, Any] = {}
+
+    async def execute(sql: str, *args: Any) -> str:
+        assert "detail" in sql.split("VALUES")[0]
+        stored["detail"] = args[9]
+        return "INSERT 0 1"
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert " detail FROM loom.erasure_ledger" in sql
+        return [{**_completed(), "pg_steps": [], "detail": stored["detail"]}]
+
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    asyncio.run(pg_ledger.record({**_open([]), "scope_type": "namespace", "detail": plan}))
+    (entry,) = asyncio.run(pg_ledger.completed_since(_now()))
+    assert replay._request(entry)[1]["detail"] == plan
+
+
+def test_a_ledger_row_copied_before_its_saga_recorded_it_keeps_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recovery pass can copy ClickHouse's row in before the saga records it: when the
+    registration's failed checkpoint forgot the Postgres row and the recovery worker
+    resumes the saga, or after a Postgres restore while workers run before `loom
+    reconcile`. The copy carries a namespace erasure's plan, and a record fills a row
+    copied with none, so a replay after a later ClickHouse restore runs the step by its
+    plan. A speaker saga's detail, its run's progress, stays ClickHouse's alone."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    plan = json.dumps({"label_reach": {"other": [0]}})
+    progress = json.dumps({"counts": {}})
+    copied = {
+        **_completed(completed_at=None, abandoned_at=None),
+        "purge": False,
+        "requester": "ops",
+        "urgency": "normal",
+        "mirror_marked": False,
+    }
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert " detail, " in sql
+            return [
+                {**copied, "scope_type": "namespace", "detail": plan},
+                {**copied, "scope_type": "speaker", "detail": progress},
+            ]
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "INSERT 0 2"
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return []  # no row left open here
+
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_ledger, "_cursor", None)
+    asyncio.run(pg_ledger.backfill(10, ch=_ClickHouse()))  # type: ignore[arg-type]
+    ((_sql, args),) = sent
+    assert args[11] == [plan, ""]
+    asyncio.run(pg_ledger.record({**copied, "scope_type": "namespace", "detail": plan}))
+    asyncio.run(pg_ledger.record({**copied, "scope_type": "speaker", "detail": progress}))
+    assert [a[9] for _sql, a in sent[1:]] == [plan, ""]
+    # Either write, meeting a stored row with no detail, fills it, and keeps one stored.
+    fill = "detail = CASE WHEN l.detail = '' THEN EXCLUDED.detail ELSE l.detail END"
+    when = "(l.detail = '' AND EXCLUDED.detail <> '')"
+    assert all(fill in sql and when in sql for sql, _a in sent)
+
+
+def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user saga whose Postgres row lacks its pin (a Postgres restore, or a lost commit,
+    between the saga's record and its pin) holds the pin in ClickHouse's `detail` alone.
+    The recovery pass's copy carries the pin into `person_hashes`, an empty one too, as a
+    record does, so a replay after a later ClickHouse restore keys the hashes its saga
+    pinned once the directory no longer ties the user's emails. Another scope's `detail`
+    pins nothing. What a stored row keeps on a conflict:
+    `tests/integration/test_erasure_ledger_fences_pg.py`."""
+    from server.core import pg
+    from server.erasure.domain.receipts import pin_detail
+    from server.erasure.store import pg_ledger
+
+    copied = {
+        **_completed(completed_at=None, abandoned_at=None),
+        "purge": True,
+        "requester": "ops",
+        "urgency": "normal",
+        "mirror_marked": False,
+    }
+    pinned = {**copied, "detail": pin_detail(["h1", "h2"])}
+    rows = [
+        pinned,
+        {**copied, "detail": pin_detail([])},
+        {**copied, "detail": ""},
+        {**pinned, "scope_type": "namespace"},
+    ]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "INSERT 0 4"
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return []  # no row left open here
+
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_ledger, "_cursor", None)
+    asyncio.run(pg_ledger.backfill(10, ch=_ClickHouse()))  # type: ignore[arg-type]
+    ((_sql, args),) = sent
+    assert [pin and json.loads(pin) for pin in args[12]] == [["h1", "h2"], [], None, None]
+    # A user saga's detail is its run's progress; a namespace erasure's, its plan, is kept.
+    assert args[11] == ["", "", "", pinned["detail"]]
+    for row in rows:
+        asyncio.run(pg_ledger.record(row))
+    assert [a[10] for _sql, a in sent[1:]] == [["h1", "h2"], [], None, None]
+
+
 def _clickhouse_replay(
     monkeypatch: pytest.MonkeyPatch, fail: bool, done: list[str] | None = None, **entry: Any
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -4409,18 +4889,29 @@ def test_a_clickhouse_replay_sends_each_document_statement_under_the_hold_filter
 @pytest.mark.legal_holds
 @pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES)
 @pytest.mark.parametrize("done", [None, [_RECORD]])
+@pytest.mark.parametrize("reference", ["", "req-made-up-1"])
 def test_a_clickhouse_replay_records_the_held_documents_again(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str, done: list[str] | None
+    monkeypatch: pytest.MonkeyPatch,
+    scope_type: str,
+    scope_value: str,
+    done: list[str] | None,
+    reference: str,
 ) -> None:
     """A replay after a ClickHouse restore, which restored `loom.erasure_hold_waits`
     too, writes one `waiting` row of the erasure for the held document, whatever the
-    restored checkpoint names. The pending row it writes first does not list the record
-    among the steps done, and its completed row names it."""
+    restored checkpoint names. The row carries the reference of the entry the replay
+    runs. The pending row it writes first does not list the record among the steps
+    done, and its completed row names it."""
     written = _holds(monkeypatch)
     order: list[str] = []
     _steps(monkeypatch, order)
     status, checkpoints = _recorded_replay(
-        monkeypatch, "clickhouse", done=done, scope_type=scope_type, scope_value=scope_value
+        monkeypatch,
+        "clickhouse",
+        done=done,
+        scope_type=scope_type,
+        scope_value=scope_value,
+        reference=reference,
     )
     assert status == "completed"
     (row,) = written
@@ -4428,6 +4919,7 @@ def test_a_clickhouse_replay_records_the_held_documents_again(
     assert str(row["erasure_id"]) == _open([])["id"] and row["hold_ids"] == [1]
     assert row["scope_type"] == scope_type and row["source_name"] == "plans"
     assert row["user_id"] == ("u" if scope_type == "user_id" else "-")
+    assert row["reference"] == reference
     assert checkpoints[0]["status"] == "failed"
     assert _RECORD not in checkpoints[0]["steps_completed"]
     assert checkpoints[-1]["status"] == "completed"
@@ -4464,15 +4956,18 @@ def _filters_seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 async def _saga_steps_run(monkeypatch: pytest.MonkeyPatch, scope_type: str, scope: Any) -> None:
     """Every step of the erasure's own run over `scope`, under the storage authority
-    set, with no backend, no census and no ledger."""
+    set, with no backend, no census, no ledger and no owner notice."""
     from server.core import namespace_write_marks
-    from server.erasure.app import backends, saga
+    from server.erasure.app import backends, owner_notices, saga
     from server.erasure.store import ledger, pg_ledger
 
     async def none(*_a: Any, **_k: Any) -> int:
         return 0
 
     monkeypatch.setattr(saga, "_step_verify_residue", none)
+    # The owner steps sit outside the step tables, which no replay runs.
+    monkeypatch.setattr(owner_notices, "capture_namespace", none)
+    monkeypatch.setattr(owner_notices, "notify_namespace", none)
     monkeypatch.setattr(backends, "all_backends", lambda: [])
     monkeypatch.setattr(ledger, "insert_request_checkpoint", none)
     monkeypatch.setattr(pg_ledger, "reopen", none)
@@ -4825,6 +5320,8 @@ def _owed_held_heads(
             return []
         if "sha FROM loom.knowledge_deliveries" in sql:  # the heads name no original
             return []
+        if "octet_length(v)" in sql:  # no name longer in bytes than in characters
+            return []
         assert "FROM loom.knowledge_heads h " in sql
         before = args[-1] if "h.committed_at < " in sql else None
         head = {"namespace": "legal", "tags": ["source:plans"], "blob_path": ""}
@@ -4879,7 +5376,9 @@ def test_a_clickhouse_replay_passes_its_bound_to_the_read_of_the_owed_held_heads
     assert [row["source_uri"] for row in written] == ["doc://same-second"]
 
     written.clear()
-    record = saga_steps.record_held_waits("o", scope_type, scope_value, erasure_id=_REPLAYED)
+    record = saga_steps.record_held_waits(
+        "o", scope_type, scope_value, erasure_id=_REPLAYED, reference=""
+    )
     assert asyncio.run(record) == 2
     assert sorted(row["source_uri"] for row in written) == [
         "doc://next-second",
@@ -5040,7 +5539,9 @@ def test_a_clickhouse_replay_gives_its_bound_to_each_read_of_the_heads_its_erasu
     assert [c for c in calls if "read" in c] == [asked] * (len(steps) + 1)
 
     calls.clear()
-    record = saga_steps.record_held_waits("o", scope_type, scope_value, erasure_id=_REPLAYED)
+    record = saga_steps.record_held_waits(
+        "o", scope_type, scope_value, erasure_id=_REPLAYED, reference=""
+    )
     assert asyncio.run(record) == 0
     assert calls == [{"read": kind, "before": None, "in_force_from": None}]
 
@@ -5291,6 +5792,141 @@ def test_a_requeue_keeps_the_postgres_steps_the_authority_records(
         assert ck["steps_completed"] == ["pg_knowledge.delete", "pg_memory.delete"]
 
 
+def test_the_open_erasures_of_the_postgres_ledger_include_those_abandoned_since_the_point_that_the_worker_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The open erasures of a ClickHouse restored to `point` are those with no terminal
+    state and those abandoned from the point's whole second on that were requested within
+    the days the recovery worker resumes, less a day: one statement, bound to the point.
+    The ledger's other list is the rest of those abandoned from that second on, in one
+    statement too."""
+    from server.erasure.store import pg_ledger
+    from server.erasure.store.ledger import LIVE_LEDGER
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    point = _now()
+    # The recovery worker's reads take 89 days of requests, six of a session erasure's.
+    assert LIVE_LEDGER == (
+        "requested_at > now() - INTERVAL 89 DAY "
+        "AND (scope_type != 'session' OR requested_at > now() - INTERVAL 6 DAY)"
+    )
+    resumed = (
+        "requested_at > now() - interval '88 days' "
+        "AND (scope_type <> 'session' OR requested_at > now() - interval '5 days')"
+    )
+    since = "abandoned_at >= date_trunc('second', $1::timestamptz)"
+    assert asyncio.run(pg_ledger.still_open(point)) == []
+    assert asyncio.run(_abandoned_past_recovery(point)) == []
+    assert [sql.split(" FROM ")[1] for sql, _args in sent] == [
+        "loom.erasure_ledger WHERE completed_at IS NULL AND (abandoned_at IS NULL "
+        f"OR ({since} AND {resumed})) ORDER BY requested_at, org, id",
+        f"loom.erasure_ledger WHERE completed_at IS NULL AND {since} AND NOT ({resumed}) "
+        "ORDER BY requested_at, org, id",
+    ]
+    assert [args for _sql, args in sent] == [(point,), (point,)]
+
+
+def test_the_open_erasures_after_a_clickhouse_restore_are_read_with_the_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a ClickHouse restore the open erasures are the Postgres ledger's, read with
+    the point; after a Postgres restore they are ClickHouse's, and the Postgres ledger is
+    not read."""
+    from server.erasure.store import ledger, pg_ledger
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def of_postgres(point: datetime) -> list[dict[str, Any]]:
+        asked.append(("postgres ledger", point))
+        return [{"id": "e1"}]
+
+    async def of_clickhouse() -> list[dict[str, Any]]:
+        asked.append(("clickhouse ledger",))
+        return [{"id": "e2"}]
+
+    monkeypatch.setattr(pg_ledger, "still_open", of_postgres)
+    monkeypatch.setattr(ledger, "still_open", of_clickhouse)
+    point = _now()
+    assert asyncio.run(replay.still_open("clickhouse", point)) == [{"id": "e1"}]
+    assert asyncio.run(replay.still_open("postgres", point)) == [{"id": "e2"}]
+    assert asked == [("postgres ledger", point), ("clickhouse ledger",)]
+
+
+def test_the_abandoned_erasures_a_reconcile_names_are_read_from_the_other_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a ClickHouse restore the erasures a reconcile names as abandoned since the
+    point are the Postgres ledger's, those requested before the days the recovery worker
+    resumes; after a Postgres restore they are ClickHouse's. Neither reads the restored
+    store's list."""
+    from server.erasure.store import ledger, pg_ledger
+
+    asked: list[tuple[str, datetime]] = []
+
+    async def of_postgres(point: datetime) -> list[dict[str, Any]]:
+        asked.append(("postgres ledger", point))
+        return [{"id": "e1"}]
+
+    async def of_clickhouse(point: datetime) -> list[dict[str, Any]]:
+        asked.append(("clickhouse ledger", point))
+        return [{"id": "e2"}]
+
+    monkeypatch.setattr(pg_ledger, "abandoned_past_recovery", of_postgres)
+    monkeypatch.setattr(ledger, "abandoned_since", of_clickhouse)
+    point = _now()
+    assert asyncio.run(replay.abandoned_since("clickhouse", point)) == [{"id": "e1"}]
+    assert asyncio.run(replay.abandoned_since("postgres", point)) == [{"id": "e2"}]
+    assert asked == [("postgres ledger", point), ("clickhouse ledger", point)]
+
+
+@pytest.mark.parametrize(
+    ("restored", "authority"), [("clickhouse", True), ("postgres", True), ("clickhouse", False)]
+)
+def test_a_requeue_clears_the_abandonment_of_the_ledger_row_after_its_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, restored: str, authority: bool
+) -> None:
+    """Under the Postgres authority a requeue clears an abandonment of the erasure's
+    ledger row after its `in_progress` checkpoint, after a restore of either store: the
+    row of an erasure left to the recovery worker reads open. After a ClickHouse restore
+    the checkpoint names the Postgres steps the ledger row records, with its attempts
+    counted from one. An entry from the governance journal, with no Postgres authority,
+    has no ledger row."""
+    from server.erasure.store import pg_ledger
+
+    calls: list[tuple[Any, ...]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        calls.append(("checkpoint", kw["status"], kw["steps_completed"], kw["row"]["attempts"]))
+
+    async def reopen(org: str, erasure_id: str) -> None:
+        calls.append(("reopen", org, erasure_id))
+
+    async def record(row: Any) -> None:
+        calls.append(("record",))
+
+    async def marked(org: str, erasure_id: str) -> set[str]:
+        return {"pg_memory.delete"}
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority)
+    monkeypatch.setattr(replay, "checkpoint", checkpoint)
+    monkeypatch.setattr(pg_ledger, "reopen", reopen)
+    monkeypatch.setattr(pg_ledger, "record", record)
+    monkeypatch.setattr(pg_ledger, "pg_steps", marked)
+    entry = {**_open([]), "abandoned_at": _now(), "pg_steps": ["pg_memory.delete"]}
+    asyncio.run(replay.requeue(entry, restored, _now()))  # type: ignore[arg-type]
+    attempts = 1 if restored == "clickhouse" else entry["attempts"]
+    running = ("checkpoint", "in_progress", ["pg_memory.delete"], attempts)
+    ended = [running, ("reopen", "o", entry["id"])] if authority else [running]
+    assert calls[-len(ended) :] == ended
+    assert [c for c in calls if c[0] == "reopen"] == ended[1:]
+
+
 def _ledger_around_a_point() -> tuple[list[str], datetime]:
     """`loom.erasure_requests` with six rows of org `o`, each scope named for its state
     and whether its last checkpoint is an hour before or after the point; and the point."""
@@ -5527,9 +6163,13 @@ def test_a_requeue_marks_the_ledger_row_of_an_erasure_the_restored_row_ended(
     async def no_checkpoint(**kw: Any) -> None:
         raise AssertionError("requeued an erasure that ended")
 
+    async def no_reopen(org: str, erasure_id: str) -> None:
+        raise AssertionError("reopened the ledger row of an erasure that ended")
+
     monkeypatch.setattr(ledger, "trusted_row", restored)
     monkeypatch.setattr(pg_ledger, "complete", mark("completed"))
     monkeypatch.setattr(pg_ledger, "abandon", mark("abandoned"))
+    monkeypatch.setattr(pg_ledger, "reopen", no_reopen)
     monkeypatch.setattr(replay, "checkpoint", no_checkpoint)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     asyncio.run(replay.requeue(_open([]), "clickhouse", _now()))  # type: ignore[arg-type]
@@ -5816,7 +6456,8 @@ def test_the_recovery_pass_keeps_the_postgres_ledger_and_marks_an_abandonment(
 ) -> None:
     """Each pass copies ClickHouse's ledger in and sweeps old rows, counting both, and a
     failure there is noted without stopping the pass; an abandoned saga's row is marked
-    abandoned, so a reconcile never runs it again."""
+    abandoned, so no reconcile runs it, and one of ClickHouse restored to before the
+    abandonment leaves it to the recovery worker or names it for a new request."""
     from server.core import pg
     from server.erasure.app import saga
     from server.erasure.store import pg_ledger
@@ -6072,8 +6713,9 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
     it holds at the same version is not, and neither is the head of a document whose
     privacy removal record reads `purged`: one that carries the document id the record
     names, and one the record does not name that was committed before the record entered
-    that state. Of those held it lists the ones no hold covers. The next page starts after
-    the last key of the one before."""
+    that state. A head a record matches that was written above the version the record
+    holds is held as any other. Of those held it lists the ones no hold covers. The next
+    page starts after the last key of the one before."""
     from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.store import pg_documents
 
@@ -6096,13 +6738,20 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
     asked: list[Any] = []
     at = _now()
 
-    async def purged_heads(org: str, ns: str, found: Any) -> dict[str, tuple[int, bool]]:
+    async def purged_heads(org: str, ns: str, found: Any) -> dict[str, tuple[int, bool, bool]]:
         asked.append((org, ns, sorted(found)))
-        # The record names the head at kb://c; the one at kb://d carries another id and
-        # was committed before the record entered `purged`.
-        return {"kb://c": (1, True), "kb://d": (4, False)}
+        # The record names the head at kb://c; the one at kb://d carries another id. Each
+        # was committed before its record, which holds no version, entered `purged`. The
+        # head at kb://b stands above the version its record holds.
+        matched = {
+            "kb://b": (3, False, False),
+            "kb://c": (1, True, True),
+            "kb://d": (4, False, True),
+        }
+        return {uri: matched[uri] for uri, _, _, _ in found}
 
-    hashes = {address_sha256(u): u for u in ("kb://c", "kb://d")}
+    below = {"kb://b": 2, "kb://c": 0, "kb://d": 0}
+    hashes = {address_sha256(u): u for u in below}
     newest_of: list[Any] = []
 
     class _Documents:
@@ -6111,7 +6760,14 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
                 newest_of.append(sorted(k[2] for k in params["keys"]))
                 return [{"org": "o", "namespace": "n", "source_uri": "kb://a", "v": 2}]
             return [
-                {"org": o, "namespace": n, "address_sha256": a, "doc_id": "d-1", "purged_at": at}
+                {
+                    "org": o,
+                    "namespace": n,
+                    "address_sha256": a,
+                    "doc_id": "d-1",
+                    "below": below[hashes[a]],
+                    "purged_at": at,
+                }
                 for o, n, a in params["at"]
                 if a in hashes
             ]
@@ -6130,8 +6786,12 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
     assert behind == knowledge_reconcile.Behind(1, [])
     assert uncovered_asked == [("o", "n", "kb://b")]
     assert held_docs == [("o", "n", "kb://b")]
-    assert asked == [("o", "n", [("kb://c", "d-1", at), ("kb://d", "d-1", at)])]
-    # Each page's heads, then the newest version of the head no record names.
+    assert asked == [
+        ("o", "n", [("kb://b", "d-1", 2, at)]),
+        ("o", "n", [("kb://c", "d-1", 0, at), ("kb://d", "d-1", 0, at)]),
+    ]
+    # Each page's heads, then the newest version of the one head that is `timed` and not
+    # `named`: ClickHouse is not asked about the head at kb://b.
     assert newest_of == [["kb://a", "kb://b"], ["kb://c", "kb://d"], ["kb://d"]]
     assert doc_afters == [None, ("o", "n", "kb://b"), ("o", "n", "kb://d")]
 
@@ -6191,7 +6851,7 @@ def test_a_hold_holds_nothing_when_the_removal_records_are_not_read(
             [] if after else [{"org": "o", "namespace": "n", "source_uri": "kb://a", "version": 2}]
         )
 
-    async def purged_at(keys: Any, *, ch: Any) -> list[Any]:
+    async def purges(keys: Any, *, ch: Any) -> list[Any]:
         raise _Unread
 
     sent: list[str] = []
@@ -6211,7 +6871,7 @@ def test_a_hold_holds_nothing_when_the_removal_records_are_not_read(
     monkeypatch.setattr(pg_documents, "head_page", head_page)
     monkeypatch.setattr(pg_documents, "hold_heads", hold_heads)
     monkeypatch.setattr(pg_documents, "hold_for_republish", hold_for_republish)
-    monkeypatch.setattr(document_removals, "purged_at", purged_at)
+    monkeypatch.setattr(document_removals, "purges", purges)
     with pytest.raises(_Unread):
         if which == "committed since":
             asyncio.run(_hold(_now(), _NoRows(), page=2))
@@ -6221,19 +6881,21 @@ def test_a_hold_holds_nothing_when_the_removal_records_are_not_read(
 
 
 def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> Any:
-    """Stores for `delete_purged_heads`: heads at kb://a to kb://e in three pages, a
-    purged record at each address but kb://b, and ClickHouse holding kb://d alone, at its
-    head's version. Every Postgres call is appended to `calls`. Answers the ClickHouse
-    client and a function that starts the heads' pages again."""
+    """Stores for `delete_purged_heads`: heads at kb://a to kb://f, each at version 7, in
+    three pages, a purged record at each address but kb://b, the one at kb://f holding
+    the version 5 and the others none, and ClickHouse holding kb://d alone, at its head's
+    version. Every Postgres call is appended to `calls`, and the addresses of every read
+    of the newest versions to the client's `newest_of`. Answers the ClickHouse client and
+    a function that starts the heads' pages again."""
     from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.store import pg_documents
 
     at = _now()
-    uris = {address_sha256(u): u for u in ("kb://a", "kb://b", "kb://c", "kb://d", "kb://e")}
+    uris = {address_sha256(f"kb://{c}"): f"kb://{c}" for c in "abcdef"}
     pages = [
         [{"org": "o", "namespace": "n", "source_uri": u, "version": 7} for u in ("kb://a", "kb://b")],
         [{"org": "o", "namespace": "n", "source_uri": u, "version": 7} for u in ("kb://c", "kb://d")],
-        [{"org": "o", "namespace": "n", "source_uri": "kb://e", "version": 7}],
+        [{"org": "o", "namespace": "n", "source_uri": u, "version": 7} for u in ("kb://e", "kb://f")],
         [],
     ]  # fmt: skip
 
@@ -6247,8 +6909,12 @@ def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> An
         monkeypatch.setattr(pg_documents, "head_page", page)
 
     class _Stores:
+        def __init__(self) -> None:
+            self.newest_of: list[str] = []
+
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             if "loom.document_removals" not in sql:
+                self.newest_of += sorted(k[2] for k in params["keys"])
                 held = [k for k in params["keys"] if k[2] == "kb://d"]
                 return [{"org": o, "namespace": n, "source_uri": u, "v": 7} for o, n, u in held]
             assert "state = 'purged'" in sql and "kind = 'privacy'" in sql
@@ -6258,17 +6924,21 @@ def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> An
                     "namespace": n,
                     "address_sha256": a,
                     "doc_id": f"d-{uris[a][-1]}",
+                    "below": 5 if uris[a] == "kb://f" else 0,
                     "purged_at": at,
                 }
                 for o, n, a in params["at"]
                 if uris[a] != "kb://b"
             ]
 
-    async def found(org: str, ns: str, purged: Any) -> dict[str, tuple[int, bool]]:
-        calls.append(("found", org, ns, [(uri, doc_id) for uri, doc_id, _ in purged]))
+    async def found(org: str, ns: str, purged: Any) -> dict[str, tuple[int, bool, bool]]:
+        calls.append(("found", org, ns, [(uri, doc_id, below) for uri, doc_id, below, _ in purged]))
         # The record names the heads at kb://a and kb://c; those at kb://d and kb://e
-        # carry another id and were committed before their record entered `purged`.
-        return {uri: (7, uri in ("kb://a", "kb://c")) for uri, _, _ in purged}
+        # carry another id. All four were committed before their record, which holds no
+        # version, entered `purged`; the one at kb://f, another id too, stands above the
+        # version its record holds.
+        named = ("kb://a", "kb://c")
+        return {uri: (7, uri in named, below == 0) for uri, _, below, _ in purged}
 
     async def dropped(org: str, ns: str, floors: Any) -> int:
         calls.append(("dropped", org, ns, list(floors)))
@@ -6284,31 +6954,36 @@ def test_the_heads_of_purged_documents_are_counted_or_deleted_a_page_at_a_time(
 ) -> None:
     """After a Postgres restore, a head that carries the document id a purged privacy
     removal record names at its address, and one the record does not name that was
-    committed before the record entered that state and that ClickHouse holds no row at or
-    above, is counted, and with `apply` deleted with every delivery of its address: its
-    floor is one past its version. A head committed before the record that ClickHouse
-    holds stays, and only the deliveries below its version go."""
+    committed before the record, which holds no version, entered that state and that
+    ClickHouse holds no row at or above, is counted, and with `apply` deleted with every
+    delivery of its address: its floor is one past its version. A head committed before
+    the record that ClickHouse holds stays, and only the deliveries below its version go.
+    So does a head above the version its record holds: it is not counted, not listed, and
+    ClickHouse is not asked about it. Fails when such a head is judged by its commit
+    time."""
     calls: list[Any] = []
     stores, paged = _purged_heads_world(monkeypatch, calls)
     paged()
     found = knowledge_reconcile.PurgedHeads(3, (("o", "n", "kb://e"),), 0)
     assert asyncio.run(_delete_purged_heads(stores, apply=False, page=2)) == found
     assert calls == [
-        ("found", "o", "n", [("kb://a", "d-a")]),
-        ("found", "o", "n", [("kb://c", "d-c"), ("kb://d", "d-d")]),
-        ("found", "o", "n", [("kb://e", "d-e")]),
+        ("found", "o", "n", [("kb://a", "d-a", 0)]),
+        ("found", "o", "n", [("kb://c", "d-c", 0), ("kb://d", "d-d", 0)]),
+        ("found", "o", "n", [("kb://e", "d-e", 0), ("kb://f", "d-f", 5)]),
     ]
+    assert stores.newest_of == ["kb://d", "kb://e"]
     calls.clear()
     paged()
     assert asyncio.run(_delete_purged_heads(stores, apply=True, page=2)) == found
     assert calls == [
-        ("found", "o", "n", [("kb://a", "d-a")]),
+        ("found", "o", "n", [("kb://a", "d-a", 0)]),
         ("dropped", "o", "n", [("kb://a", 8)]),
-        ("found", "o", "n", [("kb://c", "d-c"), ("kb://d", "d-d")]),
+        ("found", "o", "n", [("kb://c", "d-c", 0), ("kb://d", "d-d", 0)]),
         ("dropped", "o", "n", [("kb://c", 8), ("kb://d", 7)]),
-        ("found", "o", "n", [("kb://e", "d-e")]),
-        ("dropped", "o", "n", [("kb://e", 8)]),
+        ("found", "o", "n", [("kb://e", "d-e", 0), ("kb://f", "d-f", 5)]),
+        ("dropped", "o", "n", [("kb://e", 8), ("kb://f", 7)]),
     ]
+    assert stores.newest_of == ["kb://d", "kb://e"] * 2
 
 
 @pytest.mark.parametrize("apply, left", [(False, "not counted"), (True, "not all deleted")])
@@ -6487,6 +7162,7 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "pg_run_reads.delete",
+        "pg_run_read_items.delete",
     )
     replayed = [s for s in SESSION_STEPS if s[0] not in pg_steps]
     assert replay._replayed("session", "clickhouse") == replayed
@@ -6519,14 +7195,15 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
 
 def test_a_postgres_restore_replays_the_session_postgres_steps_alone() -> None:
     """A session's raw turns are ClickHouse's, which a Postgres restore leaves, but for its
-    extraction jobs; those, its thread head, its message heads and its run reads are in
-    Postgres, and the restore can bring them back."""
+    extraction jobs; those, its thread head, its message heads, its run reads and their
+    item entries are in Postgres, and the restore can bring them back."""
     replayed = [n for n, _ in replay._replayed("session", "postgres")]
     assert replayed == [
         "pg_cell_jobs.delete",
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "pg_run_reads.delete",
+        "pg_run_read_items.delete",
     ]
 
 
@@ -6893,17 +7570,19 @@ def test_a_reconcile_runs_the_transfers_step_last(
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     _transfers_found(monkeypatch, Unindexed())
     steps: list[cli_restore.StepTime] = []
-    rc = asyncio.run(
-        cli_restore._reconcile(
+    if apply:
+        run = cli_restore._reconcile(
             "postgres",
             _now(),
             live=False,
             revoke=True,
             ch=_CH(),
             steps=steps,
-            tally=cli_restore._Tally() if apply else None,
+            tally=cli_restore._Tally(),
         )
-    )
+    else:
+        run = cli_restore._reconcile_dry_run("postgres", _now(), live=False, ch=_CH(), steps=steps)
+    rc = asyncio.run(run)
     assert rc == 0
     assert [step.step for step in steps][-1] == "transfers"
 
@@ -7073,3 +7752,48 @@ def test_a_reconcile_whose_cleanup_meets_an_open_upgrade_step_names_the_command(
     assert cleanup(apply=False) == 1
     err = capsys.readouterr().err
     assert "check failed: RuntimeError" in err and "secret" not in err
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_applied_reconcile_connects_under_the_bulk_deadline(dry_run: bool) -> None:
+    """Fails when an applied reconcile, after a Postgres restore too, connects under the
+    read timeout: its read of the removal entries the rows of every carrying table hold
+    (`label_sets.carried_removals`) scans the whole store. A dry run keeps the timeout."""
+    from server.core.ch import statement_timeout_var
+
+    with cli_restore.bulk_deadline(dry_run=dry_run):
+        bound = statement_timeout_var.get()
+    assert bound == (0.0 if dry_run else restore_backlog.STATEMENT_TIMEOUT_S)
+
+
+async def test_a_postgres_restore_stores_the_removals_clickhouse_rows_carry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row ClickHouse kept past a Postgres restore carries a removal entry the
+    restored summary lacks: every reader its removal leaves out would read it. A shadow
+    row's entry is its target's."""
+    from server.memory.app import labels
+    from server.memory.store import label_sets
+
+    stored: list[tuple[str, str, tuple[str, ...], str]] = []
+
+    async def carried() -> list[tuple[str, str, str]]:
+        return [
+            ("acme", "team", "hr#2:everyone"),
+            ("acme", "team~derived", "ops#5:public"),
+            ("acme", "team~derived", "hr#2:everyone"),
+            ("beta", "docs", "ops#1:public"),
+        ]
+
+    async def record_write(org: str, target: str, label: Any, *, actor: str) -> None:
+        assert not label.entries
+        stored.append((org, target, label.reach_removed, actor))
+
+    monkeypatch.setattr(label_sets, "carried_removals", carried)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    found = await _RECORD_CARRIED(actor="process:cli:x")
+    assert found == 3
+    assert stored == [
+        ("acme", "team", ("hr#2:everyone", "ops#5:public"), "process:cli:x"),
+        ("beta", "docs", ("ops#1:public",), "process:cli:x"),
+    ]

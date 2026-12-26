@@ -161,12 +161,34 @@ describe("Content", () => {
     }
   });
 
-  it("holds no profile for a worker source", async () => {
+  it("holds no profile for a source worker's own registration", async () => {
     render(dialog(CALLERS.admin, { ...DETAIL, kind: "mcp", credential_mode: "worker", profile: undefined }));
     expect(await screen.findByRole("heading", { name: "Content" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Link profile" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Reference extractors" })).not.toBeInTheDocument();
     expect(api.listKnowledgeSources).not.toHaveBeenCalled();
+  });
+
+  it("holds the link profile of a source assigned to a worker subject, with no extractors or strip rules", async () => {
+    const profile = { ...DETAIL.profile, boilerplate: [] };
+    const assigned = {
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:rows",
+      managed_by: "admin",
+      profile,
+    };
+    const { baseElement } = render(dialog(CALLERS.admin, assigned));
+    expect(await screen.findByRole("heading", { name: "Link profile" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Field rules" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Boilerplate" })).not.toBeInTheDocument();
+    // The list answer gives the editor its default extractors; it lists none of the copies'.
+    await waitFor(() => expect(api.listKnowledgeSources).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("heading", { name: "Reference extractors" })).not.toBeInTheDocument();
+    await applyChange();
+    await waitFor(() => expect(api.setSourceProfile).toHaveBeenCalledTimes(1));
+    expect(await axeViolations(baseElement)).toEqual([]);
   });
 
   it("lists each extractor's version, origin and counters since that version first ran", async () => {
@@ -243,7 +265,7 @@ describe("Content", () => {
         {
           ...source,
           extractors: [
-            { ...closing, serving: "lead", labels: 12, lower_bound: 0.7354, labels_to_pass: 61 },
+            { ...closing, serving: "lead", labels: 12, lower_bound: 0.7354, labels_to_promote: 61 },
             { ...tickets, serving: "strong", labels: 1, lower_bound: 0.951 },
           ],
         },

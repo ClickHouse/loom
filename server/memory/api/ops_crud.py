@@ -106,7 +106,11 @@ memory_set = Operation(
     idempotent=True,  # idempotent on (identity tuple, memory_key)
     required_role=Role.WRITER,
     stores_content=True,
+    contract=2,
     audit=False,
+    # A removed field: served and named in `ignored_args`, never refused as a misspelled
+    # `wait_for_verdict`.
+    discarded_args=frozenset({"await_verdict"}),
 )
 
 memory_pin = Operation(
@@ -119,6 +123,7 @@ memory_pin = Operation(
     required_role=Role.WRITER,
     stores_content=True,
     audit=False,
+    discarded_args=memory_set.discarded_args,
 )
 
 memory_unpin = Operation(

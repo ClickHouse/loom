@@ -10,7 +10,7 @@ from server.core import label_scope, tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext, entities_for
+from server.memory.app.search.context import SearchContext, entities_for, entity_names_for
 from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
@@ -18,7 +18,12 @@ from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tag
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import agent_filter
-from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
+from server.memory.domain.search_types import (
+    hit_row_key,
+    row_identity,
+    row_key_of,
+    row_namespace,
+)
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -99,7 +104,9 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             }
             # identity + `e.run_id = {run_id}` under a run
             label = await label_scope.scope(input.org, [ns])
-            where_parts = _anchor_pool_where(leg_input(input, ns), params, label)
+            where_parts = _anchor_pool_where(
+                leg_input(input, ns), params, label, entity_names_for(ctx, ns)
+            )
             ents = [t.lower() for t in entities_for(ctx, ns)]
             if ents:
                 params["ents"] = ents
@@ -174,6 +181,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                     row.get("tags"),
                 )
                 hit._row_identity = row_identity(row)
+                hit._row_namespace = row_namespace(row)
                 hit._row_content_sha256 = hash_text(row.get("content_sha256"))
                 ctx.all_hits.append(_stamp_row_owner(hit, row.get("agent"), row.get("scope")))
     except Exception as e:  # noqa: BLE001 — the anchor pool is an optional recall stage

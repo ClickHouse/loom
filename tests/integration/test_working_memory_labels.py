@@ -8,13 +8,12 @@ and p1's personal collection, and the block is stored in `c`'s derived shadow la
 `c` and not `r1` reads it as missing in `working_memory.get`, `working_memory.render` and
 `context.pack`. The personal agent reads it back, with no reply naming the shadow. A bot
 that renders it records `r1` in its run, and its next write into `c` is labelled `r1`. A
-bot whose run read nothing has its `set` stored unlabelled with `label_checked` false and
-counted, and its `append` and `replace` refused until it declares `labels: []`; a personal
-agent's write with no run into a namespace that labels people's writes is refused. A
-namespace erasure of `c` removes the block under both names. A bot's block for a person
-is stored under the person's login handle as the directory spells it, and a user erasure
-under that handle removes it. These cases read the stored rows from ClickHouse, so they
-skip under the Postgres authority.
+bot whose run read nothing has its `set`, `append` and `replace` refused and counted until
+it declares `labels: []`; a personal agent's write with no run into a namespace that
+labels people's writes is refused. A namespace erasure of `c` removes the block under
+both names. A bot's block for a person is stored under the person's login handle as the
+directory spells it, and a user erasure under that handle removes it. These cases read
+the stored rows from ClickHouse, so they skip under the Postgres authority.
 
 Under the Postgres authority, on a database of the test's own (LOOM_PG_DSN): a labelled
 write moves the block's one row to the shadow, a reader without the label reads it as
@@ -32,7 +31,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from server.auth import machines, namespace_labels
+from server.auth import namespace_labels
 from server.core import instances, label_scope, naming, pg
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -51,6 +50,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.label_world import labelled_reads as labelled_reads
 
 pytestmark = pytest.mark.asyncio
 
@@ -68,45 +68,42 @@ BOT = principal_of(Claims("sa:bot", is_service_account=True))
 
 
 @pytest_asyncio.fixture
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+async def served(
+    monkeypatch: pytest.MonkeyPatch, labelled_reads: None
+) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The real operations, gates, handlers and label scope over HTTP, on a server that
     requires a token, in this process, beside this process's ClickHouse client; every
     replica runs this build."""
     if pg.enabled():
         pytest.skip("the cases read the stored rows from ClickHouse")
-    from fastapi import FastAPI
-
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     monkeypatch.setattr(instances, "live_replicas_at", every_replica_current)
     monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
     # Whether the gate ever opened is put back after, so a later case does not read it as
     # lost.
     monkeypatch.setattr(run_reads._gate_state, "opened", run_reads._gate_state.opened)
-    # The loader boot installs, with the memory plane's writer rules; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test", timeout=60.0
         ) as http:
             yield store, http
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     set_current_auth(None)
 
@@ -291,36 +288,30 @@ async def test_a_bot_that_renders_a_labelled_block_carries_its_label(world: Worl
     assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [R1])
 
 
-async def test_a_bots_write_from_a_run_that_read_nothing_is_unchecked_or_refused(
+async def test_a_bots_write_from_a_run_that_read_nothing_is_refused_until_it_declares(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The stable `set` stores the block unlabelled and counts it; the experimental
-    `append` and `replace` refuse it, until it declares its text from outside Loom."""
+    """`set`, `append` and `replace` each refuse it, store nothing and count the refusal,
+    until it declares its text from outside Loom."""
     w = world
     missing: list[str] = []
     monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", missing.append)
     await run_reads.begin(w.org, "b1", BOT)
     run = {"X-Loom-Run-Id": "b1"}
-    wrote = await w.ok(w.bot, "working_memory.set", {**NOTE, "content": "Ship on Friday."}, **run)
-    assert (wrote["label_checked"], wrote["label_unchecked_reason"]) == (
-        False,
-        "derivation_required",
-    )
-    assert wrote["input_namespaces"] == [] and missing == ["working_memory.set"]
-    stored = await w.rows()
-    assert [
-        (r["namespace"], r["content"], r["tombstoned_at"], r["label_set_id"]) for r in stored
-    ] == [(C, "Ship on Friday.", None, 0)]
-
     changes = {
+        "working_memory.set": {"content": "Ship on Friday."},
         "working_memory.append": {"addition": "Tag the release."},
         "working_memory.replace": {"old": "Friday", "new": "Monday"},
     }
     for op, change in changes.items():
         detail = await w.refused(w.bot, op, {**NOTE, **change}, **run)
         assert (detail["reason"], detail["namespaces"]) == ("derivation_required", []), op
-    assert await w.rows() == stored and missing == ["working_memory.set"]
+    assert await w.rows() == [] and missing == list(changes)
 
+    first = {**NOTE, **changes["working_memory.set"], "labels": []}
+    wrote = await w.ok(w.bot, "working_memory.set", first, **run)
+    assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [])
+    assert "label_unchecked_reason" not in wrote
     outside = {**NOTE, **changes["working_memory.append"], "labels": []}
     declared = await w.ok(w.bot, "working_memory.append", outside, **run)
     assert (declared["label_checked"], declared["input_namespaces"]) == (True, [])
@@ -330,13 +321,15 @@ async def test_a_bots_write_from_a_run_that_read_nothing_is_unchecked_or_refused
         "Ship on Friday.\nTag the release.",
         0,
     )
+    assert missing == list(changes)
 
 
 async def test_a_personal_agents_write_with_no_run_is_refused_where_persons_writes_are_labelled(
     world: World,
 ) -> None:
     w = world
-    await namespace_labels.put_settings(w.org, C, set_by="admin", label_person_writes=True)
+    person_writes = namespace_labels.NamespaceLabelFacts(label_person_writes=True)
+    await namespace_labels.put_settings(w.org, C, person_writes, set_by="admin")
     for op, change in (
         ("working_memory.set", {"content": "Ship on Friday."}),
         ("working_memory.append", {"addition": "Tag the release."}),

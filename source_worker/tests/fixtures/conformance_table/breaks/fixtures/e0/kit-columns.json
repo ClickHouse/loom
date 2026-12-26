@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/",
+    "query": {
+      "max_execution_time": "30",
+      "timeout_overflow_mode": "throw",
+      "max_result_rows": "10000",
+      "max_result_bytes": "67108864",
+      "result_overflow_mode": "throw",
+      "param_db": "feed",
+      "param_t": "documents"
+    },
+    "body": "SELECT name, type FROM system.columns WHERE database = {db:String} AND table = {t:String} FORMAT JSON"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"meta\":[],\"data\":[{\"name\":\"item_id\",\"type\":\"String\"},{\"name\":\"title\",\"type\":\"String\"},{\"name\":\"body\",\"type\":\"String\"},{\"name\":\"link\",\"type\":\"String\"},{\"name\":\"changed_at\",\"type\":\"DateTime64(3, 'UTC')\"},{\"name\":\"space_id\",\"type\":\"LowCardinality(String)\"}],\"rows\":6}"
+  }
+}

@@ -193,6 +193,17 @@ def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return waits
 
 
+async def test_a_source_held_for_its_tier_is_left_as_it_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cards run reads values from a source whose tier differs from the
+    deployment's with no override for the pair."""
+    monkeypatch.setattr(live_cards.registration_tiers.settings, "environment_tier", "staging")
+    world.row = _row(tier="production")
+    assert await live_cards.run_cards(*KEY) is True
+    assert world.value_reads == 0 and world.writes == []
+
+
 async def test_twenty_cards_take_three_steps_with_the_values_read_once(world: World) -> None:
     assert await live_cards.run_cards(*KEY) is True
     assert world.steps() == 3 and world.value_reads == 1

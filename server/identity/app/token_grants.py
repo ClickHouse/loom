@@ -1,7 +1,7 @@
 """Direct grants that belong to a token, not a person.
 
-A restricted namespace is readable only by a token that names it AND whose own
-subject holds a direct grant. A token from the token mint
+A restricted namespace is readable only by a token that names it, or a person's own
+sign-in, AND whose own subject holds a direct grant. A token from the token mint
 (``me_service_accounts.create``) runs under a generated ``sa:`` subject: it can
 name the namespace but holds no grant of its own, so without one every read of
 the restricted repository it was minted for would be refused. This module
@@ -75,6 +75,8 @@ def revoked_grant_row(org: str, subject: str, row: dict[str, Any], now: datetime
         "granted_at": row.get("granted_at") or now,
         "granted_by": row.get("granted_by") or "",
         "revoked_at": now,
+        "expires_at": row.get("expires_at"),
+        "reason": row.get("reason") or "",
         "version": time.time_ns(),
     }
 
@@ -177,6 +179,9 @@ async def grant_restricted_to_token(
                 "granted_at": now,
                 "granted_by": creator,
                 "revoked_at": None,
+                # A token's grant ends with the token, which carries its own expiry.
+                "expires_at": None,
+                "reason": "",
                 "version": time.time_ns(),
             }
         )
@@ -192,15 +197,15 @@ async def _live_grants(
 ) -> list[dict[str, Any]]:
     if pg.enabled():
         return await pg.fetch_rows(
-            "SELECT namespace, role, status, granted_at, granted_by FROM loom.namespace_grants"
-            " WHERE org = $1 AND subject = $2 AND revoked_at IS NULL"
+            "SELECT namespace, role, status, granted_at, granted_by, expires_at, reason"
+            " FROM loom.namespace_grants WHERE org = $1 AND subject = $2 AND revoked_at IS NULL"
             " AND ($3::text IS NULL OR namespace = $3)",
             org,
             subject,
             namespace,
         )
     sql = """
-        SELECT namespace, role, status, granted_at, granted_by
+        SELECT namespace, role, status, granted_at, granted_by, expires_at, reason
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND subject = {sub:String} AND revoked_at IS NULL
     """

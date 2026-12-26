@@ -47,7 +47,7 @@ export function SettingRows({
   subject: SettingsSubject;
   info: NamespaceInfo;
   /** The caller administers the subject; false for the owner completing a namespace's
-   *  registration, to whom a row only an admin reads says so, locked. */
+   *  registration, to whom a row only an admin reads or changes says so, locked. */
   admin: boolean;
   /** Every control is locked: the caller cannot change the settings, or a save is out. */
   locked: boolean;

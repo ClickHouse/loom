@@ -297,7 +297,7 @@ def test_pr_history_search_statement_scores_lexemes_with_plain_where() -> None:
     assert "merged_at < {before:DateTime}" in sql and params["before"] == before
     assert params["tokens"] == ["crash", "merge"] and params["idfs"] == [2.0, 1.0]
     assert params["pool"] == 30 and "LIMIT {pool:UInt32}" in sql
-    assert "linked_issues" in sql and "files" in sql
+    assert "linked_issues" not in sql and "files" in sql
 
 
 def test_pr_corpus_stats_is_positional_over_the_voting_prs() -> None:

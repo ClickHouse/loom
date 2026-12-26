@@ -21,6 +21,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom.file_catalog import FileCatalog, catalog_request, from_files
+from loom.file_selection import (
+    FileSelection,
+    definition_request,
+    exact_path,
+    looks_named,
+    preview_request,
+    shortlist,
+)
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
@@ -67,18 +76,27 @@ class CodeClient:
         langs: list[str] | None = None,
         namespaces: list[str] | None = None,
         repo_group: str | None = None,
+        focus_paths: list[str] | None = None,
+        delivered_ranges: list[dict[str, Any]] | None = None,
+        connectivity: Literal["off", "support", "pagerank", "weighted"] = "off",
         include_lessons: bool = True,
     ) -> dict[str, Any]:
         """Hybrid code search (symbol-shaped queries answer exactly from
-        the symbol table). Read three fields on every answer: `abstain`
+        the symbol table). Set delivered_ranges only for inline source
+        still visible at the stated Git head and blob. Drop those hints on
+        compaction, edits and rechecks. Read three fields on every answer: `abstain`
         (an answer, not a failure — `abstain_code == "not_covered"` means the
         path is outside the index, so read the file yourself),
         `retrieval_risk`, and `as_of.stale` (index trails master by more
         than the configured commits — treat spans as approximate). Keep
         `trace_run_id` and call `outcome(...)`. `token_budget` / `bodies`
         unset take the deployment's budget and bodies settings;
-        `bodies="none"` returns
-        spans and signatures only (cheapest); `annotate=False` drops the
+        `bodies="none"` returns spans and signatures only.
+        `bodies="paths"` selects up to five distinct files without source.
+        `bodies="preview"` selects up to three files in one namespace with
+        up to three verified numbered lines each. For the full span use
+        `code.read` with the hit's path and line bounds.
+        `annotate=False` drops the
         churn/amp/tested risk annotations. `pattern` (literal, or RE2 with
         `regex=True`) constrains BOTH legs to chunks containing it — one call
         instead of grep-then-search; `abstain_code == "pattern_too_broad"`
@@ -112,9 +130,58 @@ class CodeClient:
             body["namespaces"] = list(namespaces)
         if repo_group:
             body["repo_group"] = repo_group
+        if focus_paths:
+            body["focus_paths"] = list(focus_paths)
+        if delivered_ranges:
+            body["delivered_ranges"] = list(delivered_ranges)
+        if connectivity != "off":
+            body["connectivity"] = connectivity
         if not include_lessons:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.search", body)
+
+    async def file_catalog(
+        self, *, namespace: str, path_prefix: str = "", extension: str = ""
+    ) -> FileCatalog | None:
+        """Fetch declaration owners once for repeated questions about a small repository.
+
+        Restrict suggestions to one directory (for example, src/) or extension (.go).
+        Returns None for an incomplete or stale listing. Use file_selection for a
+        single question or whenever the catalog has no clear suggestion.
+        """
+        org = self._agent.org
+        request = catalog_request(org, namespace, path_prefix, extension)
+        reply = await self._agent.transport.post("/v1/code.files", request)
+        return from_files(org, namespace, reply, path_prefix=path_prefix, extension=extension)
+
+    async def file_selection(self, query: str, *, namespace: str) -> FileSelection:
+        """Locate an implementation in one code namespace, without text generation.
+
+        An identifier can resolve directly to an indexed definition. For a miss,
+        ambiguity or a question, inspect the returned search preview before
+        selecting files. For quick triage, shortlist suggests files where the
+        query and rank agree. A suggestion can miss other relevant files.
+        Keep both replies for their trace IDs. A definition
+        is an index location, not verification of the current working tree.
+        """
+        if not namespace or namespace == "-" or namespace != namespace.strip():
+            raise ValueError("file selection needs a code namespace")
+        query = query.strip()
+        if not query:
+            raise ValueError("file selection needs a query")
+        scope = {"org": self._agent.org, "namespace": namespace}
+        definition = None
+        if looks_named(query):
+            definition = await self._agent.transport.post(
+                "/v1/code.symbol", {**scope, **definition_request(query)}
+            )
+            path = exact_path(query, namespace, definition)
+            if path is not None:
+                return FileSelection(path, definition, None, (path,))
+        preview = await self._agent.transport.post(
+            "/v1/code.search", {**scope, **preview_request(query)}
+        )
+        return FileSelection(None, definition, preview, shortlist(query, namespace, preview))
 
     async def pointer_block(
         self,
@@ -158,6 +225,7 @@ class CodeClient:
         *,
         regex: bool = False,
         path_prefix: str = "",
+        focus_paths: list[str] | None = None,
         limit: int | None = None,
         context_lines: int | None = None,
         include_body: bool | None = None,
@@ -222,6 +290,8 @@ class CodeClient:
             body["repo_group"] = repo_group
         if limit is not None:
             body["limit"] = limit
+        if focus_paths:
+            body["focus_paths"] = list(focus_paths)
         if context_lines is not None:
             body["context_lines"] = context_lines
         if include_body is not None:
@@ -251,6 +321,7 @@ class CodeClient:
         stem: str = "",
         path_prefix: str = "",
         limit: int = 50,
+        include_declarations: bool = False,
     ) -> dict[str, Any]:
         """Indexed files by NAME: an rg-style glob, a
         basename stem (exact or leading prefix: `05138_with_fill` finds
@@ -259,13 +330,18 @@ class CodeClient:
         indexed_commit, reference (a test's indexed expected-output file or
         None)}], exact stem matches first, `total` before
         `limit`. grep matches content, not paths; this answers "does test
-        NNNNN exist, and where"."""
+        NNNNN exist, and where".
+        With `include_declarations`, each file can carry a `declarations` list of
+        indexed callables and types. A truncated, oversized or unverified listing
+        omits the field on every file."""
         body: dict[str, Any] = {
             "glob": glob,
             "stem": stem,
             "path_prefix": path_prefix,
             "limit": limit,
         }
+        if include_declarations:
+            body["include_declarations"] = True
         return await self._agent.transport.post("/v1/code.files", body)
 
     async def enclosing(
@@ -327,7 +403,9 @@ class CodeClient:
         *,
         symbol_id: str = "",
         include_body: bool = True,
+        source_mode: Literal["inline", "numbered"] = "inline",
         include_history: bool = True,
+        include_relationships: bool = True,
         include_examples: bool = True,
         example_context_lines: int = 0,
         include_lessons: bool = True,
@@ -349,6 +427,8 @@ class CodeClient:
         PRs, tested usage examples, and lessons from the memory plane.
 
         Set `example_context_lines` to include retained source around usage examples.
+        Set `include_relationships=False` to skip citations, type hierarchy, registrations
+        and fan-in. The lead block and explicit uses requests remain independent.
 
         The answer starts with a `lead` block for the first function, method, class
         or type definition outside test files and documents: its callers through
@@ -371,6 +451,9 @@ class CodeClient:
         block. The reply carries `uses` only when a read answered: an
         empty list means no line was found, and `uses_skipped` names why
         a requested read gave none.
+
+        `source_mode="numbered"` prefixes each source line with its one-based
+        number and a tab. The default returns raw source.
 
         `near_paths` (up to 20 files you are looking at) or `pr_number` (a
         merged PR in the ledger) ranks several matching definitions by the
@@ -396,6 +479,10 @@ class CodeClient:
             "include_lessons": include_lessons,
             "token_budget": token_budget,
         }
+        if source_mode != "inline":
+            body["source_mode"] = source_mode
+        if not include_relationships:
+            body["include_relationships"] = False
         if uses is not None:
             body["uses"] = bool(uses)
             if uses:

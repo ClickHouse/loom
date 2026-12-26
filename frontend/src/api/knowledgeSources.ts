@@ -20,6 +20,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceProgress,
   KnowledgeSourceRate,
   KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
@@ -38,7 +39,9 @@ import type {
 } from "../lib/knowledgeSources";
 import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
+import type { TierCheck } from "../lib/environmentTiers";
 import type { RungView, SourceCardSummary } from "./catalog";
+import type { LocateAnswer } from "../lib/sourceLocate";
 import { sourceAddBody } from "../lib/knowledgeSources";
 import { requireApplied } from "../lib/notApplied";
 import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
@@ -134,6 +137,22 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
    *  connected source whose copies are read per item; 0 turns it off. */
   recheck_after_s?: number;
+  /** A namespace admin's environment tier for the source, "" for the deployment's, and the
+   *  override reason that lets one of another tier sync; sent with no other change. */
+  tier?: string;
+  tier_override_reason?: string;
+  /** A namespace admin's unfurl option, whole, sent with no other change: the hosts whose
+   *  pages the links of the source's items are quoted from, each limit (null takes the
+   *  deployment's) and the key patterns; `{hosts: []}` turns it off. */
+  unfurl?: KnowledgeSourceUnfurlChange;
+}
+
+export interface KnowledgeSourceUnfurlChange {
+  hosts: string[];
+  per_item?: number | null;
+  timeout_s?: number | null;
+  max_chars?: number | null;
+  key_patterns?: string[];
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -166,6 +185,12 @@ export interface KnowledgeSourceUpdateResult {
   confirmed?: string[];
   /** A card change: the card as stored, and this call's advice in `card_lint`. */
   card?: Partial<SourceCardSummary> | null;
+  /** A tier change: the source's tier check as stored. */
+  tier_check?: TierCheck | null;
+  /** A github source: the boards (`<owner>/<number>`) this call added to or removed from
+   *  its repository items; absent from an older server. */
+  boards_added?: string[];
+  boards_removed?: string[];
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -295,6 +320,13 @@ export interface OrgSourceRow {
   /** Seconds since its last successful pass, or since it was registered when none has
    *  succeeded; null when no time is known; absent from an older server. */
   last_success_age_s?: number | null;
+  /** When its first complete listing ended, as `knowledge.source.list` shows the caller in
+   *  its `sync`; "" until then and for a source whose sync it is not shown; absent from an
+   *  older server. */
+  first_full_at?: string;
+  /** How far its current listing has come, as `knowledge.source.list` shows it to the
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
 }
 
 /** The sources of every page of the caller's scope together, whatever the filters. */
@@ -385,6 +417,17 @@ export async function explainAccess(
   );
 }
 
+/** Where Loom stands on `entries`, links or stored addresses, across the place's sources:
+ *  read from stored state, with no upstream call. Closing the dialog aborts the call
+ *  through `opts.signal`. */
+export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts = {}): Promise<LocateAnswer> {
+  return post<LocateAnswer>(
+    "/v1/knowledge.source.locate",
+    { org: id.org, namespace: id.namespace, entries },
+    opts.signal,
+  );
+}
+
 /** `dryRun` probes the credential and stores nothing. */
 export async function addKnowledgeSource(id: Ns, form: SourceForm, dryRun: boolean): Promise<KnowledgeSourceAddResult> {
   return post<KnowledgeSourceAddResult>("/v1/knowledge.source.add", sourceAddBody(id.org, id.namespace, form, dryRun));
@@ -464,6 +507,12 @@ export interface SetRetentionBody {
   follow_store?: boolean;
   /** A recording source: start a Zoom check, or answer the one running; sent alone. */
   start_store_check?: boolean;
+  /** A source assigned to a worker: how many days before it was added its first run reads;
+   *  0 reads nothing from before. It deletes nothing stored. */
+  backfill_days?: number;
+  /** A source assigned to a worker: its first run reads every item; not with
+   *  `backfill_days`. */
+  backfill_all?: boolean;
   cancel_pending?: string;
   dry_run?: boolean;
   confirm?: string;
@@ -478,7 +527,15 @@ export interface SetRetentionResult {
   changed: boolean;
   would_delete: WouldDelete | null;
   pending_change: PendingChange | null;
-  previous: { retention_days: number; retention_scope: string; follow_store?: boolean } | null;
+  previous: {
+    retention_days: number;
+    retention_scope: string;
+    follow_store?: boolean;
+    backfill_days?: number | null;
+  } | null;
+  /** A source assigned to a worker: its first-run window after the call; null when it
+   *  reads every item and on any other source, absent from an older server. */
+  backfill_days?: number | null;
   /** What a cancel kept, as a sentence. */
   restored: string;
   retention_unreadable: boolean;
@@ -682,6 +739,41 @@ export interface SourceAssignment {
   /** The `preview_sha256` of this assignment's preview: confirms a switch to
    *  `namespace`, which widens who reads the copies. */
   preview_sha256?: string;
+  /** Of a `table` or `push` source: the webhook_id of a namespace webhook that takes
+   *  `source.erasure_notice`, told when an erasure removes the source's documents; ""
+   *  clears it. Left out, the source keeps its own. */
+  owner_webhook?: string;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so each
+   *  declares what it came from. Left out, the source keeps its own. */
+  derived?: boolean;
+  /** `email_thread`: a mail source, which reads the mailboxes `mailboxes` names. */
+  shape?: "email_thread";
+  /** A mail source's mailboxes or list archives, each an email address. */
+  mailboxes?: string[];
+  /** A person admin's attestation of a mailbox's purpose and owning team, by address, or
+   *  `{address, withdraw: true}`; addresses not sent keep theirs. */
+  mailbox_attestations?: MailboxAttestation[];
+  /** A person admin's acknowledgement that the credential's reach cannot be checked. */
+  mailbox_credential_ack?: boolean;
+}
+
+export type MailboxAttestation =
+  | { address: string; purpose: string; owner: string }
+  | { address: string; withdraw: true };
+
+/** One mailbox of a mail source with the personal-mailbox guard's verdict. The texts are
+ *  the server's: `text` the card's line, `scope_text` a second line, `refusal` a refused
+ *  mailbox's full refusal; never a person's name or address. */
+export interface MailboxVerdict {
+  address: string;
+  verdict: "ok" | "pending" | "refused";
+  rule: string;
+  text: string;
+  scope_text: string;
+  refusal: string;
+  credential_scope_verified: boolean;
+  purpose: string;
+  owner: string;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
@@ -710,6 +802,11 @@ export interface AssignmentPreview {
   access_stale?: number;
   readers?: number;
   preview_sha256?: string;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
+   *  assignment would answer it. Absent from a server a release behind, which names the
+   *  mail fields in `ignored_args`. */
+  mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
 }
 
 export interface AssignmentSaved {
@@ -717,6 +814,10 @@ export interface AssignmentSaved {
   source_id: string;
   created: boolean;
   changed: boolean;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now. Absent
+   *  from a server a release behind, which names the mail fields in `ignored_args`. */
+  mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
   /** How the call switched who reads the copies; "" for no switch. */
   switch?: "" | "narrow" | "widen";
 }
@@ -734,11 +835,21 @@ export function previewAssignment(
   );
 }
 
-/** Whether every live process stores and checks a mirrored source's access lists
- *  (`ops.capabilities`' `access_lists`): until then no source is assigned as mirrored. */
-export async function accessListsEnforced(signal?: AbortSignal): Promise<boolean> {
-  const out = await post<{ access_lists?: string }>("/v1/ops.capabilities", {}, signal);
-  return out.access_lists === "enforced";
+/** Whether a source may be assigned as mirrored: `off`, `pending` or `enforced`. Only at
+ *  `enforced` is a source assigned as mirrored. */
+export type AccessLists = "off" | "pending" | "enforced";
+
+/** The deployment's `AccessLists`, from `ops.capabilities`: `off` while it has mirrored
+ *  sources off (`mirrored_sources: false`), `enforced` once every live process stores and
+ *  checks a mirrored source's access lists (`access_lists`), `pending` before. */
+export async function accessListsState(signal?: AbortSignal): Promise<AccessLists> {
+  const out = await post<{ access_lists?: string; mirrored_sources?: boolean | null }>(
+    "/v1/ops.capabilities",
+    {},
+    signal,
+  );
+  if (out.mirrored_sources === false) return "off";
+  return out.access_lists === "enforced" ? "enforced" : "pending";
 }
 
 /** Send a source's whole assignment; only the subject that assigned it is answered. */

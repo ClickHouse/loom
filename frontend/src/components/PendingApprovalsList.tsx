@@ -3,23 +3,12 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { Title } from "@clickhouse/click-ui/Title";
-import type { GrantRole } from "../api";
+import type { GrantRole, PendingApproval } from "../api";
 import { useStore } from "../lib/state";
 import { relativeTime } from "../lib/format";
 import { displaySubject, isServiceSubject } from "../lib/grantSubject";
 // 10.5 kB that opens on a click loads on the click.
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
-
-export interface AdminPending {
-  namespace: string;
-  kind?: string;
-  subject: string;
-  requested_role: GrantRole;
-  current_role: GrantRole;
-  pending_since: string | null;
-  /** False on a namespace with no admin, whose requests wait on the org's admins. */
-  has_admin?: boolean;
-}
 
 /** The pending-approvals popover's list, and the members dialog a row opens. */
 export function PendingApprovalsList({
@@ -28,7 +17,7 @@ export function PendingApprovalsList({
   refresh,
   close,
 }: {
-  items: AdminPending[];
+  items: PendingApproval[];
   repoInfo: Record<string, { repo: string; branch: string }>;
   refresh: () => void;
   close: () => void;
@@ -42,8 +31,8 @@ export function PendingApprovalsList({
     Record<string, { namespace: string; label: string }[]>
   >({});
   const grouped = useMemo(() => {
-    const out: (AdminPending & { branches?: string[] })[] = [];
-    const seen = new Map<string, AdminPending & { branches?: string[] }>();
+    const out: (PendingApproval & { branches?: string[] })[] = [];
+    const seen = new Map<string, PendingApproval & { branches?: string[] }>();
     for (const it of items) {
       if (it.kind !== "code") {
         out.push(it);

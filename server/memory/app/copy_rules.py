@@ -42,7 +42,7 @@ from server.auth.authz import row_in_scope, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.auth.single_user import acting_subject, single_user_subject
-from server.core import label_scope, leases, org_quota
+from server.core import label_scope, leases, naming, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -122,6 +122,9 @@ def _claim(org: str, namespace: str) -> str:
 
 
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
+
+# The label rules' refusals of a copy, each reported as the row's reason.
+_LABEL_REFUSALS = frozenset({"label_too_wide", "derived_from_mirror"})
 
 # A run's claim on its rule. The evaluation and at most `MAX_PENDING` proposals, four
 # statements each, end within the share of the TTL a claim's work gets (48 s), and one
@@ -765,10 +768,16 @@ async def _evaluate(
                 reason="rule_too_wide",
             )
         rows = await _served(org, source, conditions, rows, now=now, ch=ch)
-        excluded = [source_exclusion(row, now=now, into=namespace) for row in rows]
+        excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
+        # A labelled copy is stored in the destination's shadow: a key held under
+        # either name is the destination's.
         held = await memory_repo.rows_at_keys(
-            org, namespace, keys, label=label_scope.every_row(namespace), ch=ch
+            org,
+            namespace,
+            keys,
+            label=label_scope.every_row(namespace, naming.shadow_of(namespace)),
+            ch=ch,
         )
         mine = await repo.copies(
             org,
@@ -853,8 +862,14 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Outcome:
             request_id_var.get() or "-",
         )
         return Outcome("failed", code.lower(), judged.target_memory_id)
-    # A deleted value's refusal is the removal it records; a 423 is a lock on the key.
-    reason = "removed" if why == "forgotten" else "held" if status == 423 else code.lower()
+    # A deleted value's refusal is the removal it records; a 423 is a lock on the key;
+    # a copy whose label cannot be stored names the label rule that refused it.
+    if why == "forgotten":
+        reason = "removed"
+    elif why in _LABEL_REFUSALS:
+        reason = why
+    else:
+        reason = "held" if status == 423 else code.lower()
     return Outcome("refused", reason, judged.target_memory_id)
 
 

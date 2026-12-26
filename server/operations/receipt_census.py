@@ -27,7 +27,7 @@ DIRECTORY = (
     "procedures, collections or inboxes"
 )
 OTHER_RECORD = (
-    "a record of a kind the receipt store does not model (a task, run, question, "
+    "a record of a kind the receipt store does not model (a task, run, answer label, question, "
     "conversation, structured record, tracker item, report, correction, dataset, digest, "
     "working-memory block or session brief)"
 )
@@ -109,8 +109,10 @@ _CONFIG_OPS: Final = (
     "knowledge.source.worker_assign", "knowledge.suites.get", "live.source.add",
     "live.source.approve", "live.source.check", "live.source.list", "live.source.rotate",
     "memory.definitions.list", "memory_schema.list", "namespace.confirm_ontology",
-    "namespace.guide_get", "namespace.guide_history", "namespace.list_ontology",
-    "namespace.register_ontology", "namespace.set_inherited_ontology", "org.model_calls",
+    "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
+    "namespace.list_ontology", "namespace.register_ontology", "namespace.set_inherited_ontology",
+    "namespace.plan_ontology", "namespace.apply_ontology",
+    "org.model_calls",
     "org.set_model_calls", "policy.list", "policy.set", "stewardship.assign", "stewardship.get",
     "stewardship.list",
 )  # fmt: skip
@@ -122,6 +124,7 @@ _DIRECTORY_OPS: Final = (
 )  # fmt: skip
 
 _OTHER_RECORD_OPS: Final = (
+    "assistant.feedback.list",
     "conversation.get", "conversation.list", "conversation.list_saved_messages",
     "conversation.search", "conversation.search_saved_messages", "conversation.threads",
     "knowledge.corrections.apply", "knowledge.corrections.cancel",

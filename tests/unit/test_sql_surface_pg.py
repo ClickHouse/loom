@@ -488,7 +488,7 @@ async def test_the_beat_rereads_the_surface_after_the_lease(
     async def refresh(ch: Any) -> None:
         ran.append("surface")
 
-    monkeypatch.setattr(boot, "require_session_protection", protect)
+    monkeypatch.setattr(boot, "reassert_session_protection", protect)
     monkeypatch.setattr(leader, "read_holder", holder)
     monkeypatch.setattr(app, "refresh", refresh)
     await boot.refresh_instance_state(object())

@@ -113,6 +113,11 @@ batches under the Postgres authority, `code.repo.add`'s `indexer` field and
 `loom code ship`. A release that ships the op without them would stage batches that nothing
 applies, or stage them in ClickHouse, where the next, rolling release could not move them.
 
+Each release carries [link extraction quality](../benchmarks/link-quality.md): the precision
+and recall of the link extraction path, run with the labelled fixture's own rules for a
+synthetic tracker, which follow the form of the rules Loom ships. The unit suite fails while
+that page is stale, so no release step runs its harness.
+
 1. Check that a scheduled run of `.github/workflows/docker-smoke.yml` on `main` from the past week
    passed:
 
@@ -176,6 +181,9 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
    pull request raises `MIN_SERVER_VERSION` in
    `integrations/claude-code-plugin/lib/server-version.mjs` to this version, syncs it into the
    Codex plugin and bumps both plugin versions: clients get it only through a new plugin version.
+   A release that starts a new line (X.Y.0) sets `server/core/schema/upgrade_floor.py` to the
+   line it follows: its name and the newest ClickHouse and Postgres migration that line shipped,
+   below which `loom migrate` refuses an upgrade ([upgrades](../operations/upgrades.md#which-release-upgrades-to-which)).
    Merge it with `gh pr merge <n> -R ClickHouse/loom --squash --subject "Release X.Y.Z (#<n>)"`:
    a one-commit pull request's squash title is otherwise its commit's subject, and only the
    release title makes the merge commit's docker-smoke run gate.

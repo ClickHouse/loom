@@ -10,7 +10,6 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,14 +18,15 @@ import jsonschema
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, block, profile_document
 from loom_source_worker import sync, sync_main
+from loom_source_worker.conformance import criteria, harness
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
+from loom_source_worker.conformance.fixtures import Expect, FixtureSet, Manifest
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.loom_client import DOCUMENT_TURNS, ClaimLost
-from loom_source_worker.readers.table import TableSource
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_types import SourceReader
+from loom_source_worker.sync_types import SourceReader, StepSpent
 from table_fakes import START_MS, Row, Table, secret
 from test_conformance_words import credentialed, credentialed_profile
 from turn_fakes import Loom, Pages
@@ -103,34 +103,62 @@ async def test_the_last_commit_carries_the_report_of_the_bound_spec(
     assert "source qualification: source='team/wiki' status=stored" in caplog.text
 
 
+def _space(n: int, at: int) -> Row:
+    """Row `doc-<n>` at `at` in the item the table recording was made of, `space`."""
+    return Row(f"doc-{n}", at, body=f"Text {n}.", container="space")
+
+
+async def _table_turn(tmp_path: Path, table: Table) -> Loom:
+    """A turn of the table profile the recording of `TABLE_PAIRS` qualifies, over `table`,
+    whose server asks it to qualify its spec."""
+    document = profile_document(
+        TABLE_PAIRS / "meets", password_file=secret(tmp_path / "password", "table-password")
+    )
+    profile = parse_profile(json.dumps(document).encode())
+    live = table.source
+    backend = ServiceBackend([profile], readers={"table": live})
+    loom = Loom(reader="table", digest=profile.digest)
+    loom.features, loom.qualify = _FEATURES, _FIRST
+    assert (await _turn(loom, backend, profile.digest)).outcome == "done"
+    assert loom.sent("commit")[-1]["qualification"]["spec_digest"] == profile.digest
+    return loom
+
+
 async def test_a_table_profile_qualifies_on_its_recording_and_then_its_table(
     tmp_path: Path,
 ) -> None:
     """Fails when a turn of a `table` source cannot read its recording as the source the
     turn binds (its namespace and item), or its live checks do not read the table."""
-    document = profile_document(
-        TABLE_PAIRS / "meets", password_file=secret(tmp_path / "password", "table-password")
-    )
-    profile = parse_profile(json.dumps(document).encode())
-    # The table the recording was made of: its rows in the turn's item, `space`.
-    table = Table(
-        [
-            Row(f"doc-{n}", START_MS + n * 1000, body=f"Text {n}.", container="space")
-            for n in (1, 2, 3)
-        ]
-    )
-    live = partial(TableSource, transport=table, resolve=table.resolve)
-    backend = ServiceBackend([profile], readers={"table": live})
-    loom = Loom(reader="table", digest=profile.digest)
-    loom.features, loom.qualify = _FEATURES, _FIRST
-    assert (await _turn(loom, backend, profile.digest)).outcome == "done"
-    report = loom.sent("commit")[-1]["qualification"]
-    assert report["spec_digest"] == profile.digest
-    words = _words(report)
+    # The table the recording was made of.
+    table = Table([_space(n, START_MS + n * 1000) for n in (1, 2, 3)])
+    loom = await _table_turn(tmp_path, table)
+    words = _words(loom.sent("commit")[-1]["qualification"])
     assert (words["listing"], words["complete_enumeration"]) == (("proven", ""), ("proven", ""))
-    # The live listing read the table twice, two pages each, before the turn's own listing.
-    assert table.kinds()[:6] == ["readonly", "listing", "listing"] * 2
-    assert [put["document_id"] for put in loom.sent("put")] == ["doc-1", "doc-2", "doc-3"]
+    # The live listing walked the table twice, two pages each, before the turn's own walk.
+    assert table.kinds()[:6] == ["readonly", "walk", "walk"] * 2
+    # The turn's walk stores the newest row first.
+    assert [put["document_id"] for put in loom.sent("put")] == ["doc-3", "doc-2", "doc-1"]
+
+
+async def test_a_table_written_between_the_live_walks_still_proves_its_listing(
+    tmp_path: Path,
+) -> None:
+    """Fails when a row written, or one edited, between the two live walks of a table
+    fails the word `listing`: each walk lists the newest rows first, so either changes
+    the walks' pages, and the rows both list unchanged keep their order."""
+    rows = [_space(n, START_MS + n * 1000) for n in (1, 2, 3)]
+    table = Table(rows)
+
+    def write() -> None:
+        table.rows.append(_space(4, START_MS + 4000))
+        rows[0].at = START_MS + 5000
+
+    # Before the second live walk's first statement.
+    table.before[("walk", 3)] = write
+    loom = await _table_turn(tmp_path, table)
+    assert _words(loom.sent("commit")[-1]["qualification"])["listing"] == ("proven", "")
+    assert table.kinds()[:6] == ["readonly", "walk", "walk"] * 2
+    assert [put["document_id"] for put in loom.sent("put")] == ["doc-1", "doc-4", "doc-3", "doc-2"]
 
 
 class _ServerBefore(Loom):
@@ -385,3 +413,42 @@ async def test_a_live_operation_run_on_the_upstream_waits_for_a_step_of_the_turn
     recorded = Recorded()
     assert await paced.run(paced.golden, upstream=recorded, deadline=0.0) is recorded
     assert steps == [None]
+
+
+class _Unpaced(_Counted):
+    """A live operation whose pace lets its call start only past its deadline."""
+
+    async def run(
+        self, params: Mapping[str, Any], *, upstream: Recorded | None, deadline: float
+    ) -> Recorded | None:
+        raise StepSpent(1000.0, 30.0)
+
+
+@pytest.mark.parametrize("in_a_turn", [True, False])
+async def test_a_live_operation_the_pace_leaves_no_time_fails_by_its_deadline(
+    in_a_turn: bool,
+) -> None:
+    """Fails when a live operation whose pace lets its call start only past its deadline
+    fails as an upstream timeout rather than by its deadline, as a live check whose
+    share has no step left does, in a turn and in the qualify command alike: the
+    upstream was not asked."""
+
+    async def step() -> None:
+        pass
+
+    subject = Subject(
+        spec_digest="a" * 64,
+        conformance=Conformance(words=("live_ops",)),
+        make_reader=_no_reader,
+        credential_mode="connected",
+        live_ops=(_Unpaced(),),
+    )
+    if in_a_turn:
+        subject = sync._Live(step).subject(subject)
+    manifest = Manifest(version=1, transport="mcp", expect=Expect(live_ops=("page_count",)))
+    bench = criteria.Bench(
+        subject, FixtureSet("ops", manifest, ()), asyncio.get_running_loop().time() + 30
+    )
+    live = criteria.CRITERIA["live_ops"].live
+    assert live is not None
+    assert await harness._checked(live, bench) == "deadline:page_count"

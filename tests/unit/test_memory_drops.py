@@ -315,6 +315,8 @@ async def test_entity_extractor_records_parse_failures(monkeypatch: pytest.Monke
         "value": "Alice at ClickHouse",
         "version": 1,
         "content_sha256": "",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
     async def _rows(**kw):

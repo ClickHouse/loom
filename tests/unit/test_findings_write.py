@@ -165,6 +165,18 @@ def test_a_record_reads_as_the_agents_lead_link_with_its_identity(world: World) 
     assert world.taken == [f"finding:{ORG}:{owner}"]
 
 
+@pytest.mark.parametrize(("declared", "stored"), [(None, "asserted"), ("imported", "imported")])
+def test_a_record_s_lead_link_takes_the_class_its_write_declared(
+    world: World, declared: str | None, stored: str
+) -> None:
+    """Fails when a record write that declares a downgrade stores its lead link under
+    `asserted`: the link is the record's, and takes the class the record stores."""
+    out = write(record().model_copy(update={"source_class": declared}))
+    assert out.finding is not None
+    ((row),) = world.links.newest_links().values()
+    assert row["source_class"] == stored
+
+
 def test_the_lease_holds_every_read_with_sequential_consistency_as_a_decision(
     world: World,
 ) -> None:
@@ -208,6 +220,22 @@ def test_a_revision_naming_another_item_moves_the_link_and_retracts_its_confirma
     write(record(ISSUE_3, key="k1"))
 
     assert world.live(owner) == [(*LEAD, ISSUE_3, "inferred", "lead")]
+
+
+@pytest.mark.parametrize(("first", "named"), [(None, ""), ("imported", "imported")])
+def test_a_revision_names_the_class_of_the_record_it_folded(
+    world: World, first: str | None, named: str
+) -> None:
+    """Fails when the fold reads a record written in Loom as copied, so a revision of one
+    fences its `fold`, or reads a copied record as Loom's own. The revision states every
+    field, so it keeps no value of the record it replaces and stores its own class."""
+    write(record(key="k1").model_copy(update={"source_class": first}))
+
+    out = write(record(key="k1", summary="Still the retry loop."))
+
+    assert out.fold and out.source_class == named
+    assert (head := world.head((NS, SCHEMA, "k1"))) is not None
+    assert head.source_class == "asserted"
 
 
 def test_a_revision_naming_the_same_item_keeps_its_confirmation(world: World) -> None:

@@ -52,6 +52,7 @@ class _Site:
     between turns. A page's revision is its text's length and first word."""
 
     budgeted = True
+    absence_retires = True
 
     def __init__(self, profile: Profile) -> None:
         self.pages: dict[str, str] = dict(profile.config["pages"])
@@ -606,8 +607,10 @@ class _Records:
         repository: str = REPOSITORY,
         private: int = 0,
         deleted: int = 0,
+        **columns: Any,
     ) -> None:
-        """Write a version of record `number`, changed `minute` minutes into the day."""
+        """Write a version of record `number`, changed `minute` minutes into the day, with
+        the value of each further column the table was given in `columns`."""
         row = [
             f"{repository}#{number}",
             repository,
@@ -621,11 +624,12 @@ class _Records:
             private,
             deleted,
             "2099-01-01 00:00:00.000",
+            *columns.values(),
         ]
         self.client.insert(
             "records",
             [row],
-            column_names=_RECORD_COLUMNS,
+            column_names=[*_RECORD_COLUMNS, *columns],
             database=self.database,
             settings={"async_insert": 0},
         )
@@ -633,6 +637,9 @@ class _Records:
     def profile(self) -> dict[str, Any]:
         return {
             "reader": "table",
+            "contract": 1,
+            "access": "namespace",
+            "deletion_mode": "snapshot",
             "origin": self.origin,
             "database": self.database,
             "table": "records",

@@ -23,7 +23,12 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import acl_change_adopted, overrides_adopted_sync, wait_until
+from tests.integration._eventually import (
+    acl_change_adopted,
+    classification_adopted,
+    overrides_adopted_sync,
+    wait_until,
+)
 from tests.integration._resources import require_independent_review
 from tests.integration.test_copy_rule_run import _AUDIT, _COPIES, _IDS
 from tests.integration.test_copy_rules_stored import (
@@ -575,8 +580,6 @@ def test_a_source_made_restricted_after_the_consent_is_never_read(
     """The source's directory row says `restricted` after the consent. The owner's
     grants on it are as they were: the run is refused before any of its memories is
     read, so the destination holds no copy."""
-    from server.identity.app import namespace_classification
-
     rule = _Scheduled(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
     scope = {"org": rule.org, "namespace": rule.source}
     [row] = ch_client.query(
@@ -590,8 +593,7 @@ def test_a_source_made_restricted_after_the_consent_is_never_read(
         "loom.namespaces",
         {**row, "classification": "restricted", "updated_at": later},
     )
-    # A process keeps an org's restricted set for this long.
-    time.sleep(namespace_classification._TTL_S + 1.0)
+    classification_adopted(time.monotonic())
     # The account that asked does not read the source: the answer says no reason.
     answer = rule.ran()
     assert (answer["outcome"], answer["reason"], answer["applied"], answer["rows"]) == (

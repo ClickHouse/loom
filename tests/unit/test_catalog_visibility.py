@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.reach import Audience, Reach, bound
 from server.knowledge.app import catalog
 from server.knowledge.domain.catalog_card import Viewer, access_digest, visible_item
 from server.operations.base import Role
@@ -91,4 +92,25 @@ def test_an_unverifiable_admin_grant_is_no_grant(
     monkeypatch.setattr(catalog.authz, "row_reach", row_reach)
     viewer = asyncio.run(catalog._viewer(None, "acme", "team"))
     assert viewer == Viewer(namespace_admin=admin, platform_admin=False)
+    assert asked == [("acme", "team", Role.ADMIN)]
+
+
+def test_a_read_narrowed_to_an_audience_is_no_administrator_of_the_catalogue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the catalogue reads a request narrowed to an audience as a namespace
+    admin or a platform admin, or asks the gate for the admin role to decide it, or when
+    a request for the caller alone that holds both roles reads as neither."""
+    asked: list[Any] = []
+
+    async def row_reach(org: str, namespace: str, role: Role) -> bool | None:
+        asked.append((org, namespace, role))
+        return True
+
+    monkeypatch.setattr(catalog.authz, "row_reach", row_reach)
+    monkeypatch.setattr(catalog.authz, "is_platform_admin", lambda auth: True)
+    with bound(Reach(org="acme", audience=Audience("group", name="g", sent="group:g"))):
+        assert asyncio.run(catalog._viewer(None, "acme", "team")) == MEMBER
+    assert asked == []
+    assert asyncio.run(catalog._viewer(None, "acme", "team")) == BOTH
     assert asked == [("acme", "team", Role.ADMIN)]

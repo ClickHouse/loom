@@ -42,6 +42,8 @@ from server.erasure.store.predicates import (
     CORRECTION_PEOPLE,
     DECISION_REVOKER,
     ERASED_SAVED_EMBEDDINGS,
+    FEEDBACK_NS_EQ,
+    FEEDBACK_PERSON,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -61,6 +63,8 @@ from server.erasure.store.predicates import (
     RUN_READ_READER,
     SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
+    STRATA_NS_EQ,
+    STRATA_PERSON,
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
@@ -393,13 +397,13 @@ async def _require_carried(ids: list[str], ch: _CHClient) -> None:
 
 async def _end_ledger_transfers(ids: list[str], ch: _CHClient) -> None:
     """Leave each transfer of `ids` deleted in the ledger, at the version no later write
-    replaces, with no map, result, error or older version."""
+    replaces, with no map, result, error, credentials or older version."""
     params = {"ids": ids, "deleted": DELETED_VERSION}
     await ch.execute(
         "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
         "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
-        "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
-        "WHERE id IN {ids:Array(String)})",
+        "'' AS result, '' AS error, '' AS sealed) "
+        "FROM (SELECT * FROM loom.instance_transfers FINAL WHERE id IN {ids:Array(String)})",
         params=params,
     )
     # The org rows are the only way back to a transfer: keep them until every
@@ -555,6 +559,75 @@ async def delete_read_receipts_by_user(
     # scope sets nothing and the read deadline stands.
     with statement_timeout(class_timeout_s("ddl")):
         return await _delete_receipts(org, where, params, ch)
+
+
+# An assistant answer's record and its labels (`server.assistant.store.feedback.TABLE`).
+ANSWER_FEEDBACK_TABLE = "loom.answer_feedback"
+
+
+async def delete_answer_feedback_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of an answer asked in or reading the namespace: erasing a namespace the
+    answer only read removes the answer's record and labels from its home namespace too,
+    since the record names the namespace and the items it cited there."""
+    with sequential_reads():
+        return await delete_scoped(
+            ANSWER_FEEDBACK_TABLE,
+            org=org,
+            scope_where=FEEDBACK_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+async def delete_answer_feedback_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row naming the user under any of `spellings`, whenever it was written: their
+    labels and notes, the answers they asked, and answers for them alone."""
+    with sequential_reads():
+        return await delete_scoped(
+            ANSWER_FEEDBACK_TABLE,
+            org=org,
+            scope_where=FEEDBACK_PERSON,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
+
+
+# A namespace's deployment decision strata (`server.knowledge.store.decision_strata.TABLE`).
+DECISION_STRATA_TABLE = "loom.decision_strata"
+
+
+async def delete_decision_strata_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of the namespace's tasks, and every row of an item stored in it: erasing a
+    mirror removes its items from the collection's task, with their labels."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_STRATA_TABLE,
+            org=org,
+            scope_where=STRATA_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+async def delete_decision_strata_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row naming the user under any of `spellings`, whenever it was written: their
+    claims, labels and adjudications, and the tasks they drew."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_STRATA_TABLE,
+            org=org,
+            scope_where=STRATA_PERSON,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
 
 
 # A run's record of the namespaces it read (`server.memory.store.run_reads.TABLE`). A
@@ -1157,6 +1230,20 @@ async def delete_catalog_index_by_namespace(
     )
 
 
+async def delete_source_passes_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """What each pass of a source did; a mirrored source's counts are under the mirror,
+    which a scope holding it erases."""
+    return await delete_scoped(
+        "loom.knowledge_source_passes",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_query_history_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1267,18 +1354,20 @@ async def delete_index_state_by_namespace(
 
 async def delete_index_build_row(
     org: str,
-    namespace: str,
+    namespace: str | Sequence[str],
     *,
     table: str = "loom.chunk_vector_state",
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `build` row alone in `table` (a status word, counters and a
-    cursor that is a copy of a source key). The slot is in the predicate, so a `method`
-    or a `reset` row written while the delete runs stays."""
+    """The `build` row alone of the namespace, or of each namespace of a list, in
+    `table` (a status word, counters, and a cursor and recall sample that are copies of
+    source keys). The slot is in the predicate, so a `method` or a `reset` row written
+    while the delete runs stays."""
+    one = isinstance(namespace, str)
     await erasure_mutations.run_lightweight_delete(
         table,
-        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
-        params={"org": org, "ns": namespace},
+        where=f"org = {{org:String}} AND {NS_EQ if one else NS_IN} AND slot = 'build'",
+        params={"org": org, "ns": namespace if one else namespaces_of(namespace)},
         ch=ch,
     )
 

@@ -418,6 +418,31 @@ def test_a_field_value_too_large_to_convert_is_the_gates_own_error(
         _coerce_one_field("amount", value, spec)
 
 
+@pytest.mark.parametrize(
+    ("value", "spec"),
+    [
+        (3.9, "integer"),
+        (float("nan"), "integer"),
+        (float("inf"), "number"),
+        (float("nan"), "number"),
+        ("NaN", "number"),
+    ],
+    ids=["a fraction", "nan integer", "infinite number", "nan number", "nan text"],
+)
+def test_a_field_value_its_type_does_not_hold_is_the_gates_own_error(
+    value: object, spec: str
+) -> None:
+    """Fails when a number with a fraction is cut to an integer, or a value that is no
+    finite number is kept for a number field: the gate refuses each, so the field is
+    asked for again and never stored as a value the reply did not give."""
+    with pytest.raises(ExtractionError, match="could not coerce"):
+        _coerce_one_field("amount", value, spec)
+
+
+def test_a_whole_float_is_an_integer_fields_value() -> None:
+    assert _coerce_one_field("count", 3.0, "integer") == 3
+
+
 def test_parse_detected_fields_keeps_schema_names() -> None:
     schema = {"name": "string", "age": "integer"}
     assert _parse_detected_fields('{"fields": ["name", "other"]}', schema) == {"name"}

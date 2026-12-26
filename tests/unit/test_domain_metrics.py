@@ -774,6 +774,17 @@ def test_an_oriented_read_is_counted_with_no_label(monkeypatch) -> None:
     m.record_oriented_read()  # no instrument: nothing is raised
 
 
+def test_a_type_filtered_read_is_counted_by_how_it_filters(monkeypatch) -> None:
+    # Fails when the count carries the type or the namespace: a series per tenant.
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_type_filter_reads", counter)
+    m.record_type_filter(kind="set")
+    assert counter.calls == [(1, {"kind": "set"})]
+    assert set(counter.calls[0][1]) <= _ALLOWED_KEYS
+    monkeypatch.setattr(m, "_type_filter_reads", None)
+    m.record_type_filter(kind="anchored")  # no instrument: nothing is raised
+
+
 # A tenant or caller-reported label: one series per tenant, and a name erasure cannot reach.
 _TENANT_KEYS = {
     "loom.org",
@@ -948,6 +959,29 @@ def test_ontology_write_recording_never_raises(monkeypatch) -> None:
     m.record_ontology_fold(1)
 
 
+def test_an_ontology_apply_counts_its_written_terms_and_never_raises(monkeypatch) -> None:
+    written = _Recorder()
+    monkeypatch.setattr(m, "_ontology_apply_terms_written", written)
+    m.record_ontology_apply_terms_written(3)
+    m.record_ontology_apply_terms_written(0)
+    assert written.calls == [(3, {})]
+
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_ontology_apply_terms_written", Broken())
+    m.record_ontology_apply_terms_written(1)
+
+
+def test_the_lease_wait_buckets_reach_the_longest_claim_wait() -> None:
+    """Fails when a wait the vocabulary claim allows lands past the last bucket."""
+    from server.identity.app import ontology_lease
+
+    longest = max(ontology_lease.REGISTER_WAIT_S, ontology_lease.APPLY_WAIT_S)
+    assert m._LEASE_WAIT_BOUNDS[-1] >= longest
+
+
 def test_source_qualification_counts_by_stage_word_and_outcome_only(monkeypatch) -> None:
     counter = _Recorder()
     monkeypatch.setattr(m, "_source_qualification", counter)
@@ -1070,6 +1104,19 @@ def test_an_incomplete_answer_counts_each_reason_once(monkeypatch) -> None:
     ]
     assert {k for _, a in rec.calls for k in a} == {"loom.operation", "reason"}
     assert {a["loom.operation"] for _, a in rec.calls} == {"search.query"}
+
+
+def test_a_section_not_ready_counts_apart_from_a_cut(monkeypatch) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    cov = _coverage(
+        legs=[
+            LegCoverage(leg="mentor", state="cut_off", reason="not_ready"),
+            LegCoverage(leg="memories", state="cut_off", reason="deadline"),
+        ]
+    )
+    m.record_coverage("context.pack", cov)
+    assert [a["reason"] for _, a in rec.calls] == ["leg_not_ready", "leg_cut_off"]
 
 
 def test_a_source_note_counts_under_its_reason_and_a_failed_recheck_counts_nothing(

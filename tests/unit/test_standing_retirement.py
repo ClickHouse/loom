@@ -19,6 +19,7 @@ from tests.unit.test_auto_resolution import (
     _fake_supersede,
     _Input,
     _live,
+    _lock,
     _peer,
     _value_updates,
 )
@@ -506,8 +507,10 @@ async def test_a_templated_substitution_from_a_lower_source_retires_only_its_equ
     wrote = _fake_supersede(
         monkeypatch, {"o1", "o2"}, current={"o1": _held("asserted"), "o2": _held("imported")}
     )
-    refused = await _refines(monkeypatch, "imported")
+    replaced: list[Any] = []
+    refused = await _refines(monkeypatch, "imported", replaced=replaced)
     assert wrote == ["o2"] and refused == ["o1"]
+    assert [p.memory_id for p in replaced] == ["o2"]
     assert flagged == [("n1", ["o1"], "ns")]
     (subject,) = _refusals(emitted)
     assert (subject["reason"], subject["path"]) == (
@@ -545,8 +548,6 @@ async def test_a_writers_decision_retires_its_own_rows_whatever_their_standing(
 ) -> None:
     from dataclasses import replace
 
-    from tests.unit.test_auto_resolution import _lock
-
     attested = _held("external", content_sha256=_SHA, verified_by="human:ann", verified_sha256=_SHA)
     current = {"o1": _held("asserted"), "o2": attested, "o3": _held("asserted")}
     wrote = _fake_supersede(monkeypatch, {"o1", "o2", "o3", "o4"}, current=current)
@@ -557,11 +558,31 @@ async def test_a_writers_decision_retires_its_own_rows_whatever_their_standing(
 
     monkeypatch.setattr(row_standing, "behind", unread)
     peers = [_peer("o1"), _peer("o2"), _peer("o3"), replace(_peer("o4"), pinned=True)]
-    refused = await _refines(monkeypatch, "extracted", peers=peers, by_decision=True)
+    replaced: list[Any] = []
+    refused = await _refines(
+        monkeypatch, "extracted", peers=peers, decided=["o1", "o2", "o3", "o4"], replaced=replaced
+    )
     # The asserted and the attested row retire behind an extracted keep; the locked and
     # the pinned one stay live, and nothing is recorded as outranked.
     assert wrote == ["o1", "o2"] and refused == [] and flagged == []
+    assert [p.memory_id for p in replaced] == ["o1", "o2"]
     assert _refusals(emitted) == []
+
+
+async def test_a_writers_decision_reads_the_standing_of_a_row_it_was_not_shown(
+    monkeypatch, emitted, flagged
+) -> None:
+    """Fails when a decision retires a row outside `decided` (one the writer was not shown)
+    whose standing outranks the kept row: that row stays live and is recorded as kept."""
+    wrote = _fake_supersede(
+        monkeypatch, {"o1", "o2"}, current={"o1": _held("asserted"), "o2": _held("asserted")}
+    )
+    replaced: list[Any] = []
+    refused = await _refines(monkeypatch, "extracted", decided=["o2"], replaced=replaced)
+    assert wrote == ["o2"] and refused == ["o1"]
+    assert [p.memory_id for p in replaced] == ["o2"]
+    (subject,) = _refusals(emitted)
+    assert [e["memory_id"] for e in subject["kept"]] == ["o1"]
 
 
 def test_a_refused_substitution_answers_conflict_with_the_rows_left_live() -> None:
@@ -590,15 +611,15 @@ async def test_a_bulk_entry_whose_peer_was_left_live_answers_conflict(monkeypatc
     ]
     plan = BulkVerdictPlan()
     plan.refined = ["held", "retired"]
-    bulk_set._answer_conflict(state, plan, {"held": [_peer("o1", "k1")]})
+    bulk_set._answer_refines(state, plan, {"held": [_peer("o1", "k1")]}, {"held": ["undo k2"]})
     held, retired = state.results
     assert (held.conflict_verdict, retired.conflict_verdict) == ("conflict", "refines")
     # `conflicted` names the key once its flag landed (`_bulk_settle_verdicts`).
     assert (plan.refined, plan.conflicted) == (["retired"], [])
-    # The answer names the row left live, and its hint no row that retired.
+    # The answer names the row left live, and the call that undoes the other's retirement.
     assert [p.memory_id for p in held.peers] == ["o1"]
-    assert "'k1'" in held.next and "k2" not in held.next
-    assert [p.memory_id for p in retired.peers] == ["o1", "o2"]
+    assert "memory.update(memory_key='k1'" in held.next and held.next.endswith("undo k2.")
+    assert [p.memory_id for p in retired.peers] == ["o1", "o2"] and retired.next == ""
 
 
 def _batch_row(mid: str, value: str, source_class: str) -> dict[str, Any]:
@@ -615,7 +636,9 @@ def _batch_row(mid: str, value: str, source_class: str) -> dict[str, Any]:
     }
 
 
-async def _batch_pairs(monkeypatch, older: str, newer: str) -> tuple[Any, list[tuple[str, str]]]:
+async def _batch_pairs(
+    monkeypatch, older: str, newer: str, rows: list[dict[str, Any]] | None = None
+) -> tuple[Any, list[tuple[str, str]]]:
     from server.memory.app import bulk_set, conflicts
     from server.memory.app.bulk_rows import _BulkWriteState
 
@@ -624,7 +647,7 @@ async def _batch_pairs(monkeypatch, older: str, newer: str) -> tuple[Any, list[t
 
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
     state = _BulkWriteState()
-    state.memory_rows = [
+    state.memory_rows = rows or [
         _batch_row("old", "The capital of Soviet Union is Moscow.", older),
         _batch_row("new", "The capital of Soviet Union is Russellville.", newer),
     ]
@@ -649,6 +672,73 @@ async def test_a_pair_inside_one_batch_of_one_standing_retires_as_before(
     assert pairs == [("old", "new")]
     assert [r["status"] for r in state.memory_rows] == ["superseded", "active"]
     assert flagged == [] and emitted == [] and state.flagged == set()
+
+
+async def test_the_members_of_a_set_in_one_batch_all_stay(monkeypatch, emitted, flagged) -> None:
+    members = [
+        _batch_row(m, f"Alice is allergic to {m}", "extracted")
+        | {"memory_key": f"alice_allergy_{m}"}
+        for m in ("peanuts", "shellfish")
+    ]
+    state, pairs = await _batch_pairs(monkeypatch, "extracted", "extracted", members)
+    assert pairs == [] and [r["status"] for r in state.memory_rows] == ["active", "active"]
+
+
+async def test_a_bulk_answer_names_every_row_the_call_replaced(
+    monkeypatch, emitted, flagged
+) -> None:
+    """An entry replaced a stored row, then a later entry of the call replaced it: its
+    `next` names both, since no other entry names the stored row. The later entry's
+    conflict with that row is over once it retired."""
+    from server.memory import store
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
+    from server.memory.app import bulk_set, conflicts
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan
+
+    state, _ = await _batch_pairs(monkeypatch, "extracted", "extracted")
+    rows = state.memory_rows
+    state.key_of = {r["memory_id"]: r["memory_key"] for r in rows}
+    state.results = [
+        _BulkSetResult(memory_key=r["memory_key"], memory_id=r["memory_id"], version=1)
+        for r in rows
+    ]
+    state.results[0].conflict_verdict, state.results[1].conflict_verdict = "refines", "conflict"
+    plan = BulkVerdictPlan()
+    plan.refines = [("old", "capital_old", [_peer("o1", "capital"), _peer("o2", "capital_locked")])]
+    plan.refined, plan.conflicted = ["capital_old"], ["capital_new"]
+    plan.conflict_marks = [("new", ["o1"])]
+
+    async def head(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(**rows[0], content_sha256="", capture_origin="")
+
+    monkeypatch.setattr(store, "get_by_id", head)
+    current = {"o1": _held("extracted"), "o2": _held("extracted")}
+    wrote = _fake_supersede(monkeypatch, {"o1", "o2"}, current=current)
+    _lock(monkeypatch, "o2")
+
+    async def mark(*, peer_ids: list[str], **_: Any) -> str:
+        return "clear" if set(peer_ids) <= set(wrote) else "conflict"
+
+    monkeypatch.setattr(conflicts, "mark_peers_conflicted", mark)
+    bulk = MemoryBulkSetInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        user_id="u",
+        entries=[{"memory_key": r["memory_key"], "value": r["value"]} for r in rows],
+    )
+    await bulk_set._bulk_settle_verdicts(None, bulk, state, plan)
+    replaced, kept = bulk_set._bulk_output(bulk, state, plan, {}).written
+    assert (
+        "memory.restore(namespace='ns', memory_key='capital', agent='a', user_id='u', "
+        "session_id='s')." in replaced.next
+    )
+    assert "'capital_new', later in this call" in replaced.next
+    assert replaced.next.endswith(
+        "memory.restore(namespace='ns', memory_key='capital_old', agent='a', user_id='u')."
+    )
+    assert "capital_locked" not in replaced.next
+    assert (kept.conflict_verdict, kept.next) == ("clear", "")
 
 
 async def test_a_derived_row_inside_one_batch_stands_as_its_lowest_source(

@@ -10,6 +10,7 @@ import {
   postDefaultNamespace,
   setSavedNamespace,
 } from "../api";
+import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
@@ -55,39 +56,11 @@ export type View =
   | "admin:users"
   | "admin:orgs"
   | "admin:settings"
-  | "admin:transfers";
+  | "admin:transfers"
+  | "admin:deployment";
 
-export const ALL_VIEWS: View[] = [
-  "memories",
-  "clean-up",
-  "recall",
-  "copy-rules",
-  "profile",
-  "knowledge",
-  "skills",
-  "sharing",
-  "sessions",
-  "runs",
-  "graph",
-  "browse",
-  "code",
-  "tasks",
-  "setup",
-  "connected-accounts",
-  "worker-connect",
-  "admin:review_queue",
-  "admin:health",
-  "admin:guardrails",
-  "admin:policies",
-  "admin:legal_holds",
-  "admin:suites",
-  "admin:activity",
-  "admin:usage",
-  "admin:users",
-  "admin:orgs",
-  "admin:settings",
-  "admin:transfers",
-];
+// The registry `satisfies Record<View, …>`, so its keys are the views, each once.
+export const ALL_VIEWS = Object.keys(VIEW_LOADERS) as View[];
 
 /** A page's URL reads like its label. The view ids stay (they are the stable keys in
  *  code, tests and the ledger); a view without an entry here uses its id as its path. */
@@ -141,11 +114,12 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
-  // The Audit log carries the filters of its Events tab: the period read, one actor, one
-  // event type and one team vocabulary term (`?term=<kind>/<name>`). Boot rewrites the
-  // address to the keys its view owns, so a reload or a copied link keeps the filters only
-  // while they are listed here.
-  "admin:activity": ["period", "actor", "event", "term"],
+  // The Audit log carries its open tab, the filters of its Events tab (the period read, one
+  // actor, one event type and one team vocabulary term, `?term=<kind>/<name>`) and its
+  // Reads tab's run filter (`?run_id=`, which a labelled output's "Reads of this run" link
+  // sets; Runs owns `run`). Boot rewrites the address to the keys its view owns, so a
+  // reload or a copied link keeps the tab and the filters only while they are listed here.
+  "admin:activity": ["tab", "period", "actor", "event", "term", "run_id"],
   // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filters
   // (`?filter=retired|stale`, `?origin=namespace|seed`) and the term a worklist link opens at
   // (`?term=<kind>/<name>`), which Structure drops once the term's row has the focus. The
@@ -165,12 +139,16 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
   // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
+  // `reports_view=answers` is the Reports tab's Answers view (the root address's `view`
+  // names a page), and `answer_run` the answer it is filtered to: Runs owns `run`.
   "admin:review_queue": [
     "tab",
     "key",
     "source_uri",
     "report",
     "filed",
+    "reports_view",
+    "answer_run",
     "correction",
     "for_report",
     ...STEWARDSHIP_ITEM_KEYS,
@@ -184,8 +162,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays. Memories also carries the Status a link sets (`stage=proposed` is
-  // Undecided) and its tag filter (`tag`).
-  memories: ["memory", "stage", "tag"],
+  // Undecided), its tag filter (`tag`) and its Entity type (`entity_type`).
+  memories: ["memory", "stage", "tag", "entity_type"],
   // The memory a worklist link opens Clean up at, by its key and its id, which the page
   // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
   // that one, and a navigation keeps the keys its destination owns.
@@ -458,6 +436,10 @@ export const SWITCH_CLEARS = [
   "run",
   // The namespace of the open run, when it is not the page's.
   "run_namespace",
+  // The answer the Reports tab's Answers view is filtered to, and that view: another
+  // namespace's Reports opens as its own counts say.
+  "answer_run",
+  "reports_view",
   "suite",
   "agent",
   "served_key",
@@ -465,8 +447,9 @@ export const SWITCH_CLEARS = [
   "request",
   ...STEWARDSHIP_ITEM_KEYS,
   "candidate",
-  // A disputed name is one namespace's.
+  // A disputed name is one namespace's, and so is an accepted entity type.
   "term",
+  "entity_type",
   // The Library's open Checks list one namespace's findings, and how a connection of a
   // worker account ended is about one namespace's collection. Its Sources panel stays open
   // across a switch and lists the new namespace's sources.
@@ -606,6 +589,9 @@ export interface AdminBadges {
   review?: number | null;
   /** Open conflicts the role decides wait: the Review queue entry warns. */
   conflicts?: boolean;
+  /** The labelled outputs waiting for the caller's review (`LABELLED_KIND`), read for a
+   *  caller whose whoami says it reviews some; null or absent when not known. */
+  labelled?: number | null;
   overCap: boolean;
   newAgents: number;
 }
@@ -726,7 +712,7 @@ export interface AppState {
    *  cleared by the tab's chip. */
   recallRunFilter: string | null;
   /** What the speaker erasure page starts with when a removal request opens it: set by the
-   *  request's Start a speaker preview, taken once by the Erasures tab. Never in the
+   *  request's Preview their words and items, taken once by the Erasures tab. Never in the
    *  address, which would carry the person's email. */
   speakerErasureStart: SpeakerErasureStart | null;
   setSpeakerErasureStart: (start: SpeakerErasureStart | null) => void;

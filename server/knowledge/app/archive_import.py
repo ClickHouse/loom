@@ -139,10 +139,14 @@ async def require_fleet() -> None:
     """503 `rollout_incomplete` until every live process runs the archive import table's
     migration (docs/architecture/rolling-upgrades.md): a build before it would sweep an
     open job's upload parts and retire an imported copy the chat API no longer returns. An
-    unread fleet refuses too."""
+    unread fleet refuses too. The op checks first, before it writes anything, so the
+    refusal is resendable on an op that is not idempotent too (`retryable`)."""
     if not await machines.fleet_at(ch.get_client(), ARCHIVE_IMPORT_MIGRATION):
         raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+            machines.ROLLOUT_INCOMPLETE,
+            retry_after_s=30,
+            reason="rollout_incomplete",
+            retryable=True,
         )
 
 
@@ -511,7 +515,7 @@ async def _undo_confirm(
             reason="nothing_to_undo",
             job_id=found.job.job_id,
         )
-    if not _same(sha, input.preview_sha256):
+    if not hmac.compare_digest(sha, input.preview_sha256):
         raise PreconditionFailedError(_UNDO_STALE, reason="preview_stale", undo={"documents": n})
     actor = writer_actor()
     async with _under_claim(src) as (fresh, now, jobs):
@@ -620,7 +624,7 @@ def _stored_preview(found: JobView, sha256: str, now: datetime) -> tuple[Decisio
         and stored.preview_sha256
         and stored.expires_at is not None
         and stored.expires_at > now
-        and _same(stored.preview_sha256, sha256)
+        and hmac.compare_digest(stored.preview_sha256, sha256)
     ):
         as_of = json_object(stored.preview).get("as_of")
         try:
@@ -628,11 +632,6 @@ def _stored_preview(found: JobView, sha256: str, now: datetime) -> tuple[Decisio
         except ValueError:
             pass
     raise PreconditionFailedError(_UNDO_STALE, reason="preview_stale")
-
-
-def _same(a: str, b: str) -> bool:
-    """Two hashes compared in constant time; a caller's text that is no hash never matches."""
-    return hmac.compare_digest(a.encode(), b.encode())
 
 
 def _taken(found: JobView) -> DecisionRow | None:
@@ -648,7 +647,7 @@ def _taken_by_undo(found: JobView, sha256: str) -> bool:
     """Whether an undo already took `sha256`, the job's newest undo preview's hash: a
     confirm sent again, or twice at once."""
     taken = _taken(found)
-    return taken is not None and _same(taken.decided_sha256, sha256)
+    return taken is not None and hmac.compare_digest(taken.decided_sha256, sha256)
 
 
 def _after_undo(found: JobView, now: datetime) -> datetime:
@@ -922,15 +921,15 @@ async def failed_in(org: str) -> list[dict[str, str]]:
     """The org's sources whose latest import failed within a week with no later decision
     on them ({namespace, name}), the newest failure first, at most FAILING_READ. A removed
     source, an earlier source of the name or a deactivated namespace raises no incident:
-    the registry and the namespace directory are each read once, from the storage
-    authority that holds them. `ops.incidents` holds the answer per org for FAILING_TTL_S,
-    a failed read too."""
+    the registry, for each source's address alone (`selectable_sources_in`), and the
+    namespace directory are each read once, from the storage authority that holds them.
+    `ops.incidents` holds the answer per org for FAILING_TTL_S, a failed read too."""
     with ch.query_tag("knowledge.archive_import.failing"):
         rows = await archive_imports.failing(org, limit=FAILING_READ)
         spaces = sorted({r["namespace"] for r in rows})
         inactive, active = await asyncio.gather(
             sources_store.inactive_namespaces([(org, ns) for ns in spaces]),
-            sources_store.active_sources_in(org, spaces),
+            sources_store.selectable_sources_in(org, spaces),
         )
     current = {(s.namespace, s.name, s.source_id) for s in active}
     return [

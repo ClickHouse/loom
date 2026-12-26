@@ -123,6 +123,7 @@ def _health_provider_fields(
     any entry outside `NOT_DEPLOYMENT_FAULTS` is an error — a configured fake is a warn
     unless LOOM_REQUIRE_REAL_PROVIDERS.
     """
+    from server.assistant.app import answer_judge
     from server.assistant.app.service import assistant_state
     from server.auth import attempts, keyring, revocation, sealing
     from server.auth import claims as signin_claims
@@ -138,11 +139,11 @@ def _health_provider_fields(
     )
     from server.insights.app import provider_runtime, security_canary, sql_surface_pg
     from server.insights.app.analysis import analysis_state, doc_set_form
-    from server.knowledge.app import anchor_lag, extractors
+    from server.knowledge.app import anchor_lag, extractors, outbound_screen
     from server.llm import endpoint_posture
     from server.llm.client import llm_is_fake
     from server.memory.app import code_link_lag, event_coverage_gaps
-    from server.observability import audit, provider_health
+    from server.observability import audit, provider_health, roots
     from server.observability import egress as _egress
     from server.observability import instance as _instance
     from server.observability.problems import HealthState, collect_problems, derive_status
@@ -157,6 +158,7 @@ def _health_provider_fields(
     lease = _leader.current()
     analysis_ok, analysis_error, analysis_fix = analysis_state()
     assistant_ok, assistant_error = assistant_state()
+    judge_ready, judge_unready = answer_judge.readiness()
     from server.core import deployment_config, rmt_carry, secrets_at_rest, settings_overrides
     from server.insights.app import provider_barrier
 
@@ -196,6 +198,10 @@ def _health_provider_fields(
             analysis_doc_set_form=doc_set_form(),
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
+            # An off judge is never a problem, whatever it lacks.
+            answer_judge_unready=(
+                judge_unready if settings.answer_judge_sample_rate > 0 and not judge_ready else ""
+            ),
             sql_surface_closed=sql_surface_pg.closed(),
             # The reason can name Postgres and ClickHouse hosts: deployment detail.
             sql_surface_cause_shown=platform_admin,
@@ -222,6 +228,7 @@ def _health_provider_fields(
             code_audience_drift=len(audience_config.drift()),
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
+            trace_orphans=roots.orphan_roots_last_hour() if roots.census_active() else None,
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
             out_of_date_gaps=event_coverage_gaps.gaps(),
             model_endpoints_seen=endpoint_posture.observed(),
@@ -235,6 +242,7 @@ def _health_provider_fields(
             security_canary=security_canary.health(),
             # Whether a refusal holds, and whether the canary runs: a platform admin's to read.
             canary_shown=platform_admin,
+            outbound_screen_unavailable=outbound_screen.recent_unavailable(),
         ),
     )
     return {
@@ -600,6 +608,10 @@ async def health(
     # The same answer /v1/health/ready gives, with the reason for each check.
     out["readiness"] = ready.as_dict()
     out["adaptive_thresholds"] = _calibration_block(bool(prov["fake_embedding"]))
+    from server.assistant.app import answer_judge
+
+    # The fingerprint in force is what a calibration of the online judge must name.
+    out["answer_judge"] = answer_judge.status()
     out["ratelimit"] = _ratelimit_block()
     if "mirrors" in requested and settings.code_intel_enabled:
         out["mirrors"] = await _mirrors_block()

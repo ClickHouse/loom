@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -73,7 +74,8 @@ class Turn:
     calls: list[ToolCall] = field(default_factory=list)
     usage: Usage | None = None
     stop: str = ""
-    sent: bool = False
+    # When the request was sent (`time.time_ns()`, the start of its span); 0 until then.
+    sent_ns: int = 0
     usage_complete: bool = False
     vertex_parts: list[dict[str, Any]] | None = None
     citations: list[CitationSpan] = field(default_factory=list)
@@ -84,6 +86,8 @@ class Turn:
     # the route sends none or the model refused the field).
     effort: str = ""
     effort_sent: str = ""
+    # The thinking to ask for ('' for none, 'adaptive'), on a route of `THINKING_PROVIDERS`.
+    thinking: str = ""
     # Ask the provider to clear old tool results from its context (`CLEARING_PROVIDERS`).
     clear_tool_results: bool = False
     # A turn that reasoned: its reasoning blocks as the provider sent them and the place of
@@ -100,6 +104,13 @@ class Turn:
         callback, self.on_stream = self.on_stream, None
         if callback is not None:
             callback()
+
+    @property
+    def sent(self) -> bool:
+        return self.sent_ns > 0
+
+    def mark_sent(self) -> None:
+        self.sent_ns = time.time_ns()
 
     def reported_usage(self) -> Usage | None:
         if self.usage_complete and self.usage is not None and self.usage.total_input > 0:
@@ -163,6 +174,12 @@ CLEARING_PROVIDERS: Final = frozenset({"anthropic"})
 # `Turn.effort_sent`. Every other route sends no effort, and a deployment default effort
 # on one refuses the assistant (`effort_unsupported`).
 EFFORT_PROVIDERS: Final = frozenset({"anthropic", "openai"})
+
+
+# The providers whose route sends `Turn.thinking` as the provider's `thinking` field: the
+# request's own on the anthropic route, `additionalModelRequestFields.thinking` on the
+# bedrock route. Every other route sends none.
+THINKING_PROVIDERS: Final = frozenset({"anthropic", "bedrock"})
 
 
 class AgentModel(Protocol):
@@ -250,7 +267,7 @@ class FakeAgentModel:
         turn: Turn,
     ) -> AsyncGenerator[str]:
         del tools, max_tokens
-        turn.sent = True
+        turn.mark_sent()
         turn.text = FAKE_ANSWER
         turn.usage = Usage(input=len(json.dumps(messages).encode()), output=10)
         turn.usage_complete = True

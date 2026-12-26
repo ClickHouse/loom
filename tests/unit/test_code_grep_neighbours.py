@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from server.settings import settings
+from tests.unit.code_fixtures import RepairState
 
 CHUNKS = [
     {
@@ -175,7 +176,7 @@ DOCS = [
 ]
 
 
-class _Repo:
+class _Repo(RepairState):
     def __init__(self, *, fail_functions: bool = False) -> None:
         self.function_reads: list[list[str]] = []
         self.edge_reads: list[dict[str, Any]] = []
@@ -343,7 +344,7 @@ def _entry(
         "tier": "scip",
     }
 
-    class _EdgeRepo:
+    class _EdgeRepo(RepairState):
         async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
             return set(marked)
 

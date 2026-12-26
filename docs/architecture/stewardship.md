@@ -76,6 +76,74 @@ wait began, or one whose delivery is parked. Such a memory is live: its head is 
 once more, and while ClickHouse still trails, the call answers 503 with a one-second
 retry, never `missing`.
 
+The head is read under the caller's label scope, as `memory.get` reads it
+([labels](labels.md#reading-labelled-rows)). A target whose head the scope hides is no
+item to that caller: a memory stored in the namespace's derived shadow under a label set
+the caller does not read, one whose row carries a removal the caller does not hold, or a
+document whose rows the condition leaves out (`documents.label_split`), one stored in
+the shadow included. The list leaves such an item out of its items and of every count,
+and reads nothing more of it, its marks and drafts included; `stewardship.get` answers
+`found: false`, and an assign or a review answers as for a key nobody holds and nobody
+assigned, ignoring the stored assignment and writing nothing, so no answer confirms the
+key.
+
+Such a target stays hidden once the memory or the document is deleted or renamed, as
+long as a row of it is left to judge: under ClickHouse the memory retention window, when
+an operator or the namespace's administrator sets one, removes a deleted key's rows once
+it passes, and the item then reads `missing` with its key.
+
+For a memory that `live_revisions` served no row for, the key's newest row under the
+namespace and under its shadow, a deleted one included, is judged by the same scope
+(`label_scope.admits`). That read (`label_heads_by_identity_keys`, the authority's heads
+under Postgres) takes the identity, the version, the deletion and the label columns of
+at most two rows a key, never a value, and runs only for the keys `live_revisions`
+served no row for, except in an assign or a review, which reads it for its target before
+the head (under Postgres after the head read's wait for ClickHouse, inside
+`published_reads`), judges by those rows, and reads them once more for a target whose
+head it reads again. A key is hidden when it has a live row and none is admitted, or,
+with no live row, when its newest deleted row is not admitted: a tombstone carries the
+label of the row it replaced. This fails closed: after a rollback both names can hold a
+live version of a key, and when a caller who reads only the version under the namespace
+deletes the key, the hidden shadow version is tombstoned after it with a later stamp, so
+the newest tombstone is the labelled one and only a reader of the label can end that
+item. Only an admitted live head under the namespace's own name is one ClickHouse
+trails.
+
+Under the Postgres authority `live_revisions` judges each row against the authority's
+head under the namespace's own name, so a memory stored in the shadow reads `missing`
+there even to a reader of its label, and is not read again as trailed.
+
+A document is judged the same way, by its address under the namespace and under its
+shadow (`documents.label_split`): the newest row under each name, a deleted one
+included, read with its version, deletion and label columns, its entries among them,
+whatever the scope leaves out; its live rows, else its newest deleted one. Under
+ClickHouse that is one statement for each name, sent at once. Under the Postgres
+authority each name's read also reads its committed heads from Postgres, and reads
+ClickHouse a second time, at sequential consistency, for a published head newer than the
+row ClickHouse showed or for a row no head answers for. A labelled write that stores a
+document in the shadow deletes its row under the namespace with a tombstone that carries
+that row's own label, which every reader reads, so the live row in the shadow decides. A
+document's head is read under the namespace alone and served only when the scope admits
+its own row, so a document stored in the shadow reads `missing` to a reader of its
+label, under either authority.
+
+The reminder pass has no caller and reads the plain filter, which reads no shadow, so it
+leaves out an item whose memory or document is stored there; each pass over a namespace
+with document items sends the reads of `documents.label_split` described above, under
+either authority.
+
+The audit row of an assign or a review names the target's key or address, so it carries
+the label of each row the target is judged by that the caller's scope admits, and
+`audit.list` lists it only to the readers of that label
+([labels](labels.md#audit-rows-of-labelled-rows)). The head read of an assign or a
+review notes those rows: a memory's from the label rows it read for the call, and a
+document's from `documents.label_split`, the read that judges it. A row the scope hides
+is not noted: its target answers as one with no item, and the note would drop the
+caller's own audit row from its list. An assign that finds a stored assignment, or that
+changes the item, reads its head and notes it; one that finds nothing stored and changes
+nothing reads no head and notes the target's label rows alone. The list and
+`stewardship.get` write no audit row, so their head read notes nothing.
+
 A document's head comes from `document_heads` in `server/knowledge/store/documents.py`,
 one statement for every document item of the call. It reads the row's version, its
 stored `content_sha256`, its `user_id` and its `revision`, and never the title or the
@@ -196,7 +264,10 @@ appends a row and updates none, so a reassignment keeps every review.
   one stored without a hash answers 422. The ceiling is read and then written without a
   claim, so
   concurrent calls can pass it by a few; a list reads up to 1,000 rows and fails past
-  that instead of serving a cut list as whole.
+  that instead of serving a cut list as whole. The ceiling and the list's bound count
+  every item, those whose target the caller's label scope hides too, since a bound that
+  skipped them would not bound the list: an admin refused at the ceiling who is listed
+  fewer items can tell that hidden ones exist, though not which.
 - **A dry run** (`dry_run: true`) passes the same checks and appends nothing. It answers
   the refusal the call would get, or `changed` and the item derived with the row the
   call would append as the target's newest assignment. The write answers that item
@@ -227,7 +298,8 @@ the row names who did. The namespace target takes no review.
   reaches, a call without a token over the HTTP op transport from a loopback peer is the
   one user, `human:you` ([the one user](security.md#the-one-user)).
 - **The item is under stewardship and its head is reviewable**, by the read the list
-  derives `missing` from (`stewardship_heads`, `document_heads`); else 422.
+  derives `missing` from (`stewardship_heads`, `document_heads`); else 422. A target
+  whose head the caller's label scope hides answers as one not under stewardship.
 - **The hash names the live content.** The handler reads the head with sequential
   consistency, and other content than `if_match_sha256` answers 409
   `PRECONDITION_FAILED` with `current_sha256` in its detail, never in its message.
@@ -332,8 +404,13 @@ for a later pass, and the other namespaces go on.
 
 **What waits.** Something waits when an item under stewardship has a state other than
 `current`, or has a state and nobody to act on it: no steward that can, and no fallback
-steward that can. The counts are the ones `stewardship.list` serves (`counts.by_state`
-and `counts.nobody_to_act`): the list and the pass share one derivation.
+steward that can. The counts come from the derivation `stewardship.list` serves its
+`counts.by_state` and `counts.nobody_to_act` from. The pass has no caller and reads the
+plain filter, so it counts what a reader of no label who holds every removal would be
+listed: it leaves out an item whose memory or document is stored in the namespace's
+derived shadow, which a reader of its label is listed, and counts one whose row carries
+a removal, which a caller who lacks the removal is not. A namespace whose only waiting
+item is stored in the shadow gets no reminder.
 
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
 map, zeros included:
@@ -583,6 +660,7 @@ removed.
 | A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                                                                                                                                                          |
 | A review of other content than the document holds           | 409 with the live hash; no review.                                                                                                                                                                                                                                                                                                                 |
 | A document belongs to one user, or its row stores no hash   | It takes no steward (404 for a user's document, 422 for one without a hash); an item that came to hold such a head reads `missing` and takes no review.                                                                                                                                                                                            |
+| The caller's label scope hides the target's head            | No item: the list leaves it out of its items and counts, `stewardship.get` answers `found: false`, and an assign or a review answers as for a key nobody holds, writing nothing.                                                                                                                                                                   |
 | The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                                                                                                                                                          |
 | The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                                                                                                                                                          |
 | The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                                                                                                                                                |
@@ -670,6 +748,9 @@ holds for a build without the `sources_withheld` key and a source with withheld 
 - A document's hash is the one its row stores: stewardship reads it and computes none,
   and reads no title or text of a document.
 - A document that belongs to one user is never a target, and answers as a missing one.
+- A target whose head the caller's label scope hides is never named to that caller: no
+  answer tells it from a key nobody holds, and `audit.list` does not list to that caller
+  the audit row of an assign or a review of that target that a reader of its label made.
 - Every statement on the table binds its scope and runs with sequential consistency.
 
 ## Related

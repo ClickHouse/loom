@@ -8,7 +8,7 @@ import type { AskToRemoveProps } from "./AskToRemoveDialog";
 // The dialog loads when the button first opens it: a page that is only read never fetches it.
 const AskToRemoveDialog = lazy(() => import("./AskToRemoveDialog").then((m) => ({ default: m.AskToRemoveDialog })));
 
-/** "Ask to remove…" beside a meeting, a thread or a decision from one: it opens the dialog
+/** "Ask to remove…" beside a meeting, a thread, a page or a decision: it opens the dialog
  *  that asks the namespace's admins to remove it. It stays in view, unavailable with its
  *  reason, for a caller the namespace's role refuses. */
 export function AskToRemoveButton(props: Omit<AskToRemoveProps, "onClose">) {

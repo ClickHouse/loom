@@ -7,6 +7,7 @@ Handlers run against a scripted fake ClickHouse; usage events are captured at
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -125,3 +126,98 @@ def test_outcome_negative_by_id_emits_harm_and_keeps_the_quarantine_gate_off(
     ]
     # the `rejection` counter is the quarantine gate and stays off at threshold 0
     assert fake.inserted == []
+
+
+# ---- the audit rows that name the memory ----------------------------------------------
+
+_REMOVAL = "finance#0:default_label"
+# The label of a row of `n` that carries a removal, as `audit_label.label_of` names it.
+_LABEL = {"namespace": "n", "input_namespaces": [], "label_set_id": 0, "reach_removed": [_REMOVAL]}
+
+
+def _stored(event: str, inp: Any) -> dict[str, Any]:
+    """The subject the transport's audit row of the call stores, through the funnel."""
+    from server.observability.audit import audit_row, input_subject
+
+    return dict(json.loads(audit_row(event, "o", "n", "a", input_subject(inp))["subject"]))
+
+
+def test_an_outcome_names_a_memory_carrying_a_removal_only_to_its_readers(env, monkeypatch) -> None:
+    """memory.outcome reads the row and writes usage events alone: the store's read by id
+    notes the row, so the transport's audit row of the call carries its label; a plain
+    row's carries none."""
+    from server.core import request_work
+    from server.memory import store as memory_repo
+    from server.memory.app.ops import handle_memory_outcome
+    from server.memory.store import reads
+
+    fake, _ = env
+    monkeypatch.setattr(memory_repo, "get_by_id", reads.get_by_id)
+    inp = MemoryOutcomeInput(org="o", namespace="n", memory_id="id-a", outcome="positive")
+    for removal, label in (([_REMOVAL], [_LABEL]), ([], None)):
+
+        async def row_by_id(memory_id, removal=removal, **kw):
+            return SimpleNamespace(
+                memory_id=memory_id,
+                org="o",
+                namespace="n",
+                evidence_count=1,
+                reach_removed=removal,
+            )
+
+        monkeypatch.setattr(reads, "_row_by_id", row_by_id)
+        fake.one.append({"evidence_count": 2})  # the read-back after the write
+        with request_work.bind(request_work.RequestWork()):
+            assert asyncio.run(handle_memory_outcome(inp)).recorded
+            stored = _stored("memory.outcome", inp)
+        assert stored.get("row_labels") == label, stored
+
+
+@pytest.mark.parametrize("admitted", [True, False], ids=["admitted", "left_out"])
+def test_an_outcome_of_recalled_keys_names_a_memory_carrying_a_removal_only_to_its_readers(
+    env, monkeypatch, admitted
+) -> None:
+    """memory.outcome_run notes each row it reads that the caller's label scope admits: an
+    audit row that names the key of one carrying a removal carries its label, and one that
+    names only a plain row's carries none. Its read leaves no row out, so a row the scope
+    leaves out is noted for none: the caller's own audit row stays listed to it."""
+    from server.core import label_scope, request_work
+    from server.memory.app.ops import handle_memory_outcome_run
+
+    async def load(org, targets):
+        return label_scope.LabelScope(targets=targets, unheld={"n": (_REMOVAL,)})
+
+    if not admitted:
+        monkeypatch.setattr(label_scope, "_loader", load)
+    fake, events = env
+    fake.all.append(
+        [
+            {
+                "memory_id": "id-a",
+                "memory_key": "k1",
+                "org": "o",
+                "namespace": "n",
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [_REMOVAL],
+            },
+            {
+                "memory_id": "id-b",
+                "memory_key": "k2",
+                "org": "o",
+                "namespace": "n",
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [],
+            },
+        ]
+    )
+    both = MemoryOutcomeRunInput(
+        org="o", namespace="n", outcome="positive", memory_keys=["k1", "k2"]
+    )
+    plain = both.model_copy(update={"memory_keys": ["k2"]})
+    with request_work.bind(request_work.RequestWork()):
+        assert asyncio.run(handle_memory_outcome_run(both)).applied == 2
+        named, unnamed = _stored("memory.outcome_run", both), _stored("memory.outcome_run", plain)
+    assert named.get("row_labels") == ([_LABEL] if admitted else None), named
+    assert "row_labels" not in unnamed, unnamed

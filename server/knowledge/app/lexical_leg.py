@@ -56,10 +56,11 @@ from server.core.ch import query_step_tag, stops_when_cut
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, coverage_tally, search
-from server.knowledge.domain import bm25_prune, ranked_page
+from server.knowledge.domain import bm25_prune, ranked_page, vector_copy
 from server.knowledge.domain.assigned_source import counted_columns, stale_column
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.store import chunk_terms, lexical, source_candidates
+from server.knowledge.store import vector_copy as copy_repo
 from server.observability import degradations
 from server.settings import settings
 
@@ -72,17 +73,18 @@ _PAGES_RANKED = 2
 # the page in all. Past them the page is returned short. The postings worker removes
 # the ids whose chunks are gone, at most 500 versions of a namespace every two minutes.
 _WINDOWS = 5  # not a setting: bounds the statements of one search
-# What the row read returns beside a hit's columns.
-_FIELDS = (
-    source_candidates.HIT_FIELDS + ", cosineDistance(embedding, {q:Array(Float32)}) AS distance"
-)
+# What the row read returns: a hit's columns. Its exact distance is read beside it
+# (`_rows`).
+_FIELDS = source_candidates.HIT_FIELDS
 
 # What the exact-key leg's row read returns: the query's keys the chunk holds too.
 _KEY_FIELDS = f"{_FIELDS}, {lexical.KEYS_MATCHED} AS matched"
 
-# What the read of a tie group's distances returns beside the keys: no text.
-_DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
-# The distance of a hit ranked without its row, until a tie or the page needs the exact one.
+# The exact distance a row read of a readable shadow, which has no copy and keeps its
+# chunks' own vectors, returns beside its columns.
+_CHUNK_DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
+# The distance of a hit ranked without its row, until a tie or the page needs the exact one,
+# and of a key whose copy row is missing: it orders last, never first.
 _UNREAD_DISTANCE = float("inf")
 
 # A ranked chunk of the postings: its version id and its position in the version.
@@ -183,10 +185,6 @@ def note_rewrite_dropped() -> None:
     report = _report.get()
     if report is not None:
         report.rewrite_dropped = True
-
-
-def _key(row: dict[str, Any]) -> source_candidates.VersionKey:
-    return (row["namespace"], row["source_uri"], int(row["chunk_idx"]), int(row["doc_version"]))
 
 
 def _order(hit: search.ChunkHit) -> tuple[float, float, str, str, int, int]:
@@ -329,7 +327,7 @@ async def distances(
     (`search._where`), read at the hits' keys: the vector is read and no text."""
     ch = ch or _default_client()
     where, common = await search._where(q, ch)
-    rows = await _rows(ch, [search.key_of(hit) for hit in hits], where, common, _DISTANCE)
+    rows = await _rows(ch, [search.key_of(hit) for hit in hits], where, common, "")
     return {key: float(row["distance"]) for key, row in rows.items()}
 
 
@@ -352,7 +350,7 @@ async def read(
     lacking = [key for hit in hits if (key := search.key_of(hit)) not in near]
     rows, text = await asyncio.gather(
         _rows(ch, lacking, where, common),
-        _rows(ch, list(near), where, common, source_candidates.HIT_FIELDS),
+        _rows(ch, list(near), where, common, distance=False),
     )
     rows |= {key: {**row, "distance": near[key]} for key, row in text.items()}
     return {
@@ -385,16 +383,21 @@ async def keys_page(
 
     async def group() -> list[dict[str, Any]]:
         return await lexical.keys_tie_group(
-            ch, where, named, matched_n=plan.bits, places=plan.places, page_rows=top_k
+            ch,
+            where,
+            named,
+            matched_n=plan.bits,
+            places=plan.places,
+            page_rows=top_k,
         )
 
     page = await _page(
         ch,
         plan,
         method="keys",
-        head=[_key(r) for r in ranking[: plan.head]],
-        tied=[_key(r) for r in ranking[plan.start : plan.end]],
-        scores={_key(r): float(r["matched_n"]) for r in ranking},
+        head=[source_candidates.version_key(r) for r in ranking[: plan.head]],
+        tied=[source_candidates.version_key(r) for r in ranking[plan.start : plan.end]],
+        scores={source_candidates.version_key(r): float(r["matched_n"]) for r in ranking},
         group_score=float(plan.bits),
         group=group,
         rows={},
@@ -417,8 +420,10 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
 
     A key that holds several rows is one hit: the ranking keeps one row of a key, with
     the best of its scores, and the row read returns one row of it. The group
-    statement returns rows, so a key repeated among a group's nearest rows fills its
-    places once and the page is shorter by the repeats."""
+    statement ranks the group's copy rows and reads spare rows for a key whose copy row
+    was written twice (`lexical.nearest`); a readable shadow's chunks, ranked on their
+    own vectors, return rows, so a key repeated among them fills its places once and
+    the page is shorter by the repeats."""
     # served: hidden_text.served
     scope, common, held = await search._held_where(q, ch)
     where = search._leaving_out(scope, common, held)
@@ -444,17 +449,23 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
 
     async def group() -> list[dict[str, Any]]:
         # served: hidden_text.served
-        return await lexical.tie_group(ch, where, scored, bits=plan.bits, places=plan.places)
+        return await lexical.tie_group(
+            ch,
+            where,
+            scored,
+            bits=plan.bits,
+            places=plan.places,
+        )
 
     page = await _page(
         ch,
         plan,
         method="text",
-        head=[_key(r) for r in ranking[: plan.head]],
-        tied=[_key(r) for r in ranking[plan.start : plan.end]],
+        head=[source_candidates.version_key(r) for r in ranking[: plan.head]],
+        tied=[source_candidates.version_key(r) for r in ranking[plan.start : plan.end]],
         # A key the ranking returned keeps the score it has there: the best of its
         # rows, which is above the group's when another row of it is in the group.
-        scores={_key(r): float(r["lexical"]) for r in ranking},
+        scores={source_candidates.version_key(r): float(r["lexical"]) for r in ranking},
         group_score=float(ranking[plan.start]["lexical"]) if plan.places else 0.0,
         group=group,
         rows={},
@@ -643,8 +654,15 @@ class _Postings:
         # An id with no chunk row is asked once.
         self.keys |= dict.fromkeys(ids, ("", "", 0, 0)) | found
         # A fused search asks which keys the scope holds: no text and no vector of them.
-        fields = "" if self.q.rows_after_fusion else _FIELDS
-        self.rows |= await _rows(self.ch, list(found.values()), self.where, self.common, fields)
+        unread = self.q.rows_after_fusion
+        self.rows |= await _rows(
+            self.ch,
+            list(found.values()),
+            self.where,
+            self.common,
+            "" if unread else _FIELDS,
+            distance=not unread,
+        )
 
     def live(self, ranked: dict[str, Any]) -> bool:
         """Whether the request's scope holds the row of a ranked id that was read."""
@@ -903,13 +921,13 @@ async def _page(
     near: dict[source_candidates.VersionKey, float] = {}
     if plan.resolution == "shortlist":
         nearest = await group()
-        tied = [_key(r) for r in nearest]
+        tied = [source_candidates.version_key(r) for r in nearest]
         scores = dict.fromkeys(tied, group_score) | scores
         # Nearest first: a key repeated among the rows keeps its nearest row's distance.
         near = {
             key: float(r["distance"])
             for r in reversed(nearest)
-            if scores[key := _key(r)] == group_score
+            if scores[key := source_candidates.version_key(r)] == group_score
         }
     if unread:
         return LexicalPage(
@@ -942,18 +960,54 @@ async def _rows(
     where: list[str],
     common: dict[str, Any],
     fields: str = _FIELDS,
+    *,
+    distance: bool = True,
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
-    """`fields` of each of `keys` the leg's scope still holds, 64 keys a statement: the
-    hit columns and the exact distance unless the caller names others. The query's
-    vector is sent only with a read that names it."""
-    unnamed = ("top_k",) if "{q:" in fields else ("top_k", "q")
-    params = {name: value for name, value in common.items() if name not in unnamed}
-    rows: dict[source_candidates.VersionKey, dict[str, Any]] = {}
-    for at in range(0, len(keys), 64):
-        batch = keys[at : at + 64]
-        for row in await source_candidates.chunks_at(batch, fields, where, params, ch=ch):
-            rows.setdefault(_key(row), row)
+    """`fields` of each of `keys` the leg's scope still holds, `KEYED_BATCH` keys a
+    statement, and with `distance` each one's exact distance from the query. The
+    distance of a key the copy holds (`vector_copy.holds`) is read from the copy, in
+    statements sent beside the rows' and, like them, one at a time; one the copy lacks
+    takes `_UNREAD_DISTANCE`, and a readable shadow's key's is read with its row."""
+    if not distance:
+        return await _read_rows(ch, keys, where, common, fields)
+    measured = [key for key in keys if vector_copy.holds(key[0])]
+    beside = f"{fields}, {_CHUNK_DISTANCE}" if fields else _CHUNK_DISTANCE
+    if not measured:
+        return await _read_rows(ch, keys, where, common, beside)
+    rest = [key for key in keys if not vector_copy.holds(key[0])]
+
+    async def read_both() -> dict[source_candidates.VersionKey, dict[str, Any]]:
+        rows = await _read_rows(ch, measured, where, common, fields)
+        return rows | await _read_rows(ch, rest, where, common, beside)
+
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Awaitable[Any], ...] = (
+        read_both(),
+        copy_repo.distances(
+            common["org"], common["model"], common["q"], measured, ch=ch, at_once=1
+        ),
+    )
+    rows: dict[source_candidates.VersionKey, dict[str, Any]]
+    distances: dict[source_candidates.VersionKey, float]
+    rows, distances = await gather_or_cancel(*reads)
+    for key in measured:
+        if key in rows:
+            rows[key]["distance"] = distances.get(key, _UNREAD_DISTANCE)
     return rows
+
+
+async def _read_rows(
+    ch: search._CHClient,
+    keys: list[source_candidates.VersionKey],
+    where: list[str],
+    common: dict[str, Any],
+    fields: str,
+) -> dict[source_candidates.VersionKey, dict[str, Any]]:
+    """`fields` of each of `keys` the leg's scope still holds, `KEYED_BATCH` keys a
+    statement, one statement at a time (`source_candidates.rows_at`). The query's vector
+    is sent only with a read that names it (`source_candidates.unranked`)."""
+    params = source_candidates.unranked(common, fields)
+    return await source_candidates.rows_at(keys, fields, where, params, ch=ch, at_once=1)
 
 
 def _unread_hit(

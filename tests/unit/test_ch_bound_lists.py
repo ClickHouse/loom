@@ -1,6 +1,7 @@
-"""The relation and entity lists the facts reads bind, at the caps that grow them: each list
-goes into form fields of at most `ch_params.FIELD_BYTES`, as ClickHouse refuses a longer
-field, and one a cap can grow past a field is bound in as many parameters as it needs."""
+"""The relation, entity and entity type lists the facts and type reads bind, at the caps
+that grow them: each list goes into form fields of at most `ch_params.FIELD_BYTES`, as
+ClickHouse refuses a longer field, and one a cap can grow past a field is bound in as many
+parameters as it needs."""
 
 from __future__ import annotations
 
@@ -138,7 +139,7 @@ async def test_the_forms_a_closure_binds_whole_fit_one_field_at_the_cap(
 
     verb = _verb(0, transitive=True, symmetric=True)
     snapshot = namespace_ontology.OntologySnapshot(
-        entries=(), relations=relations.index([verb]), relation_map=relation_map.build([verb])
+        relations=relations.index([verb]), relation_map=relation_map.build([verb])
     )
 
     async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
@@ -190,3 +191,101 @@ async def test_the_ends_a_source_key_read_binds_fit_their_fields_at_the_cap(
         assert [end for name in bound for end in params[name]] == ends
         assert all(_field_bytes(params[name]) <= FIELD_BYTES for name in bound)
     assert params["relations"] == [verb]
+
+
+# The longest entity type name `namespace.register_ontology` takes.
+TYPE_NAME_CHARS = 200
+# Accepted types, and names one typed memory row names: enough of either, each at its
+# longest, to render past one form field.
+MANY = 500
+
+
+class _TypeReads:
+    """Records each type-row statement; every read answers none."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
+    ) -> list[Any]:
+        self.calls.append((sql, dict(params or {})))
+        return []
+
+
+def _bound_in(sql: str, params: dict[str, Any], column: str, prefix: str) -> list[str]:
+    """The parameters `sql` binds a `{column} IN` list to, each once and in order, which
+    must all start with `prefix` and each fit one field."""
+    found = re.findall(rf"\b{column} IN \{{({prefix}\w*):Array\(String\)\}}", sql)
+    bound = list(dict.fromkeys(found))
+    assert set(bound) == {name for name in params if name.startswith(prefix)}
+    assert all(_field_bytes(params[name]) <= FIELD_BYTES for name in bound)
+    return bound
+
+
+@pytest.mark.asyncio
+async def test_the_accepted_types_a_type_vote_binds_fit_their_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the vote binds the namespace's accepted types as one parameter: many types
+    # at the name cap render past one field, and ClickHouse refuses the statement.
+    from server.core import label_scope
+    from server.memory.store import entity_type_rows
+
+    async def whole(params: dict[str, Any], **_: Any) -> str:
+        return "1"
+
+    monkeypatch.setattr(label_scope, "where", whole)
+    accepted = [f"t{i:05d}".ljust(TYPE_NAME_CHARS, "x") for i in range(MANY)]
+    assert _field_bytes(accepted) > FIELD_BYTES  # the case this test is for
+    ch = _TypeReads()
+    await entity_type_rows.entity_types(
+        ch, org="o", namespace="n", entities=["acme"], accepted=accepted
+    )
+    ((sql, params),) = ch.calls
+    bound = _bound_in(sql, params, "entity_type", "acc")
+    assert len(bound) > 1
+    assert [t for name in bound for t in params[name]] == accepted
+
+
+@pytest.mark.asyncio
+async def test_the_names_a_kept_typing_read_binds_fit_their_fields() -> None:
+    # Fails when the read of the typing a revision keeps binds the row's names as one
+    # parameter: a row naming many entities at the entity cap renders past one field.
+    from server.memory.store import entity_type_rows
+
+    names = [f"e{i:05d}".ljust(MAX_ENTITY_CHARS, "x") for i in range(MANY)]
+    assert _field_bytes(names) > FIELD_BYTES  # the case this test is for
+    ch = _TypeReads()
+    await entity_type_rows.typing_of(
+        ch,
+        org="o",
+        namespace="n",
+        memory_id="00000000-0000-0000-0000-000000000001",
+        content_sha256="0" * 64,
+        names=names,
+        accepted=("service",),
+    )
+    ((sql, params),) = ch.calls
+    bound = _bound_in(sql, params, "entity", "names")
+    assert len(bound) > 1
+    assert [n for name in bound for n in params[name]] == names
+
+
+@pytest.mark.asyncio
+async def test_the_names_a_batchs_typed_names_read_binds_are_read_a_field_at_a_time() -> None:
+    # Fails when the read of the names typed in a batch's rows binds them all in one
+    # statement: past one field each further name adds a 128-row granule to one read,
+    # which a batch's names can carry past the row cap.
+    from server.memory.store import entity_type_rows
+
+    names = [f"e{i:05d}".ljust(MAX_ENTITY_CHARS, "x") for i in range(MANY)]
+    assert _field_bytes(names) > FIELD_BYTES  # the case this test is for
+    ch = _TypeReads()
+    values = {("00000000-0000-0000-0000-000000000001", "0" * 64)}
+    await entity_type_rows.typed_names(ch, org="o", namespace="n", values=values, names=names)
+    assert len(ch.calls) > 1
+    for sql, params in ch.calls:
+        assert "entity IN {names:Array(String)}" in sql
+        assert _field_bytes(params["names"]) <= FIELD_BYTES
+    assert [n for _sql, params in ch.calls for n in params["names"]] == sorted(names)

@@ -38,21 +38,14 @@ import pytest
 from tests.integration._eventually import wait_until
 from tests.integration._pg_database import create_database, drop_database
 from tests.integration._redact import redact
+from tests.integration._replicated_database import BOOT_S, CREATE_DATABASE
 from tests.integration._resources import ch_client_from_env
 from tests.integration._spawn import loom_server
 
 ROOT = Path(__file__).resolve().parents[2]
 # The stacks' dev login (the compose files').
 _USER, _PASSWORD = "loom", "loomdev"
-# `replicas` is the stacks' login of the cluster the database makes under its own name
-# (dev/clickhouse-replicas/replica.xml).
-CREATE_DATABASE = (
-    "CREATE DATABASE IF NOT EXISTS {db} ENGINE = Replicated('/loom/databases/{db}',"
-    " '{{shard}}', '{{replica}}') SETTINGS collection_name = 'replicas'"
-)
 _DROP = "DROP DATABASE IF EXISTS {db} SYNC"
-# A migrating boot of a replicated deployment runs every migration through Keeper.
-BOOT_S = 900.0
 _COMPOSE_S = 120
 # Every doctor line is bounded; together they take well under this.
 _DOCTOR_S = 300

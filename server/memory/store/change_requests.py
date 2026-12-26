@@ -28,6 +28,14 @@ _CHANGE_ROWS: Final = 1_000
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
 _ASKED: Final = "requester != ''"
 _DECIDED: Final = "requester = ''"
+# The columns of a change's rows together that say whether it waits, and the rule on them
+# (`change_requests.is_open`): asked, and nobody decided it since its last ask, a rejected
+# one never. An instance export counts the changes that wait by the same rule.
+OPEN_COLUMNS: Final = (
+    f"countIf({_ASKED}) AS asked, maxIf(asked_at, {_ASKED}) AS last_asked, "
+    f"anyIf(state, {_DECIDED}) AS decision, maxIf(decided_at, {_DECIDED}) AS decided"
+)
+OPEN: Final = "asked > 0 AND (decision = '' OR (decision != 'rejected' AND last_asked > decided))"
 
 
 def _newest(column: str, name: str = "") -> str:
@@ -47,15 +55,11 @@ def _open_sql(*, one_memory: bool) -> str:
       {_newest("base_version")}, {_newest("base_sha256")},
       {_newest("agent")}, {_newest("user_id")}, {_newest("session_id")},
       {_newest("asked_by")}, {_newest("asked_agent")}, {_newest("version")},
-      countIf({_ASKED}) AS asked, uniqExactIf(asked_agent, {_ASKED}) AS agents,
-      maxIf(asked_at, {_ASKED}) AS last_asked,
-      anyIf(state, {_DECIDED}) AS decision,
-      maxIf(decided_at, {_DECIDED}) AS decided
+      uniqExactIf(asked_agent, {_ASKED}) AS agents, {OPEN_COLUMNS}
     FROM loom.memory_change_requests FINAL
     WHERE {_NS}{memory}
     GROUP BY memory_id, fingerprint
-    HAVING asked > 0
-      AND (decision = '' OR (decision != 'rejected' AND last_asked > decided))"""
+    HAVING {OPEN}"""
 
 
 def ask_row(

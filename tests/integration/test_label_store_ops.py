@@ -6,12 +6,15 @@ of `label_store_cases.STORE_CASES` into the target: the head row is stored in th
 derived shadow with `r1` in its label, every row stored beside it (embeddings, chunks)
 carries the head's label set, the answer says so, and a person who reads the target and
 `r1` is served the head where a person who reads the target alone is not. A bulk write
-labels each entry on its own: an entry that declares `labels` is stored under them beside
-one that declares nothing, an entry whose label is too wide or cites a run the writer may
-not cite is refused alone, and an unreadable run record refuses the whole call before any
-write. An import proves its entries' labels with `labels_applied`, and its dry run answers
-each entry as the real run does. The cases read the stored rows from ClickHouse, so they
-skip under the Postgres authority.
+labels each entry on its own: an entry that declares `labels` is stored under them, and
+one that declares nothing after reading nothing, one whose label is too wide or one that
+cites a run the writer may not cite is refused alone; an unreadable run record refuses
+the whole call before any write. An import proves its entries' labels with
+`labels_applied`, and its dry run answers each entry as the real run does. When the bot's
+run also read a mirrored copy, each op stores the head labelled with the copy's item set,
+and answers it withheld from the readers its list leaves out, with no place it is kept, as
+a writer with no person's. The cases read the stored rows from ClickHouse, so they skip
+under the Postgres authority.
 """
 
 from __future__ import annotations
@@ -22,9 +25,14 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import ItemRef
+from server.knowledge.domain.access_list import AccessList
 from server.memory.app import run_reads
 from server.memory.domain.import_keys import import_key
+from server.memory.domain.run_reads import ITEM
 from server.settings import settings
+from tests.integration import _mirrored_copy
 from tests.integration.label_store_cases import AGENT, STORE_CASES, TEXT, StoreCase
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     NS,
@@ -53,6 +61,31 @@ async def _run_read_r1(w: World, run: str) -> dict[str, str]:
     await run_reads.begin(w.org, run, X)
     await _read(w.org, f"run:{run}", X, R1)
     return {"X-Loom-Run-Id": run}
+
+
+async def _run_read_item(w: World, run: str) -> tuple[dict[str, str], ItemRef]:
+    """Bot x's run `run`, which read `r1` and a mirrored copy of the target whose list
+    names p1 alone; the header that names it, and the copy."""
+    copy = await _mirrored_copy.install(
+        w.org, NS, "# Pricing\n\nThe price list.\n", AccessList(emails=("p1@example.com",))
+    )
+    sent = await _run_read_r1(w, run)
+    ident = run_reads.Ident(actor=X.subject)
+    row = run_reads._row(w.org, f"run:{run}", ITEM, copy.mirror, 0, "", X, ident, item=copy.uri)
+    await run_reads.store.insert([row])
+    return sent, ItemRef(copy.mirror, copy.uri)
+
+
+async def _item_sets(w: World, label_sets: Sequence[int]) -> set[int]:
+    """The item set each of `label_sets` of the target's shadow carries."""
+    rows = await w.store.query_all(
+        "SELECT item_set_id FROM loom.label_sets FINAL"
+        " WHERE org = {org:String} AND namespace = {shadow:String}"
+        " AND label_set_id IN {ids:Array(UInt64)}"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": w.org, "shadow": SHADOW, "ids": list(label_sets)},
+    )
+    return {int(r["item_set_id"]) for r in rows}
 
 
 async def _heads(w: World, table: str, column: str, value: str) -> list[tuple[str, list[str]]]:
@@ -128,6 +161,25 @@ async def test_a_bots_write_after_a_restricted_read_is_stored_labelled(
     assert not await _served(w, p2, case)
 
 
+@pytest.mark.parametrize("op", sorted(STORE_CASES))
+async def test_a_bots_write_after_an_item_read_carries_the_item(
+    world: World,  # noqa: F811
+    op: str,
+) -> None:
+    w, case = world, STORE_CASES[op]
+    sent, item = await _run_read_item(w, f"item-{op.replace('.', '-')}")
+    for before, body in case.before:
+        await w.ok(w.x, before, {"namespace": NS, **body}, **sent)
+    reply = await w.ok(w.x, op, {"namespace": NS, **case.body}, **sent)
+    answer = case.answer(reply)
+    held = answer["withheld"]
+    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), reply
+    assert answer["input_namespaces"] == [R1]
+    assert await _heads(w, case.table, case.column, case.value) == [(SHADOW, [R1])]
+    head_sets = await _label_sets(w, case.table, case.column, case.value)
+    assert await _item_sets(w, head_sets) == {label_scope.item_set_id([item])}
+
+
 async def test_each_entry_of_a_bulk_add_is_labelled_on_its_own(
     world: World,  # noqa: F811
 ) -> None:
@@ -140,11 +192,15 @@ async def test_each_entry_of_a_bulk_add_is_labelled_on_its_own(
     declared, plain = reply["outcomes"]
     assert (declared["written"], declared["label_checked"]) == (True, True), reply
     assert declared["input_namespaces"] == [R1]
-    # A stable op stores a bot's undeclared entry unchecked, with the reason.
-    assert (plain["written"], plain["label_checked"]) == (True, False), reply
-    assert plain["label_unchecked_reason"] == "derivation_required"
+    # A bot's entry that declares nothing after reading nothing is refused alone.
+    assert (plain["written"], plain["outcome"]) == (False, "refused"), reply
+    assert (plain["refused"]["code"], plain["refused"]["reason"]) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+    )
+    assert "label_unchecked_reason" not in plain
     assert await _heads(w, "loom.documents", "source_uri", "notes/declared.md") == [(SHADOW, [R1])]
-    assert await _heads(w, "loom.documents", "source_uri", "notes/plain.md") == [(NS, [])]
+    assert await _heads(w, "loom.documents", "source_uri", "notes/plain.md") == []
 
 
 async def test_an_entry_its_label_refuses_is_refused_alone(

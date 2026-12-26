@@ -119,14 +119,16 @@ A read trusts the memberships only while the stream is on: once it is off, no
 membership of the source is read and its groups admit nobody, however recent the rows.
 An identity turn starts half the bound after the last whole one, so the memberships are
 read again before they expire; one that did not end whole leaves `read_at` where it was,
-and its unsent groups age out. The last page of a whole turn retires the groups it did
-not send. A claimed identity turn is recorded in the source's sync state as failed until
-its last page lands, with the users and groups it sent so far, so a turn whose lease
-lapses stays failed, waits as a failed one does and is counted failed when the next is
-claimed, and the source's document turns run meanwhile. The sync answer's `identities`
-shows the identity clock, how the last turn ended, and how it recorded its users
-(`users_status`: `kind_unknown` when the namespace defines no entity kind of the
-source's `identity_kind`).
+and its unsent groups age out. The next turn after it waits `min(interval, bound / 2)`,
+doubled for each such turn in a row up to 16 times, a partial turn counted as a failed
+one: a source whose groups pass what one turn stores ends partial every turn. The last
+page of a whole turn retires the groups it did not send. A claimed identity turn is
+recorded in the source's sync state as failed until its last page lands, with the users
+and groups it sent so far, so a turn whose lease lapses stays failed, waits as a failed
+one does and is counted failed when the next is claimed, and the source's document turns
+run meanwhile. The sync answer's `identities` shows the identity clock, how the last
+turn ended, and how it recorded its users (`users_status`: `kind_unknown` when the
+namespace defines no entity kind of the source's `identity_kind`).
 
 A reader in more of one source's groups than
 `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` is admitted there only by an entry that
@@ -211,7 +213,10 @@ there too. No count moves with a copy it leaves out: a hidden copy is not counte
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
 catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
 document) asks only the read check, so a reader who holds the link still opens the
-document.
+document. A source profile's dry run (`knowledge.source.update` with `dry_run`) draws
+copies its caller did not name, so it keeps a mirrored copy of its sample under the same
+filter, once, at the check that admits the copy: the proof it retains renews the read
+check before the answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
@@ -357,21 +362,29 @@ its own in its directory row (`loom.namespaces`, under the Postgres authority it
 and '' reads the deployment's `knowledge_recall_per_item_default` or
 `knowledge_bulk_per_item_default` (`per_item_limits.limits_for`). `any` admits every
 caller, `people` a caller with a person behind its credential (`person_behind`), and `off`
-none; a value the build does not know reads as `off` (`per_item_scope.served_limit`).
+none; a value the build does not know reads as `off` (`per_item_scope.served_limit`). A
+`read` op called without the automatic mark, such as an agent's own `knowledge.search`,
+takes neither limit. No `bulk` op plans mirrored sources and no stored row carries
+per-item entries yet, so `bulk_per_item` is stored and gated now but binds nothing until
+a bulk read serves per-item rows or documents.
 
 The read plan applies the clamp after it maps the sources (`source_access._clamp`): each
-source whose registering collection sets a limit that refuses the caller moves to
-`left_out_sources`, and a stale one is dropped, so its copies are served to no one, and
-the limit is noted (`per_item_scope.note_clamped`). The entry then answers
-`reason: "clamped"` with the limit in `setting`, the recall limit first. It is decided
-by the sources the plan binds, never by a copy, so the answer is the same whether or not
-a copy matched; the count of the left-out sources is the same count as above, of copies
-the caller's own check admits. The limits are read for each plan from a replica that has
-every change of the row and never cached, so a narrowed limit binds from the next plan.
-A failed read serves no copy and notes `mirror_unread`. The memory stack of
-`context.pack` counts the left-out copies of a plan it serves from, as the document
-search does. The rows that carry per-item entries take no clamp yet, since none is
-stored.
+source whose registering collection sets a limit that refuses the caller is served to no
+one, and a stale one is dropped. A read that counts what it leaves out (`counts_left_out`)
+binds those sources to `left_out_sources` and notes the limit
+(`per_item_scope.note_clamped`), and its entry then answers `reason: "clamped"` with the
+limit in `setting`, the recall limit first. Any other read, such as `memory.stack` or a
+repository's document search, drops them and notes nothing, so it counts nothing and
+answers no entry whether or not a limit refused a collection. It is decided by the sources
+the plan binds, never by a copy, so the answer is the same whether or not a copy matched;
+the count of the left-out sources is the same count as above, of copies the caller's own
+check admits. The limits are read for each plan from a replica that has every change of
+the row and never cached, so a narrowed limit binds from the next plan. A failed read
+serves no copy, notes `mirror_unread` and names no count. The memory stack of
+`context.pack` counts the left-out copies of a plan it serves from, as the document search
+does; a failed count fails that plan, so it serves the admitted collections' copies no
+more than the refused ones, and notes `mirror_unread` when the plan had such copies to
+serve. The rows that carry per-item entries take no clamp yet, since none is stored.
 
 ## The fleet gate
 
@@ -392,9 +405,15 @@ live process, in every deployment, to run the migration (`machines.fleet_at` of
   `access_missing`, and its turn ends at the first one, storing nothing.
 - `ops.capabilities` answers `access_lists: enforced` then, and `pending` before.
 
-The dashboard offers the mirrored choice only while `ops.capabilities` answers
-`enforced`, and `loom knowledge source assign` exits 1 when the server names `access` in
-`ignored_args`.
+With `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, `knowledge.source.worker_assign` and
+its preview refuse a new `access: mirrored` assignment, or a switch of a namespace source
+to it, with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`, and write nothing; a
+resent mirrored assignment is taken, so its worker keeps its turns. `ops.capabilities`
+answers `mirrored_sources: false` then.
+
+The dashboard offers the mirrored choice only while `ops.capabilities` answers `enforced`
+and does not answer `mirrored_sources: false`, and `loom knowledge source assign` exits 1
+when the server names `access` in `ignored_args`.
 
 A second gate, `DISCOVERABILITY_MIGRATION` (`310_discoverability_gate.sql`), covers the
 class and the switch, which a build before it does not read: it reads a list with a key
@@ -429,9 +448,9 @@ after 30 s), and a deployment default narrower than `any` is refused at save unt
 in `ignored_args` of `collection.settings_set`, which the SDKs and the dashboard report as
 not applied; a call that sends only the limits sends no setting it knows, so it refuses
 the call with a 422 and stores nothing. A rollback leaves the columns, which the
-previous build neither reads nor enforces, and under the ClickHouse authority its write
-of a collection's row leaves them out, so they read '' again, the deployment's default,
-once the current build serves again.
+previous build neither reads nor enforces; its writes of a collection's row keep them,
+since each rewrites the whole row it read, so the stored limits bind again once the
+current build serves, with no step for an administrator.
 
 Search and listing hide `org` and `link` copies from the deploy on, without waiting for
 the gate, since the class of a list stored without one is derived on read; a previous
@@ -526,9 +545,19 @@ removes its copies.
 counts of each assigned source: `access_stale`, its copies whose list is past the
 source's bound now, counted in the mirror on a request marked as reading it, left out
 when they could not be counted and 0 for a namespace source; `access_missing`, the
-documents its last turn could not store for want of a list; and `withheld_n1`, those its
+documents its last turn could not store for want of a usable list, those whose list its
+worker found past the source's lag (`acl_stale`) among them; and `withheld_n1`, those its
 worker kept back because the server stored no lists. Any other caller is answered none of
 the three keys and costs no statement.
+
+The counts can name one document twice. A document whose new list is missing or too old
+keeps its copy, with the list stored before, and once that list passes the bound the copy
+is in `access_stale` as well. The worker ages a list on the same bound, so a row it found
+past it whose copy exists is in both counts at once. The worker's turn count `acl_stale`
+counts the upstream documents it sent nothing of. The withheld reason of the same name
+counts copies: in an answer's coverage, the stored copies a reader was not shown for
+their list's age, and in `loom.knowledge.access.withheld`, the uploads that came with a
+list already past the bound.
 
 A read of a mirror is private work, so no read path counts a stale list in a shared
 metric. The `LoomAccessListStale` alert reads two counters kept outside it instead. The

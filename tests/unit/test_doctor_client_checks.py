@@ -67,8 +67,8 @@ def _http(
         200,
         {
             "rows": [
-                {"namespace": "coding", "role": "writer"},
-                {"namespace": "docs", "role": "viewer"},
+                {"namespace": "coding", "role": "writer", "status": "active"},
+                {"namespace": "docs", "role": "viewer", "status": "active"},
             ]
         },
     ),
@@ -243,6 +243,65 @@ def test_healthy_client_passes_every_line(tmp_path: Path) -> None:
     assert not [n for n in g if n.startswith("client:claude-code") or n.startswith("client:codex")]
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_doctor_prints_names_without_quoting_nested_claims(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, as_json: bool
+) -> None:
+    from server.cli import doctor
+
+    nested = {"private": "unrelated-claim"}
+    token = _jwt(sub=nested, org="acme", namespaces=[nested, "coding"], extra=nested)
+    get_json, post_json, seen = _http()
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda *_: [("python", "PASS", "3.12")])
+    monkeypatch.setattr(doctor, "_doctor_problems", list)
+    monkeypatch.setattr(
+        doctor,
+        "_client_checks",
+        lambda args: dc.client_checks(
+            args,
+            get_json=get_json,
+            post_json=post_json,
+            home=tmp_path,
+            env={"LOOM_API_KEY": token},
+            tmp=tmp_path,
+            now=NOW,
+        ),
+    )
+    doctor._cmd_doctor(_args(json=as_json))
+    out = capsys.readouterr().out
+    assert token not in out and "unrelated-claim" not in out
+    assert seen["post"][2] == {"org": "acme", "namespace": "coding"}
+    assert "client:namespace" in out and "'coding' as writer" in out
+
+
+@pytest.mark.parametrize(
+    ("claims", "shown"),
+    [
+        ({}, "[]"),
+        ({"namespaces": []}, "[]"),
+        ({"namespaces": ["*"]}, "['*']"),
+        ({"namespaces": {}}, "[(name not shown)]"),
+        ({"namespaces": None}, "[(name not shown)]"),
+        ({"namespaces": False}, "[(name not shown)]"),
+    ],
+)
+def test_token_line_shows_a_wildcard_only_when_stated(claims: dict[str, Any], shown: str) -> None:
+    check = dc.token_check(
+        "t", "LOOM_API_KEY", {"sub": "bob", **claims}, NOW, _client.DEFAULT_BASE_URL, agent=False
+    )
+    assert check[2].endswith(f"namespaces {shown}")
+
+
+def test_token_line_keeps_the_subject_and_org_on_one_line() -> None:
+    claims = {"sub": "team\nmember", "org": "acme\rbranch", "namespaces": ["coding"]}
+    check = dc.token_check("t", "LOOM_API_KEY", claims, NOW, _client.DEFAULT_BASE_URL, agent=False)
+    assert check == (
+        "client:token",
+        "PASS",
+        r"user team\nmember @ acme\rbranch from LOOM_API_KEY; namespaces ['coding']",
+    )
+
+
 # ---- each way the first hour goes silent ----
 
 # The auth line after a failed server line, whether the address gave no answer or a redirect.
@@ -362,7 +421,7 @@ def test_an_agents_bad_token_gets_the_same_fix_as_a_rejected_one(
 
 def test_viewer_on_the_write_namespace_fails_with_the_writer_fix(tmp_path: Path) -> None:
     get_json, post_json, _ = _http(
-        mine=(200, {"rows": [{"namespace": "coding", "role": "viewer"}]})
+        mine=(200, {"rows": [{"namespace": "coding", "role": "viewer", "status": "active"}]})
     )
     checks = dc.client_checks(
         _args(),
@@ -377,8 +436,75 @@ def test_viewer_on_the_write_namespace_fails_with_the_writer_fix(tmp_path: Path)
     assert _grades(checks)["client:namespace"] == "FAIL" and "needs writer" in d
 
 
-def test_no_grant_on_the_write_namespace_names_the_ones_you_have(tmp_path: Path) -> None:
-    get_json, post_json, _ = _http(mine=(200, {"rows": [{"namespace": "docs", "role": "admin"}]}))
+@pytest.mark.parametrize(
+    ("extra", "role", "status", "effective", "read", "grade"),
+    [
+        ({}, "jwt", "active", "viewer", True, "FAIL"),
+        ({}, "jwt", "active", "writer", True, "PASS"),
+        ({}, "jwt", "active", "admin", True, "PASS"),
+        ({}, "jwt", "active", None, False, "FAIL"),
+        ({"creator": "carol"}, "admin", "active", "viewer", True, "FAIL"),
+        ({"creator": "carol"}, "admin", "active", None, True, "FAIL"),
+        ({"ns_roles": {"coding": "writer"}}, "admin", "active", "writer", False, "FAIL"),
+        ({"ns_roles": {"coding": "writer"}}, "admin", "active", "writer", True, "PASS"),
+        ({}, "admin", "pending", None, True, "FAIL"),
+    ],
+)
+def test_hooks_need_this_tokens_write_role(
+    tmp_path: Path,
+    extra: dict[str, Any],
+    role: str,
+    status: str,
+    effective: str | None,
+    read: bool,
+    grade: str,
+) -> None:
+    row = {"namespace": "coding", "role": role, "status": status, "token_role": effective}
+    get_json, post_json, _ = _http(mine=(200, {"token_roles_read": read, "rows": [row]}))
+    token = _jwt(
+        sub="bob", org="acme", namespaces=["coding"], roles=["writer"], exp=NOW + 86400, **extra
+    )
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env={"LOOM_API_KEY": token},
+        tmp=tmp_path,
+        now=NOW,
+    )
+    assert _grades(checks)["client:auth"] == "PASS"
+    assert _grades(checks)["client:namespace"] == grade
+    if grade == "PASS":
+        assert f"as {effective}" in _detail(checks, "client:namespace")
+    elif effective == "viewer":
+        assert "needs writer" in _detail(checks, "client:namespace")
+    elif not read:
+        assert "could not confirm" in _detail(checks, "client:namespace")
+        assert _grades(checks)["client:reads"] == "WARN"
+        assert "could not confirm" in _detail(checks, "client:reads")
+        assert "reads 0" not in _detail(checks, "client:reads")
+    else:
+        assert "no active grant" in _detail(checks, "client:namespace")
+        assert _grades(checks)["client:reads"] == "PASS"
+        assert "coding" not in _detail(checks, "client:reads")
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_no_grant_on_the_write_namespace_suggests_only_writable_memory(
+    tmp_path: Path, read: bool
+) -> None:
+    rows = [
+        {"namespace": "docs", "role": "admin", "status": "active"},
+        {"namespace": "manual", "role": "viewer", "status": "active"},
+        {"namespace": "waiting", "role": "writer", "status": "pending"},
+        {"namespace": "limited", "role": "jwt", "token_role": None, "status": "active"},
+        *[
+            {"namespace": kind, "role": "writer", "status": "active", "kind": kind}
+            for kind in ("tracker", "qa", "bench", "code", "collection")
+        ],
+    ]
+    get_json, post_json, _ = _http(mine=(200, {"rows": rows, "token_roles_read": read}))
     env = {"LOOM_API_KEY": TOKEN, "LOOM_NAMESPACE": "team-x"}
     checks = dc.client_checks(
         _args(),
@@ -391,6 +517,11 @@ def test_no_grant_on_the_write_namespace_names_the_ones_you_have(tmp_path: Path)
     )
     d = _detail(checks, "client:namespace")
     assert _grades(checks)["client:namespace"] == "FAIL" and "'team-x'" in d and "docs" in d
+    assert all(
+        n not in d
+        for n in ("manual", "waiting", "limited", "tracker", "qa", "bench", "code", "collection")
+    )
+    assert _grades(checks)["client:reads"] == ("PASS" if read else "WARN")
 
 
 def test_token_lines_expired_soon_and_missing() -> None:
@@ -1876,7 +2007,10 @@ def test_now_defaults_to_wall_clock_and_tmp_to_tmpdir(tmp_path: Path) -> None:
 # ---- what the token reads, in the Setup page's words ----
 
 
-def test_reads_line_groups_repositories_and_names_the_restricted_ones_excluded() -> None:
+@pytest.mark.parametrize("namespaces", [None, 7, {"code-private": True}, ["coding", 7]])
+def test_reads_line_groups_repositories_and_names_the_restricted_ones_excluded(
+    namespaces: object,
+) -> None:
     rows = [
         {"namespace": "coding", "role": "writer", "kind": "memory"},
         {"namespace": "code-ch", "role": "viewer", "kind": "code"},
@@ -1912,9 +2046,10 @@ def test_reads_line_groups_repositories_and_names_the_restricted_ones_excluded()
         assert op == "code.repos" and body == {"org": "acme", "consumer": "loom-doctor"}
         return 200, repos
 
-    name, grade, detail = dc.reads_check(
-        "https://loom.test", TOKEN, {"org": "acme"}, rows, post_json, True
-    )
+    claims: dict[str, Any] = {"org": "acme"}
+    if namespaces is not None:
+        claims["namespaces"] = namespaces
+    name, grade, detail = dc.reads_check("https://loom.test", TOKEN, claims, rows, post_json, True)
     assert (name, grade) == ("client:reads", "PASS")
     assert "1 namespace(s): coding" in detail
     assert "repositories: org/ch (2 branches)" in detail
@@ -1930,7 +2065,7 @@ def test_reads_line_asks_code_repos_only_when_a_repository_row_exists() -> None:
         "https://loom.test",
         TOKEN,
         {"org": "acme"},
-        [{"namespace": "coding", "role": "writer"}],
+        [{"namespace": "coding", "role": "writer", "status": "active"}],
         post_json,
         True,
     )

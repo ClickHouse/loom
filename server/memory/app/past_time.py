@@ -51,7 +51,7 @@ from datetime import datetime, timedelta
 from itertools import islice
 from typing import Any, Literal
 
-from server.core import label_scope, pg
+from server.core import audit_label, label_scope, pg
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -701,7 +701,12 @@ async def audit_high_reads(
         namespace=namespace,
         actor=writer_actor(agent),
         subjects=[
-            {"memory_key": key, "memory_id": str(row.memory_id), "version": row.version}
+            {
+                "memory_key": key,
+                "memory_id": str(row.memory_id),
+                "version": row.version,
+                **audit_label.subject_field(row),
+            }
             for key, row in served
         ],
     )

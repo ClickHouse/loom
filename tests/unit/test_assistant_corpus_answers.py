@@ -32,13 +32,24 @@ from server.knowledge.api.models_query import (
 )
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.facet_counts import DeclaredField
+from server.knowledge.domain.facet_query import resolve_facets
+from server.knowledge.domain.query import param_text
+from server.knowledge.store import facet_query as facet_query_store
 from server.llm import agent as model
 from server.memory.app.loom_search import fanout
 from server.memory.domain import prompt_fence
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_OP_INPUTS
 from server.settings import settings
-from tests.unit._assistant_script import NAMESPACE, ORG, ScriptedModel, Turn, run_answer, tool_call
+from tests.unit._assistant_script import (
+    NAMESPACE,
+    ORG,
+    ScriptedModel,
+    Turn,
+    run_answer,
+    tool_call,
+    unlabelled,
+)
 
 SOURCE = {"type": "source", "namespace": NAMESPACE, "name": "handbook", "kind": "web"}
 # The tools every corpus answer is offered; the facet query tool joins them.
@@ -71,7 +82,24 @@ PLAN = _facet_plan(
     group_by=[{"column": {"column": "priority"}}],
     aggregates=[{"fn": "count", "name": "n"}],
 )
-PLAN_SQL = "SELECT priority, count() AS n FROM facets_d GROUP BY priority ORDER BY n DESC"
+
+
+def _compiled(plan: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """`plan`'s statement and parameters as the facet query writes them into its receipt,
+    over a count set of every visible chunk."""
+    body = KnowledgeQueryInput.model_validate({"org": ORG, "namespace": NAMESPACE, **plan})
+    fp = resolve_facets(
+        body.model_dump(exclude={"org", "namespace"}),
+        {"priority": DeclaredField(frozenset({"keyword"}))},
+    )
+    bound = {"org": ORG, "nss": [NAMESPACE]}
+    sql, params = facet_query_store.compile_facet_plan(fp, ["hidden = 0"], bound, mirrors=False)
+    return sql, {k: param_text(v) for k, v in params.items()}
+
+
+# The statement the compiler writes: the field it groups by, like every value, is a
+# parameter, so a count grouped by another field returns the same text.
+PLAN_SQL, PLAN_PARAMS = _compiled({**PLAN, "limit": 50})
 FACET_ROWS = KnowledgeQueryOutput(
     columns=[
         QueryResultColumn(name="priority", type="string"),
@@ -79,7 +107,7 @@ FACET_ROWS = KnowledgeQueryOutput(
     ],
     rows=[["high", 4], ["low", 2]],
     complete=True,
-    receipt=QueryReceipt(snapshots=[], plan=PLAN, sql=PLAN_SQL, params={}),
+    receipt=QueryReceipt(snapshots=[], plan=PLAN, sql=PLAN_SQL, params=PLAN_PARAMS),
 ).model_dump(mode="json")
 DOC = "kb://acme/timeouts.md"
 FETCHED = {
@@ -231,7 +259,8 @@ def test_each_counting_tool_offers_exactly_its_inputs(declared: Declared) -> Non
     # so an op without a row of its own, such as the memory aggregate, offers no grouping.
     assert not {"doc_sets", "datasets", "group_by", "aggregates"} & tools._INPUTS
     aggregate = OPERATIONS_BY_NAME["memory.aggregate"]
-    assert "group_by" not in tools._offered(aggregate, aggregate.input_model.model_json_schema())
+    native = tools.Tools("acme", "handbook", "t", "r")
+    assert "group_by" not in native._offered(aggregate, aggregate.input_model.model_json_schema())
 
 
 @pytest.mark.parametrize(
@@ -258,7 +287,7 @@ def test_a_facet_query_is_sent_the_row_bound_whatever_the_model_names(
         sent.append(args)
         return FACET_ROWS
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     call = {**PLAN, "limit": 1_000}
     asyncio.run(tool_call(_tools(), "loom_knowledge_query", call, origin="model_tool"))
     (args,) = sent
@@ -383,27 +412,29 @@ def _facet_receipt(result: dict[str, Any] = FACET_ROWS) -> Receipt:
 def test_a_fenced_plan_statement_verifies_against_its_receipt() -> None:
     (cited,) = evidence.verify(_fenced(PLAN_SQL), [_facet_receipt()])
     assert cited.verified and cited.complete
-    (other,) = evidence.verify(_fenced(PLAN_SQL.replace("DESC", "ASC")), [_facet_receipt()])
+    another = PLAN_SQL.replace("ORDER BY c0", "ORDER BY c1")
+    (other,) = evidence.verify(_fenced(another), [_facet_receipt()])
     assert not other.verified and other.reason == evidence._UNREAD
 
 
-def _counted(params: dict[str, str], *, complete: bool = True) -> Receipt:
-    """A facet count of `PLAN` whose statement ran with `params`."""
+def _counted(field: str, *, complete: bool = True) -> Receipt:
+    """A facet count of `PLAN`'s shape grouped by `field`."""
+    params = {**PLAN_PARAMS, "fq0": field, "fq2": f'["{field}"]'}
     receipt = {**FACET_ROWS["receipt"], "params": params}
     return _facet_receipt({**FACET_ROWS, "complete": complete, "receipt": receipt})
 
 
-def test_a_plan_statement_run_with_different_values_binds_neither_run() -> None:
-    """A facet statement writes its values as parameters, so two runs with different
-    values return the same text, which names neither of them."""
-    runs = [_counted({"p2": "high"}), _counted({"p2": "low"}, complete=False)]
+def test_a_plan_statement_run_with_different_fields_binds_neither_run() -> None:
+    """A facet statement writes its fields and values as parameters, so two counts
+    grouped by different fields return the same text, which names neither of them."""
+    runs = [_counted("priority"), _counted("component", complete=False)]
     (cited,) = evidence.verify(_fenced(PLAN_SQL), runs)
     assert not cited.verified and cited.reason == evidence._PARAMS_AMBIGUOUS
     assert not cited.complete
 
 
 def test_a_plan_statement_run_twice_with_the_same_values_verifies() -> None:
-    runs = [_counted({"p2": "high"}), _counted({"p2": "high"})]
+    runs = [_counted("priority"), _counted("priority")]
     (cited,) = evidence.verify(_fenced(PLAN_SQL), runs)
     assert cited.verified and cited.complete
 
@@ -629,16 +660,18 @@ def test_the_corpus_block_names_the_counting_tools_it_offers_and_no_statement() 
     both = _flat(instructions.corpus_block({**base, **counting}))
     assert (
         "Count documents by what their text holds with loom_insights_query and doc_sets, and "
-        "break documents down by facet with loom_knowledge_query; cite the statement each "
-        "result returns in a fenced sql block. When a document set reports truncated, say "
-        'the count is a lower bound ("at least N"). When a result reports truncated, say '
-        "more rows matched than it lists."
+        "break documents down by facet with loom_knowledge_query, in one plan grouped by "
+        "every field the question compares, never a plan per field or value; cite the "
+        "statement each result returns in a fenced sql block. When a document set reports "
+        'truncated, say the count is a lower bound ("at least N"). When a result reports '
+        "truncated, say more rows matched than it lists."
     ) in both
     facets = _flat(instructions.corpus_block({**base, "knowledge.query": "kq"}))
     assert (
-        "Break documents down by facet with kq; cite the statement each result returns in a "
-        "fenced sql block. When a result reports truncated, say more rows matched than it "
-        "lists."
+        "Break documents down by facet with kq, in one plan grouped by every field the "
+        "question compares, never a plan per field or value; cite the statement each result "
+        "returns in a fenced sql block. When a result reports truncated, say more rows "
+        "matched than it lists."
     ) in facets
     # A facet count is exact whatever its result left out: only a document set's is a
     # lower bound.

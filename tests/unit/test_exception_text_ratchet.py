@@ -110,7 +110,9 @@ BASELINE = {
     # and quotes no value.
     "server/core/governance_replay.py": 1,
     "server/core/runtime_files.py": 1,
-    "server/core/schema/migrate.py": 5,
+    # The upgrade floor's refusal keeps KeeperRequired's text, which can hold the driver's
+    # error: the run prints it for the operator, and no op answers it.
+    "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
     "server/erasure/api/erasure.py": 1,
@@ -127,9 +129,17 @@ BASELINE = {
     "server/identity/app/delegation.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
+    # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
+    # quotes none of the URL, which can carry a password.
+    "server/identity/app/instance_transfers.py": 1,
+    # A JSON document's syntax fault: json's fixed message and the line, neither of which
+    # quotes the caller's document.
+    "server/identity/app/ontology_plan_apply.py": 2,
     # ParseFailed.path, a file path in the repository the pass reads and none of the
     # parser's text: kept in the pass's errors, a list that is only logged.
     "server/identity/app/ontology_refs_follow.py": 1,
+    # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
+    "server/identity/app/public_grant.py": 1,
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.
     "server/identity/app/scim_groups.py": 2,
@@ -145,6 +155,9 @@ BASELINE = {
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
+    # gold_from_json's ValueError: Loom-written, it names the field of the caller's own
+    # decision and what the field needs, and quotes none of an item's text.
+    "server/knowledge/app/decision_labels.py": 1,
     "server/knowledge/app/document_checks.py": 2,
     # the download gate's refusals (effective_auth, personal_namespace, check_acted_for,
     # check_authorized): Loom-written text that quotes only what the caller sent (its
@@ -160,6 +173,10 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
+    # DeliveryRefused, WebhookRefused and HintStoreUnavailable texts: Loom-written check
+    # names, logged or kept in a refusal the route answers without its text, never a
+    # header, the body or a secret.
+    "server/knowledge/app/source_push.py": 3,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
@@ -174,8 +191,16 @@ BASELINE = {
     # capabilities read's ExtractorUnavailable: an exception's type, or of the service's answer
     # its status or 20 characters of its encoding header, as source_sync.py's wait keeps it.
     "server/knowledge/app/source_sync_recording.py": 4,
-    "server/knowledge/app/sources.py": 5,
+    # _check_key_patterns: compile_caller_regex's refusal of the caller's own key pattern,
+    # Loom-written around RE2's fragment of that pattern, as reference_rules.py's.
+    "server/knowledge/app/source_unfurl.py": 1,
+    # _store_refusals' PermissionMissing: Loom-written, it names the read a github
+    # installation lacks and how to grant it, and quotes nothing the upstream answered.
+    "server/knowledge/app/sources.py": 6,
     "server/knowledge/app/upload_routes.py": 3,
+    # A put's recording options (`MediaOptionsInvalid`) and its transcript's form
+    # (`TranscriptInvalid`): Loom-written, each names a field or a path and quotes no value.
+    "server/knowledge/app/worker_originals.py": 2,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
     # a string check: `_target`'s ValueError is one of two Loom-written words, and the
@@ -191,6 +216,9 @@ BASELINE = {
     # fragment of that pattern
     "server/knowledge/domain/reference_rules.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
+    # Unmapped.parameter: the name of a property in the caller's own spec, quoted in the
+    # refusal's `field` and `detail`.
+    "server/live/app/engines/mapped.py": 1,
     # PromqlUnreadable: Loom-written, fixed words with a bracket and a position in the
     # template's own query, or Loom's own length bound, and none of the query's other text.
     "server/live/domain/promql.py": 2,
@@ -233,6 +261,9 @@ BASELINE = {
     "server/memory/workers/observe_extract.py": 2,
     "server/memory/workers/orphan_vector_reconcile.py": 4,
     "server/memory/workers/structured_profile.py": 1,
+    # load's YAML error quotes the operator's own census file (a line, a column, a snippet),
+    # and only `loom contracts` prints it, to the operator who ran it.
+    "server/operations/consumer_census.py": 1,
     "server/settings/_env.py": 4,
     "server/settings/_file.py": 1,
     "server/settings/catalog.py": 1,

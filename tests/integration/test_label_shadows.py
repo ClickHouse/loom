@@ -8,8 +8,10 @@ answer set by the test: while a live replica lacks the label migration, `ops.cap
 reads `pending` and a labelled `memory.set` answers 503 `rollout_incomplete` and stores
 nothing; while one lacks the label columns, so does a write whose only change is a removal
 (an org-readable code namespace, which every member reaches). Once every replica runs
-them, the capability reads `enforced`, the labelled write is served only to a reader of
-both namespaces, and the removal is stored on an unlabelled row of the target.
+them, the capability reads `enforced` and the labelled write is served only to a reader
+of both namespaces. The removal waits for the label columns alone: it is stored on an
+unlabelled row of the target while a replica still lacks the label migration, as it is once
+every replica runs it.
 
 For an audience, over HTTP and MCP: a labelled row is served only when the audience reads
 every namespace of its label as well as the target, and the target's own rows stay
@@ -28,7 +30,7 @@ import httpx
 import pytest
 
 from server.auth import namespace_labels
-from server.core import ch, label_scope
+from server.core import ch, instances, label_scope
 from server.core.label_scope import AdmitContext, LabelScope
 from server.memory.app import labels
 from server.memory.domain.labels import LabelSet
@@ -100,7 +102,9 @@ async def test_a_labelled_write_stores_its_set_and_removal_once(client: Any) -> 
     assert await _count(client, "loom.label_removals", org) == 1
     assert await client.query_all(version, {"org": org}) == stored  # no second set row
     sets = await namespace_labels.shadow_sets(org, ["c~derived"])
-    assert sets["c~derived"].sets == ((label.label_set_id, ("r1#0", "r2#0")),)
+    assert sets["c~derived"].sets == (
+        namespace_labels.ShadowSet(label.label_set_id, ("r1#0", "r2#0")),
+    )
 
 
 async def test_a_shadow_past_the_id_bound_reads_its_sets_in_a_subquery(client: Any) -> None:
@@ -189,35 +193,46 @@ class Served:
 
 @pytest.fixture
 async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> AsyncIterator[Served]:
-    """The real operations, gates and handlers over HTTP and MCP in this process, on a
-    server that requires a token. This process sends no heartbeat, so the fleet is what the
-    test sets, and records no read: each write here declares its label."""
+    """The real operations, gates, handlers and label scope over HTTP and MCP in this
+    process, on a server that requires a token. This process sends no heartbeat, so the
+    fleet is what the test sets, and records no read: each write here declares its label."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from fastapi import FastAPI
-
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.memory.app import run_reads
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     behind: set[int] = set()
 
+    def at(migration: int) -> bool:
+        # A replica that lacks a migration lacks every later one too.
+        return all(migration < lacked for lacked in behind)
+
     async def fleet_state(_ch: Any, migration: int) -> bool | None:
-        return migration not in behind
+        return at(migration)
 
     async def fleet_at_cached(migration: int) -> bool:
-        return migration not in behind
+        return at(migration)
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
-    monkeypatch.setattr(run_reads, "gate", lambda: "closed")
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+
+    async def gate() -> str:
+        return "closed"
+
+    monkeypatch.setattr(run_reads, "gate", gate)
+    # The loader boot installs, with the memory plane's writer rules; put back after.
+    monkeypatch.setattr(label_scope, "_loader", None)
+    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
+    namespace_labels.install(bot_of=run_reads.bot_family)
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
@@ -301,7 +316,10 @@ async def test_a_labelled_write_waits_for_every_replica_and_stores_nothing_befor
     out = await s.ok(bot, "memory.set", write)
     assert (out["label_checked"], out["input_namespaces"]) == (True, [r1]), out
     got = await s.found(both, c, "summary")
-    assert (got["found"], got["namespace"], got["value"]) == (True, c, VALUE)
+    # The row the write stored, by its id: `memory.get` names a namespace only on a private
+    # note, and no answer names the shadow.
+    assert (got["found"], got["memory_id"], got["value"]) == (True, out["memory_id"], VALUE)
+    assert "~derived" not in json.dumps(got)
     assert (await s.found(s.reader(c), c, "summary"))["found"] is False
     stored = await _stored(s.org, "summary")
     if stored is not None:
@@ -328,12 +346,27 @@ async def test_a_write_that_only_removes_waits_for_every_replica_to_apply_remova
     assert await _stored(s.org, "notes") in ([], None)
     assert await _label_state(s.org) in ((0, 0), None)
 
+    # Every replica has the label columns and one lacks the label migration: a write whose
+    # label only removes waits for no later migration.
     s.behind.clear()
+    s.behind.add(label_scope.LABEL_MIGRATION)
     out = await s.ok(bot, "memory.set", write)
     assert (out["label_checked"], out["input_namespaces"]) == (True, []), out
     got = await s.found(reader, c, "notes")
-    assert (got["found"], got["namespace"]) == (True, c)
+    assert (got["found"], got["memory_id"]) == (True, out["memory_id"])
     stored = await _stored(s.org, "notes")
+    if stored is not None:
+        assert stored == [(c, 0, [], [f"{code}#0:org_readable"])]
+        assert await _label_state(s.org) == (0, 1)
+
+    # Every replica current: the same removal is stored and served alike, its entry once.
+    s.behind.clear()
+    later = {**write, "memory_key": "notes_next", "value": "The on-call rota moves to Mondays."}
+    out = await s.ok(bot, "memory.set", later)
+    assert (out["label_checked"], out["input_namespaces"], out["noop"]) == (True, [], False), out
+    got = await s.found(reader, c, "notes_next")
+    assert (got["found"], got["memory_id"]) == (True, out["memory_id"])
+    stored = await _stored(s.org, "notes_next")
     if stored is not None:
         assert stored == [(c, 0, [], [f"{code}#0:org_readable"])]
         assert await _label_state(s.org) == (0, 1)

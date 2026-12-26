@@ -46,7 +46,9 @@ async def test_a_drain_returns_the_turn_it_could_not_finish(
     again = make_runner(holder="replica-b")
     second = Scheduler(store, again, again.cfg, holder=again.holder)
     serving = asyncio.create_task(second.run())
-    await eventually(lambda: len(platform.posts) == 1)
+    # The progress message the first replica posted waits with the turn, and the
+    # second replica's answer replaces it.
+    await eventually(lambda: [p.metadata["part"] for p in platform.posts] == ["answer"])
     await second.drain()
     await serving
     assert fake_loom.completions[tid] == 1
@@ -82,7 +84,7 @@ async def test_a_turn_drained_after_its_post_settles_from_it_without_asking_agai
 
     monkeypatch.setattr(platform, "post", post_then_hang)
     running = asyncio.create_task(runner.run_turn(answering))
-    await eventually(lambda: len(platform.posts) == 1)
+    await eventually(lambda: any(p.metadata["part"] == "answer" for p in platform.posts))
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
@@ -95,4 +97,5 @@ async def test_a_turn_drained_after_its_post_settles_from_it_without_asking_agai
     await runner.run_turn(again)
     done = await store.turn(tid)
     assert done is not None and (done.state, done.reason) == ("posted", "found_post")
-    assert fake_loom.requests == [tid] and len(platform.posts) == 1
+    assert fake_loom.requests == [tid]
+    assert [p.metadata["part"] for p in platform.posts] == ["answer"]

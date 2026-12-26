@@ -4,8 +4,9 @@ finds the namespace of the row it acts on is asked there too, after the handler'
 (`gate_namespace`). Every ask the transports' gate and a handler make for one call is
 made with the agent, user and session its ledger row is filed under, an empty one as it
 is: the ones a rule's leaves over the event trace read and the decision row carries.
-The ask for a lead answer of `code.symbol` and `code.grep`, which is judged as a call of
-its own op, is made with the same three (`kept_labels`, `server.code.app.lead`).
+The ask for a call a handler makes on its caller's behalf, judged as a call of its own op
+(a lead answer of `code.symbol` and `code.grep`, a composite read's part), is made with the
+same three (`admits_nested`).
 
 Three modes (`LOOM_POLICY_MODE`):
 
@@ -50,6 +51,7 @@ from server.core import request_work
 from server.core.background import TaskSet
 from server.core.errors import LoomServerError, caller_text, unverified_class
 from server.core.listed_names import quoted_scope
+from server.core.logging_config import request_id_var
 from server.identity.app import history_policy as _policy
 from server.identity.domain import policy_rules
 from server.operations.base import Operation, Role
@@ -62,6 +64,8 @@ _EXEMPT_PREFIXES = ("policy.", "ops.")
 # once it holds the row.
 HANDLER_ASKS: frozenset[str] = frozenset(
     {
+        "assistant.feedback.close",
+        "assistant.feedback.submit",
         "audit.list",
         "audit.reads",
         "blacklist.remove",
@@ -256,9 +260,11 @@ async def gate(
     *,
     request_id: str = "",
     ch: Any | None = None,
+    as_write: bool = False,
 ) -> policy_rules.PolicyDecision | None:
     """Decide the call. Returns None when no rule applied (or mode is off);
-    raises PolicyForbiddenError in enforce mode when the call is denied."""
+    raises PolicyForbiddenError in enforce mode when the call is denied. `as_write`
+    judges it as a write-shaped op whatever its role: an evaluation error denies it."""
     mode = _mode()
     if mode == "off":
         return None
@@ -270,7 +276,7 @@ async def gate(
         return None
 
     ctx = context_for(op, identity, raw_args)
-    write = is_write_shaped(op)
+    write = as_write or is_write_shaped(op)
     try:
         rules = await _policy.rules_for(str(org), str(ns), ch=ch)
         if not any(r.enabled and r.applies_to(op.name) for r in rules):
@@ -361,6 +367,8 @@ class _HeldCall:
     asked: set[tuple[str, str]]  # the (org, namespace) pairs asked for this call
     # `labels` with the session the call sent, which a breadth leaf of a handler's ask counts
     exposed_as: tuple[str, str, str]
+    # The pairs asked for a write the handler makes there (`gate_namespace` with `as_write`)
+    asked_writes: set[tuple[str, str]] = field(default_factory=set)
 
 
 def keeps_calls() -> bool:
@@ -391,6 +399,35 @@ def kept_labels() -> dict[str, str] | None:
     return dict(call.labels) if isinstance(call, _HeldCall) else None
 
 
+async def admits_nested(op: Operation, model: Any, org: str, namespace: str) -> bool:
+    """Whether the gate admits a call of `op` with the input `model` in (`org`,
+    `namespace`) that a handler makes on its caller's behalf (a code lead's leg, a
+    composite read's part), as the transports' gate would admit the same direct call:
+    False when an enforcing rule denies. It is asked under the agent, user and session the
+    ledger row of the call that made it is filed under (`kept_labels`), as that call is.
+    A `breadth_within` leaf is bound to the input's agent and user, `-` for an empty or
+    absent one, and to `-` for the session (`exposed_as`): the three a direct call of `op`
+    binds it to. Where the request holds no kept call (a pipeline, or the mode `off`) the
+    three of `exposed_as` are the labels too. The deny is returned, not raised: a caller
+    may run the gate shielded, to an end nothing awaits, where an exception would be left
+    unretrieved."""
+    exposed = (
+        getattr(model, "agent", None) or _SENTINEL,
+        getattr(model, "user_id", None) or _SENTINEL,
+        _SENTINEL,
+    )
+    labels = kept_labels()
+    if labels is None:
+        labels = dict(zip(("agent", "user_id", "session_id"), exposed, strict=True))
+    identity = {"org": org, "namespace": namespace, **labels, "exposed_as": exposed}
+    raw_args = model.model_dump(exclude_defaults=True)
+    try:
+        await gate(op, identity, raw_args, request_id=request_id_var.get() or "")
+    except PolicyForbiddenError:
+        return False
+    return True
+
+
 async def gate_row(op_name: str) -> None:
     """Judge the call by the rules of the namespace its handler's check noted
     (`request_work.note_row_namespace`), as `gate` judges a call that names its namespace.
@@ -403,22 +440,27 @@ async def gate_row(op_name: str) -> None:
         await gate_namespace(op_name, *noted)
 
 
-async def gate_namespace(op_name: str, org: str, namespace: str) -> None:
+async def gate_namespace(op_name: str, org: str, namespace: str, *, as_write: bool = False) -> None:
     """Judge the call by the rules of (`org`, `namespace`), a namespace the handler of
     `op_name` has admitted the caller on beside the one the call names, as `gate` judges a
     call that names it: the namespace of the row it acts on (`gate_row`), or each other
-    namespace a read of several reads (`knowledge.get` with `items`).
+    namespace a read of several reads (`knowledge.get` with `items`). `as_write` judges a
+    write the handler makes there on the call's behalf (the review drafts of an answer's
+    label) as a write-shaped call whatever the op's role, so an evaluation error denies it,
+    also in a namespace the call's own ask judged as a read.
 
     Nothing is asked without a kept call of this op (a handler reached from another op's
-    handler, a pipeline or a worker), or for a pair the call was already asked for. Its
-    reads are a wait the op's budget does not price."""
+    handler, a pipeline or a worker), or for a pair the call was already asked for in the
+    same shape, whatever that ask answered, so a caller that goes on past a denial
+    remembers the denial itself. Its reads are a wait the op's budget does not price."""
     call = request_work.policy_call()
     if not isinstance(call, _HeldCall) or call.op.name != op_name:
         return
     pair = (org, namespace)
-    if pair in call.asked:
+    asked = call.asked_writes if as_write else call.asked
+    if pair in asked:
         return
-    call.asked.add(pair)
+    asked.add(pair)
     identity = {
         **call.labels,
         "org": org,
@@ -426,12 +468,13 @@ async def gate_namespace(op_name: str, org: str, namespace: str) -> None:
         "exposed_as": call.exposed_as,
     }
     with request_work.gate_wait():
-        await gate(call.op, identity, call.raw_args, request_id=call.request_id)
+        await gate(call.op, identity, call.raw_args, request_id=call.request_id, as_write=as_write)
 
 
 __all__ = [
     "HANDLER_ASKS",
     "PolicyForbiddenError",
+    "admits_nested",
     "context_for",
     "drain",
     "gate",

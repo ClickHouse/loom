@@ -362,8 +362,8 @@ extracted rows that are not frozen ([the frozen rule](../architecture/decision-l
 extract it again, which reads every row's stage afresh.
 
 - **Checks**: the blacklist reads every stored field in full; the sensitivity and the attribute labels read the stored
-  category, scenario, outcome, reasoning, alternatives and realized outcome (not `decision_maker` or `run_id`, which
-  the row never holds).
+  category, scenario, outcome, reasoning, alternatives and realized outcome (not the people fields or `run_id`,
+  which the row never holds).
 - **Files**: `files` sets the row's files as on `memory.set`; unset, they are detected from the stored fields, never
   from the realized outcome. `memory.for_file` serves the decision before an edit of a file it names, as it is,
   `(pinned)` when pinned and `(source changed)` once tagged `source-changed`
@@ -371,9 +371,9 @@ extract it again, which reads every row's stage afresh.
   namespace the caller took up prints on one capped line headed `Decision (namespace "<namespace>", by <author>, …)`.
 - **Source**: `source_resource_id` and `source_class` set those columns as on `memory.set`; `source_resource_id`
   cites the document the decision was taken from.
-- **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags. It drops the
-  `decision:proposed` tag, sets the `decision` tags again and works out the server's `sensitivity:` and `attribute:`
-  labels again.
+- **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags, and stores
+  `imported` over a row that stores no class or one Loom does not know. It drops the `decision:proposed` tag, sets
+  the `decision` tags again and works out the server's `sensitivity:` and `attribute:` labels again.
 
 A decision is identified by its key, not its text. The write-time conflict check never merges a decision into another
 decision's row, files it as a duplicate of one, lets one replace it or lets a pinned one refuse it, however alike they
@@ -616,6 +616,61 @@ program did. A reader reads a stored value it does not know as `''`.
 
 A namespace whose `decision` schema was registered before these fields existed gains them, as optional fields of the
 same schema, on its next `decision.record` or `decision.outcome`.
+
+### Who decided, who owns it
+
+`decision.record` takes three people fields: `decision_maker`, who decided, a person or an agent; `owner`, who carries
+the decision out; and `due`, the date the owner committed to. The record stores each with a basis, how the field is
+known, which the server sets:
+
+| Basis      | Stored when                                                                                                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `self`     | The decision maker is the writer: the call sent none, so the calling `agent` stands in, or it names the agent or the caller, as `question.answer` does for the person who answers. |
+| `reviewed` | A person sent the field from their own signed-in session.                                                                                                                          |
+| `stated`   | A turn the call names in `evidence` states the field, or a mined conversation's quote does.                                                                                        |
+| `field`    | A mined issue thread's head names its one assignee, and no quote names an owner: a lead a person confirms.                                                                         |
+| `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                                                                                    |
+
+An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
+basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
+`decision.review_queue` carries them; a queue row of a decision whose sensitivity is high leaves them out, its
+`decision_maker` `""`, as it blanks the outcome. `memory.get` and `memory.get_by_id` of a decision serve them too, read
+from its record; when that read fails they are left out and `degraded` holds `decision_trust: people_unread`. A field
+not stored is left out, except `decision_maker`, which is `""` when no one is known: a decision the extractor recorded
+names no decision maker unless a quote of its conversation says who decided
+([a conversation's decisions](knowledge.md#a-conversations-decisions)).
+
+- **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
+  (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
+  keys, and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
+  linked, so typing a name never links a decision to a person. `people.unlinked` in the answer names the people fields
+  stored as a name alone. Each read that serves the people fields also serves `decision_maker_address` and
+  `owner_address`: the linked person's address as your own access resolves it, left out when the field is a name, no
+  record you can read holds the person, or the lookup failed. When a lookup fails, `degraded` holds
+  `decision_people: person_unread`.
+- **Evidence**: each `evidence` entry names a stored meeting or chat document by `source_uri`, in the call's namespace
+  or another readable `namespace` (`@me` for your personal collection), and one `turn` (from 1) or one `offset_ms` in
+  its recording. The server reads the turn and its neighbours, or the turns within 30 seconds of the offset, at most
+  6,000 characters of them, the turn named or said at the offset first. It asks the model which words state each sent
+  field; a field is `stated` only when those words are found in the turns, run to 12 characters or more with a word
+  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. Each
+  document is read as `knowledge.get` serves it: the namespace's own document only where your labels let you read it,
+  else, for a document the namespace holds only in a mirror of one of its sources, only a copy your access list admits
+  now. An entry in a namespace the caller cannot read, one that names a mirror, a derived copy or a code store itself, a
+  document your labels or your list do not let you read, or a document that is gone or holds no turns states nothing and
+  is not named back. Each document whose turns were read is recorded among the run's reads. The decision's fields pass
+  the blacklist before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
+- **Evidence that cannot be checked**: when the turns cannot be read, whether you may read a namespace or a mirrored
+  copy cannot be checked, or the model fails, times out or answers nothing readable, the fields are stored `asserted`,
+  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When the org's
+  model calls are switched off, `next` says so instead.
+- **Bases are the server's**: a body that sends `decision_maker_basis`, `owner_basis` or `due_basis` is served, the
+  key is named in `ignored_args`, and nothing of it is stored.
+- **During an upgrade**: a server of an earlier release stores none of `owner`, `due` and `evidence` and names them in
+  `ignored_args`, and the SDKs raise their not-applied error for them. While a live server runs a build that would
+  drop the people fields from a record or leave them out of a person's erasure, this release refuses a call that sends
+  any of the three with 503 `OVERLOADED`, reason `rollout_incomplete`, retry in 30 seconds, and writes nothing; a call
+  that sends none stores no basis, and its decision maker reads as `self` when it is the calling agent.
 
 ### Where a decision came from
 
@@ -1886,7 +1941,29 @@ compiler pins the caller, so a rule never reads another principal's events. `arg
 a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds or an
 argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) is unresolved, and its leaf
 counts as false (`skipped: args reference unresolved`), so under `not` it counts as true: a `require` rule over the
-leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call.
+leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call. The ledger row
+of a call that touched a labelled row, or, in an org that may hold one, of a keyed call refused before its key's store
+answered whether it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a
+resend while the first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
+[the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and a leaf whose
+`args_equal` resolves cannot tell whether such a call, among those that meet its `success` condition, is one it asks
+about, unless the row keeps every argument the leaf compares: a withheld row keeps closed labels such as `hook_event`,
+and is judged by them. Its verdict is unknown only when those calls could change it: a `formerly` leaf that matched a
+call holds, a `count_within` leaf keeps its verdict when every count from its matching calls to that plus the withheld
+ones gives the same answer, and a `not_since` leaf is unknown whenever one sits in its window. An enforcing rule then
+refuses the judged call with `errors: ["protected history unavailable"]`. So `require formerly memory.get` with the same
+key lets a bot that read a labelled key delete a plain key it read, and is unknown for a key it did not read. A withheld
+row names no key, so it counts against every key of its op: one refused keyed call in the window leaves a `formerly`
+leaf with `args_equal`, no `success` condition and no match unknown for every key until the row leaves the window, and a
+`count_within` leaf within one call of its bound likewise. `forbid count_within memory.set` with the same key `gte 2`
+over a plain call and a retry refused while that call ran is unknown, and refuses, where the retry would be the second
+call. In an org that holds or held a label set, or holds a removal entry, such rows come from every resend answered
+`IDEMPOTENT_IN_PROGRESS` (`loom memory import` sends them in a loop while its first send runs), from every keyed call
+while the idempotency store does not answer, and from keyed calls a rate tier, the bot's cost, the admission or a policy
+refuses; the Python SDK sends a key with every call that is not read-only, and a policy's refusal over such a row is
+another one. A refused call has `success = 0`, so a leaf that judges writes and asks for `success: true` counts none of
+them. In an org that holds neither, a keyed call's refusal keeps its arguments, but for one refused before authorization
+under a token that names no org or acts in another org than its own: authorization reads the org the call acts in.
 
 The session of a call that names none, or sends an empty one, is the conversation its client declared
 (`X-Loom-Conversation-Id`, or `conversation_id` in an MCP call's `_meta.loom`). A history rule keyed on session counts
@@ -1930,10 +2007,21 @@ repository the call names. A repository the caller cannot read answers as an unk
 namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
 the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
 repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
-handler's own answer, and no rule is read. A `knowledge.get` of several documents (`items`) is judged by the rules of
+handler's own answer, and no rule is read. `assistant.feedback.submit` is judged in its handler by the rules of the
+answer's home namespace, once the handler has admitted the caller to label the run and found they read that namespace
+as a viewer, before the label is stored. A person's `wrong` is also judged, as a write, by the rules of each namespace
+it files a review draft in, the home namespace included, once the labeler passed the viewer check there and before a
+cited item there is read; no draft is filed there when a rule denies it or the rules cannot be evaluated, and the
+stored label stands. `assistant.feedback.close` is judged by the rules of the answer's home
+namespace, once the handler has admitted the caller there as an admin and before it closes the label. A
+`knowledge.get` of several documents (`items`) is judged by the rules of
 the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
 is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
-as a missing document, and no rule is read for it.
+as a missing document, and no rule is read for it. A `knowledge.get` of an entity address is also judged by the rules
+of the namespace that holds the record it serves, when that is another than the one it names, once the record is
+found: a read of one address before the record is served, and a call of several before any item is read, for every
+entity item it names, served or deferred alike. A record the caller cannot read answers as a missing address, and no
+rule is read for it.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether
@@ -1979,7 +2067,10 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 `code.repo_group.set`, `code.repo_group.list` and `code.repo_group.delete`, `collection.create` (its handler checks the
 `parent` it adds to, whose rules do not judge the call), `grants.accept_invite`, and `namespace.join`, `namespace.leave`,
 `namespace.cancel_request` and `namespace.mark_seen`. Nor do they judge `extraction_policy.get` by the org's admin, whom
-the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
+the handler admits on the org, the first `namespace.register` of a name, which needs no role on it, or an
+`assistant.feedback.submit` label by the run's asker or a member of its audience who does not read the answer's home
+namespace. Such a caller whose check on the home namespace cannot be verified is refused with a retry (503), rather
+than label with no rule asked.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
 namespace that holds the decision.
@@ -1988,8 +2079,8 @@ namespace that holds the decision.
 gate does not check and whose handler asks no rule, an op that takes no namespace and a name no op has, it answers
 `judged: false` with `decision: "allow"`, `would_enforce: false` and no rule, and reads none. For every other operation
 it answers `judged: true` with the rules' verdict, an op whose handler asks the rules for some of its calls only
-(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`) included. Candidate `rules` are
-parsed first, so one that does not parse is refused whatever the operation.
+(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`, `assistant.feedback.submit`)
+included. Candidate `rules` are parsed first, so one that does not parse is refused whatever the operation.
 
 The rule in the answers of `policy.set` and `policy.list` carries `unjudged_actions`: the entries of its `actions`, in
 their order, that match no operation a call to which is judged. `["*"]` gives none, `["org.*", "memory.delete"]` gives
@@ -2008,8 +2099,8 @@ their order, that match no operation a call to which is judged. `["*"]` gives no
 A rule's own `mode` (`inherit`, `shadow`, `enforce`) overrides the deployment's, except when the deployment is `off`.
 Moving a rule to enforce is the owner's step, taken after reading `policy.decisions`.
 
-In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and allows a read,
-reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
+In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and the review draft
+of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
 that widens what agents may do also writes a `policy.widened` audit row.
 
 | Operation          | Role   | Does                                                                   |

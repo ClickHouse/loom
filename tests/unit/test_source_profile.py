@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -571,6 +572,31 @@ async def test_an_apply_that_waited_on_a_removal_writes_nothing(
     assert profile_world.rows == [] and profile_world.audits == []
 
 
+async def test_a_pass_memo_serves_a_profile_to_the_source_id_it_was_read_for(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a profile memoised in a pass for one source id serves another id of the
+    same name, or when a second read for the same id reads the store again."""
+    profile_world.store(_profile(links=[FIXED_BY]), 3)
+    reads: list[Sequence[str]] = []
+    real = profile_world.profile_rows
+
+    async def counted(org: str, ns: str, names: Sequence[str], kinds: Any, **kw: Any) -> Any:
+        reads.append(names)
+        return await real(org, ns, names, kinds, **kw)
+
+    monkeypatch.setattr(rules_store, "profile_rows", counted)
+    key = (SOURCE.namespace, SOURCE.name)
+    later = "11111111-2222-4333-8444-000000000002"
+    with source_profile.pass_profiles({}):
+        first = await source_profile.for_sources(SOURCE.org, [key], ids={key: SOURCE.source_id})
+        again = await source_profile.for_sources(SOURCE.org, [key], ids={key: SOURCE.source_id})
+        other = await source_profile.for_sources(SOURCE.org, [key], ids={key: later})
+    assert (first[key].version, again[key].version) == (3, 3)
+    assert other[key] == StoredProfile(SourceProfile())
+    assert len(reads) == 2
+
+
 async def test_a_later_source_of_the_name_starts_from_the_defaults(
     profile_world: ProfileWorld,
 ) -> None:
@@ -588,7 +614,7 @@ async def test_a_later_source_of_the_name_starts_from_the_defaults(
     profile_world.source = later
     assert await source_profile.read(later) == StoredProfile(SourceProfile())
     out = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
-    await sources._fill_profile(later, out)
+    await sources._fill_inspected_profile(later, out, counts=False)
     assert (out.profile, out.profile_version) == (SourceProfile(), 0)
 
     answer = await source_profile.apply(later, _profile(trust=[OWN]))
@@ -642,12 +668,12 @@ async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
     )
     profile_world.store(_profile(links=[FIXED_BY], trust=[OWN]), 2)
     out = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
-    await sources._fill_profile(SOURCE, out)
+    await sources._fill_inspected_profile(SOURCE, out, counts=False)
     assert out.profile_version == 2 and out.profile is not None
     assert [r.id for r in out.profile.links] == ["fixed_by"] and noted == []
     profile_world.rows[0]["value"] = "[]"
     unread = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
-    await sources._fill_profile(SOURCE, unread)
+    await sources._fill_inspected_profile(SOURCE, unread, counts=False)
     assert unread.profile is None and unread.profile_version is None
     assert noted == [("knowledge.source.inspect", "profile_unread")]
 
@@ -657,7 +683,7 @@ async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
     # A read that fails is noted the same way: the rest of the answer stands.
     monkeypatch.setattr(rules_store, "profile_rows", down)
     failed = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
-    await sources._fill_profile(SOURCE, failed)
+    await sources._fill_inspected_profile(SOURCE, failed, counts=False)
     assert failed.profile is None and failed.profile_version is None
     assert noted[1:] == [("knowledge.source.inspect", "profile_unread")]
 
@@ -773,6 +799,19 @@ async def test_a_previewed_item_names_the_class_its_stored_row_holds(
     ]
 
 
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_previewed_item_whose_row_names_no_class_is_read_as_copied(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when an item whose stored row holds no class, or one Loom does not know, names
+    the stored value, so the MCP fence does not wrap what the preview quotes of it."""
+    uri = "https://tracker.example.com/acme/1"
+    row = _ticket(uri, "see fix", parent="40").model_copy(update={"source_class": stored})
+    _sampling(monkeypatch, [row])
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert [(i.source_uri, i.source_class) for i in got.items] == [(uri, "imported")]
+
+
 async def test_preview_leaves_out_an_item_deleted_since_the_sample(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -806,11 +845,13 @@ def _mirror(
     rows: list[DocumentRow],
     admitted: set[str],
     ahead: frozenset[str] = frozenset(),
+    unlisted: frozenset[str] = frozenset(),
 ) -> SimpleNamespace:
     """The sampled `rows` are copies in a mirror, which `eng` stands for: the plan admits
     a copy for as long as its address is in `admitted`, so a proof checked again after an
     address leaves it fails. For a copy in `ahead` the plan checks the access list of a
-    row one version past the head the preview read."""
+    row one version past the head the preview read. A copy in `unlisted` is one search
+    and listing do not show the caller, though its list admits them."""
     by_uri = {r.source_uri: r for r in rows}
 
     def document(uri: str) -> dict[str, Any]:
@@ -830,6 +871,7 @@ def _mirror(
         unread=False,
         current=lambda _item: True,
         current_evidence=lambda _evidence: True,
+        discoverable=lambda item: item.candidate["source_uri"] not in unlisted,
     )
 
     async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
@@ -858,6 +900,26 @@ async def test_preview_retains_one_proof_of_every_mirrored_copy_it_may_read(
     assert [i.source_uri for i in got.items] == copies[: source_profile.PREVIEW_LISTED]
     ((held, items),) = retained
     assert held is plan and [a.candidate["source_uri"] for a in items] == copies
+
+
+async def test_preview_leaves_out_a_copy_search_and_listing_do_not_show_its_caller(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview draws copies its caller did not name, as a listing does: a copy the plan
+    admits that search and listing do not show the caller is neither listed nor counted,
+    its text is not read and the retained proof does not hold it."""
+    kept, unlisted = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, unlisted)]
+    _sampling(monkeypatch, rows, unread=frozenset({unlisted}))
+    plan = _mirror(monkeypatch, rows, {kept, unlisted}, unlisted=frozenset({unlisted}))
+    retained: list[Any] = []
+    monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
+    monkeypatch.setattr(source_publication, "retain", retained.append)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert unlisted not in got.model_dump_json()
+    ((held, items),) = retained
+    assert held is plan and [a.candidate["source_uri"] for a in items] == [kept]
 
 
 async def test_preview_leaves_out_a_copy_whose_checked_row_is_not_the_one_it_reads(

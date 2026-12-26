@@ -109,7 +109,7 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { blockItems } from "../lib/prompt-recall.mjs";
-import { runLabelHeaders, startConnectionRun } from "../lib/run-citation.mjs";
+import { startConnectionRun } from "../lib/run-citation.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
@@ -197,7 +197,14 @@ import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
 import { exportProtection, exportRunId, unsharedNotice } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
-import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import {
+  readJsonFile,
+  removeFile,
+  sessionStatePath,
+  sweepStaleStateFiles,
+  tmpStatePath,
+  writeJsonFile,
+} from "../lib/tmp-state.mjs";
 import {
   instructionsOfferProvider,
   noteOfferPrinted,
@@ -220,6 +227,8 @@ const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
+  // A resume, fork or clear can change context while the session id survives.
+  if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
   // repository header), and for the next start in the same client process (a
   // `/clear`, a `/resume` typed in the session), which reads from it the
@@ -773,17 +782,16 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
   // The server leaves out what the checkout's instruction file already says and another
-  // repository's memories, and files the pack under the run the session's writes cite
-  // (runLabelHeaders), so a write that restates the primer carries its labels: after a
-  // /clear, the cleared session's begun run. At a session's first start no run has
-  // begun, and the server records none.
+  // repository's memories. The primer's reads go under the run the session's writes cite
+  // (recallHeaders), so a write that restates the primer carries its labels: after a
+  // /clear, the cleared session's begun run. At a session's first start no run has begun,
+  // and the server records none.
   const headers = {
     ...repoHeader(scope),
     ...recallHeaders(payload, {
       trigger: payload.source === "compact" ? "compaction" : "session_start",
       repoIds: checkoutRepoIds(scope, checkoutDir(payload)),
     }),
-    ...runLabelHeaders(payload.session_id),
   };
   const ask = (bookmark) =>
     postBoundedResult(

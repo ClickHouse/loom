@@ -85,6 +85,16 @@ def own_call() -> bool:
     return auth is not None and invocation.call_transport() == "http" and own_token(auth)
 
 
+async def own_admin_call(org: str, namespace: str) -> bool:
+    """Only an admin writing in person may publish directly under writer proposals."""
+    auth = person()
+    return (
+        auth is not None
+        and own_call()
+        and await CachedGate(auth, org).admits(namespace, Role.ADMIN)
+    )
+
+
 def independent(reviewers: set[str], authors: Iterable[str]) -> bool:
     """Whether the reviewer whose subjects are `reviewers` (`reviewer_subjects`) is none
     of `authors`, compared case-folded. Never for an empty `authors`: a caller that

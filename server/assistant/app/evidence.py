@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
 from server.assistant.api.models import AssistantCitation
 from server.assistant.app.tools import Receipt
+from server.assistant.domain import live_cites
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
 from server.assistant.domain.citations import (
@@ -19,7 +20,9 @@ from server.assistant.domain.citations import (
     query_statement,
     section_path,
 )
+from server.assistant.domain.feedback import MAX_CITED_ITEMS, CitedItem
 from server.knowledge.api.models_docset import DocSetSpec
+from server.live.app.query import parse_address
 from server.llm.agent import CitationSpan
 from server.observability.event_args import project_result
 from server.operations.toolsets import ASSISTANT_CITABLE_OPS, ASSISTANT_NO_NAMESPACE_DATA_OPS
@@ -46,10 +49,19 @@ def support(
     return rule.support_of(
         [rule.VERIFIED if c.verified else rule.UNREAD for c in citations],
         text=text,
-        calls=rule.derive([call_row(r) for r in receipts]),
+        calls=rule.derive([call_row(r) for r in receipts if _read(r)]),
         citable=ASSISTANT_CITABLE_OPS,
         no_data=ASSISTANT_NO_NAMESPACE_DATA_OPS,
         unknown_names=unknown_names,
+    )
+
+
+def _read(receipt: Receipt) -> bool:
+    """Whether a receipt is a read the support counts: a live request is one only when a
+    citation may name one of its calls (`live_cites.succeeded`), so neither one every call
+    of which was refused nor one that answered estimates alone, which carry no receipt."""
+    return receipt.op != live_cites.LIVE_OP or any(
+        map(live_cites.succeeded, live_cites.calls(receipt.result))
     )
 
 
@@ -73,18 +85,30 @@ _CONTAINERS = frozenset(
 )
 
 
-def _nodes(value: Any) -> Iterator[dict[str, Any]]:
+def result_nodes(value: Any) -> Iterator[dict[str, Any]]:
+    """Every dict of a structured result, the result itself first, walking only its
+    containers (`_CONTAINERS`), depth first."""
     if isinstance(value, dict):
         yield value
         for key in _CONTAINERS & value.keys():
-            yield from _nodes(value[key])
+            yield from result_nodes(value[key])
     elif isinstance(value, list):
         for item in value:
-            yield from _nodes(item)
+            yield from result_nodes(item)
+
+
+def _cited_version(citation: Citation) -> str:
+    """The version a memory citation names, as written after its `@v`."""
+    return citation.text.rsplit("@v", 1)[-1][:-1]
 
 
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
+# The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's version.
+_MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
+# Those and the reads it finds the version in directly: a `search.query` section's hit and
+# a `memory.history` row.
+_MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history"}
 
 
 def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -> bool:
@@ -92,7 +116,7 @@ def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -
     node names none) and its version."""
     key = node.get("memory_key", node.get("key")) or key
     version = node.get("version_text") or node.get("version")
-    return key == citation.key and str(version) == citation.text.rsplit("@v", 1)[-1][:-1]
+    return key == citation.key and str(version) == _cited_version(citation)
 
 
 def _doc_node(citation: Citation, node: dict[str, Any], result: dict[str, Any]) -> bool:
@@ -147,18 +171,12 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
                 if isinstance(row, dict)
                 and "value" in row
                 and row.get("redacted_at") is None
-                and str(row.get("version_text") or row.get("version"))
-                == citation.text.rsplit("@v", 1)[-1][:-1]
+                and str(row.get("version_text") or row.get("version")) == _cited_version(citation)
             ),
             None,
         )
-    for node in _nodes(result):
-        if citation.kind == "memory" and op in (
-            "memory.search",
-            "memory.get",
-            "memory.list",
-            "memory.inspect",
-        ):
+    for node in result_nodes(result):
+        if citation.kind == "memory" and op in _MEMORY_WALKED:
             key = None
             if op == "memory.get" and node is result and result.get("found"):
                 key = result.get("canonical_key") or receipt.arguments.get("memory_key")
@@ -206,20 +224,58 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
     return None
 
 
+def cited_nodes(text: str, receipts: Sequence[Receipt]) -> list[dict[str, Any]]:
+    """The item each citation of `text` names, in citation order: a statement's result
+    from the call it binds to (`_sql_match`), else the node of the first receipt that
+    verifies it (`_matching_node`). A help citation, or one no receipt verifies, names
+    none, and a match that cannot be read (a line number that is not one) is skipped."""
+    out: list[dict[str, Any]] = []
+    for citation in parse(text):
+        if citation.kind == "help":
+            continue
+        if citation.kind == "sql":
+            bound, _ = _sql_match(citation, receipts)
+            if bound is not None:
+                out.append(bound.result)
+            continue
+        for receipt in receipts:
+            try:
+                node = _matching_node(citation, receipt)
+            except (ValueError, TypeError):
+                continue
+            if node is not None:
+                out.append(node)
+                break
+    return out
+
+
 def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any] | None, str]:
     """The display fields of the item `citation` names (`display_fields`), from the
     receipt it binds to: a statement's own call (`_sql_match`), else the first receipt
-    that holds the item. None and the reason when no receipt does."""
+    that holds the item. A memory citation's decision is read off every receipt that
+    holds its version, since a later read can serve its quote more fully. None and the
+    reason when no receipt holds the item."""
     if citation.kind == "sql":
         bound, reason = _sql_match(citation, receipts)
         if bound is None:
             return None, reason
         return display_fields(bound.op, bound.result, bound.result, _applied(bound.arguments)), ""
-    for receipt in receipts:
-        node = _matching_node(citation, receipt)
-        if node is not None:
-            return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
-    return None, _UNREAD
+    if citation.kind != "memory":
+        for receipt in receipts:
+            node = _matching_node(citation, receipt)
+            if node is not None:
+                return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
+        return None, _UNREAD
+    matches = [
+        (receipt, node)
+        for receipt in receipts
+        if receipt.op in _MEMORY_READS and (node := _matching_node(citation, receipt)) is not None
+    ]
+    if not matches:
+        return None, _UNREAD
+    receipt, node = matches[0]
+    reads = [node for _, node in matches]
+    return display_fields(receipt.op, node, receipt.result, receipt.arguments, reads), ""
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -234,7 +290,7 @@ def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
     return {**arguments, "doc_sets": {name: spec.model_dump() for name, spec in sets.items()}}
 
 
-def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | None, str]:
+def _sql_match(citation: Citation, receipts: Sequence[Receipt]) -> tuple[Receipt | None, str]:
     """The one query receipt (`query_statement`) a sql citation binds to, or None and why
     not.
 
@@ -272,6 +328,48 @@ def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | N
     if len({statement for _, statement in sent}) > 1:
         return None, _SQL_AMBIGUOUS
     return sent[0][0], ""
+
+
+def _int_or(value: Any, default: int) -> int:
+    """`value` as an integer; `default` when it is none or not an integer."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def cited_items(
+    text: str, receipts: list[Receipt], *, home: str, verified: Collection[str]
+) -> tuple[CitedItem, ...]:
+    """The memory and document citations of `text` that `verify` verified, whose texts
+    are `verified`, so one whose provider span failed its quote check is left out: one
+    item per (kind, namespace, key, version), at most MAX_CITED_ITEMS, in citation order,
+    each read from the receipt that holds it. A document's revision comes from the
+    citation, else from the node that verified it, and its `doc_id` only from a
+    `knowledge.get` read; a memory's version from the citation, digits by its pattern. A
+    revision that is no integer reads as 0, unknown."""
+    items: dict[tuple[str, str, str, int], CitedItem] = {}
+    for citation in parse(text):
+        if citation.kind not in ("memory", "doc") or citation.text not in verified:
+            continue
+        for receipt in receipts:
+            node = _matching_node(citation, receipt)
+            if node is None:
+                continue
+            ns = str(node.get("namespace") or receipt.arguments.get("namespace") or home)
+            if citation.kind == "memory":
+                version = int(_cited_version(citation))
+                item = CitedItem("memory", ns, citation.key, version, -1, True)
+            else:
+                revision = _int_or(citation.revision or node.get("revision"), 0)
+                doc_id = str(node.get("doc_id") or "") if receipt.op == "knowledge.get" else ""
+                chunk = _int_or(node.get("chunk_idx", -1), -1)
+                item = CitedItem("document", ns, citation.source_uri, revision, chunk, True, doc_id)
+            items.setdefault((item.kind, item.namespace, item.item_key, item.version), item)
+            break
+        if len(items) == MAX_CITED_ITEMS:
+            break
+    return tuple(items.values())
 
 
 def _help(citation: Citation, receipts: list[Receipt]) -> tuple[str, str] | None:
@@ -323,6 +421,44 @@ _PARAMS_AMBIGUOUS = (
     "this statement ran more than once with different parameters, which its text does not "
     "show; count them in one call"
 )
+_NO_LIVE = "this answer ran no such live operation"
+_AMBIGUOUS = "the live citation is ambiguous"
+
+
+def _live(citation: Citation, receipts: list[Receipt]) -> AssistantCitation:
+    """A live citation, verified when the calls of this answer's `live.query` receipts
+    that answered (`ok` or `partial`) under a receipt digest starting with the cited one
+    share one digest: it then carries what the first of them answered, never its rows,
+    and the title of its operation the host gave the call when the answer offered it
+    ('' for one it did not, `live_cites.annotate`)."""
+    pool = [
+        call
+        for receipt in receipts
+        if receipt.op == live_cites.LIVE_OP
+        for call in live_cites.calls(receipt.result)
+    ]
+    hits = live_cites.matches(pool, citation.digest)
+    if len(hits) != 1:
+        return AssistantCitation(
+            kind="live", text=citation.text, reason=_AMBIGUOUS if hits else _NO_LIVE
+        )
+    (hit,) = hits.values()
+    op, source, title = str(hit.get("op") or ""), hit.get("source"), hit.get("title")
+    address = parse_address(op)
+    return AssistantCitation(
+        kind="live",
+        text=citation.text,
+        verified=True,
+        ref=op,
+        namespace=address[0] if address else "",
+        operation=op,
+        operation_title=title if isinstance(title, str) else "",
+        parameter_digest=str(hit.get("operation_digest") or ""),
+        fetched_at=hit.get("as_of"),
+        row_count=hit.get("row_count"),
+        source=str(source.get("name") or "") if isinstance(source, dict) else "",
+        complete=hit.get("status") == "ok" and not hit.get("truncated"),
+    )
 
 
 def _cited_text(span: CitationSpan) -> str | None:
@@ -335,7 +471,11 @@ def _cited_text(span: CitationSpan) -> str | None:
 
 
 def verify(
-    text: str, receipts: list[Receipt], spans: Sequence[CitationSpan] = (), *, run_id: str = ""
+    text: str,
+    receipts: list[Receipt],
+    spans: Sequence[CitationSpan] = (),
+    *,
+    run_id: str = "",
 ) -> list[AssistantCitation]:
     """Each citation in `text`, verified when one of `receipts` holds what it names, with
     the display fields of the item it matched; an unverified or help citation carries
@@ -358,6 +498,9 @@ def verify(
             quoted.setdefault(marker, cited)
     out = []
     for citation in parse(text):
+        if citation.kind == "live":
+            out.append(_live(citation, receipts))
+            continue
         help_source = _help(citation, receipts) if citation.kind == "help" else None
         fields, reason = (
             (None, _UNREAD) if citation.kind == "help" else _matched(citation, receipts)

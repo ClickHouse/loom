@@ -19,7 +19,8 @@ from urllib.parse import urlsplit
 
 import pytest
 from loom_source_worker.mapping import Mapping, definition_digest, fill, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import (
     Page,
     ReaderError,
@@ -53,7 +54,7 @@ def _expected(directory: Path = _DIR) -> dict[str, dict[str, str]]:
 
 
 def _reader(mapping: Mapping, caller: ToolCaller, scope: str = _SCOPE) -> MappedReader:
-    return MappedReader(mapping, caller, items=[], scope=scope)
+    return mcp_reader(mapping, caller, items=[], scope=scope)
 
 
 async def _pages(
@@ -558,7 +559,7 @@ async def test_the_recorded_listing_ends_where_the_server_leaves_its_cursor_memb
     # The recorded listing by time was asked from the newest change, so the clock is
     # one that is past it.
     after = datetime(2027, 1, 1, tzinfo=UTC)
-    reader = MappedReader(mapping, replay, items=[], scope=_SCOPE, now=lambda: after)
+    reader = mcp_reader(mapping, replay, items=[], scope=_SCOPE, now=lambda: after)
     pages = await _pages(reader)
     assert [len(page.items) for page in pages] == [50, 5]
     assert [page.more for page in pages] == [True, False]

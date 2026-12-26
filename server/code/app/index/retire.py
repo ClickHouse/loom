@@ -28,7 +28,9 @@ logger = logging.getLogger("loom.code_index.retire")
 
 # Not purged here: search and hook telemetry and the answer cache (`code_answers`) are
 # deleted by their own saga steps, and so are run links (`code_run_links`), whose
-# `namespace` is the run's, not a code namespace (`run_ledger.delete`).
+# `namespace` is the run's, not a code namespace (`run_ledger.delete`), and the code
+# class's vector index (`code_hnsw`, its staging table and its state), whose partitions
+# `class_vectors.drop` drops: a row delete would stop ClickHouse searching a part's graph.
 KEEP_TABLES: frozenset[str] = frozenset(
     {
         "loom.code_search_trace",
@@ -36,25 +38,31 @@ KEEP_TABLES: frozenset[str] = frozenset(
         "loom.code_hook_events",
         "loom.code_answers",
         "loom.code_run_links",
+        "loom.code_hnsw",
+        "loom.code_hnsw_staging",
+        "loom.code_vector_state",
     }
 )
 
 
-# The table a refreshable view replaces whole on each refresh (`REFRESH ... TO`,
-# no APPEND): the view's header, before its column list. ClickHouse stores the
-# target under the configured database's name; the view's own filter keeps it Loom's.
-_REFRESH_TARGET = r"\\bREFRESH\\b[^(]*?\\bTO\\s+(?:`[^`]+`|\\w+)\\.`?(\\w+)"
-_REFRESH_APPEND = r"\\bREFRESH\\b[^(]*\\bAPPEND\\b"
-
-
 async def code_tables_keyed_by_namespace(ch: Any) -> list[str]:
     """Every loom.code_* table that carries both org and namespace — read from
-    the live schema so a table added tomorrow is purged without a code change.
+    the live schema so a table added tomorrow is purged without a code change —
+    plus every table configured in LOOM_CODE_VECTOR_TABLES (even outside the
+    code_ prefix) verified against its database's live metadata.
 
     Views are left out: a mutation on a `TO` view is forwarded to its target. So is a
     table a refreshable view replaces whole: a mutation on it never finishes (the
     refresh exchanges the table under it), and its rows are derived from tables purged
     here, so `refresh_code_views` rebuilds it without them."""
+    from server.core import ch_names
+    from server.core.vectors.code_tables import (
+        eligible_mapped_tables,
+        mapping,
+        refresh_targets_sql,
+    )
+
+    refresh_subquery = refresh_targets_sql("currentDatabase()")
     rows = await ch.query_all(
         f"""
         SELECT table, groupUniqArray(name) AS cols
@@ -64,23 +72,44 @@ async def code_tables_keyed_by_namespace(ch: Any) -> list[str]:
             SELECT name FROM system.tables
             WHERE database = currentDatabase() AND engine NOT LIKE '%View%'
           )
-          AND table NOT IN (
-            SELECT extract(create_table_query, '{_REFRESH_TARGET}')
-            FROM system.tables
-            WHERE database = currentDatabase() AND engine = 'MaterializedView'
-              AND match(create_table_query, '{_REFRESH_TARGET}')
-              AND NOT match(create_table_query, '{_REFRESH_APPEND}')
-          )
+          AND table NOT IN ({refresh_subquery})
         GROUP BY table
         ORDER BY table
         """
     )
+    excluded = {ch_names.split_table(t) for t in (KEEP_TABLES | {"loom.code_repos"})}
     out: list[str] = []
+    seen: set[tuple[str, str]] = set()
     for r in rows:
+        name = str(r.get("table") or "")
         cols = set(r.get("cols") or [])
-        full = f"loom.{r['table']}"
-        if {"org", "namespace"} <= cols and full not in KEEP_TABLES and full != "loom.code_repos":
+        full = f"loom.{name}"
+        key = ch_names.split_table(full)
+        if (
+            name.startswith("code_")
+            and {"org", "namespace"} <= cols
+            and key not in excluded
+            and key not in seen
+        ):
+            seen.add(key)
             out.append(full)
+    mapped_by_key: dict[tuple[str, str], str] = {}
+    for t, _dim in sorted(mapping().values()):
+        key = ch_names.split_table(t)
+        if key not in excluded and key not in mapped_by_key:
+            mapped_by_key[key] = t
+    mapped = sorted(mapped_by_key.values())
+    if mapped:
+        eligible, ineligible = await eligible_mapped_tables(ch, mapped)
+        if ineligible:
+            ineligible_keys = {ch_names.split_table(t) for t in ineligible}
+            out = [t for t in out if ch_names.split_table(t) not in ineligible_keys]
+            seen -= ineligible_keys
+        for table in eligible:
+            key = ch_names.split_table(table)
+            if key not in seen:
+                seen.add(key)
+                out.append(table)
     return out
 
 
@@ -88,13 +117,24 @@ async def refresh_code_views(ch: Any) -> list[str]:
     """Start a refresh of every view that replaces a loom.code_* table whole, after a
     purge: the rebuilt table holds nothing of the purged namespaces. A refused refresh
     is logged, never raised — the view's own schedule removes the rows within its period."""
+    from server.core.vectors.code_tables import (
+        _REFRESH_APPEND,
+        _REFRESH_TARGET_DB,
+        _REFRESH_TARGET_TABLE,
+    )
+
     rows = await ch.query_all(
         f"""
         SELECT name AS view
         FROM system.tables
         WHERE database = currentDatabase() AND engine = 'MaterializedView'
-          AND startsWith(extract(create_table_query, '{_REFRESH_TARGET}'), 'code_')
+          AND startsWith(extract(create_table_query, '{_REFRESH_TARGET_TABLE}'), 'code_')
           AND NOT match(create_table_query, '{_REFRESH_APPEND}')
+          AND if(
+            match(create_table_query, '{_REFRESH_TARGET_DB}'),
+            extract(create_table_query, '{_REFRESH_TARGET_DB}'),
+            database
+          ) = currentDatabase()
         ORDER BY name
         """
     )

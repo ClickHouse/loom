@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from server.core import label_scope
-from server.core.errors import PreconditionFailedError
 from server.knowledge.app import reports as reports_app
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.store import chunks as chunks_repo
@@ -231,56 +230,28 @@ def test_a_postgres_head_keeps_the_label_and_a_row_without_one_reads_the_default
     assert _labels(pg_memory.decode_row(encoded)) == label_scope.head_defaults()
 
 
-def test_the_label_is_outside_the_head_state() -> None:
+def test_the_label_is_outside_the_head_state_and_travels_in_a_snapshot_as_its_entries() -> None:
     labelled = memory_head(org="o", namespace="n", memory_key="k", value="v", **LABEL)
     plain = labelled.model_copy(update=label_scope.head_defaults())
     assert memory_head_state(labelled) == memory_head_state(plain)
+    carried = set(label_scope.HEAD_COLUMNS) & set(snapshot_rows.SNAPSHOT_COLUMNS)
+    assert carried == {"input_namespaces", "reach_removed"}
 
 
-@pytest.mark.parametrize("column", list(label_scope.HEAD_COLUMNS))
-def test_a_snapshot_refuses_a_row_it_cannot_carry_the_label_of(column: str) -> None:
-    # The payload holds no label: a row restored without its removal would read wider.
-    assert not set(label_scope.HEAD_COLUMNS) & set(snapshot_rows.SNAPSHOT_COLUMNS)
+def test_a_snapshot_carries_a_rows_entries_and_removals_alone() -> None:
+    # The set id is computed again on restore, and the cited run is left out. The statement
+    # selects every label column, which the snapshot reads to refuse a labelled row until
+    # every build restores labels (`read_namespace`).
     for c in label_scope.HEAD_COLUMNS:
         assert c in snapshot_rows.SNAPSHOT_SELECT
-    plain = {**_version_row(**label_scope.head_defaults()), "memory_id": "m"}
-    keep = set(snapshot_rows.SNAPSHOT_COLUMNS)
-    assert snapshot_rows.snapshot_fields(plain, keep)["memory_id"] == "m"
-    with pytest.raises(PreconditionFailedError) as refused:
-        snapshot_rows.snapshot_fields({**plain, column: LABEL[column]}, keep)
-    assert refused.value.extra.get("reason") == "labels_not_in_release"
-    assert "with a label, a removal or a cited run," in str(refused.value)
-
-
-@pytest.mark.parametrize("labelled", ["memory", "document"])
-async def test_an_instance_export_refuses_a_labelled_row_and_keeps_no_bundle(
-    labelled: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A bundle carries no label, and an import writes each row without one.
-    from server.cli import instance_export as exp
-    from server.cli.instance_bundle import BundleWriter, TransferRefused
-
-    def row(kind: str, **fields: Any) -> dict[str, Any]:
-        return {**fields, **(LABEL if kind == labelled else label_scope.head_defaults())}
-
-    async def heads(ch: Any, org: str, ns: str) -> Any:
-        yield row("memory", **_version_row())
-
-    async def documents(ch: Any, sql: str, params: Any, **_: Any) -> Any:
-        yield row("document", org="o", namespace="n", source_uri="doc-a", content="body")
-
-    async def no_tags(orgs: list[str]) -> dict[str, Any]:
-        return {}
-
-    monkeypatch.setattr(exp, "memory_heads", heads)
-    monkeypatch.setattr(exp, "stream_rows", documents)
-    monkeypatch.setattr(exp, "_resynced_tags", no_tags)
-    out = tmp_path / "bundle"
-    with pytest.raises(TransferRefused, match=f"^o/n holds a {labelled} with a label"):
-        async with BundleWriter(out) as w:
-            await exp._memories(w, None, {"o": ["n"]}, {})
-            await exp._documents(w, None, {"o": ["n"]}, {})
-    assert list(out.iterdir()) == []
+    row = {**_version_row(**LABEL), "memory_id": "m"}
+    fields = snapshot_rows.snapshot_fields(row, set(snapshot_rows.SNAPSHOT_COLUMNS))
+    assert {c: fields.get(c) for c in label_scope.HEAD_COLUMNS} == {
+        "input_namespaces": LABEL["input_namespaces"],
+        "label_set_id": None,
+        "reach_removed": LABEL["reach_removed"],
+        "derived_from_run": None,
+    }
 
 
 class _Written(Exception):
@@ -301,10 +272,13 @@ def _label_settings_export(monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> 
         ddl("namespaces"),
         ddl("namespace_grants"),
         ddl("namespace_label_settings"),
-        # the tables the shadow probe reads, which an export with no setting reaches
+        # the tables an export with no setting reads before its first section
         ddl("memory"),
         ddl("documents"),
         ddl("memory_refusals"),
+        # What the refusal of a deletion a legal hold kept back, or of a copy a person
+        # erasure left unjudged, reads.
+        *(ddl(t) for t in ("document_removals", "erasure_hold_waits", "speaker_outside_rows")),
         *rows,
     ]
 
@@ -693,7 +667,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     tmp_path: Path,
 ) -> None:
     """Both copy the stored row column by column: run on the production table, every
-    column lands in its own place, the label columns included."""
+    column lands in its own place, the label columns and the class it stores included."""
     kept = KeptCH(tmp_path, ddl("memory_records"))
     key = ("o", "n", "decision", "k")
     stored = {
@@ -707,6 +681,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
         "version": 2,
         "created_at": NOW,
         "updated_at": NOW,
+        "source_class": "derived",
         **LABEL,
     }
     await kept.insert("loom.memory_records", [stored])
@@ -715,6 +690,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     closed = await _record(kept)
     assert (closed["status"], int(closed["version"]), closed["valid_to"]) == ("superseded", 3, NOW)
     assert (closed["identity_agent"], closed["record_json"]) == ("a", stored["record_json"])
+    assert closed["source_class"] == "derived"
     assert _labels(closed) == LABEL
 
     again = record_rewrites.Restamp('{"outcome": "Canary"}', "active", None, None)
@@ -725,6 +701,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     restamped = await _record(kept)
     assert (restamped["status"], int(restamped["version"])) == ("active", 4)
     assert (restamped["record_json"], restamped["valid_to"]) == (again.record_json, None)
+    assert restamped["source_class"] == "derived"
     assert _labels(restamped) == LABEL
 
 
@@ -785,3 +762,78 @@ def test_a_report_version_carries_the_label_in_clickhouse() -> None:
     assert _labels(blank) == label_scope.head_defaults()
     assert set(label_scope.HEAD_COLUMNS) <= set(report_rules.COLUMNS)
     assert not set(label_scope.HEAD_COLUMNS) & set(report_rules.PG_COLUMNS)
+
+
+# --- rows derived from an item ---------------------------------------------------------
+
+
+def test_a_link_and_a_derivation_record_copy_their_owner_heads_label() -> None:
+    from server.knowledge.domain.item_links import (
+        Authority,
+        Basis,
+        DerivationCounts,
+        ItemRef,
+        LinkAssertion,
+        Writer,
+    )
+    from server.knowledge.store import item_links
+
+    removed = tuple(DEPENDENT["reach_removed"])
+    owner = ItemRef(
+        "o", "n", "kb://docs/a.md", 3, label_set_id=DEPENDENT["label_set_id"], reach_removed=removed
+    )
+    writer = Writer(actor="process:sync", source_class="derived")
+    link = LinkAssertion(
+        relation="cites",
+        from_address="kb://docs/a.md",
+        to_address="kb://docs/b.md",
+        basis=Basis.DECLARED,
+        authority=Authority.STRONG,
+        asserter="field:owner",
+    )
+    record = item_links.derivation_row(
+        owner,
+        writer,
+        content_sha256="0" * 64,
+        profile_version=1,
+        profile_digest="",
+        state="current",
+        counts=DerivationCounts(),
+        version=1,
+    )
+    for row in (item_links.link_row(owner, link, writer, asserted_at=NOW, version=1), record):
+        assert {c: row[c] for c in DEPENDENT} == DEPENDENT
+    plain = item_links.link_row(
+        ItemRef("o", "n", "kb://docs/a.md", 3), link, writer, asserted_at=NOW, version=1
+    )
+    assert {c: plain[c] for c in DEPENDENT} == UNLABELLED
+
+
+def test_the_link_ends_view_carries_the_label_columns_to_each_end() -> None:
+    from tests.unit.schema_ddl import ddl
+
+    view = ddl("item_link_ends_mv")
+    select = view.split("AS SELECT", 1)[1]
+    for column in label_scope.DEPENDENT_COLUMNS:
+        assert f"    {column}" in select, column
+
+
+def test_a_facet_row_copies_its_owner_heads_label() -> None:
+    from server.knowledge.domain.facets import FacetValue
+    from server.knowledge.domain.item_links import ItemRef, Writer
+    from server.knowledge.store import document_facets
+
+    assert set(label_scope.DEPENDENT_COLUMNS) <= set(document_facets.COLUMNS)
+    removed = tuple(DEPENDENT["reach_removed"])
+    owner = ItemRef(
+        "o", "n", "kb://docs/a.md", 3, label_set_id=DEPENDENT["label_set_id"], reach_removed=removed
+    )
+    writer = Writer(actor="process:sync", source_class="derived")
+    value = FacetValue(field="team", value="billing", type="keyword", rule_id="r1")
+    row = document_facets.facet_row(owner, writer, value, version=1)
+    assert tuple(row) == document_facets.COLUMNS
+    assert {c: row[c] for c in DEPENDENT} == DEPENDENT
+    plain = document_facets.facet_row(
+        ItemRef("o", "n", "kb://docs/a.md", 3), writer, value, version=1
+    )
+    assert {c: plain[c] for c in DEPENDENT} == UNLABELLED

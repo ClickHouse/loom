@@ -140,6 +140,13 @@ class SourceGate(Protocol):
 _gate: SourceGate | None = None
 
 
+def require_live_serve() -> None:
+    """Refuse a tracker read while the kill switch `tracker_live_serve` is off: every read
+    of a namespace (`SourceBase._bind`) and of a whole binding over Loom's store."""
+    if not bool(settings.tracker_live_serve):
+        raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
+
+
 def install_gate(gate: SourceGate) -> None:
     global _gate
     _gate = gate
@@ -251,10 +258,21 @@ class SourceBase:
         read alone, never the store's contract check. When binding refuses, the snapshot's
         word, so a caller that reads no tracker row decides all the same; a read that
         follows refuses. A reader that answers nothing over Loom's store asks
-        `_bound_on_loom`, which raises the refusal to its caller."""
+        `_bound_on_loom`, which raises the refusal to its caller. A leg that answers nothing
+        there and is admitted first asks `admitted_on_loom`."""
         with contextlib.suppress(TrackerUnavailable):
             await self._bind()
         return self.on_loom
+
+    async def admitted_on_loom(self) -> bool:
+        """`reads_loom` for a leg that answers nothing over Loom's store and admits the
+        binding first, as a read does: a binding on Loom's store passes `_admit`, so one
+        admission refuses raises `TrackerUnavailable` here. A binding on an external
+        database is admitted by its own first read."""
+        if not await self.reads_loom():
+            return False
+        await self._admit()
+        return True
 
     async def _bound_on_loom(self) -> bool:
         """`on_loom` once `_bind` bound the store the binding reads now, for a reader that
@@ -280,8 +298,8 @@ class SourceBase:
         """What this request's caller reads of the binding, read once per instance (a
         request) after admission: over Loom's store the namespaces it may read and their
         label condition; over an external source the namespace's scope digest. A grant,
-        classification, label or relation registry state that cannot be read makes the read
-        unavailable.
+        classification, label, field class or relation registry state that cannot be read
+        makes the read unavailable.
 
         Every read of a tracker namespace over Loom's store passes here; a binding's health
         builds its own scope over all its namespaces, behind the same kill switch
@@ -354,8 +372,7 @@ class SourceBase:
         store this process's snapshot names. Nothing here reads the store itself. Raises
         `TrackerUnavailable` when the binding is not configured or cannot be read, to every
         reader of the request: the next request reads it again."""
-        if not bool(settings.tracker_live_serve):
-            raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
+        require_live_serve()
         await self._look_up()
         if self.cfg is None:
             raise self._unconfigured_refusal()

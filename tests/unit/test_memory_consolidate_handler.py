@@ -140,6 +140,7 @@ def test_canonical_row_unions_facets_and_takes_earliest_anchors() -> None:
     assert row["pinned"] == 0
     assert row["memory_type"] == "semantic"
     assert row["capture_origin"] == ""
+    assert row["capture_demote_days"] is None
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     assert not missing, f"canonical row missing {missing}"
     # New canonical key -> fresh id, created now.
@@ -1980,6 +1981,40 @@ def test_a_summary_label_wider_than_the_limit_and_each_merged_row_fails_its_clus
     monkeypatch.setattr(settings, "write_label_max_namespaces", 3)
     label = consolidate._merged_label(cluster)
     assert label is not None and label.entries == ("r1#1", "r2#1", "r3#1")
+
+
+@pytest.mark.asyncio
+async def test_a_summary_keeps_the_removal_a_merged_row_carries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a merge of a row that carries a removal with an unlabelled row stores a
+    summary without the removal, or records none of its entries: once the removal
+    lapses, the summary would be served to readers who cannot read the namespace its text
+    came from. A label that names no namespace keeps the summary in the target."""
+    from server.memory import store as memory_repo
+
+    removal = "team#1:everyone"
+    food, name = _two_row_cluster()
+    ch = _CH([{**food, "reach_removed": [removal]}, name])
+    merged = {"canonical_key": "dog", "canonical_value": "Bowie eats kibble twice a day."}
+    _wire(monkeypatch, ch, _LLM(json.dumps(merged)))
+    recorded: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+
+    async def record_write(org: str, namespace: str, label: Any, *, actor: str) -> None:
+        recorded.append((namespace, label.entries, label.reach_removed))
+
+    async def no_vectors(*_: Any, **__: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(consolidate.labels, "record_write", record_write)
+    monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", no_vectors)
+    out = await handle_memory_consolidate(_input())
+    assert (out.clusters_found, out.clusters_failed) == (1, 0)
+    written = [r for t, rows in ch.inserts if t == "loom.memory" for r in rows]
+    [summary] = [r for r in written if r.get("tombstoned_at") is None]
+    stored = (summary["namespace"], summary["input_namespaces"], summary["reach_removed"])
+    assert stored == ("n", [], [removal])
+    assert recorded == [("n", (), (removal,))]
 
 
 # ---------------------------------------------------------------- a required suite

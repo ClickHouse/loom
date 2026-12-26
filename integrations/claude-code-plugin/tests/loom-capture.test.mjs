@@ -24,6 +24,16 @@ const { answerScope, buildObservation, fallbackReason, withoutMiddle } = await i
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
+test("only explicit run expiry requests expiry at observation capture", async () => {
+  for (const mode of ["", "keep", "demote", "invalid", " EXPIRE "]) {
+    await withEnv({ LOOM_PLUGIN_RUN_RETAIN: mode }, () => {
+      const body = buildObservation("PostToolUse", { tool_name: "Read" }, scope);
+      if (mode === " EXPIRE ") assert.equal(body.demote_after_capture, true);
+      else assert.ok(!("demote_after_capture" in body));
+    });
+  }
+});
+
 test("an observation carries the server's canonical fields, bounded", () => {
   const body = buildObservation(
     "PostToolUse",
@@ -446,9 +456,9 @@ const CAPTURE = fileURLToPath(new URL("../hooks/loom-capture.mjs", import.meta.u
 
 /** A stand-in Loom that answers {} and keeps each request as {op, body};
  *  `close` drops it. Then `fn({url, seen, tmp, capture})`, where `capture(event,
- *  payload, client)` runs the capture hook in `mode` (code by default) with `tmp`
- *  as its home and temp directory. `refuse(op)` is a refusal {status, body} an op
- *  is answered instead, or null. */
+ *  payload, client)` runs the capture hook in `mode` (code by default) with
+ *  `tmp` as its home and temp directory. `refuse(op)` is a refusal
+ *  {status, body} an op is answered instead, or null. */
 async function capturing(fn, { mode = "code", refuse = () => null } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-capture-run-")));
   const seen = [];

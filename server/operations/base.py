@@ -6,7 +6,8 @@ Adding an operation = creating one declaration; both transports auto-generate.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Literal, get_args
@@ -70,6 +71,44 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 
+
+def mcp_hidden_names(schema: Mapping[str, Any]) -> frozenset[str]:
+    """The top-level properties of a JSON schema marked `MCP_HIDDEN`."""
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return frozenset()
+    return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
+
+
+def without_properties(schema: dict[str, Any], names: AbstractSet[str]) -> dict[str, Any]:
+    """`schema` without the properties `names` names, in `properties` and `required`."""
+    out = dict(schema)
+    props = out.get("properties")
+    if isinstance(props, dict):
+        out["properties"] = {k: v for k, v in props.items() if k not in names}
+    req = out.get("required")
+    if isinstance(req, list):
+        out["required"] = [r for r in req if r not in names]
+    return out
+
+
+def nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` with each nested model in `$defs` stripped of its fields marked
+    `MCP_HIDDEN`, as the MCP listing strips the top level; the assistant's tool
+    descriptors read it too, so both offer one nested shape."""
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return schema
+    marked = {name: mcp_hidden_names(body) for name, body in defs.items() if isinstance(body, dict)}
+    if not any(marked.values()):
+        return schema
+    stripped = {
+        name: without_properties(body, marked[name]) if marked.get(name) else body
+        for name, body in defs.items()
+    }
+    return {**schema, "$defs": stripped}
+
+
 # An input field that carries an upstream credential: a password, token or secret. No op
 # whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py),
 # the `args` of a call's ledger row are built without the field, and the hash of a body
@@ -103,14 +142,14 @@ class _LedgerHidden:
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
 # `grants.resolve` call asks about, an alias's person and address, a removal's requester,
-# a rule change's rules, a suite's cases, a crawl's people, and an id that is an unkeyed
-# hash of such a value (an alias's, `alias_rows.alias_id`). The op's audit row holds an
-# address or a text of such a field only as a hash keyed by the root secret; a principal
-# requester (`user:<id>`) it names in clear, as it names its actor. The ledger row has
-# other readers and a longer life than the records that hold the value: a
-# namespace admin reads it through `erasure.export` but cannot read a crawl source's
-# selectors, and an erasure keeps its digest (`_sha256`) after the value is gone. That
-# digest is unkeyed and names no scope, so with the value in it such a reader tests
+# a rule change's rules, a suite's cases, a crawl's people, a public grant's preview hash,
+# and an id that is an unkeyed hash of such a value (an alias's, `alias_rows.alias_id`).
+# The op's audit row holds an address or a text of such a field only as a hash keyed by
+# the root secret; a principal requester (`user:<id>`) it names in clear, as it names its
+# actor. The ledger row has other readers and a longer life than the records that hold the
+# value: a namespace admin reads it through `erasure.export` but cannot read a crawl
+# source's selectors, and an erasure keeps its digest (`_sha256`) after the value is gone.
+# That digest is unkeyed and names no scope, so with the value in it such a reader tests
 # guesses of the value offline. The `args` of the row and their digest are built without
 # the field, and without every argument the input does not declare, where such a value can
 # be sent under another name (`server.observability.event_args.read_args`). Written
@@ -226,6 +265,11 @@ class Operation:
     # the gate only asks that it hold the role somewhere in the org; the handler
     # decides, and hides a foreign row as not found.
     row_scoped: bool = False
+    # The op administers who has access to the namespace it names (the grant ops): an org
+    # admin's own token passes the gate on every namespace of its org but a personal
+    # collection, a restricted one, a repository and a shared collection included
+    # (`authz._administers_access`). Reading the namespace still needs a grant.
+    administers_access: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only
     # such ops set it: a WRITER+ role or `audit=True` already says "writes".
@@ -262,13 +306,19 @@ class Operation:
     audit_namespace: Callable[[Any, Any], str] | None = None
     # The fields of a validated input that only a person may give: MCP refuses a call
     # for which this answers any, with OP_NOT_ON_MCP naming them, and HTTP serves it.
-    # None: the op has no such field.
-    person_fields: Callable[[Any], tuple[str, ...]] | None = None
+    # The answer may be awaitable, for a check that reads stored state: MCP awaits it
+    # after the role gate, and the function answers every person field when its read
+    # fails. None: the op has no such field.
+    person_fields: Callable[[Any], tuple[str, ...] | Awaitable[tuple[str, ...]]] | None = None
     # Whether the handler itself cuts a validated input's namespaces to those the
     # request's audience reads, and counts the rest (a code search over a namespace list
     # or a repository group): the gate then checks the caller alone on its target, and
     # the handler checks each namespace. None: the gate checks the audience too.
     audience_split: Callable[[Any], bool] | None = None
+    # Top-level keys the op accepts and never reads: a call carrying one is served, with
+    # the key named in `ignored_args` and never guessed in `did_you_mean`, so a write is
+    # not refused as having meant a field the key resembles (`arg_check.refusal`).
+    discarded_args: frozenset[str] = frozenset()
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
     # caller that reads the namespace ends with it (`gates.authorize`, which both transports
     # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only
@@ -306,7 +356,7 @@ class Operation:
     client_timeout_s: int = 0
     # How the transport cuts the reply to its reply budget; None: a read op's reply is cut
     # in its largest top-level list or longest top-level text, found on the reply
-    # (`server.transport.reply_budget.DEFAULT_SHAPE`), and any other op's is not cut.
+    # (`server.operations.reply_shape.DEFAULT_SHAPE`), and any other op's is not cut.
     reply_shape: ReplyShape | None = None
     # How this op's requests are shed when the process is near its request limit
     # (server/core/admission.py): batch past admission_share_batch of the pool,

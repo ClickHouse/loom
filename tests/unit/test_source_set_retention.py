@@ -16,7 +16,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.auth import machines, reach
+from server.auth.authz import Role
 from server.core import ch
 from server.core.errors import (
     BadConfigError,
@@ -32,10 +33,16 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import store_check as check
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.source_controls import Item, Thread
+from server.knowledge.domain.source_controls import (
+    SOURCE_BACKFILL_MIGRATION,
+    SOURCE_CONTROLS_MIGRATION,
+    Item,
+    Thread,
+)
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_controls as store
 from server.knowledge.store import source_governance as gov_store
+from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import store_check as check_store
 from server.knowledge.store.store_check import StoredCheck
@@ -492,6 +499,283 @@ def test_a_slack_source_takes_retention(world: World) -> None:
     world.src = KnowledgeSource(org=ORG, namespace=NS, name=NAME, kind="slack", source_id=SID)
     assert call(retention_days=30, dry_run=True).retention_days == 0
     assert call(retention_days=30).retention_days == 30
+
+
+def _assigned(w: World, access: str = "namespace") -> None:
+    """A source assigned to a worker subject, its copies in the namespace or a mirror."""
+    w.src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name=NAME,
+        kind="mcp",
+        source_id=SID,
+        credential_mode="worker",
+        worker_subject="sa:fleet:scout",
+        access=access,
+    )
+
+
+def _stored_window(w: World) -> Any:
+    return w.newest(w.controls, "source_name")[NAME]["backfill_days"]
+
+
+def test_an_assigned_source_takes_a_window_at_once_and_backfill_all_clears_it(
+    world: World,
+) -> None:
+    """Fails when a window is not written, waits for a preview, loses its value before in
+    `previous`, or `backfill_all` keeps it."""
+    _assigned(world)
+    out = call(backfill_days=365)
+    assert out.changed and out.backfill_days == 365 and out.retention_days == 0
+    assert out.previous is not None and out.previous.backfill_days is None
+    assert _stored_window(world) == 365
+    out = call(retention_days=30)
+    assert (out.retention_days, out.backfill_days) == (30, 365)
+    assert out.previous.backfill_days == 365
+    out = call(backfill_all=True)
+    assert out.backfill_days is None and _stored_window(world) is None
+    assert not call(backfill_all=True).changed
+
+
+def test_a_window_beside_a_deleting_change_is_in_force_at_once(world: World) -> None:
+    """Fails when the window waits the retention change's hour, or the controls written
+    beside the pending change carry the new retention."""
+    _assigned(world)
+    world.items = [Item("mcp://doc/1", NOW - timedelta(days=40), "other_document")]
+    digest = call(retention_days=30, backfill_days=0, dry_run=True).would_delete.preview_sha256
+    out = call(retention_days=30, backfill_days=0, confirm=NAME, preview_sha256=digest)
+    assert out.pending_change is not None
+    assert (out.retention_days, out.backfill_days) == (0, 0)
+    stored = world.newest(world.controls, "source_name")[NAME]
+    assert (stored["retention_days"], stored["backfill_days"]) == (0, 0)
+    assert out.previous is not None and out.previous.backfill_days is None
+    body = KnowledgeSourceSetRetentionInput(
+        org=ORG, namespace=NS, name=NAME, retention_days=30, backfill_days=0
+    )
+    subject = source_controls.set_retention_audit_subject(body, out.model_dump(mode="json"))
+    assert subject["action"] == "pending"
+    assert subject["before"]["backfill_days"] is None
+    assert (subject["after"]["retention_days"], subject["after"]["backfill_days"]) == (30, 0)
+
+
+def test_a_window_alone_is_in_force_at_once_while_a_retention_change_waits(
+    world: World,
+) -> None:
+    """Fails when a save that changes only the window is refused while a retention change
+    waits its hour, reads a plan, touches the pending change or writes its retention,
+    answers no change waiting, or is audited as a pending change; or when a dry run of it
+    is refused, writes or answers no change waiting. A save of the window beside the
+    retention in force is audited as set too."""
+    _assigned(world)
+    world.items = [Item("mcp://doc/1", NOW - timedelta(days=40), "other_document")]
+    change = _confirmed(world).pending_change
+    assert change is not None
+    writes = world.writes()
+    preview = call(backfill_days=10, dry_run=True)
+    assert (preview.changed, preview.backfill_days, preview.would_delete) == (False, None, None)
+    assert preview.pending_change is not None and preview.pending_change.id == change.id
+    assert world.writes() == writes
+    world.statements.clear()
+    leases = world.leases
+    out = call(backfill_days=10)
+    assert (out.changed, out.retention_days, out.backfill_days) == (True, 0, 10)
+    assert out.pending_change is not None and out.pending_change.id == change.id
+    assert out.previous is not None and out.previous.backfill_days is None
+    assert "plan items" not in world.statements and world.leases == leases + 1
+    stored = world.newest(world.controls, "source_name")[NAME]
+    assert (stored["retention_days"], stored["backfill_days"]) == (0, 10)
+    assert world.newest(world.changes, "change_id")[change.id]["state"] == "pending"
+    for asked in ({"backfill_days": 10}, {"backfill_days": 10, "retention_days": 0}):
+        body = KnowledgeSourceSetRetentionInput(org=ORG, namespace=NS, name=NAME, **asked)
+        subject = source_controls.set_retention_audit_subject(body, out.model_dump(mode="json"))
+        assert (subject["action"], subject["change_id"], subject["documents"]) == ("set", "", 0)
+        assert (subject["after"]["retention_days"], subject["after"]["backfill_days"]) == (0, 10)
+    out = call(backfill_days=20, retention_days=0)
+    assert out.pending_change is not None and out.pending_change.id == change.id
+    assert (out.changed, out.backfill_days) == (True, 20)
+
+
+def test_a_source_that_stops_taking_retention_cancels_its_pending_change(world: World) -> None:
+    """Fails when the pending change of an assigned source switched to a mirror stays
+    pending, where no view shows it and no cancel reaches it and a switch back applies
+    it, or when its id does not join `unsettled`, which leaves its candidates open; or
+    when a source with no pending change gets a write."""
+    _assigned(world)
+    world.items = [Item("mcp://doc/1", NOW - timedelta(days=40), "other_document")]
+    change = _confirmed(world).pending_change
+    assert change is not None
+    asyncio.run(source_controls.cancel_pending_retention(world.src))
+    assert world.newest(world.changes, "change_id")[change.id]["state"] == "cancelled"
+    assert world.unsettled == [change.id]
+    writes = world.writes()
+    asyncio.run(source_controls.cancel_pending_retention(world.src))
+    assert world.writes() == writes
+
+
+def test_a_switch_to_a_mirror_before_the_lease_refuses_the_save(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a save planned on an assigned source that switched to a mirror before
+    the lease opens a change or writes the window: a switch that found no change to
+    cancel writes nothing the fingerprint sees, no view shows the change, no cancel
+    reaches it and a switch back applies it."""
+    _assigned(world)
+    world.items = [Item("mcp://doc/1", NOW - timedelta(days=40), "other_document")]
+    digest = call(retention_days=30, dry_run=True).would_delete.preview_sha256
+    lease = source_ops.sources_lease
+
+    @asynccontextmanager
+    async def switched(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+        _assigned(world, access="mirrored")
+        async with lease(org, namespace, **kw):
+            yield
+
+    monkeypatch.setattr(source_ops, "sources_lease", switched)
+    for body in (
+        {"retention_days": 30, "confirm": NAME, "preview_sha256": digest},
+        {"backfill_days": 10},
+    ):
+        _assigned(world)
+        with pytest.raises(BadConfigError) as e:
+            call(**body)
+        assert e.value.extra["reason"] == "not_governable"
+    assert world.leases == 2 and world.changes == [] and world.controls == []
+
+
+def test_a_window_save_over_a_row_that_stopped_decoding_under_the_lease_writes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a window-only save whose controls row no longer decodes under the lease
+    writes the values of the first read back: they would restore a retention changed in
+    between, which the next pass deletes by."""
+    _assigned(world)
+    call(retention_days=365, backfill_days=30)
+    lease = source_ops.sources_lease
+
+    @asynccontextmanager
+    async def rewritten(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+        later = source_controls.defaults("mcp", SID)
+        row = store.controls_row(world.src, later, "", actor="x", version=len(world.controls) + 1)
+        world.controls.append(row | {"retention_scope": "every"})
+        async with lease(org, namespace, **kw):
+            yield
+
+    monkeypatch.setattr(source_ops, "sources_lease", rewritten)
+    writes = world.writes()
+    with pytest.raises(PreconditionFailedError) as e:
+        call(backfill_days=10)
+    assert e.value.extra["reason"] == "preview_stale"
+    assert world.writes() == writes
+    stored = world.newest(world.controls, "source_name")[NAME]
+    assert (stored["retention_scope"], stored["backfill_days"]) == ("every", None)
+
+
+def test_a_save_without_the_retention_over_a_row_that_does_not_decode_writes_nothing(
+    world: World,
+) -> None:
+    """Fails when a save that sends no retention, such as the window or the scope alone,
+    to a source whose controls row does not decode writes the defaults beside it: they
+    would clear the retention, scope and secret policy the row holds. A save that sends
+    the retention too rewrites the row. A `follow_store` save sends none either
+    (`test_turning_it_on_or_off_over_an_unreadable_row_writes_nothing`)."""
+    _assigned(world)
+    unreadable = store.controls_row(
+        world.src, source_controls.defaults("mcp", SID), "", actor="x", version=1
+    )
+    world.controls.append(unreadable | {"retention_scope": "every"})
+    writes = world.writes()
+    for body in (
+        {},
+        {"dry_run": True},
+        {"backfill_days": 30},
+        {"backfill_all": True},
+        {"backfill_days": 30, "dry_run": True},
+        {"retention_scope": "all"},
+        {"retention_scope": "all", "dry_run": True},
+    ):
+        with pytest.raises(PreconditionFailedError) as e:
+            call(**body)
+        assert e.value.extra["reason"] == "retention_unreadable"
+    assert world.writes() == writes
+    out = call(retention_days=0, backfill_days=30)
+    assert out.changed and out.backfill_days == 30 and not out.retention_unreadable
+
+
+def test_a_window_needs_a_source_assigned_to_a_worker(world: World) -> None:
+    """Fails when a source that applies no window takes one, an assigned source takes the
+    discussions scope, a mirrored one takes retention, or both window fields go."""
+    with pytest.raises(BadConfigError) as e:
+        call(backfill_days=30, dry_run=True)
+    assert e.value.extra["reason"] == "backfill_not_supported"
+    _assigned(world)
+    with pytest.raises(BadConfigError) as e:
+        call(retention_days=30, retention_scope="discussions", dry_run=True)
+    assert e.value.extra["reason"] == "retention_scope_not_supported"
+    _assigned(world, access="mirrored")
+    with pytest.raises(BadConfigError) as e:
+        call(backfill_days=30, dry_run=True)
+    assert e.value.extra["reason"] == "not_governable"
+    with pytest.raises(ValueError, match="not both"):
+        KnowledgeSourceSetRetentionInput(
+            org=ORG, namespace=NS, name=NAME, backfill_days=30, backfill_all=True
+        )
+
+
+def test_an_assigned_source_waits_for_the_window_migration(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when retention on an assigned source is written while a process that reads
+    no window serves, or a served source waits for it."""
+    asked: list[int] = []
+
+    async def fleet_at(client: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration < SOURCE_BACKFILL_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    assert call(retention_days=30).retention_days == 30
+    world.controls.clear()
+    _assigned(world)
+    assert call(retention_days=30, dry_run=True).retention_days == 0
+    with pytest.raises(OverloadedError) as e:
+        call(backfill_days=30)
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    assert asked == [SOURCE_CONTROLS_MIGRATION, SOURCE_BACKFILL_MIGRATION]
+    assert world.controls == []
+
+
+def _views(w: World, monkeypatch: pytest.MonkeyPatch, *sources: KnowledgeSource) -> Any:
+    async def none(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    async def no_rules(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(gov_store, "read_states", none)
+    monkeypatch.setattr(rules_store, "read_active", no_rules)
+    monkeypatch.setattr(sources_store, "read_states", none)
+    return asyncio.run(source_controls.governance_views(ORG, NS, list(sources), admin=True))
+
+
+def test_an_assigned_sources_view_reads_back_its_window(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when list and inspect leave out an assigned source's window or retention,
+    draw it rules, answer a key for a source with no window, or give a mirrored one a
+    view."""
+    _assigned(world)
+    call(backfill_days=0)
+    view = _views(world, monkeypatch, world.src)[NAME]
+    assert view.fields()["backfill_days"] == 0 and view.fields()["retention_scope"] == "all"
+    assert view.rules is None and view.rule_counts == {}
+    call(backfill_days=365)
+    assert _views(world, monkeypatch, world.src)[NAME].fields()["backfill_days"] == 365
+    call(backfill_all=True)
+    assert "backfill_days" not in _views(world, monkeypatch, world.src)[NAME].fields()
+    slack = KnowledgeSource(org=ORG, namespace=NS, name="team-chat", kind="slack", source_id=SID)
+    assert "backfill_days" not in _views(world, monkeypatch, slack)["team-chat"].fields()
+    _assigned(world, access="mirrored")
+    assert _views(world, monkeypatch, world.src) == {}
 
 
 def _chat(w: World, *spans: tuple[float, float], tags: tuple[str, ...] = ()) -> None:
@@ -978,52 +1262,22 @@ def test_turning_it_off_beside_a_pending_retention_change_is_refused(world: Worl
     assert not call(follow_store=False).follow_store
 
 
-# Fails when a follow change re-reads the unreadable row under the lease: it answered 500,
-# after the turn-off had written its ids into `unsettled`.
-def test_turning_it_on_or_off_over_an_unreadable_row_rewrites_it(world: World) -> None:
-    world.done_check()  # found nothing: on at once
-    _unreadable(world)
-    on = call(follow_store=True)
-    assert on.changed and on.follow_store and not on.retention_unreadable
-    assert world.in_lease[0] == [
-        "source",
-        "read controls",
-        "read changes",
-        "read check",
-        "controls version",
-        "insert controls",
-        "read sync state",
-        "insert sync state",
-    ]
-    assert world.newest(world.controls, "source_name")[NAME]["retention_scope"] == ""
-    assert json.loads(world.sync["detail"])["blocked"] == []
-    _unreadable(world)
-    before = len(world.in_lease)
-    off = call(follow_store=False)
-    assert off.changed and not off.follow_store and not off.retention_unreadable
-    assert world.in_lease[before] == [
-        "source",
-        "read controls",
-        "read changes",
-        "read governance row",
-        "insert governance row",
-        "controls version",
-        "insert controls",
-        "read sync state",
-        "insert sync state",
-    ]
-    assert world.newest(world.controls, "source_name")[NAME]["retention_scope"] == ""
-    assert json.loads(world.sync["detail"])["blocked"] == []
-
-
-def test_turning_it_on_over_an_unreadable_row_that_opens_a_change_holds_it_for_eleven(
-    world: World,
-) -> None:
+def test_turning_it_on_or_off_over_an_unreadable_row_writes_nothing(world: World) -> None:
+    """Fails when either switch, or its dry run, over a controls row that does not decode
+    writes the row it would save beside the defaults: they would clear the retention,
+    scope and secret policy the row holds. A save that sends the retention rewrites it."""
     world.done_check("zoom://rec/1")
     _unreadable(world)
-    assert _follow_confirmed(world).pending_change.id == "pc_1"
-    (held,) = world.in_lease[:1]
-    assert len(held) == 11 and held.count("insert controls") == 1
+    writes = world.writes()
+    for follow in (True, False):
+        for dry_run in (False, True):
+            with pytest.raises(PreconditionFailedError) as e:
+                call(follow_store=follow, dry_run=dry_run)
+            assert e.value.extra["reason"] == "retention_unreadable"
+    assert world.writes() == writes and world.in_lease == []
+    assert json.loads(world.sync["detail"])["blocked"] == ["retention_unreadable"]
+    out = call(retention_days=365)
+    assert out.changed and not out.retention_unreadable
 
 
 def test_turning_it_off_where_it_is_off_changes_nothing(world: World) -> None:
@@ -1060,3 +1314,24 @@ def test_the_audit_names_the_store_check_and_the_switch_asked(world: World) -> N
     subject = source_controls.set_retention_audit_subject(dry, out.model_dump(mode="json"))
     assert subject["action"] == "preview" and subject["after"]["follow_store"] is True
     assert subject["before"]["follow_store"] is False
+
+
+def test_a_request_narrowed_to_an_audience_is_no_admin_of_a_source_s_governance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request narrowed to an audience reads a source's governance as an
+    admin of its namespace, or asks the gate for the admin role to decide it, or when a
+    request for the caller alone that the gate passes does not."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def row_reach(*args: Any) -> bool:
+        asked.append(args)
+        return True
+
+    monkeypatch.setattr(source_controls.authz, "row_reach", row_reach)
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        assert asyncio.run(source_controls.is_admin(ORG, NS)) is False
+    assert asked == []
+    assert asyncio.run(source_controls.is_admin(ORG, NS)) is True
+    assert asked == [(ORG, NS, Role.ADMIN)]

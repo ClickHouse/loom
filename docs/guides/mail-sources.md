@@ -1,0 +1,183 @@
+# Mail sources and the personal-mailbox guard
+
+A mail source is a source assigned to a worker subject with the shape `email_thread`. It
+names the mailboxes and list archives it reads, each one email address, and a thread is
+one document. Loom reads a shared, group, list or resource mailbox and refuses any mailbox
+that is or was a person's. Each mailbox is decided again at registration, at every change
+of the source's mail fields and at every pass. At a pass the claim names each mailbox the
+guard does not admit as withheld and counts each refused one, such as the mailbox of a
+person found after the source was registered. The worker's mapped reader reads no thread by
+mailbox, so withholding a mailbox does not change which threads a pass reads.
+
+## Register a mail source
+
+A namespace admin registers it with `knowledge.source.worker_assign`, sending `shape:
+"email_thread"` and `mailboxes`. In the dashboard: **Add a source**, then **A worker
+subject's connection**, then **What the source reads: Mailbox or list archive**. From the
+command line:
+
+```bash
+loom knowledge source assign --namespace support --name help-desk \
+  --worker-subject sa:mail-worker --reader mail_threads --ref help-1 --generation 1 \
+  --profile-digest <digest> --selection selected --item inbox \
+  --shape email_thread --mailbox help@example.com --mailbox news@example.com
+```
+
+A source names 1 to `LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX` mailboxes (50 by
+default). `knowledge.source.update` changes them as card fields, given alone or with other
+card fields: `--mailbox` given again replaces the stored list, and the attestation of a
+mailbox the new list drops is withdrawn. An update that sends mail fields to a source with
+no shape is refused 422 `BAD_CONFIG` (`mail_shape`). Every mail field is taken only once
+every live process reads mail sources: until then the call answers 503 `OVERLOADED`
+(`rollout_incomplete`, `retry_after_s` 30) and writes nothing.
+
+The preview, `knowledge.source.worker_assign_preview`, answers each mailbox's verdict and
+writes nothing. The assignment and the update answer `mailboxes` with each mailbox's
+verdict decided at the call; only a pass's last commit stores one. `knowledge.source.list`
+and `knowledge.source.inspect` show the mailboxes to a namespace admin, decided on the
+evidence the server holds.
+
+## The rules
+
+Each mailbox is decided by the first rule that holds:
+
+| Rule                       | Verdict | Refusal `reason`           | What changes it                                                   |
+| -------------------------- | ------- | -------------------------- | ----------------------------------------------------------------- |
+| `person_stores_unread`     | refused | `person_stores_unread`     | The next pass reads every store of people's addresses             |
+| `person_address`           | refused | `personal_mailbox`         | Use an address no person holds or held                            |
+| `mailbox_unmapped`         | pending | —                          | Add the mailbox to the worker's mapping                           |
+| `mailbox_pending`          | pending | —                          | The worker's next pass reports its evidence                       |
+| `user_mailbox`             | refused | `personal_mailbox`         | Read a shared, group, list or resource mailbox                    |
+| `converted_mailbox`        | refused | `personal_mailbox`         | Read a mailbox that was never a user mailbox                      |
+| `credential_too_wide`      | refused | `credential_too_wide`      | Scope the credential to the named mailboxes, or acknowledge it    |
+| `mailbox_evidence_missing` | refused | `mailbox_evidence_missing` | Map the mailbox's type, or have a person admin attest its purpose |
+
+- **`person_address`.** Every form of the address, lower-cased and without a `+tag`
+  sub-address, is looked up in each store that holds or held a person's address: the
+  provisioning (SCIM) users in any state, deleted ones included; the account registry's
+  sign-in handles in any state, its verified emails, and the handle and email a released
+  account keeps; the org identity source's people in any state; the alias rows in any
+  state; the address history; and the erasure keep-out entries of an erased person. No
+  attestation and no acknowledgement admits such a mailbox. An account with a sign-in
+  email changes its handle and email only by a release, which keeps both, so an address
+  such an account held stays refused. A handle that an account with no sign-in email
+  loses, by a release or by a new owner, is not kept.
+- **`person_stores_unread`.** When one of those stores cannot be read, the assignment,
+  its preview and the update answer 503 `OVERLOADED` (`person_stores_unread`,
+  `retry_after_s` 5) and write nothing. A claim refuses every mailbox as not checked,
+  names each one withheld and counts it, and the source's mailboxes show "Not checked: a
+  store of people's addresses could not be read; the next pass checks again" until a pass
+  reads every store. Nothing is admitted on a partial read.
+- **`credential_too_wide`.** A credential that reaches more than the named mailboxes is
+  always refused. One whose reach cannot be checked (the provider cannot scope it, or the
+  mapping reports no scope) is refused until a person admin acknowledges it; the mailboxes
+  are then read and shown as `credential_scope_verified: false`, "Credential scope
+  unverified".
+- **`mailbox_evidence_missing`.** A mailbox the directory reports no type for is read only
+  with a person admin's attestation of its purpose and its owning team.
+
+A pending mailbox is stored, and every claim names it withheld until its evidence admits
+it. A refused one stops the call: the answer is 422 `VALIDATION_FAILED` with the first
+refused mailbox's `reason`, and `mailboxes` names each refused mailbox's address, rule and
+text, never whose address matched. At a pass a mailbox refused since its registration is
+named withheld, and the copies already kept stay as they are; which threads the pass reads
+does not change ([Evidence from the worker](#evidence-from-the-worker)).
+
+## Evidence from the worker
+
+The worker's mapping names the mailboxes and how each one's evidence is read, in its
+`mailboxes` block ([version 2](../architecture/source-mapping.md#version-2)): one tool
+call a mailbox, whose `mailbox` placeholder is the address, and the paths and tables that
+read the mailbox's type, whether it was converted from a user mailbox and what the
+credential reaches. A type or scope no table names reads as unreported: a mailbox of
+unreported type is read only with an attestation (`mailbox_evidence_missing`), and one of
+unreported scope only with the acknowledgement (`credential_too_wide`). A converted value
+`converted_from_user` does not name reads as not converted.
+
+```json
+"mailboxes": {
+  "addresses": ["help@example.com", "news@example.com"],
+  "call": {"tool": "get-mailbox", "definition_sha256": "<digest>",
+           "arguments": {"address": {"$value": "mailbox"}}},
+  "result": "json_text",
+  "type_path": "$.kind",
+  "types": {"team_shared": "shared", "team_group": "group", "person": "user"},
+  "converted_path": "$.converted_from",
+  "converted_from_user": ["person"],
+  "scope_path": "$.credential_reach",
+  "scopes": {"named": "mailboxes", "tenant": "wider", "none": "unscoped"}
+}
+```
+
+A claim names each mailbox with why it is withheld (`withheld`: `""` for one the pass
+reads, `mailbox_pending`, `mailbox_unmapped` or `mailbox_refused:<rule>`), once the server
+lists `mail_sources` among its `server_features`. The worker reads the evidence of every
+mailbox the mapping names at every pass, withheld or not, so a pending mailbox's evidence
+arrives; its mapped reader reads no thread by mailbox, so `withheld` does not change which
+documents the mapping's listing reads. The turn's last commit reports the evidence
+(`mailbox_evidence`). A mapped reader whose mapping has no `mailboxes` block reports none
+of them, so each is `mailbox_unmapped`; a reader that reads no mailbox evidence, such as a
+table or push profile, sends none, and each mailbox stays `mailbox_pending`. An evidence
+read that fails for every mailbox at once (a timeout, a rate limit, a tool whose
+definition changed) ends the turn with its error before any document is read, and the
+server keeps the evidence it holds. A turn that ends `access_revoked` stores no evidence:
+the server keeps what it holds. A mailbox the report leaves out is
+`mailbox_unmapped`; one whose read failed (`failed`) keeps the evidence the server holds.
+A mailbox's evidence and verdict are kept in the source's sync state, never a person's
+address. When that commit could not read every person store, the state says so, and list
+and inspect show each mailbox not checked (`person_stores_unread`) until a commit reads
+them all.
+
+## Attestations and the acknowledgement
+
+Only a person holding admin on the namespace attests a mailbox or acknowledges a wide
+credential, over HTTP: with the command line, `loom knowledge source assign` for a new
+source and `loom knowledge source update` for a registered one, which take the same flags,
+or, for a source the dashboard's **Add a source** registers, in that dialog.
+`loom knowledge source assign` and `update` ask at the terminal before they send an
+attestation, a withdrawal or the acknowledgement, as `loom call` does, since a shell an
+agent runs can hold the person's `loom login` session; without a terminal they send
+nothing and exit 2.
+
+```bash
+loom knowledge source update --namespace support --name help-desk \
+  --attest-mailbox help@example.com "Support queue" "Support team"
+loom knowledge source update --namespace support --name help-desk \
+  --withdraw-attestation help@example.com
+loom knowledge source update --namespace support --name help-desk \
+  --acknowledge-wide-credential
+```
+
+An agent, a service token and any call over MCP get 403 `AUTH_INSUFFICIENT` (`person_only`,
+`refused_action: "mailbox_attestation"`) before anything is read. An attestation sent for
+one address keeps the others; `{address, withdraw: true}` withdraws one and `[]` withdraws
+all, and one sent again with the same purpose and owner changes nothing. Each attestation
+added and the acknowledgement given are recorded in the governance journal as
+`mailbox_attestations` records (`widening`) after the card is written; each withdrawal is
+recorded (`restrictive`) before it. A record holds the address's org-salted hash, never
+the address, with the attestation's purpose and owner in clear, and names the admin who
+acted only as its actor, which the journal seals. The card keeps each attestation's
+purpose, owner and time, never who gave it.
+
+## What is kept
+
+`loom.person_address_history` keeps the org-salted hash
+(`person_hash(org, "email", address)`) of each address a provisioning write dropped from a
+user row (a changed or removed entry), with when it was first and last seen, so a mailbox
+stays refused after its address left the row. A user erasure records there the address
+of each alias row of the person's it deletes, in any state, before the delete, and writes
+the person's sign-in spellings `erased` in the org identity source, so an erased person's
+addresses stay refused. The history holds no address, but anyone who can read it can
+confirm a guessed address. A user erasure leaves it, as it leaves the keep-out entries;
+the org's deletion removes it. An instance export leaves it behind and counts each org's
+addresses ([consolidation](../operations/consolidation.md#what-moves)).
+
+The provisioning user row in `loom.scim_users` keeps its email and every address it still
+holds, in any state, and the guard reads them there. A SCIM `DELETE` deactivates the user
+first, then records each address of its `emails` list in the history and clears the list;
+the email stays. A record that fails answers 503 and leaves the list on the row, where the
+guard still reads it, and the provider's retried `DELETE` clears it.
+
+The metric `loom.knowledge.mail_mailboxes_refused` counts, at each claim, each mailbox the
+claim withholds as refused, by `rule`: a mailbox refused for several passes counts once a
+pass.

@@ -13,8 +13,8 @@
 // that `no_recall_agents` names, nor a session of the holdout, nor a start while the
 // session's recall is paused (lib/recall-gate.mjs). A record given whole is held for
 // the subagent, so its read of the record's file does not print it again
-// (loom-file-context). The read goes under the run the session's writes cite
-// (runLabelHeaders), so a hook write that restates what it served carries its label.
+// (loom-file-context). The read goes under the session's run (recallHeaders), so a
+// hook write that restates what it served carries its label.
 //
 // Where the session holds a team vocabulary match file (lib/vocabulary.mjs),
 // the task's terms come first, from the server alone: the recall's pack
@@ -27,7 +27,6 @@
 // noted there too: a memory gets no credit for it (lib/likely-used.mjs).
 
 import { checkoutRepoIds, holdPromptRecords } from "../lib/file-context.mjs";
-import { runLabelHeaders } from "../lib/run-citation.mjs";
 import {
   envSwitch,
   okBody,
@@ -99,7 +98,7 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
       token,
       serverUrl: resolveServerUrl(),
       timeoutMs: bound,
-      headers: { ...repoHeader(scope), ...labels, ...runLabelHeaders(payload.session_id) },
+      headers: { ...repoHeader(scope), ...labels },
     },
   );
   noteCall(session, { kind: "subagent", answered: answeredCall(sent) });

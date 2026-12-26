@@ -16,9 +16,8 @@ search or that widens probes covering every cluster, a small namespace clustered
 retrain that moves an id, drops what capped the clusters, fails on clusters left with
 no row or, failed after a reset that erased no row, stops serving the generation before
 it, a user erasure that leaves a stored centroid equal to an erased chunk's vector while
-its retrain fails or one trained on the user's chunk rows before the fill copied them, a
-training past the pass's deadline or deaf to the pass's stop, a training on a sample
-read past its bound, a turn taken with every index turned off or beside a process below
+its retrain fails, a training past the pass's deadline or deaf to the pass's stop, a
+turn taken with every index turned off or beside a process below
 the centroids' migration, a batch, a training or a serve that writes copy rows,
 centroids or state rows after an erasure's reset, and a rewrite or a prune that deletes
 outside the build's journal path.
@@ -45,8 +44,8 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.erasure.app import saga_steps
 from server.erasure.store import steps_memory
-from server.knowledge.app import vector_copy_fill, vector_ivf_maintenance
 from server.knowledge.app import vector_ivf_build as ivf_build
+from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain import vector_copy
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
@@ -100,7 +99,11 @@ class _World:
 
     def __init__(self, vectors: dict[str, np.ndarray]) -> None:
         self.chunks = vectors
-        self.copy: dict[tuple[int, int, str, int, int], dict[str, Any]] = {}
+        # The chunk writes put each chunk's copy row in the fresh tier beside it.
+        self.copy: dict[tuple[int, int, str, int, int], dict[str, Any]] = {
+            self._keyed(r): dict(r)
+            for r in vector_copy.copy_rows([_chunk(u, v) for u, v in vectors.items()])
+        }
         self.gens: dict[int, vector_centroids.Generation] = {}
         self.build: dict[str, Any] = {"value": "", "detail": {}, "age_ms": 0}
         self.slots: dict[str, dict[str, Any]] = {}
@@ -229,18 +232,10 @@ class _World:
     async def chunk_rows(self, org, namespace, *, model, ch=None):
         return len(self.chunks)
 
-    async def fill_uris(self, org, namespace, *, model, after, uris, ch=None):
-        return [(u, 1) for u in sorted(u for u in self.chunks if u > after)[:uris]]
-
-    async def missing_copy(self, org, namespace, *, model, uris, ch=None):
-        return sum(1 for u in uris if u not in self.held())
-
-    async def fill_rows(self, org, namespace, *, model, uris, rows, ch=None):
+    async def fill_copy(self, uris: Collection[str]) -> None:
+        """The copy rows the chunk writes of `uris` insert beside their chunk rows."""
         held = self.held()
-        return [_chunk(u, self.chunks[u]) for u in uris if u not in held][:rows]
-
-    async def fill_copy(self, org, namespace, *, model, uris, ch=None):
-        found = await self.fill_rows(org, namespace, model=model, uris=uris, rows=len(uris))
+        found = [_chunk(u, self.chunks[u]) for u in uris if u not in held]
         await self.insert_copy_rows(vector_copy.copy_rows(found))
 
     async def insert_copy_rows(self, rows, *, ch=None):
@@ -251,20 +246,12 @@ class _World:
     async def cluster_sizes(self, org, namespace, *, model, ch=None):
         return dict(Counter(k[1] for k in self.copy))
 
-    async def copy_rows(self, org, namespace, *, model, ch=None):
-        return len(self.copy)
-
-    async def sample_vectors(
-        self, org, namespace, *, model, dim, rows, of, seed, from_copy, ch=None
-    ):
+    async def sample_vectors(self, org, namespace, *, model, dim, rows, of, seed, ch=None):
         self.sample_seeds.append(seed)
         self.stamps_at_sample.append(self.fill_stamps)
         if self.reset_at_sample:
             self.reset += 1
-        if from_copy:
-            found = [(r["cid"], r["embedding"]) for r in self.copy.values()]
-        else:
-            found = [(0, v) for v in self.chunks.values()]
+        found = [(r["cid"], r["embedding"]) for r in self.copy.values()]
         # `rows` in `of` by a hash of each row's place
         found = [f for i, f in enumerate(found) if (i * 2_654_435_761 + seed) % max(of, 1) < rows][
             :rows
@@ -386,13 +373,8 @@ def world(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(vector_ivf_maintenance, "clusters_lease", clusters_lease)
         for name in (
             "chunk_rows",
-            "fill_uris",
-            "missing_copy",
-            "fill_rows",
-            "fill_copy",
             "insert_copy_rows",
             "cluster_sizes",
-            "copy_rows",
             "sample_vectors",
             "sample_clusters",
             "rewrite_rows",
@@ -411,7 +393,6 @@ def world(monkeypatch: pytest.MonkeyPatch):
             return 72, None
 
         monkeypatch.setattr(budget, "allocate_band", allocate_band)
-        monkeypatch.setattr(vector_copy_fill, "settle_ms", lambda: 0)
         # Two of the four clusters stay within it as their rows are estimated at
         # training (each within a tenth of PER_BLOB), and three never do.
         monkeypatch.setattr(settings, "vector_method_threshold_documents", 250)
@@ -464,14 +445,12 @@ def _phases(w: _World) -> list[tuple[str, str]]:
     return seen
 
 
-async def test_a_large_namespace_trains_fills_rewrites_checks_and_then_serves(world: Any) -> None:
+async def test_a_large_namespace_trains_rewrites_checks_and_then_serves(world: Any) -> None:
+    # the writers stored every row before any centroids, in the fresh tier
     w = world()
-    # a writer stored half the rows before any centroids, in the fresh tier
-    half = sorted(w.chunks)[::2]
-    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in half]))
 
     # the check waits a turn for ClickHouse to apply the rewrite's delete
-    assert await _turns(w) == [vi.CLUSTERING, vi.VERIFYING, vi.READY]
+    assert await _turns(w) == [vi.VERIFYING, vi.READY]
 
     assert _phases(w) == [
         (vi.CLUSTERING, vi.PHASE_TRAIN),
@@ -507,7 +486,8 @@ async def test_a_large_namespace_trains_fills_rewrites_checks_and_then_serves(wo
     # the check reads as many candidates as a search of the default page
     assert w.candidate_counts == {vi.CANDIDATE_COUNT}
     assert w.build["detail"]["prune"] == 2
-    assert w.slots[COPY]["value"] == vi.READY
+    # the copy's own row is the count's, which no build writes
+    assert COPY not in w.slots
 
 
 async def test_the_generation_served_has_each_centroid_at_the_mean_of_its_rows(
@@ -558,9 +538,9 @@ async def test_a_build_waits_queued_while_the_slots_are_taken(
     writes = len(w.writes)
     assert await ivf_build.turn(w.state(), w.env(flights=taken)) == vi.QUEUED
     assert len(w.writes) == writes
-    assert w.gens == {} and w.copy == {}
+    assert w.gens == {} and w.inserted == 0
 
-    assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
+    assert await ivf_build.turn(w.state(), w.env()) == vi.VERIFYING
 
 
 async def test_a_check_below_the_floor_raises_the_multiplier_then_the_probes(
@@ -661,7 +641,7 @@ async def test_the_rewrite_and_the_prune_delete_inside_the_builds_journal_path(
 async def test_a_namespace_below_the_threshold_is_ready_as_one_cluster(world: Any) -> None:
     w = world({u: v for u, v in list(_vectors().items())[:150]})
 
-    assert await _turns(w) == [vi.CLUSTERING, vi.READY]
+    assert await _turns(w) == [vi.READY]
 
     assert w.build["detail"]["reason"] == ivf_build.ONE_CLUSTER
     assert w.gens == {} and w.written(GEN) == [] and w.written(TABLE) == []
@@ -672,8 +652,8 @@ async def test_a_namespace_below_the_threshold_is_ready_as_one_cluster(world: An
     aged = vi.AUDIT_SECONDS * 1000
     assert await ivf_build.turn(w.state(build_age_ms=aged - 1), w.env()) == vi.READY
     w.chunks = _vectors()
-    await w.fill_copy(ORG, NS, model=MODEL, uris=list(w.chunks))
-    # its copy is complete, so it trains and rewrites its rows in one turn, and serves
+    await w.fill_copy(w.chunks)
+    # its copy holds every row, so it trains and rewrites its rows in one turn, and serves
     # in the next, once ClickHouse applied the rewrite's delete
     assert await ivf_build.turn(w.state(build_age_ms=aged), w.env()) == vi.VERIFYING
     assert await ivf_build.turn(w.state(), w.env()) == vi.READY
@@ -681,37 +661,14 @@ async def test_a_namespace_below_the_threshold_is_ready_as_one_cluster(world: An
     assert {k[1] for k in w.copy} == {1, 2, 3, 4}
 
 
-async def test_a_sample_read_past_its_bound_trains_nothing(world: Any) -> None:
-    """The copy back-fill trains only on a sample read by its bound, so its write
-    begins inside the time an erasure waits out."""
-    world()
-    total = BLOBS * PER_BLOB
-
-    async def trained(read_by: float) -> ivf_build.Trained | None:
-        return await ivf_build.train_sample(
-            ORG,
-            NS,
-            model=MODEL,
-            dim=DIM,
-            total=total,
-            generation=1,
-            from_copy=False,
-            deadline=read_by + vi.COPY_TRAIN_SECONDS,
-            read_by=read_by,
-        )
-
-    assert await trained(time.monotonic() - 1) is None
-    on_time = await trained(time.monotonic() + 60)
-    assert on_time is not None and on_time.sample_rows > 0 and len(on_time.ids) > 1
-
-
 async def test_a_batch_after_an_erasure_reset_writes_no_copy_row(world: Any) -> None:
     w = world()
     state = w.state()
     w.reset += 1  # an erasure's reset, after the pass read the state
 
+    held = dict(w.copy)
     assert await ivf_build.turn(state, w.env()) == "waiting"
-    assert w.inserted == 0 and w.copy == {} and w.gens == {}
+    assert w.inserted == 0 and w.copy == held and w.gens == {}
     # the training stamped its start, where the erasure waits it out, and sampled nothing
     assert w.build["value"] == vi.CLUSTERING and w.fill_stamps == 1
     assert w.stamps_at_sample == []
@@ -735,13 +692,11 @@ async def test_an_erasure_reset_during_the_training_leaves_no_centroid_or_state_
 
     assert w.stamps_at_sample == [1]  # stamped before the sample was read
     assert w.gens == {} and w.written(TABLE) == [] and w.written(GEN) == []
-    assert w.copy == {} and w.build["detail"]["phase"] == vi.PHASE_TRAIN
+    assert w.inserted == 0 and w.build["detail"]["phase"] == vi.PHASE_TRAIN
 
 
 async def test_a_rewrite_after_an_erasure_reset_moves_no_row(world: Any) -> None:
     w = world()
-    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, v) for u, v in w.chunks.items()]))
-    w.slots[COPY] = {"value": vi.READY, "detail": {"model": MODEL}}
     held, inserted = dict(w.copy), w.inserted
     w.reset_at_phase = vi.PHASE_REWRITE
 
@@ -759,8 +714,6 @@ async def test_a_rewrite_batch_whose_clusters_come_past_the_insert_limit_moves_n
     began inside the limit and found them after inserts nothing, so no batch commits
     after the fill limit an erasure waits out."""
     w = world()
-    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, v) for u, v in w.chunks.items()]))
-    w.slots[COPY] = {"value": vi.READY, "detail": {"model": MODEL}}
     assign_rows = ivf.assign_rows
 
     def slow(rows: Any, cents: Any) -> Any:
@@ -768,7 +721,7 @@ async def test_a_rewrite_batch_whose_clusters_come_past_the_insert_limit_moves_n
         return assign_rows(rows, cents)
 
     monkeypatch.setattr(ivf, "assign_rows", slow)
-    monkeypatch.setattr(vector_copy_fill, "INSERT_BY_SECONDS", 0.01)
+    monkeypatch.setattr(ivf_build, "INSERT_BY_SECONDS", 0.01)
     held, inserted = dict(w.copy), w.inserted
 
     assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
@@ -782,8 +735,6 @@ async def test_a_rewrite_and_its_check_wait_while_a_split_is_under_way(world: An
     under way, since the build would move the split's copies back, and the build serves
     only once it has ended."""
     w = world()
-    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, v) for u, v in w.chunks.items()]))
-    w.slots[COPY] = {"value": vi.READY, "detail": {"model": MODEL}}
     held = dict(w.copy)
     w.split_at_phase = vi.PHASE_REWRITE
 
@@ -808,7 +759,7 @@ async def test_a_build_trains_only_while_it_holds_the_clusters_lease(world: Any)
     w.lease_held = True
 
     assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
-    assert w.gens == {} and w.copy == {}
+    assert w.gens == {} and w.inserted == 0
     assert w.build["detail"]["phase"] == vi.PHASE_TRAIN
 
     # a split under way keeps the build waiting too, though the lease is free
@@ -826,17 +777,19 @@ async def test_a_build_whose_generation_an_erasure_deleted_trains_again(world: A
     """An erasure's re-centre deletes every generation but the serving one: the build's
     may hold a centroid computed from an erased vector."""
     w = world()
-    assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
+    env = w.env()
+    env.spent = lambda: True  # type: ignore[method-assign]  # the turn ends once it trained
+    assert await ivf_build.turn(w.state(), env) == vi.CLUSTERING
     assert list(w.gens) == [1] and w.build["detail"]["phase"] != vi.PHASE_TRAIN
     w.gens.clear()  # the erasure's re-centre
 
     assert (await _turns(w))[-1] == vi.READY
 
-    # trained again, numbered above the one it lost and every id the copy holds, and
-    # every row moved there
-    assert list(w.gens) == [2, 3] and w.gens[3].ids.tolist() == [5, 6, 7, 8]
+    # trained again, numbered above the one it lost, and every row moved there: the
+    # lost one's ids were never stored on a row
+    assert list(w.gens) == [2, 3] and w.gens[3].ids.tolist() == [1, 2, 3, 4]
     assert w.generations_named() == [3]
-    assert {k[1] for k in w.copy} == {5, 6, 7, 8}
+    assert {k[1] for k in w.copy} == {1, 2, 3, 4}
     assert len(w.copy) == BLOBS * PER_BLOB
 
 
@@ -863,6 +816,30 @@ async def test_no_turn_with_every_index_turned_off(
     }
 
 
+@pytest.mark.parametrize("value", [vi.QUEUED, vi.VERIFYING, vi.FAILED, vi.READY])
+async def test_no_turn_for_a_move_to_ivf_until_the_graph_build_turned_it_off(
+    world: Any, value: str
+) -> None:
+    """A move's `build` row is the move check's, and once it passed the graph build's,
+    which drops the graph it moved from and writes `off`: the `ivf` build begins only
+    after that."""
+    w = world()
+    served = vi.IVF if value == vi.READY else vi.HNSW
+    moved = w.state(build=value, detail={"method": vi.IVF, vi.SERVING: served})
+    assert await ivf_build.run_once(_after([moved])) == {}
+    assert w.writes == []
+
+
+async def test_no_turn_over_a_graph_row_written_over_a_move_to_ivf(world: Any) -> None:
+    """A graph turn that read the state before a set to `ivf` may write its row over the
+    move's: the graph build queues that move again (`build.lost_move`), and the `ivf`
+    build begins over no row but none, `off` and its own."""
+    w = world()
+    graph = {"reset": 0, "model": "m", "width": 4, vi.GRAPH_BYTES: 10}
+    assert await ivf_build.run_once(_after([w.state(build=vi.READY, detail=graph)])) == {}
+    assert w.writes == []
+
+
 async def test_no_turn_beside_a_process_below_the_centroids_migration(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -886,16 +863,14 @@ async def test_a_rewrite_deletes_the_moved_rows_of_consecutive_batches_together(
 ) -> None:
     """Batches of 40 rows, deletes of 64 keys: each delete is full but the last, and the
     cursor the build row holds never passes a row whose delete is unsent."""
-    w = world()
-    fresh = sorted(w.chunks)[:150]  # rows of three blobs: three clusters, in key order
-    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in fresh]))
-    monkeypatch.setattr(vector_copy_fill, "FILL_ROWS_CLUSTERED", 40)
+    w = world()  # 400 fresh-tier rows the rewrite moves
+    monkeypatch.setattr(ivf_build, "BATCH_ROWS_MAX", 40)
     width = ch_params.rendered_width(min(w.copy))
     monkeypatch.setattr(copy_repo, "REWRITE_DELETE_BYTES", 64 * width + 2)
 
     assert (await _turns(w))[-1] == vi.READY
 
-    assert w.deletes == [64, 64, 22]
+    assert w.deletes == [64] * 6 + [16]
     assert {k[1] for k in w.copy} == {1, 2, 3, 4} and len(w.copy) == len(w.chunks)
     cursors = [d["cursor"] for _, d in w.written("build") if "cursor" in d]
     assert {tuple(c) for c in cursors} <= {(0, 0, "", 0, 0), *map(tuple, w.deleted_to)}
@@ -907,10 +882,8 @@ async def test_a_rewrite_stopped_between_its_insert_and_its_delete_moves_no_row_
     """A turn stopped after a batch's insert and before the delete of its former rows
     leaves the saved cursor behind them: the next turn reads them again, inserts none
     whose key a cluster holds already, and deletes their former rows."""
-    w = world()
-    half = sorted(w.chunks)[::2]  # fresh-tier rows the rewrite moves
-    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in half]))
-    monkeypatch.setattr(vector_copy_fill, "FILL_ROWS_CLUSTERED", 40)
+    w = world()  # fresh-tier rows the rewrite moves
+    monkeypatch.setattr(ivf_build, "BATCH_ROWS_MAX", 40)
     moved: Counter[str] = Counter()  # the rows each rewrite insert put into a cluster
     insert = w.insert_copy_rows
 
@@ -929,13 +902,13 @@ async def test_a_rewrite_stopped_between_its_insert_and_its_delete_moves_no_row_
 
     env.spent = stopped  # type: ignore[method-assign]
     with pytest.raises(pass_context.PassStopped):
-        for _ in range(5):  # the turns of the training and the fill, then the rewrite's
+        for _ in range(5):  # the turn of the training, then the rewrite's
             await ivf_build.turn(w.state(), env)
     assert moved.total() == 40 and w.deletes == []
 
     assert (await _turns(w))[-1] == vi.READY
 
-    assert set(moved) == set(half) and set(moved.values()) == {1}
+    assert set(moved) == set(w.chunks) and set(moved.values()) == {1}
     assert len(w.copy) == len(w.chunks) and {k[1] for k in w.copy} == {1, 2, 3, 4}
 
 
@@ -967,17 +940,15 @@ async def test_a_rewrite_bounds_its_unapplied_deletes_and_the_check_waits_for_al
     since until then a moved row is read under both its clusters. A turn reads them once
     and leaves the build waiting, the count in its detail, rather than sleep on them."""
     w = world()
-    half = sorted(w.chunks)[::2]
-    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in half]))
-    monkeypatch.setattr(vector_copy_fill, "FILL_ROWS_CLUSTERED", 20)
+    monkeypatch.setattr(ivf_build, "BATCH_ROWS_MAX", 20)
     width = ch_params.rendered_width(min(w.copy))
     monkeypatch.setattr(copy_repo, "REWRITE_DELETE_BYTES", 20 * width + 2)
     monkeypatch.setattr(copy_repo, "REWRITE_DELETES_AHEAD", 3)
     w.apply_every = 3
 
-    assert (await _turns(w, most=40))[-1] == vi.READY
+    assert (await _turns(w, most=80))[-1] == vi.READY
 
-    assert w.deletes == [20] * 10
+    assert w.deletes == [20] * 20
     assert max(w.batch_reads) < 3 and max(w.unapplied_seen) == 3
     assert w.unapplied_at_exact and set(w.unapplied_at_exact) == {0}
     waits = [d[ivf_build.WAITING] for _, d in w.written("build") if ivf_build.WAITING in d]
@@ -1017,7 +988,7 @@ async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
     rows left in it, with no generation stored to start from."""
     w = world()
     assert (await _turns(w))[-1] == vi.READY
-    first = w.gens[2]
+    first, deleted = w.gens[2], list(w.deletes)
     w.slots[GEN]["detail"]["clusters_capped_by"] = ivf.CAPPED_ROUTER  # as a capped one says
     gone = {k for k in w.copy if k[2].startswith("doc://2/")}  # every row of one cluster
     [emptied] = {k[1] for k in gone}
@@ -1039,7 +1010,8 @@ async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
     assert methods.generation_of(value) == 3 and detail["clusters"] == 3
     assert detail["clusters_capped_by"] == ivf.CAPPED_ROUTER
     # no row moved: every survivor is in its cluster already
-    assert w.deletes == [] and {k[1] for k in w.copy} == set(first.ids.tolist()) - {emptied}
+    assert w.deletes == deleted
+    assert {k[1] for k in w.copy} == set(first.ids.tolist()) - {emptied}
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
     assert w.deleted_below == [3] and list(w.gens) == [3]
 
@@ -1125,29 +1097,6 @@ async def test_a_retrain_that_finds_no_row_left_reads_the_namespace_as_one_clust
     assert await ivf_build.turn(w.state(), w.env()) == vi.READY
 
 
-async def test_a_user_erasure_during_the_fill_deletes_a_generation_of_the_chunk_rows(
-    world: Any,
-) -> None:
-    """A first training samples the chunk rows while the copy is not complete, so a
-    centroid can be a vector of a user's that no copy row holds yet. The user step
-    deletes every generation but the serving one of a namespace whose build is under way
-    where the user wrote a document (`saga_steps._clustered_of`), and the build trains
-    again on the rows left."""
-    w = world()
-    env = w.env()
-    env.spent = lambda: True  # type: ignore[method-assign]  # the fill copies nothing yet
-    assert await ivf_build.turn(w.state(), env) == vi.CLUSTERING
-    assert list(w.gens) == [1] and w.copy == {}
-    for uri in [u for u in w.chunks if u.startswith("doc://2/")]:
-        del w.chunks[uri]  # `chunks.supersede`: the user's chunk rows, none of them copied
-    w.gens.clear()  # the user step's: no generation serves yet
-
-    assert (await _turns(w, most=20))[-1] == vi.READY
-    assert w.generations_named() == [3]
-    # no centroid of the erased rows, which sat around the third axis
-    assert not any(row[2] > 0.5 for row in w.gens[3].matrix)
-
-
 async def test_a_build_under_way_begun_again_for_a_newer_reset_keeps_its_slot(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1160,7 +1109,7 @@ async def test_a_build_under_way_begun_again_for_a_newer_reset_keeps_its_slot(
     flights = budget.flights([w.state()])
     assert flights.wait(ORG)  # the org's one slot is this build's
 
-    assert await ivf_build.turn(w.state(), w.env(flights=flights)) == vi.CLUSTERING
+    assert await ivf_build.turn(w.state(), w.env(flights=flights)) == vi.VERIFYING
 
     assert vi.LIMIT not in w.build["detail"] and w.build["detail"]["reset"] == w.reset
     assert w.gens  # it trained in the same turn
@@ -1187,6 +1136,7 @@ async def test_a_training_begins_with_time_left_and_stops_at_the_passs_deadline_
     assert w.build["detail"]["phase"] == vi.PHASE_TRAIN
 
     env = w.env()
+    env.spent = lambda: True  # type: ignore[method-assign]  # the turn ends once it trained
     assert await ivf_build.turn(w.state(), env) == vi.CLUSTERING
     assert deadlines == [env.deadline] and list(w.gens) == [1]
 
@@ -1194,6 +1144,7 @@ async def test_a_training_begins_with_time_left_and_stops_at_the_passs_deadline_
     # erasure waits out from the training's stamp
     w = world()
     far = w.env(started=time.monotonic() + build.PASS_BUDGET_SECONDS)
+    far.spent = lambda: True  # type: ignore[method-assign]  # the turn ends once it trained
     began = time.monotonic()
     assert await ivf_build.turn(w.state(), far) == vi.CLUSTERING
     limit = deadlines[-1] - copy_repo.FILL_SECONDS
@@ -1235,11 +1186,30 @@ def test_probes_that_cover_every_cluster_widen_nothing(world: Any) -> None:
     assert not ivf_build._widens(cents, BLOBS) and not ivf_build._widens(cents, BLOBS * 2)
 
 
+def test_probes_that_cover_every_routed_cluster_widen_nothing(world: Any) -> None:
+    """Fails when an emptied cluster, which every read probes and no route takes, counts
+    as one more that doubled probes would reach: a check whose probes cover every other
+    cluster would run another recall round that reads nothing new."""
+    world()
+    matrix = np.eye(BLOBS, DIM, dtype=np.float32)
+    matrix[-1] = 0
+    cents = ivf.Centroids(
+        generation=1,
+        matrix=matrix,
+        ids=np.arange(1, BLOBS + 1, dtype=np.uint32),
+        sizes=dict.fromkeys(range(1, BLOBS + 1), 10),
+        band=0,
+        empty=(BLOBS,),
+    )
+    assert ivf_build._widens(cents, 1)
+    assert not ivf_build._widens(cents, BLOBS - 1)
+
+
 async def _until_checked(w: _World, env: ivf_build.Pass) -> str:
     """Turns under `env` until the build has begun its check."""
     for _ in range(5):
         out = await ivf_build.turn(w.state(), env)
-        if out != vi.CLUSTERING:
+        if w.exact_scans or out not in (vi.CLUSTERING, vi.VERIFYING):
             return out
     raise AssertionError(w.build)
 
@@ -1337,3 +1307,12 @@ async def test_the_queued_builds_of_every_method_reach_the_gauge(
     flights = await after.flights()
     assert await after.flights() is flights and read == [["globex"]]
     assert budget.levels()[plane.spec.index_name].queued == 2
+
+
+def test_a_batch_of_wide_vectors_holds_fewer_rows() -> None:
+    """A rewrite batch's vectors are Python floats until its insert: past 1,024 values a
+    vector, a batch holds as many values as 4,096 rows of 1,024."""
+    assert ivf_build.batch_rows(256) == ivf_build.batch_rows(1_024) == ivf_build.BATCH_ROWS_MAX
+    assert ivf_build.batch_rows(3_072) == 1_365
+    assert ivf_build.batch_rows(3_072) * 3_072 <= ivf_build.BATCH_VALUES
+    assert ivf_build.batch_rows(10**7) == 1

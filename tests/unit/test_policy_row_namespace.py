@@ -131,11 +131,12 @@ class _Rules:
     async def query_all(self, _sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         bound = dict(params or {})
         self.leaves.append(bound)
+        # No call here touched a labelled row, so none has its arguments withheld.
         if self.trace is None:
-            return [{"protected_history": self.protected, "n": 0}]
+            return [{"protected_history": self.protected, "n": 0, "withheld": 0}]
         if "p_agent" not in bound:  # no leaf over the event trace
             return []
-        return [{"protected_history": self.protected, "n": self._count(bound)}]
+        return [{"protected_history": self.protected, "n": self._count(bound), "withheld": 0}]
 
     def _count(self, bound: dict[str, Any]) -> int:
         """The rows of `trace` inside the slice a leaf's bound parameters pin."""
@@ -381,7 +382,9 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(
         repo_scope, "namespace_repo_tag", lambda _o, ns: "repo:r1" if ns == out.holder else ""
     )
-    monkeypatch.setattr(repo_scope, "repo_for_namespace", lambda _o, _ns: SimpleNamespace())
+    monkeypatch.setattr(
+        repo_scope, "repo_for_namespace", lambda _o, _ns: SimpleNamespace(repo=_REPO)
+    )
     monkeypatch.setattr(why, "_traced", _answers)
     monkeypatch.setattr(catch_up, "_traced", _answers)
     monkeypatch.setattr(catch_up, "_now", lambda: _NOW)
@@ -999,7 +1002,9 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     """Stand in the gate: each (op, identity) it is asked with."""
     asked: list[tuple[str, dict[str, Any]]] = []
 
-    async def _gate(op: Any, identity: dict[str, Any], _raw: Any, *, request_id: str) -> None:
+    async def _gate(
+        op: Any, identity: dict[str, Any], _raw: Any, *, request_id: str, **_: Any
+    ) -> None:
         asked.append((op.name, dict(identity)))
 
     monkeypatch.setattr(policy_gate, "gate", _gate)

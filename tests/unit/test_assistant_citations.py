@@ -1,12 +1,17 @@
 """Citation parsing preserves complete source keys and section names, a knowledge.grep
 line verifies a citation of its document alone, a `search.query` hit verifies the citation
-of its own section's item, and a sql citation binds to the one `insights.query` call whose
-statement it quotes."""
+of its own section's item, a sql citation binds to the one `insights.query` call whose
+statement it quotes, and a live citation verifies against the one call of the answer whose
+receipt digest it starts."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from typing import Any
+
 from server.assistant.app import evidence
 from server.assistant.app.tools import Receipt
+from server.assistant.domain import context, live_cites
 from server.assistant.domain.citations import parse
 from server.insights.domain.doc_sets import statement_of
 from server.observability.event_args import text_digest
@@ -203,3 +208,106 @@ def test_a_statement_with_its_comment_lines_reordered_is_unread() -> None:
     assert first.startswith("-- doc_set a:") and second.startswith("-- doc_set b:")
     (cited,) = evidence.verify(_fenced(f"{second}\n{first}\n{sql}"), [run])
     assert not cited.verified and cited.reason == evidence._UNREAD
+
+
+def test_a_live_marker_of_12_to_64_hex_digits_parses_and_a_shorter_one_does_not() -> None:
+    (live,) = parse("Seven open [live:0123456789ab], not [live:abc] nor [live:0123456789AB].")
+    assert (live.kind, live.digest, live.text) == ("live", "0123456789ab", "[live:0123456789ab]")
+    assert [c.digest for c in parse(f"[live:{'a' * 64}]")] == ["a" * 64]
+
+
+def _live_receipt(*calls: dict[str, Any], titles: dict[str, str] | None = None) -> Receipt:
+    """A `live.query` receipt of `calls`, each marked as the answer's tools mark it, with
+    the title of its operation when `titles` names one."""
+    result = live_cites.annotate({"request_id": "r", "calls": list(calls)}, titles)
+    return Receipt("live.query", {"calls": []}, result, "model_tool", 1)
+
+
+def _live_call(status: str, digest: str | None, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": "c1",
+        "op": "acme-handbook/tickets/status",
+        "source": {"namespace": "acme-handbook", "name": "tickets"},
+        "status": status,
+        "rows": [{"ticket": "T-1"}],
+        "row_count": 1,
+        "truncated": status == "partial",
+        "as_of": "2026-03-02T09:30:00Z",
+        "operation_digest": "9f2c",
+        **({"receipt": {"digest": digest}} if digest else {}),
+        **extra,
+    }
+
+
+def test_a_live_citation_verifies_against_the_one_call_it_names_and_carries_its_facts() -> None:
+    digest = "0123456789ab" + "c" * 52
+    titles = {"acme-handbook/tickets/status": context.live_title({"title": "Ticket\n status"})}
+    (cited,) = evidence.verify(
+        "[live:0123456789ab]", [_live_receipt(_live_call("partial", digest), titles=titles)]
+    )
+    assert cited.model_dump(include=set(_LIVE_FIELDS)) == {
+        "kind": "live",
+        "verified": True,
+        "reason": "",
+        "ref": "acme-handbook/tickets/status",
+        "operation": "acme-handbook/tickets/status",
+        # The offered operation's title, on one line, as its call carries it.
+        "operation_title": "Ticket status",
+        "namespace": "acme-handbook",
+        "parameter_digest": "9f2c",
+        "fetched_at": datetime(2026, 3, 2, 9, 30, tzinfo=UTC),
+        "row_count": 1,
+        "source": "tickets",
+        # A partial call answered some rows, not every one.
+        "complete": False,
+    }
+    # A call that carries no title cites none.
+    (whole,) = evidence.verify("[live:0123456789ab]", [_live_receipt(_live_call("ok", digest))])
+    assert (whole.complete, whole.operation_title) == (True, "")
+
+
+_LIVE_FIELDS = (
+    "kind",
+    "verified",
+    "reason",
+    "ref",
+    "operation",
+    "operation_title",
+    "namespace",
+    "parameter_digest",
+    "fetched_at",
+    "row_count",
+    "source",
+    "complete",
+)
+
+
+def test_a_live_citation_no_one_call_answered_is_not_verified_and_says_why() -> None:
+    first, second = "0123456789ab" + "c" * 52, "0123456789ab" + "d" * 52
+    shared = _live_receipt(_live_call("ok", first), _live_call("ok", second))
+    unreceipted = _live_receipt(_live_call("ok", None))
+    limited = _live_receipt(_live_call("rate_limited", first))
+    for receipts, reason in [
+        ([shared], "the live citation is ambiguous"),
+        ([unreceipted], "this answer ran no such live operation"),
+        ([limited], "this answer ran no such live operation"),
+        ([], "this answer ran no such live operation"),
+    ]:
+        (cited,) = evidence.verify("[live:0123456789ab]", receipts)
+        assert (cited.verified, cited.reason, cited.operation) == (False, reason, "")
+    # The full digest tells the two calls apart.
+    (full,) = evidence.verify(f"[live:{second}]", [shared])
+    assert full.verified
+
+
+def test_a_live_citation_of_a_call_run_in_two_requests_verifies_with_the_first() -> None:
+    # The same operation and parameters answered the same rows twice: one receipt digest.
+    digest = "0123456789ab" + "c" * 52
+    first = _live_receipt(_live_call("ok", digest))
+    again = _live_receipt(
+        _live_call("ok", digest, as_of="2026-03-02T09:31:00Z"),
+        _live_call("ok", "f" * 64, op="acme-handbook/tickets/open"),
+    )
+    (cited,) = evidence.verify("[live:0123456789ab]", [first, again])
+    assert (cited.verified, cited.reason) == (True, "")
+    assert cited.fetched_at == datetime(2026, 3, 2, 9, 30, tzinfo=UTC)

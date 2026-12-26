@@ -9,7 +9,8 @@ parameters as they need, in one statement a page; a list that fits one parameter
 term. A caller the gate admits lists the row with every field, its classification
 included. A call repeated with one
 idempotency key runs the handler again. With the restricted set unread the answer lists
-no namespace and `degraded` says so."""
+no namespace and `degraded` says so. A namespace with a default label the caller does not
+hold is left out as a restricted one is."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import server.auth.bearer as bearer_mod
-from server.auth import authz, context, fail_closed, sharing
+from server.auth import authz, context, fail_closed, namespace_labels, sharing
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.jwt import AuthInfo
 from server.core import request_work
@@ -219,7 +220,7 @@ _ONE_PARAMETER_TEXT = (
     " conversation_logging_enabled, capture_generation_io, coverage_sweep,"
     " consolidation_enabled, daily_cost_cap_usd, daily_user_cost_cap_usd,"
     " budget_alert_inbox, reminder_inbox, conflict_threshold, retention_days, warm_days,"
-    " toString(visibility) AS visibility, curator_mode, review_policy, memory_protection,"
+    " toString(visibility) AS visibility, curator_mode, review_policy, writer_proposals, memory_protection,"
     " clean_up_auto, user_corrections, link_suggestions,"
     " toString(classification) AS classification, created_at, updated_at"
     " FROM loom.namespaces FINAL"
@@ -264,6 +265,56 @@ async def test_a_tag_only_such_a_namespace_carries_answers_as_a_tag_no_namespace
     assert len(handler_client.sent) == 3 and len(texts) == 1
     assert without_tags[0] == without_tags[1] == without_tags[2]
     assert [p["tags"] for _, p in handler_client.sent] == [["legal"], ["code"], ["nosuchtag"]]
+
+
+@needs_clickhouse
+async def test_a_namespace_whose_default_label_the_caller_does_not_hold_is_not_listed(
+    handler_client: _Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mem`'s default label names `vault`. boss, an org admin whose `*` claim the
+    restricted gate refuses on `vault`, is not listed `mem`: the gate answers it to him as
+    missing, and the statement leaves it out with the restricted names. ann, who reads
+    `vault`, is listed it, and so is every caller with auth off."""
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "mem", "default_label": ["vault"]}])
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    assert _names(await _list(_caller("boss", "*"))) == ["ann", "boss", "gil", "lister", "vic"]
+    assert [params["ns_hidden"] for _, params in handler_client.sent] == [
+        ["crypt", "mem", "repo", "vault"]
+    ]
+    assert "mem" in _names(await _list(_caller("ann", "ann", "vault")))
+    assert "mem" in _names(await _list(None))
+
+
+def test_an_unread_label_state_refuses_the_list_before_any_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the label state unreadable no namespace is told apart by its default label,
+    so the list is refused 503, never answered as if none had one. Nothing is read:
+    neither the caller's collection grants nor the directory rows."""
+
+    async def _nothing_restricted(org: str) -> list[str]:
+        return []
+
+    async def _down(org: str) -> None:
+        raise namespace_labels.LabelStateUnavailable()
+
+    class _NoStatement:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            raise AssertionError(f"a statement was sent: {sql}")
+
+    async def _no_grant_read(auth: Any, org: str) -> list[str]:
+        raise AssertionError("the caller's collection grants were read")
+
+    monkeypatch.setattr(context, "restricted_namespaces_hidden_from", _nothing_restricted)
+    monkeypatch.setattr(namespace_labels, "_load", _down)
+    monkeypatch.setattr(namespace, "get_client", lambda: _NoStatement())
+    monkeypatch.setattr(sharing, "readable", _no_grant_read)
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
+        asyncio.run(_list(_caller("boss", "*")))
+    assert refused.value.status_code == 503
 
 
 class _ConfigRestricts:
@@ -323,6 +374,7 @@ async def test_a_caller_the_gate_admits_lists_it_whole(handler_client: _Recordin
         "visibility": "private",
         "curator_mode": "off",
         "review_policy": "off",
+        "writer_proposals": "off",
         "memory_protection": "people",
         "clean_up_auto": "misleading",
         "user_corrections": None,

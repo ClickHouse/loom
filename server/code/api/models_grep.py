@@ -21,6 +21,7 @@ from server.code.api.models_common import (
     _drop_empty_lessons,
     _drop_empty_presence_keys,
     _drop_unfired_symbol_blocks,
+    _FocusPaths,
     _lead_first,
     _lead_namespaces,
     _LessonsOut,
@@ -43,7 +44,9 @@ GrepText = Annotated[str, Field(min_length=2, max_length=1000)]
 RELATED_GREP_CONTEXT_LINES = 6
 
 
-class CodeGrepInput(_NamedNamespace, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
+class CodeGrepInput(
+    _NamedNamespace, _FocusPaths, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+):
     """Literal or regex search of indexed source with enclosing symbols and coverage.
 
     Literal by default; regex=True switches to RE2.
@@ -412,13 +415,17 @@ class CodeFilesInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     path_prefix: str = Field(default="", max_length=500)
     # At most this many files (1..500).
     limit: int = Field(default=50, ge=1, le=500)
+    # Include indexed callable and type declarations only for a complete, fresh listing.
+    include_declarations: bool = False
 
 
 class CodeFilesOutput(AudienceEcho):
     # {path, lang, size_bytes, loc, indexed_commit}; exact stem matches first, then path
     # order. A stateless TEST row also carries `reference`: the path of its indexed
     # expectation file (`<stem>.reference` / `.reference.j2`) or null; the fixtures are
-    # listed as rows of their own (lang `reference`).
+    # listed as rows of their own (lang `reference`). With include_declarations, every
+    # row gets declarations (kind, qualified_name, name, start_line, end_line, tier)
+    # or none does if the listing is incomplete, too large or its revisions uncertain.
     files: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     total: int = 0  # matching files before `limit`
     # True when `total` is larger than the files returned.

@@ -8,15 +8,19 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from server.core import lease_writes, pg, pg_lease, rmt_carry
+from server.core import label_scope, lease_writes, pg, pg_lease, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import class_index
+from server.memory.domain.labels import derivable
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
+from server.memory.domain.trust import attests
 from server.memory.store import blacklist_policy, pg_memory
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, _hydrate
@@ -87,6 +91,16 @@ async def _source_heads(
         return await memory_rows_by_identity_keys(keys, ch=ch, sequential=True, max_value_chars=cap)
 
 
+def _usable(source: MemoryRow, scope: LabelScope | None) -> bool:
+    """Whether a digest may stand on `source`: a reader's label `scope` admits it, or, for
+    a worker that derives from the digest (None), no label names it and no removal drops it
+    (`labels.derivable`), since what the worker writes carries neither."""
+    if scope is None:
+        columns = ("namespace", "label_set_id", "reach_removed")
+        return bool(derivable([{c: getattr(source, c) for c in columns}], gated=False)[0])
+    return label_scope.admits(source, scope)
+
+
 def _verified(
     rows: list[dict[str, Any]],
     heads: Mapping[IdentityKey, MemoryRow],
@@ -94,7 +108,10 @@ def _verified(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
+    scope: LabelScope | None = None,
 ) -> list[dict[str, Any]]:
+    """The digests of `rows` whose every fact is its source head's current text. A source
+    head `_usable` refuses counts as missing, so the digest is withheld whole."""
     now = naive_utc_now()
     result = []
     for row in rows:
@@ -103,7 +120,7 @@ def _verified(
         texts = []
         for key in row["derived_from"]:
             source = heads.get((org, namespace, *_identity(row), key))
-            if source is None or (rule and not rule.serves(source)):
+            if source is None or not _usable(source, scope) or (rule and not rule.serves(source)):
                 break
             text = source_text(source, now=now)
             if text is None:
@@ -120,18 +137,24 @@ async def current_summary_sources(
     *,
     org: str,
     namespace: str,
+    scope: LabelScope | None,
     rule: PackRule | None = None,
     classed: bool = False,
 ) -> list[dict[str, Any]]:
     """Withhold missing, unverifiable and rewritten lineage, including legacy digests, and
     with a pack's `rule` a digest of any memory the pack would not serve: a digest repeats
-    its memories word for word. With `classed` each row comes back as a copy that names the
-    class its text is served with (`source_class`): copied when any of its sources is
-    (`provenance.copied_of`), the class of each read from the head it was verified by."""
+    its memories word for word. A reader's read passes its label `scope`: a digest one of
+    whose sources the scope does not admit (a removal that lapsed for the reader) is
+    withheld whole. A worker that derives from the digests passes None: a digest with a
+    labelled source or one that carries removals is withheld from it. With `classed` each
+    row comes back as a copy that names the class its text is served with
+    (`source_class`): copied when any of its sources is (`provenance.copied_of`), the class
+    of each read from the head it was verified by; and whether one of those heads is an
+    `external` head no attestation covers (`repeats_unattested_external`)."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
-    verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule)
+    verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule, scope=scope)
     if not verified:
         return []
     policy = await blacklist_policy.current_policy().capture(org)
@@ -146,17 +169,26 @@ async def current_summary_sources(
             allowed.append(row)
     if not classed:
         return allowed
-    return [{**row, "source_class": _sources_class(row, heads, org, namespace)} for row in allowed]
+    return [_classed(row, heads, org, namespace) for row in allowed]
 
 
-def _sources_class(
-    row: Mapping[str, Any], heads: Mapping[IdentityKey, MemoryRow], org: str, namespace: str
-) -> str:
-    """The class the text of the verified digest `row` is served with: that of the heads
-    its key facts were checked against (`_verified`), copied when any of them is."""
-    return copied_of(
-        *(heads[(org, namespace, *_identity(row), key)].source_class for key in row["derived_from"])
-    )
+def _classed(
+    row: dict[str, Any], heads: Mapping[IdentityKey, MemoryRow], org: str, namespace: str
+) -> dict[str, Any]:
+    """The verified digest `row` with the class its text is served with, that of the heads
+    its key facts were checked against (`_verified`), copied when any of them is, and
+    whether one of them is an `external` head that does not attest its content
+    (`trust.attests`), which probation reads for the digest."""
+    sources = [heads[(org, namespace, *_identity(row), key)] for key in row["derived_from"]]
+    return {
+        **row,
+        "source_class": copied_of(*(h.source_class for h in sources)),
+        "repeats_unattested_external": any(
+            not attests(h.verified_by, h.verified_sha256, h.content_sha256)
+            for h in sources
+            if h.source_class == "external"
+        ),
+    }
 
 
 def _text_values(row: Mapping[str, Any]) -> list[str]:
@@ -226,7 +258,9 @@ async def stored_session_digest(
 
 
 async def verified_summary_batch(ch: _CHClient, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Verify a worker batch without mixing source identities across tenants."""
+    """Verify a worker batch without mixing source identities across tenants. The batch
+    feeds a derivation: a digest standing on a source a label names or a removal drops is
+    withheld (`current_summary_sources`)."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         if row.get("org") and row.get("namespace"):
@@ -234,7 +268,10 @@ async def verified_summary_batch(ch: _CHClient, rows: list[dict[str, Any]]) -> l
     verified: set[int] = set()
     for (org, namespace), batch in groups.items():
         verified.update(
-            id(r) for r in await current_summary_sources(ch, batch, org=org, namespace=namespace)
+            id(r)
+            for r in await current_summary_sources(
+                ch, batch, org=org, namespace=namespace, scope=None
+            )
         )
     return [row for row in rows if id(row) in verified]
 
@@ -293,6 +330,7 @@ async def _send_fenced(
         if not admitted:
             return 0
         mark(True)
+        await class_index.write_rows("session_summaries", admitted, ch=ch)
         await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
         mark(False)
     return len(admitted)
@@ -352,6 +390,7 @@ async def _send_delivered(
     # On a replicated ClickHouse the insert commits its unconfirmed markers before it
     # returns, as any direct write does (`unconfirmed.mark_direct`).
     with rmt_carry.under_lease(deadline):
+        await class_index.write_rows("session_summaries", admitted, ch=ch)
         await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
     await pg.execute(_CLOSE_DELIVERY, org, namespace, token)
     return len(admitted)

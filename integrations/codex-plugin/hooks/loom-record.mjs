@@ -461,6 +461,13 @@ async function hook(script, event, client) {
       ? applyPromptSwitch(payload, { client: hookClient(), context: () => switchContext(payload) })
       : { view: offView(payload) };
   const { off } = switched.view;
+  if (
+    process.env.LOOM_PROMPT_FOCUS === "on" ||
+    process.env.LOOM_PROMPT_OVERLAP === "on" ||
+    process.env.LOOM_PROMPT_REUSE === "on"
+  ) {
+    (await import("../lib/prompt-focus.mjs")).noteFocus(event, payload, switched.view);
+  }
   const base = switched.stripped ?? payload;
   // The topic gate reads a no-recall prompt, whose switch line is gone by then.
   const unasked =

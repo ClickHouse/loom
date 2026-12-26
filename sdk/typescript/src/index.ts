@@ -13,6 +13,7 @@ export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
   AssistantAnswer,
+  AssistantChart,
   AssistantChat,
   AssistantCitation,
   AssistantCitationDocSet,
@@ -24,6 +25,8 @@ export type {
   AssistantSupport,
   AssistantTurn,
   AssistantUsage,
+  ChartDropped,
+  CitationDecision,
 } from "./assistant.js";
 export type { Postable } from "./audience.js";
 export {
@@ -64,6 +67,7 @@ export {
   IdempotentConflict,
   IdempotentInProgress,
   INVALID_RESPONSE_CODE,
+  LabelRefused,
   Locked,
   LoomError,
   NETWORK_ERROR_CODE,
@@ -103,6 +107,16 @@ export type { PointerReply, PointerRequest, PointerUnit } from "./pointers.js";
 export { blockFor as pointerBlockFor, searchRequest as pointerRequest } from "./pointers.js";
 export type { AddOptions, PartResult, PublicationOptions, PublicationSet } from "./publication.js";
 export { Publication, PublicationError, publishedOnly } from "./publication.js";
+export type { AccessList, PushDocument, PushErrorOptions, PushResult, PushSessionOptions } from "./push-session.js";
+export {
+  PUSH_CONTRACT,
+  PUSH_PROFILE_DIGEST,
+  PUSH_READER,
+  PushError,
+  PushNotDue,
+  PushSession,
+  PushTurnExpired,
+} from "./push-session.js";
 export type { RetryOverride, RetryPolicy, RetryTimeouts } from "./retry.js";
 export { backoffDelayMs, DEFAULT_RETRY_POLICY, resolveRetryPolicy } from "./retry.js";
 export { DEFAULT_RETRY_AFTER_S, MAX_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";

@@ -27,6 +27,8 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Final, Literal, get_args
 
+from server.auth.fail_closed import note_answered_unverified
+from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
 from server.core import org_registry, turn_labels
 from server.core.ch import get_client, sequential_reads
@@ -2232,10 +2234,11 @@ def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
 async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     """What the run was served in the namespace and in the others the call names, under
     its own id and, while it was open, under the run of the session it was opened in,
-    beside what its last `run.complete` kept as relied on; or what one request served.
-    With `include_content`, the text of each revision where its history retains it and
-    what each item says now (`run_as_served`). A failed receipt read fails the op: a
-    partial answer would print a report as having no record. Nothing is written."""
+    beside what its last `run.complete` kept as relied on; or what one request served,
+    as far as its receipts are the caller's to list (`_request_label`). With
+    `include_content`, the text of each revision where its history retains it and what
+    each item says now (`run_as_served`). A failed receipt read fails the op: a partial
+    answer would print a report as having no record. Nothing is written."""
     started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
@@ -2249,8 +2252,9 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     misled: set[str] = set()
     likely_used: set[str] = set()
     kept = True
+    unverified = False
     if input.request_id:
-        label = runs_store.request_label(input.request_id)
+        label, unverified = await _request_label(input.org, input.namespace, input.request_id)
     else:
         existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
         if existing is None:
@@ -2284,13 +2288,16 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         keys=input.keys,
     )
     if input.request_id and not served:
-        # A request id of another namespace, and one that never was, hold no receipt
-        # here. A request whose items the named keys leave out is still found.
+        # A request id of another namespace, one that never was, and one whose receipts
+        # are not the caller's to list hold no receipt here. A request whose items the
+        # named keys leave out is still found: the label holds who may list it.
         held = (
             input.keys
             and (await runs_store.receipted_items(ch, input.org, input.namespace, label, []))[0]
         )
         if not held:
+            if unverified:
+                note_answered_unverified()  # an outage of the grants is no missing request
             return _no_reliance(input.namespace)
     items = reliance(served, reported, input.namespace)
     content = None
@@ -2318,9 +2325,29 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     )
 
 
+async def _request_label(
+    org: str, namespace: str, request_id: str
+) -> tuple[runs_store.ReceiptLabel, bool]:
+    """The receipts of one request as the caller may list them, and whether a check of
+    the caller's grant could not be verified, which counts as a refusal. A request id is
+    its caller's to choose, so it finds receipts and opens none: a caller who administers
+    the namespace is listed every reader's, and any other caller its own, by the rule a
+    session's reads hold (`session_reach`, `session_principals`). With authentication
+    off the one caller administers every namespace."""
+    from server.insights.app.session_receipt import (  # session_receipt imports this module
+        session_principals,
+    )
+
+    reach = await session_reach(org, [namespace])
+    own = await session_principals(org)
+    label = runs_store.request_label(request_id, admin=reach.admin, own_subjects=own.subjects)
+    return label, reach.unverified
+
+
 def _no_reliance(namespace: str) -> RunRelianceOutput:
     """The answer for a run id or a request id the namespace does not hold: the same for
-    an id of another namespace and one that never existed, and never complete."""
+    an id of another namespace, one that never existed and a request whose receipts are
+    not the caller's to list, and never complete."""
     return RunRelianceOutput(
         found=False,
         coverage=run_as_served.reliance_coverage(

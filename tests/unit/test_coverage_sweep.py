@@ -344,19 +344,19 @@ FACT_LIST = [
     {
         "role": "user",
         "content": (
-            "Here is a list of facts:\n0. Thomas Kyd was born in the city of London.\n"
-            "1. The chairperson of Fatah is Mahmoud Abbas.\n2. Amy Winehouse died in the city of Camden Town.\n"
-            "3. Bengaluru is located in the continent of Asia.\n4. The chairperson of Fatah is Moshe Kahlon."
+            "Here is a list of facts:\n0. Noel Hart was born in the city of London.\n"
+            "1. The chairperson of Fatah is Hugo Banks.\n2. Tess Moran died in the city of Camden Town.\n"
+            "3. Bengaluru is located in the continent of Asia.\n4. The chairperson of Fatah is Ivo Lark."
         ),
     }
 ]
 LIST_FIRST = [
     ExtractedFact(
-        "thomas_kyd_birthplace", "Thomas Kyd was born in London.", source_message_indices=[0]
+        "noel_hart_birthplace", "Noel Hart was born in London.", source_message_indices=[0]
     ),
     ExtractedFact(
         "fatah_chairperson",
-        "The chairperson of Fatah is Mahmoud Abbas.",
+        "The chairperson of Fatah is Hugo Banks.",
         source_message_indices=[0],
     ),
     ExtractedFact(
@@ -368,17 +368,17 @@ LIST_FIRST = [
 def test_uncovered_sentences_inside_a_cited_statement_dense_turn() -> None:
     """One fact 'covers' a 35-statement turn at turn
     granularity; the statements no fact shares two content words with are
-    what the second reading needs. The update (Fatah → Moshe Kahlon) shares
+    what the second reading needs. The update (Fatah → Ivo Lark) shares
     'chairperson' and 'fatah' with the first-pass fact but not its object:
-    flagged, so the store can take the newer value. 'Thomas Kyd was born in
-    the city of London' is covered by 'Thomas Kyd was born in London'."""
+    flagged, so the store can take the newer value. 'Noel Hart was born in
+    the city of London' is covered by 'Noel Hart was born in London'."""
     from server.memory.app.extract.coverage import uncovered_sentences
 
     got = uncovered_sentences(FACT_LIST, LIST_FIRST)
     assert list(got) == [0]
     assert got[0] == [
-        "Amy Winehouse died in the city of Camden Town.",
-        "The chairperson of Fatah is Moshe Kahlon.",
+        "Tess Moran died in the city of Camden Town.",
+        "The chairperson of Fatah is Ivo Lark.",
     ]
     # a dialogue turn with one long sentence is not split
     assert (
@@ -392,8 +392,8 @@ async def test_sweep_reads_the_uncovered_sentences_of_a_cited_turn(monkeypatch) 
         {
             "facts": [
                 {
-                    "key": "amy_winehouse_death_place",
-                    "value": "Amy Winehouse died in Camden Town.",
+                    "key": "tess_moran_death_place",
+                    "value": "Tess Moran died in Camden Town.",
                     "source_message_indices": [0],
                 },
             ]
@@ -413,11 +413,10 @@ async def test_sweep_reads_the_uncovered_sentences_of_a_cited_turn(monkeypatch) 
         min_chars=40,
         max_turns=60,
     )
-    assert added == 1 and out[-1].memory_key == "amy_winehouse_death_place"
+    assert added == 1 and out[-1].memory_key == "tess_moran_death_place"
     sent = client.calls[0]["user"]
     assert (
-        "uncovered_sentences" in sent
-        and "[0] Amy Winehouse died in the city of Camden Town." in sent
+        "uncovered_sentences" in sent and "[0] Tess Moran died in the city of Camden Town." in sent
     )
     assert "uncovered_turns" not in sent  # the turn itself was cited
 
@@ -469,15 +468,15 @@ async def test_request_level_coverage_sweep_override(monkeypatch) -> None:
 
 
 def test_uncovered_sentences_flag_a_one_word_update_by_its_salient_token() -> None:
-    """'Thomas Arne was born in the city of Bengaluru' shares eight of nine
+    """'Eli Marsh was born in the city of Bengaluru' shares eight of nine
     content words with the first-pass London fact and would pass the
     three-quarters test as covered, losing the update. The covering fact must
     also carry the sentence's salient tokens (proper nouns past the first
     word, numbers)."""
     from server.memory.app.extract.coverage import _salient_tokens, uncovered_sentences
 
-    assert _salient_tokens("Thomas Arne was born in the city of Bengaluru.") == {
-        "arne",
+    assert _salient_tokens("Eli Marsh was born in the city of Bengaluru.") == {
+        "marsh",
         "bengaluru",
     }
     assert _salient_tokens("My personal best is 27:12 now.") == {"27", "12"}
@@ -485,25 +484,25 @@ def test_uncovered_sentences_flag_a_one_word_update_by_its_salient_token() -> No
         {
             "role": "user",
             "content": (
-                "Here are the facts. Thomas Arne was born in the city of London. "
-                "The capital of Italy is Rome. Thomas Arne was born in the city of Bengaluru. "
-                "Thomas Kyd was born in the city of London."
+                "Here are the facts. Eli Marsh was born in the city of London. "
+                "The capital of Italy is Rome. Eli Marsh was born in the city of Bengaluru. "
+                "Noel Hart was born in the city of London."
             ),
         }
     ]
     facts = [
         ExtractedFact(
-            "thomas_arne_born_in",
-            "Thomas Arne was born in the city of London.",
+            "eli_marsh_born_in",
+            "Eli Marsh was born in the city of London.",
             source_message_indices=[0],
         ),
         ExtractedFact("italy_capital", "The capital of Italy is Rome.", source_message_indices=[0]),
         ExtractedFact(
-            "thomas_kyd_born_in", "Thomas Kyd was born in London.", source_message_indices=[0]
+            "noel_hart_born_in", "Noel Hart was born in London.", source_message_indices=[0]
         ),
     ]
     got = uncovered_sentences(msgs, facts)
-    assert got == {0: ["Thomas Arne was born in the city of Bengaluru."]}
+    assert got == {0: ["Eli Marsh was born in the city of Bengaluru."]}
 
 
 # ---------------------------------------------------------------------------

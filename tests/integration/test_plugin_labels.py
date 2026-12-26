@@ -112,7 +112,9 @@ def world(control_plane_url: str) -> dict[str, str]:
         _ok(url, admin, "grants.create", grant)
     acl_change_adopted()
     seed = {"org": org, "namespace": RESTRICTED, "agent": "seed", "memory_key": KEY}
-    _ok(url, admin, "memory.set", {**seed, "value": "The release train leaves on Thursdays."})
+    # `labels: []`: the admin's bot has read nothing, and the seed is from outside Loom.
+    seed_value = {"value": "The release train leaves on Thursdays.", "labels": []}
+    _ok(url, admin, "memory.set", {**seed, **seed_value})
     # The person signed in, and connects their own agent.
     signed_in = mint_token(
         person,

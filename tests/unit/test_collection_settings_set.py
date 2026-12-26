@@ -1,8 +1,10 @@
 """`collection.settings_set` changes a collection's archive alone: it is an audited admin
 op, refuses a call that sets nothing and a namespace that is no collection, writes nothing
 for an unchanged value, and the row it writes carries every other column of the row it
-read; a later `collection.budget_set` keeps the archive under either authority. A
-per-item limit waits for the fleet, and MCP refuses it."""
+read; a later `collection.budget_set` keeps the archive under either authority. A changed
+default answer set waits for every live replica once its dry run is past, and a resend of
+the stored set reads no fleet and writes nothing. A per-item limit waits for the fleet,
+and MCP refuses it."""
 
 from __future__ import annotations
 
@@ -13,10 +15,11 @@ from typing import Any
 import pytest
 
 from server.auth import machines
-from server.core.errors import ValidationError
+from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_collections import CollectionSettingsSetInput
 from server.identity.app import collection_settings as h
 from server.identity.app import namespace_lifecycle
+from server.identity.domain.answer_defaults import ANSWER_DEFAULTS_MIGRATION
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS
 
@@ -33,6 +36,9 @@ class Store:
     def __init__(self) -> None:
         self.held = False
         self.writes: list[dict[str, Any]] = []
+        # The migrations every live replica runs, and each one a fleet check asked for.
+        self.fleet = {namespace_lifecycle.LIFECYCLE_MIGRATION}
+        self.fleet_asked: list[int] = []
         self.row: dict[str, Any] | None = {
             "org": "o",
             "namespace": "col-a",
@@ -76,7 +82,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
         return {"namespace": ns}
 
     async def fleet_at(_ch: Any, migration: int) -> bool:
-        return migration == namespace_lifecycle.LIFECYCLE_MIGRATION
+        s.fleet_asked.append(migration)
+        return migration in s.fleet
 
     async def row_reach(org: str, namespace: str, role: Any) -> bool:
         return namespace != "col-hidden"
@@ -144,6 +151,43 @@ async def test_an_explicit_null_clears_the_date(store: Store) -> None:
     await h.handle_collection_settings_set(request(archived_on=ON))
     out = await h.handle_collection_settings_set(request(archived_on=None))
     assert out.changed and out.archived_on is None and store.writes[-1]["archived_on"] is None
+
+
+async def test_a_dry_run_of_a_changed_default_set_reads_no_fleet(store: Store) -> None:
+    """Fails when the dry run is refused while the fleet lags: it writes nothing."""
+    out = await h.handle_collection_settings_set(
+        request(assistant_default_namespaces=["docs"], dry_run=True)
+    )
+    assert not out.changed and store.writes == [] and store.fleet_asked == []
+
+
+async def test_a_changed_default_set_waits_for_every_replica(store: Store) -> None:
+    with pytest.raises(OverloadedError) as refused:
+        await h.handle_collection_settings_set(request(assistant_default_namespaces=["docs"]))
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert refused.value.extra["retry_after_s"] == 30
+    assert store.writes == [] and store.fleet_asked == [ANSWER_DEFAULTS_MIGRATION]
+
+
+async def test_a_changed_default_set_is_stored_and_a_resend_writes_nothing(store: Store) -> None:
+    before = dict(store.row or {})
+    store.fleet.add(ANSWER_DEFAULTS_MIGRATION)
+    out = await h.handle_collection_settings_set(
+        request(assistant_default_namespaces=["docs", " wiki", "col-a", "docs"])
+    )
+    (written,) = store.writes
+    assert out.changed
+    assert written == {
+        **before,
+        "assistant_default_namespaces": ["docs", "wiki"],
+        "updated_at": datetime(2026, 1, 2),  # never moved back
+    }
+    store.fleet.clear()
+    store.fleet_asked.clear()
+    out = await h.handle_collection_settings_set(
+        request(assistant_default_namespaces=["docs", "wiki"])
+    )
+    assert not out.changed and len(store.writes) == 1 and store.fleet_asked == []
 
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
@@ -286,21 +330,35 @@ def test_mcp_refuses_a_per_item_limit() -> None:
 @pytest.fixture
 def label_settings(store: Store, monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], bool]:
     """The org's stored `label_person_writes` by (org, namespace), which `put_settings`
-    changes as the real one does, under the account lock: a value already stored writes
-    nothing."""
+    writes under the account lock once every live build reads label settings."""
     from server.auth import namespace_labels
+    from server.core import label_scope
+    from server.identity.app import label_settings as settings_app
 
     held: dict[tuple[str, str], bool] = {}
 
-    async def put_settings(org: str, ns: str, *, set_by: str = "", **changes: Any) -> bool:
-        assert store.held and set(changes) == {"label_person_writes"}
-        value = bool(changes["label_person_writes"])
-        if held.get((org, ns), False) == value:
-            return False
-        held[(org, ns)] = value
-        return True
+    async def stored_settings(org: str, ns: str) -> namespace_labels.NamespaceLabelFacts:
+        return namespace_labels.NamespaceLabelFacts(label_person_writes=held.get((org, ns), False))
 
+    async def put_settings(
+        org: str, ns: str, new: namespace_labels.NamespaceLabelFacts, *, set_by: str = ""
+    ) -> None:
+        assert store.held
+        held[(org, ns)] = new.label_person_writes
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        return migration in (
+            namespace_lifecycle.LIFECYCLE_MIGRATION,
+            label_scope.LABEL_READER_MIGRATION,
+        )
+
+    async def emit(event: str, **kw: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(namespace_labels, "stored_settings", stored_settings)
     monkeypatch.setattr(namespace_labels, "put_settings", put_settings)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(settings_app.audit, "emit", emit)
     return held
 
 

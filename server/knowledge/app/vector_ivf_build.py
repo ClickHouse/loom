@@ -1,6 +1,5 @@
 """The `ivf` build of each document namespace whose `method` row says `ivf`: its coded
-copy completed, clustered once it is large, and checked before any read routes by its
-clusters.
+copy clustered once it is large, and checked before any read routes by its clusters.
 
 One turn per namespace and pass, after the `hnsw` turns over the same state read
 (`build.Plane.after_pass`). The namespace's `build` row (`detail.method = "ivf"`) holds
@@ -18,7 +17,8 @@ the build:
   serving generation keeps finding its rows. A namespace with no band asks for one
   within the part budget (`budget.allocate_band`) and records the answer in its
   `table/documents` row.
-- `fill` completes the copy (`vector_copy_fill.walk`), each row with its cluster.
+- `fill` goes on once the copy holds every row: a chunk write takes its copy row first
+  (`chunk_writes`), so it always does. A namespace left as one cluster is then `ready`.
 - `rewrite` moves the copy rows of no cluster of the generation (the fresh tier, and the
   ids of a generation that failed) into their cluster, in key order, a batch at a time.
   The moved rows of consecutive batches are deleted together, by deletes ClickHouse
@@ -45,21 +45,20 @@ the build:
   and neither sleeps on them: a build that waits for them holds its row, the count in
   its detail, and fails (`deletes_unapplied`, also counted for `LoomVectorBuildFailed`)
   once it has waited `DELETES_WAIT_SECONDS`.
-- A namespace below the threshold is `ready` at generation 0 (`one_cluster`) once its
-  copy is complete: its reads scan the whole copy. An hourly look begins the build again
+- A namespace below the threshold is `ready` at generation 0 (`one_cluster`): its reads
+  scan the whole copy. An hourly look begins the build again
   once it has grown past the threshold. So is a clustered namespace a retrain finds no
   row left in the clusters of.
 
 Each batch that writes copy rows, a training before its sample and again before its
-writes, the serve and the failure of a build, and each write of the copy fill's state
-row that follows no batch first stamp their start on the build row and read the state
-again, and stop at a reset newer than their build's: an erasure that resets the
-namespace writes one, then waits out every start inside the fill limit before it
-deletes copy rows or state rows, so none writes back a row it deleted. The training,
-the rewrite and the serve run under the namespace's clusters lease, which an erasure's
-re-centre holds while it deletes copy rows (`vector_ivf_maintenance`), so no batch
-writes back a row it deleted. The re-centre deletes the generation of a build under
-way, which may have sampled an erased vector, and the build trains again
+writes, and the serve and the failure of a build first stamp their start on the build
+row and read the state again, and stop at a reset newer than their build's: an erasure
+that resets the namespace writes one, then waits out every start inside the fill limit
+before it deletes copy rows or state rows, so none writes back a row it deleted. The
+training, the rewrite and the serve run under the namespace's clusters lease, which an
+erasure's re-centre holds while it deletes copy rows (`vector_ivf_maintenance`), so no
+batch writes back a row it deleted. The re-centre deletes the generation of a build
+under way, which may have sampled an erased vector, and the build trains again
 (`GenerationGone`).
 
 Nothing runs while a process below the centroids' migration is live, or with every
@@ -74,7 +73,7 @@ import logging
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -90,7 +89,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.embedding import get_embedder
-from server.knowledge.app import ivf_routers, vector_copy_fill, vector_ivf_maintenance
+from server.knowledge.app import ivf_routers, vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
@@ -104,7 +103,7 @@ _CLASS: Final = "documents"
 # The copy table's name without its database: the table its bands' parts are counted in,
 # and the one the build's failures are counted under (`build.failed_builds`), so the
 # alert names the clustered copy, not the graph's table.
-_COPY_TABLE_NAME: Final = split_table(copy_repo.COPY_TABLE)[1]
+COPY_TABLE_NAME: Final = split_table(copy_repo.COPY_TABLE)[1]
 # What a build fails for, each counted from 0 at every pass.
 _FAIL_REASONS: Final = (vi.RECALL_CHECK_FAILED, vi.DELETES_UNAPPLIED)
 ONE_CLUSTER: Final = "one_cluster"
@@ -127,6 +126,19 @@ MAX_CODES_MULTIPLIER: Final = 100
 PASSED: Final = "passed"
 SPENT: Final = "spent"
 _TIMES: Final = (vi.STARTED_AT, vi.READY_AT, vi.QUEUED_AT, vi.FILL_STARTED_AT)
+# The most rows a rewrite batch reads into the process (`batch_rows`).
+# not a setting: it bounds a batch's memory.
+BATCH_ROWS_MAX: Final = 4_096
+# The vector values a rewrite batch holds at most: each is a Python float until the
+# batch's insert, so a batch of 3,072-value vectors holds a third of the rows
+# (`batch_rows`).
+# not a setting: with BATCH_ROWS_MAX it bounds a batch's memory, about 128 MiB.
+BATCH_VALUES: Final = 4_096 * 1_024
+# How long after a rewrite batch begins its insert may still start: the batch's
+# statements then end inside the fill limit an erasure waits out
+# (`vi.FILL_TIME_LIMIT_SECONDS`).
+# not a setting: derived from that limit
+INSERT_BY_SECONDS: Final = copy_repo.FILL_SECONDS / 2
 _PRUNE: Final = "prune"
 _CURSOR: Final = "cursor"
 # What a recall check that a pass's budget cut kept: its sampled keys, and the exact
@@ -147,8 +159,8 @@ class Pass:
 
     model: str
     dim: int
-    # The `generation`, `copy/documents` and `table/documents` rows of the deployment,
-    # by (org, namespace, slot) (`methods.GENERATION_SLOT`, ...).
+    # The `generation` and `table/documents` rows of the deployment, by (org, namespace,
+    # slot) (`methods.GENERATION_SLOT`, `methods.TABLE_SLOT`).
     slots: dict[tuple[str, str, str], dict[str, Any]]
     # The band every `table/documents` row holds.
     bands: set[int]
@@ -245,7 +257,9 @@ class _Turn:
             )
         if held is None:
             raise GenerationGone(f"generation {g} of the build is gone")
-        return ivf_routers.centroids_of(held, g, {**self.detail, "fresh_rows": fresh_rows})
+        return ivf_routers.centroids_of(
+            held, g, {**self.detail, vector_ivf_maintenance.FRESH_ROWS: fresh_rows}
+        )
 
     async def still_stored(self) -> None:
         """GenerationGone when an erasure deleted the build's generation since the turn
@@ -373,6 +387,12 @@ class Trained:
     sample_rows: int
 
 
+def batch_rows(dim: int) -> int:
+    """The rows of a rewrite batch of `dim`-value vectors: BATCH_ROWS_MAX, fewer where
+    they would hold more than BATCH_VALUES values."""
+    return max(1, min(BATCH_ROWS_MAX, BATCH_VALUES // max(dim, 1)))
+
+
 async def next_generation(org: str, namespace: str, above: int = 0) -> int:
     """The number a new generation of the namespace takes: above `above` and every one
     stored."""
@@ -388,15 +408,12 @@ async def train_sample(
     dim: int,
     total: int,
     generation: int,
-    from_copy: bool,
     deadline: float,
-    read_by: float | None = None,
 ) -> Trained | None:
     """Centroids for the namespace's `total` rows, trained by mini-batch k-means on a
-    sample of its vectors drawn under `generation`, from the copy (`from_copy`) or its
-    chunks, numbered above every cluster id the copy holds; None for a sample with no
-    row, or one whose read ended past `read_by` (`time.monotonic()`). The training stops
-    at `deadline`, or when the worker's pass stops."""
+    sample of its copy's vectors drawn under `generation`, numbered above every cluster
+    id the copy holds; None for a sample with no row. The training stops at `deadline`,
+    or when the worker's pass stops."""
     k, capped = ivf.clusters_for(total, settings.vector_ivf_target_cluster_rows, dim)
     sample, _ = await copy_repo.sample_vectors(
         org,
@@ -406,9 +423,8 @@ async def train_sample(
         rows=ivf.sample_rows_for(k),
         of=total,
         seed=generation,
-        from_copy=from_copy,
     )
-    if not len(sample) or (read_by is not None and time.monotonic() > read_by):
+    if not len(sample):
         return None
     k = min(k, len(sample))
     trained = await asyncio.to_thread(
@@ -534,7 +550,6 @@ async def _train_held(t: _Turn) -> str | None:
             dim=env.dim,
             total=int(d.get("rows") or 0),
             generation=g,
-            from_copy=env.slot(org, namespace, methods.COPY_SLOT)[0] == vi.READY,
             deadline=deadline,
         )
     if not await t.stamp_start():
@@ -599,7 +614,7 @@ async def band_of(env: Pass, org: str, namespace: str) -> tuple[int, str]:
     _value, held = env.slot(org, namespace, methods.TABLE_SLOT)
     if int(held.get("band") or 0):
         return int(held["band"]), ""
-    band, limit = await budget.allocate_band(_COPY_TABLE_NAME, held=env.bands)
+    band, limit = await budget.allocate_band(COPY_TABLE_NAME, held=env.bands)
     detail = {"band": band, "band_held_by": limit or ""}
     await index_state.write_slot(
         DOCUMENT_INDEX,
@@ -620,26 +635,11 @@ async def band_of(env: Pass, org: str, namespace: str) -> tuple[int, str]:
 
 
 async def _fill(t: _Turn) -> str | None:
-    """Advance the copy fill; None once it is complete and the build went on. A
-    namespace left as one cluster is then `ready`."""
-    env, d = t.env, t.detail
-    cents = await t.generation() if d.get("generation") else None
-    value = await vector_copy_fill.walk(
-        t.org,
-        t.namespace,
-        model=env.model,
-        cents=cents,
-        spent=env.spent,
-        before=lambda _row: t.stamp_start(),
-        actor=DOCUMENT_INDEX.actor,
-    )
-    if value != vi.READY:
-        return vi.CLUSTERING
-    env.slots[(t.org, t.namespace, methods.COPY_SLOT)] = {
-        "value": vi.READY,
-        "detail": {"model": env.model},
-    }
-    if cents is None:
+    """Go on past the copy, which holds every row of the namespace (`chunk_writes`): a
+    namespace left as one cluster is `ready`, and a trained one rewrites its rows into
+    their clusters. None once the build went on."""
+    d = t.detail
+    if not d.get("generation"):
         d.pop("phase", None)
         d["reason"] = ONE_CLUSTER
         t.log("ready as one cluster")
@@ -656,7 +656,7 @@ async def _rewrite(t: _Turn) -> str | None:
     `copy_repo.rewrite_groups`, and the cursor in the detail passes rows only once
     their delete is sent: a group not yet full is deleted when the turn ends. A batch
     begins only while fewer than `copy_repo.REWRITE_DELETES_AHEAD` of the namespace's
-    deletes are unapplied, and holds the rows of `vector_copy_fill.batch_rows`.
+    deletes are unapplied, and holds the rows of `batch_rows`.
 
     A turn stopped between a batch's insert and its delete, or before ClickHouse applied
     the delete, leaves the saved cursor behind rows it moved, and the next turn reads
@@ -682,7 +682,7 @@ async def _rewrite_held(t: _Turn) -> str | None:
     env, d = t.env, t.detail
     cents = await t.generation()
     lo, hi = (int(i) for i in d[methods.FILED_IDS])
-    rows_wanted = vector_copy_fill.batch_rows(cents.matrix.shape[1])
+    rows_wanted = batch_rows(cents.matrix.shape[1])
     s, c, u, i, v = d.get(_CURSOR) or (0, 0, "", 0, 0)
     after = (int(s), int(c), str(u), int(i), int(v))
     moved: list[copy_repo.RewriteKey] = []
@@ -714,7 +714,7 @@ async def _rewrite_held(t: _Turn) -> str | None:
             cents=cents,
             ids=(lo, hi),
             rows=rows,
-            deadline=began + vector_copy_fill.INSERT_BY_SECONDS,
+            deadline=began + INSERT_BY_SECONDS,
         )
         if not keys:
             break  # too late to commit inside the fill limit: read again
@@ -852,7 +852,7 @@ async def check_recall(
     (`RECALL_REFERENCE`), so a check that `spent()` cut goes on with them."""
     probes = max(settings.vector_ivf_probes, int(detail.get("probes") or 0))
     multiplier = max(settings.vector_ivf_codes_multiplier, int(detail.get("codes_multiplier") or 0))
-    reference = await _reference(
+    reference = await recall_reference(
         org,
         namespace,
         model=model,
@@ -885,7 +885,7 @@ async def check_recall(
 Reference = tuple[list[tuple[copy_repo.Key, list[float]]], list[dict[copy_repo.Key, float]]]
 
 
-async def _reference(
+async def recall_reference(
     org: str,
     namespace: str,
     *,
@@ -895,12 +895,12 @@ async def _reference(
     seed: int,
     spent: Callable[[], bool],
 ) -> Reference | None:
-    """The check's sampled stored vectors and the exact neighbours of each, of the
+    """A recall check's sampled stored vectors and the exact neighbours of each, of the
     namespace's `rows` copy rows, sampled under `seed`. The keys and the neighbours
-    scanned so far are kept in `detail`, so a check the pass's budget cut goes on with
-    them while the copy still holds every sampled row live and shown; else it samples
-    again. At least one exact scan a turn once sampled; None when the budget ran out
-    first."""
+    scanned so far are kept in `detail` (`RECALL_REFERENCE`), so a check the pass's
+    budget cut goes on with them while the copy still holds every sampled row live and
+    shown; else it samples again. At least one exact scan a turn once sampled; None when
+    the budget ran out first."""
     keys, exact = _kept_reference(detail.get(RECALL_REFERENCE))
     vectors = await copy_repo.recall_vectors(org, namespace, model=model, keys=keys) if keys else {}
     if keys and len(vectors) == len(keys):
@@ -948,11 +948,14 @@ def _kept_reference(held: object) -> tuple[list[copy_repo.Key], list[dict[copy_r
 def _widens(cents: ivf.Centroids, probes: int) -> bool:
     """Whether twice the probes are more clusters that the clamp would not cut: the
     fresh tier and the largest clusters of that many stay within the scan threshold.
-    Probes that cover every cluster already widen nothing."""
-    wider = min(len(cents.ids), probes * 2)
-    if wider == min(len(cents.ids), probes):
+    Probes that cover every cluster a route takes already widen nothing: an emptied one
+    is read whatever the probes (`ivf.probe_ids`)."""
+    empty = set(cents.empty)
+    routed = [int(c) for c in cents.ids if int(c) not in empty]
+    wider = min(len(routed), probes * 2)
+    if wider == min(len(routed), probes):
         return False
-    largest = sorted((cents.sizes.get(int(c), 0) for c in cents.ids), reverse=True)[:wider]
+    largest = sorted((cents.sizes.get(c, 0) for c in routed), reverse=True)[:wider]
     return cents.sizes.get(0, 0) + sum(largest) <= thresholds.scan_rows(_CLASS)
 
 
@@ -967,11 +970,10 @@ async def _recall(
     *,
     model: str,
 ) -> tuple[float, float]:
-    """Recall@10 of the clustered read on the sampled stored vectors, each one's own
-    row left out: with ties (`vi.neighbours_found`), and strictly by key. Each read asks
-    for the candidates a search of the default page asks for (`vi.CANDIDATE_COUNT`,
-    as the `hnsw` check does), since its codes shortlist is a multiple of them, and is
-    scored on its nearest RECALL_NEIGHBOURS."""
+    """Recall@10 of the clustered read on the sampled stored vectors, with ties and
+    strictly by key (`neighbours_read`). Each read asks for the candidates a search of
+    the default page asks for (`vi.CANDIDATE_COUNT`, as the `hnsw` check does), since
+    its codes shortlist is a multiple of them."""
     hits = strict = wanted = 0
     for (own, vec), reference in zip(sample, exact, strict=True):
         found = await read_candidates(
@@ -984,16 +986,26 @@ async def _recall(
             probes=probes,
             multiplier=multiplier,
         )
-        top = {
-            (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
-            for r in found
-        }
-        top.pop(own, None)
-        top = dict(list(top.items())[: vi.RECALL_NEIGHBOURS])
-        got, of = vi.neighbours_found(top, reference)
-        hits, wanted = hits + got, wanted + of
-        strict += len(top.keys() & reference.keys())
+        got, by_key, of = neighbours_read(own, reference, found)
+        hits, strict, wanted = hits + got, strict + by_key, wanted + of
     return vi.recall(hits, wanted), vi.recall(strict, wanted)
+
+
+def neighbours_read(
+    own: copy_repo.Key, reference: Mapping[copy_repo.Key, float], found: Sequence[Mapping[str, Any]]
+) -> tuple[int, int, int]:
+    """What a copy read of the sampled stored vector `own`, `found`, holds of its exact
+    neighbours `reference`, on its nearest RECALL_NEIGHBOURS with `own` left out: the
+    neighbours found with ties (`vi.neighbours_found`), those found by key, and of how
+    many."""
+    top = {
+        (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
+        for r in found
+    }
+    top.pop(own, None)
+    top = dict(list(top.items())[: vi.RECALL_NEIGHBOURS])
+    got, of = vi.neighbours_found(top, reference)
+    return got, len(top.keys() & reference.keys()), of
 
 
 async def read_candidates(
@@ -1026,7 +1038,7 @@ async def read_candidates(
 
 # What a `generation` row records of the build that trained it, beside `fresh_rows`:
 # the cluster ids its rows are filed under and what capped them, which the next
-# training reads, the generation `_to_members` (or the back-fill's) moved to the means
+# training reads, the generation `_to_members` moved to the means
 # of its clusters' rows (`vector_ivf_maintenance.OF_MEMBERS`), and the facts of its
 # training and its check.
 SERVED_FACTS: Final = (
@@ -1050,7 +1062,7 @@ async def serve_generation(
     `facts` and the fresh tier's rows (`sizes`): reads of an `ivf` namespace route by
     it, and its writers assign by it, from then on."""
     record = {key: facts.get(key) for key in SERVED_FACTS}
-    record["fresh_rows"] = sizes.get(0, 0)
+    record[vector_ivf_maintenance.FRESH_ROWS] = sizes.get(0, 0)
     await index_state.write_slot(
         DOCUMENT_INDEX,
         org,
@@ -1095,7 +1107,7 @@ async def _fail(t: _Turn, reason: str, value: str) -> str:
     d["reason"] = reason
     t.log("failed", reason=reason, recall=d.get("recall"), probes=d.get("probes"))
     written = await t.write(vi.FAILED)
-    build.record_failed(_COPY_TABLE_NAME, reason)
+    build.record_failed(COPY_TABLE_NAME, reason)
     return written
 
 
@@ -1117,8 +1129,6 @@ async def _settled(t: _Turn) -> str:
             return vi.FAILED
         t.log("begins again after its failure")
         return await _begin(t)
-    if t.env.slot(t.org, t.namespace, methods.COPY_SLOT)[0] != vi.READY:
-        return await _begin(t)
     if t.serving or d.get("reason") != ONE_CLUSTER:
         return vi.READY
     if state.build_age_ms < vi.AUDIT_SECONDS * 1000:
@@ -1127,6 +1137,17 @@ async def _settled(t: _Turn) -> str:
     if rows >= thresholds.scan_rows(_CLASS):
         return await _begin(t)
     return await t.write(vi.READY)
+
+
+def _owns(state: IndexState) -> bool:
+    """Whether the namespace's `build` row is the `ivf` build's to take: none, `off`, or
+    one that names `ivf` and is no move. A move's row is the move check's
+    (`vector_method_move`) and then the graph build's, which drops the graph it moved
+    from and writes `off` once the move passed; any other row is one a graph turn wrote
+    over a move's, which the graph build queues again (`build.lost_move`)."""
+    if state.build in ("", vi.OFF):
+        return True
+    return state.detail.get("method") == vi.IVF and state.move() is None
 
 
 def _turn_order(state: IndexState) -> tuple[int, int]:
@@ -1141,14 +1162,13 @@ def _turn_order(state: IndexState) -> tuple[int, int]:
 
 
 async def read_pass(after: build.AfterPass) -> Pass:
-    """The pass's own reads: the serving model, and the namespaces' `generation`, copy
-    and table rows with the bands they hold. Its builds in flight are the pass's
+    """The pass's own reads: the serving model, and the namespaces' `generation` and
+    table rows with the bands they hold. Its builds in flight are the pass's
     (`build.AfterPass.flights`): the budget and the slots are shared with the `hnsw`
     turns and every later build."""
-    with own_write_reads():
-        rows = await index_state.read_slots(
-            DOCUMENT_INDEX, [methods.GENERATION_SLOT, methods.COPY_SLOT, methods.TABLE_SLOT]
-        )
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.GENERATION_SLOT, methods.TABLE_SLOT]
+    )
     slots = {(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows}
     bands = {int(r["detail"].get("band") or 0) for r in rows if r["slot"] == methods.TABLE_SLOT} - {
         0
@@ -1169,9 +1189,10 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     that take work and the builds in flight the `hnsw` pass read (`build.AfterPass`),
     inside the budget of the worker's pass: none with every index turned off for the
     deployment, and none while a process below the centroids' migration is live. Its
-    outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing."""
-    build.seed_reasons(_COPY_TABLE_NAME, _FAIL_REASONS)
-    asked = [s for s in after.states if s.method == vi.IVF]
+    outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing. The
+    build takes a namespace whose `build` row is none, `off` or its own (`_owns`)."""
+    build.seed_reasons(COPY_TABLE_NAME, _FAIL_REASONS)
+    asked = [s for s in after.states if s.method == vi.IVF and _owns(s)]
     if not asked or budget.switched_off():
         return {}
     set_query_tag(QUERY_TAG)

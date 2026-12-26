@@ -11,6 +11,7 @@ import pytest
 
 from server.core.embedding_space import fingerprint as embedding_space_fingerprint
 from server.insights.app import provider_coordinator as coordinator
+from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION
 from server.settings import settings
 
 
@@ -23,6 +24,7 @@ def setup(monkeypatch):
     row = {"config_id": uuid4(), "state": "queued", "version": 1, "progress": "{}"}
     identity = ("compatible", "same-model", 8, "http://embed/v1", False)
     monkeypatch.setattr(coordinator, "configurations", AsyncMock(return_value=[row]))
+    monkeypatch.setattr(coordinator.instances, "fleet_at_cached", AsyncMock(return_value=True))
     monkeypatch.setattr(coordinator, "acknowledge_drain", AsyncMock(return_value=True))
     monkeypatch.setattr(coordinator, "distributed_drain", AsyncMock(return_value=True))
     monkeypatch.setattr(coordinator, "sweep_stopped", AsyncMock())
@@ -75,6 +77,22 @@ async def test_not_every_participant_drained_means_no_effects(setup, monkeypatch
     _, _, writes, step, _ = setup
     monkeypatch.setattr(coordinator, "distributed_drain", AsyncMock(return_value=False))
     await _step()
+    writes.assert_not_awaited()
+    step.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_no_drain_and_no_step_while_an_older_build_serves(setup, monkeypatch):
+    """A build before the migration from which document vectors are stored in their copy
+    alone publishes that copy empty: while one serves, this process acknowledges no change
+    and runs no step, so an older coordinator's barrier, which waits for it, never passes."""
+    _, _, writes, step, _ = setup
+    fleet = AsyncMock(return_value=False)
+    monkeypatch.setattr(coordinator.instances, "fleet_at_cached", fleet)
+    await _step()
+    fleet.assert_awaited_once_with(VECTORS_IN_COPY_MIGRATION)
+    coordinator.acknowledge_drain.assert_not_awaited()
+    coordinator.distributed_drain.assert_not_awaited()
     writes.assert_not_awaited()
     step.assert_not_awaited()
 

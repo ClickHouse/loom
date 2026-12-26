@@ -19,8 +19,8 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import authority_copy, cell_ch, governance_journal, pg
-from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS, sequential_quorum_insert_settings
+from server.core import authority_copy, cell_ch, ch_writes, governance_journal, pg
+from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.erasure.app import saga_steps
 from server.erasure.store import census, memory_names, predicates, steps_pg
@@ -44,6 +44,11 @@ def _found(statements: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tup
 
 def _table(sql: str) -> str:
     return sql.split(" FROM loom.")[1].split()[0]
+
+
+async def _same(conn: Any, org: str, names: list[str]) -> list[str]:
+    """The spellings as a copy whose rows need no other fold binds them."""
+    return names
 
 
 class _Conn:
@@ -103,6 +108,8 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append((sql, args))
+        if "octet_length(v) > length(v)" in sql:  # the names a spelling widens by: none
+            return []
         if "AS f(source_uri, floor, vfloor)" in sql:  # a purge's count of its addresses
             return self.addressed.get(sql.split(" FROM loom.")[1].split()[0], [])
         return [{"namespace": n, "n": 3} for n in self.namespaces]
@@ -238,6 +245,12 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
 ) -> None:
     conn = _Conn(namespaces=["n2", "n1"])
     _dedicated(monkeypatch, conn)
+    widened: list[tuple[Any, str, list[str]]] = []
+
+    async def widen(on: Any, org: str, names: list[str]) -> list[str]:
+        widened.append((on, org, names))
+        return [*names, "uÚ"]  # a fold of a name the copy's rows hold
+
     # The user's own rows and the heads naming them, not the namespaces' others, which go
     # only to be copied again.
     removed = await authority_copy.forget_user(
@@ -248,7 +261,10 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
         named=NAMED,
         encoded=ENCODED,
         bound={"memory_current": ["BOUND"]},
+        widen=widen,
     )
+    # The spellings bound as the copy's rows need them, read on the copy's connection.
+    assert widened == [(conn, "o", ["u"])]
     # Three rows in each namespace of each table.
     assert removed == 3 * 2 * len(authority_copy.SCOPE_TABLES)
     statements = conn.in_one_transaction()
@@ -260,7 +276,8 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
     # which no spelling matches: every head holding a name in base64 goes too. Each table
     # naming people is tested by its own predicate, with the arguments bound for it.
     people = {"knowledge_heads": "(NAMES($3) OR ENCODED)", "memory_current": "VERIFIED($3)"}
-    bound = {"knowledge_heads": ("o", "u", ["u"]), "memory_current": ("o", "u", ["u"], "BOUND")}
+    names = ["u", "uÚ"]
+    bound = {"knowledge_heads": ("o", "u", names), "memory_current": ("o", "u", names, "BOUND")}
     # The floor holds no user's row: it goes with the namespaces, uncounted.
     assert [_table(s) for s, _ in found] == list(authority_copy.SCOPE_TABLES)
     for (s, args), t in zip(found, authority_copy.SCOPE_TABLES, strict=True):
@@ -277,6 +294,37 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
 
 
 @pytest.mark.asyncio
+async def test_a_users_count_binds_the_spellings_the_copys_rows_widen_them_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the census of a user's rows in the copy binds their spellings as given: in
+    a database of the C locale a head naming the user with a capital beyond ASCII is left
+    uncounted, while `forget_user` removes it. The spellings are widened on the copy's
+    connection, and a namespace's count, which names nobody, widens nothing."""
+    widened: list[tuple[Any, str, list[str]]] = []
+
+    async def widen(on: Any, org: str, names: list[str]) -> list[str]:
+        widened.append((on, org, names))
+        return [*names, "uÚ"]  # a fold of a name the copy's rows hold
+
+    conn = _Conn()
+    _dedicated(monkeypatch, conn)
+    await authority_copy.residue(
+        COPY, "o", "user_id", "u", spellings=["u", "v\x00"], named=NAMED, widen=widen
+    )
+    assert widened == [(conn, "o", ["u"])]
+    counted = [(s, a) for s, a in conn.in_one_transaction() if s.startswith("SELECT count(*)")]
+    names = {_table(s): a[2] for s, a in counted if _table(s) in NAMED}
+    assert names == dict.fromkeys(NAMED, ["u", "uÚ"])
+
+    widened.clear()
+    conn = _Conn()
+    _dedicated(monkeypatch, conn)
+    await authority_copy.residue(COPY, "o", "namespace", ["n"], named=NAMED, widen=widen)
+    assert widened == []
+
+
+@pytest.mark.asyncio
 async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_the_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -287,7 +335,7 @@ async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_th
     conn = _Conn(namespaces=["n1"])
     _dedicated(monkeypatch, conn)
     removed = await authority_copy.forget_user(
-        COPY, "o", "u\x00", spellings=spellings, named=NAMED, encoded=ENCODED, bound={}
+        COPY, "o", "u\x00", spellings=spellings, named=NAMED, encoded=ENCODED, bound={}, widen=_same
     )
     assert removed == 3 * len(authority_copy.SCOPE_TABLES)
     statements = conn.in_one_transaction()
@@ -302,7 +350,7 @@ async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_th
     conn = _Conn(namespaces=["n1"])
     _dedicated(monkeypatch, conn)
     removed = await authority_copy.forget_user(
-        COPY, "o", "u\x00", spellings=["u\x00"], named=NAMED, encoded=ENCODED, bound={}
+        COPY, "o", "u\x00", spellings=["u\x00"], named=NAMED, encoded=ENCODED, bound={}, widen=_same
     )
     assert removed == 3 * len(authority_copy.SCOPE_TABLES)
     found = _found(conn.in_one_transaction())
@@ -311,7 +359,9 @@ async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_th
 
     conn = _Conn()
     _dedicated(monkeypatch, conn)
-    await authority_copy.residue(COPY, "o", "user_id", "u\x00", spellings=spellings, named=NAMED)
+    await authority_copy.residue(
+        COPY, "o", "user_id", "u\x00", spellings=spellings, named=NAMED, widen=_same
+    )
     counted = [(s, a) for s, a in conn.in_one_transaction() if s.startswith("SELECT count(*)")]
     assert not [s for s, _ in counted if "memory_journal_floor" in s]
     counts = [a for _, a in counted]
@@ -336,6 +386,7 @@ async def test_a_user_whose_spellings_postgres_can_store_takes_no_head_in_base64
         named=NAMED,
         encoded=ENCODED,
         bound={},
+        widen=_same,
     )
     found = [s for s, _ in _found(conn.in_one_transaction())]
     assert not [s for s in found if "ENCODED" in s]
@@ -356,7 +407,7 @@ async def test_a_namespace_postgres_cannot_store_is_left_out_of_a_list(
 
     conn = _Conn()
     _dedicated(monkeypatch, conn)
-    await authority_copy.residue(COPY, "o", "namespace", ["n", "a\x00"], named="f")
+    await authority_copy.residue(COPY, "o", "namespace", ["n", "a\x00"], named="f", widen=_same)
     counts = [a for s, a in conn.in_one_transaction() if s.startswith("SELECT count(*)")]
     assert counts and all(a == ("o", ["n"]) for a in counts)
 
@@ -832,6 +883,8 @@ def test_the_copy_holds_no_revision_and_a_floor_per_scope() -> None:
         # Another pre-copy of the same deployment: not the one the marker names.
         (("migrating", DEPLOYMENT), "c-2"),
         (("migrating", DEPLOYMENT), None),
+        # An abort of another copy of the deployment.
+        ((authority_copy.ABORTING, DEPLOYMENT), "c-2"),
     ],
 )
 async def test_a_postgres_that_is_not_the_marked_copy_loses_nothing(
@@ -845,12 +898,69 @@ async def test_a_postgres_that_is_not_the_marked_copy_loses_nothing(
     for removal in (
         authority_copy.forget(COPY, "o", ["n"]),
         authority_copy.forget_user(
-            COPY, "o", "u", spellings=["u"], named="false", encoded="false", bound={}
+            COPY, "o", "u", spellings=["u"], named="false", encoded="false", bound={}, widen=_same
         ),
     ):
         with pytest.raises(RuntimeError, match="does not name the `loom authority migrate`"):
             await removal
     assert not [s for s, _ in conn.statements if s.startswith(("DELETE", "UPDATE", "SELECT pg_"))]
+
+
+@pytest.mark.authority_copy
+@pytest.mark.asyncio
+async def test_a_removal_during_an_unfinished_abort_names_the_abort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a removal, an erasure's count or an org deletion's count that meets the
+    marked copy emptied by an `--abort` that has not finished changes anything there, or
+    tells the operator to fix a LOOM_PG_DSN that names the right Postgres instead of running
+    the abort again."""
+    conn = _Conn(namespaces=["n"], bound=(authority_copy.ABORTING, DEPLOYMENT), held=COPY.copy_id)
+    _dedicated(monkeypatch, conn)
+    for removal in (
+        authority_copy.forget(COPY, "o", ["n"]),
+        authority_copy.forget_user(
+            COPY, "o", "u", spellings=["u"], named="false", encoded="false", bound={}, widen=_same
+        ),
+        authority_copy.forget_org(COPY, "o", lambda: 1.0),
+        authority_copy.org_residue(COPY, "o", lambda: 1.0),
+        authority_copy.residue(COPY, "o", "namespace", ["n"], named="false", widen=_same),
+        authority_copy.residue(COPY, "o", "user_id", "u", named="false", widen=_same),
+    ):
+        with pytest.raises(RuntimeError, match=r"--abort` of the pre-copy .* run it again"):
+            await removal
+    assert not [s for s, _ in conn.statements if s.startswith(("DELETE", "UPDATE", "SELECT pg_"))]
+
+
+@pytest.mark.authority_copy
+@pytest.mark.asyncio
+async def test_a_privacy_purge_during_an_unfinished_abort_names_the_abort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a privacy purge's removal from the copy (`forget` of its namespace, after
+    its ClickHouse deletes) or its residue count (`address_residue` of its addresses) that
+    meets the marked copy emptied by an `--abort` that has not finished reads or changes
+    anything there, or says other than to run the abort again: the worker leaves the purge's
+    batch `removed` for its next walk."""
+    conn = _Conn(
+        bound=(authority_copy.ABORTING, DEPLOYMENT),
+        held=COPY.copy_id,
+        addressed={"knowledge_heads": [{"source_uri": "a.md", "n": 1}]},
+    )
+    _dedicated(monkeypatch, conn)
+    for step in (
+        authority_copy.forget(COPY, "o", ["n"]),
+        authority_copy.address_residue(COPY, "o", "n", ["a.md"], [2], [1]),
+    ):
+        with pytest.raises(RuntimeError) as raised:
+            await step
+        assert str(raised.value) == (
+            "a `loom authority migrate --abort` of the pre-copy c-1 has emptied it and not "
+            "finished: run it again, and this erasure, redaction, document purge or org "
+            "deletion then leaves the copy alone"
+        )
+    read = ("DELETE", "UPDATE", "SELECT pg_", "SELECT t.source_uri")
+    assert not [s for s, _ in conn.statements if s.startswith(read)]
 
 
 @pytest.mark.authority_copy
@@ -875,20 +985,28 @@ async def test_a_value_postgres_cannot_store_reaches_no_connection(
     assert await authority_copy.forget(COPY, "o", ["a\x00", "b\ud800"]) == 0
     assert await authority_copy.forget(COPY, "o\x00", ["n"]) == 0
     removed = await authority_copy.forget_user(
-        COPY, "o\x00", "u", spellings=["u"], named="f", encoded="f", bound={}
+        COPY, "o\x00", "u", spellings=["u"], named="f", encoded="f", bound={}, widen=_same
     )
     assert removed == 0
     zero = dict.fromkeys(authority_copy.residue_tables(), 0)
-    assert await authority_copy.residue(COPY, "o", "namespace", ["a\x00"], named="f") == zero
-    assert await authority_copy.residue(COPY, "o", "user_id", "u\ud800", named="f") == zero
+    assert (
+        await authority_copy.residue(COPY, "o", "namespace", ["a\x00"], named="f", widen=_same)
+        == zero
+    )
+    assert (
+        await authority_copy.residue(COPY, "o", "user_id", "u\ud800", named="f", widen=_same)
+        == zero
+    )
     # The census binds the user id among the spellings: one no spelling of which Postgres
     # can store is held by no head the census can match.
     unstorable = await authority_copy.residue(
-        COPY, "o", "user_id", "u\ud800", spellings=["u\ud800"], named="f"
+        COPY, "o", "user_id", "u\ud800", spellings=["u\ud800"], named="f", widen=_same
     )
     assert unstorable == zero
     assert (
-        await authority_copy.residue(COPY, "o\x00", "user_id", "u", spellings=["u"], named="f")
+        await authority_copy.residue(
+            COPY, "o\x00", "user_id", "u", spellings=["u"], named="f", widen=_same
+        )
         == zero
     )
     assert await authority_copy.address_residue(COPY, "o", "n", ["a\x00.md"], [1], [1]) == []
@@ -906,14 +1024,31 @@ async def test_a_process_without_the_copys_postgres_fails_the_step(
 
 
 class _MarkerCH:
-    def __init__(self, n: int) -> None:
-        self.n = n
+    """A ClickHouse marking `n` copies, whose marker table has `replicas` replicas, and
+    `held` quorum entries in Keeper."""
+
+    def __init__(self, n: int, replicas: int = 2, held: int = 0) -> None:
+        self.n, self.replicas, self.held = n, replicas, held
         self.asked = 0
         self.inserted: list[Any] = []
+        self.counted: list[Any] = []  # the parameters of each count of the replicas
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+        if "FROM system.replicas" in sql:
+            self.counted.append(params)
+            return {
+                "total_replicas": self.replicas,
+                "engine": "ReplicatedMergeTree",
+                "zookeeper_path": "/z",
+            }
+        if "FROM system.zookeeper" in sql:
+            self.counted.append(params)
+            return {"n": self.held}
         self.asked += 1
-        assert "FROM loom.authority_copy" in sql
+        # Every copy it names, however many first passes raced.
+        assert sql.startswith(
+            "SELECT groupUniqArray((deployment_id, copy_id)) AS m FROM loom.authority_copy "
+        )
         # A replica sees a marker another one wrote.
         assert sql.endswith(f"SETTINGS select_sequential_consistency = 1, {cell_ch.WHOLE_SETTINGS}")
         copies = [COPY, authority_copy.Marker(DEPLOYMENT, "c-2")][: self.n]
@@ -928,11 +1063,25 @@ class _MarkerCH:
 async def test_the_marker_counts_only_under_the_clickhouse_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when the marker read answers a copy under the Postgres authority (or reads
+    ClickHouse there at all), misses the one marker under the ClickHouse authority, or
+    answers one of two markers instead of refusing with both, its advice and the marker's
+    table in the configured database."""
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     assert await authority_copy.marker(_MarkerCH(1)) == COPY
     assert await authority_copy.marker(_MarkerCH(0)) is None
     # Two first passes raced: neither copy is the one, so erasures fail closed.
-    with pytest.raises(authority_copy.TwoMarkers, match="c-1, c-2"):
+    with pytest.raises(authority_copy.TwoMarkers) as raised:
+        await authority_copy.marker(_MarkerCH(2))
+    assert raised.value.marked == [COPY, authority_copy.Marker(DEPLOYMENT, "c-2")]
+    assert str(raised.value) == (
+        "loom.authority_copy names more than one pre-copy (c-1, c-2): keep the one to move "
+        "to, and undo each other one with `loom authority migrate --abort` and LOOM_PG_DSN "
+        "naming its Postgres; delete a row by its copy_id only when its Postgres is gone"
+    )
+    # The table as the operator finds it: in the configured database.
+    monkeypatch.setattr(settings, "ch_database", "prod")
+    with pytest.raises(authority_copy.TwoMarkers, match=r"^prod\.authority_copy names more"):
         await authority_copy.marker(_MarkerCH(2))
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     unread = _MarkerCH(1)
@@ -941,18 +1090,38 @@ async def test_the_marker_counts_only_under_the_clickhouse_authority(
 
 
 @pytest.mark.asyncio
-async def test_the_marker_is_written_with_a_quorum() -> None:
-    """Fails when the marker is written so that a sequentially consistent read on
-    another replica can miss it, or so that its wait is unbounded."""
-    ch = _MarkerCH(0)
+@pytest.mark.parametrize(("replicas", "quorum"), [(1, 1), (2, "auto")])
+async def test_the_marker_is_written_with_a_quorum(replicas: int, quorum: Any) -> None:
+    """Fails when the marker is written so that a sequentially consistent read on another
+    replica can miss it, so that its wait is unbounded, or with `insert_quorum = 'auto'` on
+    a table with one replica, which fails once `insert_quorum_timeout` passes
+    (`quorum_insert_settings`)."""
+    ch = _MarkerCH(0, replicas)
     await authority_copy.mark(ch, COPY)
     [(table, rows, written)] = ch.inserted
     assert table == authority_copy.MARKER
     assert rows == [{"deployment_id": DEPLOYMENT, "copy_id": COPY.copy_id}]
-    assert written == sequential_quorum_insert_settings()
-    assert written["async_insert"] == 0 and written["insert_quorum"] == "auto"
-    assert written["insert_quorum_parallel"] == 0
-    assert written["insert_quorum_timeout"] == QUORUM_INSERT_TIMEOUT_MS
+    assert written == {
+        "async_insert": 0,
+        "wait_for_async_insert": 1,
+        "insert_quorum": quorum,
+        "insert_quorum_parallel": 0,
+        "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
+    }
+    assert ch.counted == [{"d": "loom", "t": "authority_copy"}] + (
+        [{"p": "/z/quorum"}] if replicas == 1 else []
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_marker_a_sequentially_consistent_read_would_miss_is_not_written() -> None:
+    """Fails when the marker is written to a table with one replica whose Keeper holds a
+    quorum insert's state: every erasure's sequentially consistent read would miss it, and
+    each pass would mark again and refuse its read-back."""
+    ch = _MarkerCH(0, replicas=1, held=1)
+    with pytest.raises(ch_writes.QuorumUnseen, match="^loom.authority_copy has one replica"):
+        await authority_copy.mark(ch, COPY)
+    assert ch.inserted == []
 
 
 def _no_marker(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1014,6 +1183,7 @@ async def test_the_saga_steps_reach_the_copy_while_it_exists(
         "named": steps_pg.pg_people(),
         "encoded": steps_pg.pg_encoded_people(),
         "bound": steps_pg.pg_people_args(["u", "u-alias"], OWN),
+        "widen": steps_pg.pg_people_spellings,
     }
     assert calls == [
         (COPY, "o", ["n"]),
@@ -1042,6 +1212,7 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
                 "knowledge_source_listings.delete",
                 "knowledge_source_stats.delete",
                 "knowledge_catalog_index.delete",
+                "knowledge_source_passes.delete",
                 "knowledge_group_members.delete",
                 "knowledge_mirrors.forget",
                 "pg_knowledge_mirrors.forget",
@@ -1061,7 +1232,7 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     step is skipped."""
     from server.core import namespace_write_marks
     from server.erasure.app import backends as erasure_backends
-    from server.erasure.app import saga
+    from server.erasure.app import owner_notices, saga
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import pg_ledger as erasure_pg_ledger
 
@@ -1109,6 +1280,10 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
     monkeypatch.setattr(saga, "pin_person_hashes", bump)  # no directory to read
     monkeypatch.setattr(erasure_pg_ledger, "reopen", reopen)
+    # A namespace saga's owner steps, which run under either authority.
+    capture, notify = owner_notices.CAPTURE_STEP, owner_notices.NOTIFY_STEP
+    monkeypatch.setattr(owner_notices, "capture_namespace", step(capture)[1])
+    monkeypatch.setattr(owner_notices, "notify_namespace", step(notify)[1])
 
     skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
     own = [n for n, _ in steps if n != skipped]
@@ -1131,15 +1306,15 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     checkpoints.clear()
     reopened.clear()
     await saga._saga_namespace("o", "ns", completed=set(), row=row, verify={}, external=False)
-    expected = [*own, "verify.residue"]
+    expected = [capture, *own, notify, "verify.residue"]
     checkpointed = len(expected) + 1
     assert ran == expected
     assert len(checkpoints) == checkpointed
     assert all(skipped not in names for names in checkpoints)
     assert reopened == reopens(checkpointed)
-    # One read per step that runs: `erasure_hold_waits.record` and `verify.residue` enter
-    # the erased scope too.
-    assert len(mirror_reads) == checkpointed
+    # One read per step that runs but the notify step, which enters no scope:
+    # `erasure_hold_waits.record` and `verify.residue` enter the erased scope too.
+    assert len(mirror_reads) == checkpointed - 1
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,7 @@
 // A namespace's declared structure: typed-record schemas and their records, the profile
 // schema, the graph's ontology and the category registry.
 import { post } from "../api";
-import type { Coverage, Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, ReadCoverage, RequestOpts } from "../api";
 import { docsText } from "../lib/docsText";
 import { ApiError } from "../lib/errors";
 import { requireApplied } from "../lib/notApplied";
@@ -86,12 +86,13 @@ export const RECORD_LIMIT = 100;
 
 /** The records of a schema: the active ones, or with a time the records of then.
  *  `known_as_of` is a record time and `as_of` a world time; an answer for a time carries
- *  `coverage`, and one without it is not an answer for the time asked. */
+ *  the past-time `coverage`, and one without it is not an answer for the time asked
+ *  (`pastCoverage`). Every answer carries a block. */
 export async function queryRecords(
   id: Scope,
   schemaName: string,
   opts: RequestOpts & { known_as_of?: string | null; as_of?: string | null } = {},
-): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | null }> {
+): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | ReadCoverage | null }> {
   return post(
     "/v1/memory.record.query",
     {
@@ -248,6 +249,16 @@ export interface EntityMatchKey {
   contact: boolean;
 }
 
+/** The approved live operation that reads an entity kind's record's current state, with
+ *  the record's key as its `key_param` (`server/memory/domain/entity_kinds.py::LiveBinding`):
+ *  a read of a record carries it as the call to make. */
+export interface EntityLiveBinding {
+  /** A live source's name in the kind's namespace. */
+  registration: string;
+  operation: string;
+  key_param: string;
+}
+
 /** An entity kind's identity spec, on an entity type
  *  (`server/memory/domain/entity_kinds.py::EntitySpec`): patterns and field names, never a
  *  value. */
@@ -267,6 +278,8 @@ export interface EntitySpec {
   suggest_min_score: number;
   /** The kind's records are people. */
   person: boolean;
+  /** Set through the API; null: none. A spec sent without it keeps the stored one. */
+  live?: EntityLiveBinding | null;
 }
 
 /** One refusal of a spec, as a 422 lists them in `refusals`: `field` is the spec's path
@@ -352,6 +365,10 @@ export interface OntologyEntry extends Partial<RelationFields> {
   memory_facts_own?: boolean;
   /** Problems with the term, each with how to fix it. */
   warnings?: TermWarning[];
+  /** Where a file or a starter last set the term: `file:<source>[@<commit>]`, `file:` for a
+   *  file applied with no label, `starter:<name>@<version>`. A write made here keeps it; ""
+   *  when neither ever set the term. */
+  source?: string;
 }
 
 /** The spellings Loom's decision relations hold, their names and inverses, read off a listing's
@@ -388,6 +405,18 @@ export interface OntologyList {
   /** Problems with the vocabulary as a whole, such as more accepted entity types than
    *  extraction offers per input; none when unset. */
   warnings?: TermWarning[];
+  /** The version of each labelled file the namespace last applied, latest first; empty
+   *  when none was applied, they could not be read, or from a server a release behind. */
+  files?: AppliedFile[];
+}
+
+/** The version of a file an apply recorded (`namespace.list_ontology`'s `files`). */
+export interface AppliedFile {
+  source: string;
+  commit: string;
+  at: string;
+  by: string;
+  terms_written: number;
 }
 
 /** An entry with the vocabulary fields a server before them leaves out, at their defaults,
@@ -427,8 +456,14 @@ export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<O
     degraded?: string[];
     delivery?: VocabularyDelivery | null;
     section_warnings?: TermWarning[];
+    files?: AppliedFile[];
   }>("/v1/namespace.list_ontology", { ...scope(id), status: null }, opts.signal);
-  return { entries: marked(r), delivery: r.delivery ?? null, warnings: r.section_warnings ?? [] };
+  return {
+    entries: marked(r),
+    delivery: r.delivery ?? null,
+    warnings: r.section_warnings ?? [],
+    files: r.files ?? [],
+  };
 }
 
 /** The terms of every status, kind and origin whose name or alias the server folds as one
@@ -847,16 +882,30 @@ export async function listDerivedRules(id: Scope, opts: RequestOpts = {}): Promi
 }
 
 /** POST /v1/namespace.register_ontology with `derived`: stores the rule `name`, accepted
- *  unless `status` says otherwise. A server that ignored `derived` throws NotAppliedError. */
+ *  unless `status` says otherwise. An edit sends the listed rule's `sha256` as
+ *  `if_match_sha256`, so a rule changed since it was read is refused with 409
+ *  (`termMoved`), and a busy answer is sent once more as a term's save is
+ *  (`sentTwiceIfBusy`). A server that ignored `derived` throws NotAppliedError. */
 export async function registerDerivedRule(
   id: Scope,
   name: string,
   rule: DerivedRule,
-  term: { description: string; status: OntologyStatus } = { description: "", status: "accepted" },
+  term: { description: string; status: OntologyStatus; sha256?: string } = { description: "", status: "accepted" },
 ): Promise<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }> {
-  const answer = await post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
-    "/v1/namespace.register_ontology",
-    { ...scope(id), kind: "relation_verb", name, cardinality: "", ...term, derived: rule },
+  const { sha256, ...fields } = term;
+  const answer = await sentTwiceIfBusy(() =>
+    post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
+      "/v1/namespace.register_ontology",
+      {
+        ...scope(id),
+        kind: "relation_verb",
+        name,
+        cardinality: "",
+        ...fields,
+        derived: rule,
+        ...(sha256 ? { if_match_sha256: sha256 } : {}),
+      },
+    ),
   );
   return requireApplied("namespace.register_ontology", answer, ["derived"]);
 }
@@ -955,4 +1004,164 @@ export async function registerCategory(
     description,
     ...(ifMatchSha256 ? { if_match_sha256: ifMatchSha256 } : {}),
   });
+}
+
+/** Remove a category no memory is filed under, at the SHA-256 of the description read.
+ *  `removed: false` when no live category has the name. A 409 `PRECONDITION_FAILED` says why
+ *  it stays (`categoryKept`). */
+export async function removeCategory(
+  id: Scope,
+  name: string,
+  ifMatchSha256: string,
+): Promise<{ removed: boolean; category_id: string }> {
+  return post("/v1/namespace.remove_category", { ...scope(id), name, if_match_sha256: ifMatchSha256 });
+}
+
+/** Why a removal left the category in place, from its 409: memories are filed under it
+ *  (`in_use`, with how many), or its description changed since it was read (`moved`). Null
+ *  for any other failure. */
+export function categoryKept(e: unknown): { in_use: number } | "moved" | null {
+  if (!(e instanceof ApiError) || e.status !== 409) return null;
+  if (e.detail.reason === "category_moved") return "moved";
+  if (e.detail.reason !== "category_in_use") return null;
+  return { in_use: typeof e.detail.item_count === "number" ? e.detail.item_count : 0 };
+}
+
+/** The formats a vocabulary file is written in. */
+export type OntologyFileFormat = "yaml" | "json";
+
+/** A vocabulary file as `namespace.export_ontology` answers it: the loom-ontology/1
+ *  document, how many terms it holds and what it leaves out, code refs in repositories the
+ *  caller cannot read (counted, never named) and terms this server cannot read
+ *  (`kind/name`). */
+export interface OntologyExport {
+  document: string;
+  format: OntologyFileFormat;
+  terms: number;
+  partial: { code_refs_hidden: number; unreadable: string[] };
+}
+
+/** POST /v1/namespace.export_ontology: the namespace's vocabulary as a file, with each
+ *  term's meta when `withMeta`; a server without the op answers as for an absent op
+ *  (`isOpAbsent`). */
+export async function exportOntology(
+  id: Scope,
+  { format, withMeta }: { format: OntologyFileFormat; withMeta: boolean },
+): Promise<OntologyExport> {
+  return post("/v1/namespace.export_ontology", { ...scope(id), format, with_meta: withMeta });
+}
+
+/** What applying a file does to one term (`namespace.plan_ontology`'s rows). */
+export type PlanAction =
+  | "same"
+  | "add"
+  | "change"
+  | "kept"
+  | "conflict"
+  | "retire"
+  | "follow"
+  | "hide"
+  | "show"
+  | "refused"
+  | "untouched";
+
+/** A field whose versions differ: in the base, in Loom, in the file and as written. */
+export interface PlanField {
+  field: string;
+  base?: unknown;
+  loom?: unknown;
+  file?: unknown;
+  result?: unknown;
+  conflict?: boolean;
+}
+
+export interface PlanRow {
+  kind: OntologyKind;
+  name: string;
+  action: PlanAction;
+  /** Why a conflict is one: `changed_in_loom`, `both_added` or `changed_since_preview`. */
+  cause?: string;
+  by?: string;
+  at?: string | null;
+  fields?: PlanField[];
+  consequence?: string;
+  sha256: string;
+  refusal?: { reason: string; field: string; text: string } | null;
+  /** What writing the row as planned does to the count of accepted entity types. */
+  type_delta?: number;
+}
+
+export interface TermRef {
+  kind: OntologyKind;
+  name: string;
+}
+
+/** A plan of a loom-ontology/1 file: one row per term, and what an apply sends to write
+ *  exactly it (`expect`). */
+export interface OntologyPlan {
+  rows: PlanRow[];
+  totals: Record<string, number>;
+  plan_sha256: string;
+  expect: { kind: OntologyKind; name: string; sha256: string }[];
+  scope_mismatch?: string | null;
+  first_types?: string | null;
+  types_accepted?: number;
+  offered_per_input?: number;
+}
+
+/** What an apply wrote: the plan it applied, the term rows stored and the refused terms
+ *  `on_refusal: "skip"` left out. */
+export interface OntologyApplied extends OntologyPlan {
+  applied: { written: number; skipped: TermRef[] };
+}
+
+/** What a plan or an apply of a file is sent. No `source` is sent from here: the file
+ *  record is for a file a repository keeps, applied by its workflow or `loom ontology apply`. */
+export interface PlanRequest {
+  document: string;
+  format: OntologyFileFormat;
+  base?: string;
+  mode?: "create_update" | "create_only";
+  prune?: boolean;
+  retarget?: boolean;
+  takeFile?: TermRef[];
+  keepLoom?: TermRef[];
+  only?: TermRef[];
+  keepSource?: boolean;
+  onRefusal?: "stop" | "skip";
+  status?: "accepted" | "pending";
+}
+
+function planBody(id: Scope, r: PlanRequest) {
+  return {
+    ...scope(id),
+    document: r.document,
+    format: r.format,
+    ...(r.base !== undefined ? { base: r.base } : {}),
+    ...(r.mode ? { mode: r.mode } : {}),
+    ...(r.prune ? { prune: true } : {}),
+    ...(r.retarget ? { retarget: true } : {}),
+    ...(r.takeFile?.length ? { take_file: r.takeFile } : {}),
+    ...(r.keepLoom?.length ? { keep_loom: r.keepLoom } : {}),
+    ...(r.only ? { only: r.only } : {}),
+    ...(r.keepSource ? { keep_source: true } : {}),
+    ...(r.onRefusal ? { on_refusal: r.onRefusal } : {}),
+    ...(r.status ? { status: r.status } : {}),
+  };
+}
+
+/** POST /v1/namespace.plan_ontology: what applying the file would change, term by term;
+ *  writes nothing, so a viewer may call it. */
+export async function planOntology(id: Scope, r: PlanRequest, opts: RequestOpts = {}): Promise<OntologyPlan> {
+  return post("/v1/namespace.plan_ontology", planBody(id, r), opts.signal);
+}
+
+/** POST /v1/namespace.apply_ontology with the plan's `expect`, so it writes exactly what the
+ *  plan previewed; a term changed since is a 422 `plan_refused` row `changed_since_preview`. */
+export async function applyOntology(
+  id: Scope,
+  r: PlanRequest,
+  expect: OntologyPlan["expect"],
+): Promise<OntologyApplied> {
+  return post("/v1/namespace.apply_ontology", { ...planBody(id, r), expect });
 }

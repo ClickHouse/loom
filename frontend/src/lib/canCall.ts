@@ -74,6 +74,8 @@ export const OP_MIN_ROLE = {
   "knowledge.source.set_rules": ADMIN,
   // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
   "code.repo.set_documents": ADMIN,
+  // The card's audience grants (`canCallOn`): Add group, Remove and the public grant.
+  "code.repo.set_access": ADMIN,
   // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
   // page's documents card (`callReason`).
   "knowledge.inspect": VIEWER,

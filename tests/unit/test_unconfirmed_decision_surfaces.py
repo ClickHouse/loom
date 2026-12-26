@@ -97,12 +97,8 @@ _FLAGS = [
         "offset_text": "12:34 into the recording",
     },
 ]
-_CHECKS = [
-    "Check the number 18% at 12:34 into the recording",
-    "Check the name Russia at 12:34 into the recording, it may be Rusk",
-]
-# A block pasted into a prompt fences the flag's words and suggested term on a row of any
-# class: the flag keeps no class of them (`check_flags.check_line`).
+# A block or line pasted into a prompt fences the flag's words and suggested term on a row
+# of any class: the flag keeps no class of them (`check_flags.check_line`).
 _FENCED_CHECKS = [
     f"Check the number {prompt_fence.fenced_line('text', '18%')} at 12:34 into the recording",
     f"Check the name {prompt_fence.fenced_line('text', 'Russia')} at 12:34 into the recording,"
@@ -111,11 +107,14 @@ _FENCED_CHECKS = [
 
 
 def test_a_loom_search_hit_line_prints_its_open_check_flags_under_it() -> None:
+    """A later page prints the plain hit lines, which fence a check line's words and
+    suggested term as the first page's reader block does. Fails when they print as
+    written."""
     from server.transport.mcp_tools import _memory_section_lines
 
     lines = _memory_section_lines({}, [_hit(**UNCONFIRMED, check_flags=_FLAGS)], 10)
     at = next(i for i, line in enumerate(lines) if line.startswith("  - [store]"))
-    assert lines[at + 1 : at + 3] == [f"    {c}" for c in _CHECKS]
+    assert lines[at + 1 : at + 3] == [f"    {c}" for c in _FENCED_CHECKS]
     reviewed = [{**f, "reviewed": True} for f in _FLAGS]
     checked = _memory_section_lines({}, [_hit(**CONFIRMED, check_flags=reviewed)], 10)
     assert not any("Check the " in line for line in checked)
@@ -160,6 +159,37 @@ def test_a_loom_search_whose_only_fence_is_a_check_line_says_what_the_markers_me
     note, marker = prompt_fence.UNTRUSTED_NOTE, prompt_fence.DATA_FENCE_MARK.search(text)
     assert text.count(note) == 1 and marker is not None
     assert text.index(note) < text.index("Memory hits:") < marker.start()
+
+
+def test_a_later_loom_search_page_says_what_its_fenced_check_lines_mean() -> None:
+    """A later page, or a private note on any page, prints plain hit lines: an asserted
+    decision's open check line fences its words there too, and the text prints the sentence
+    on the markers once, before the hits. Fails when the check line prints as written, or
+    when the sentence is left out because no hit is copied."""
+    from server.transport.mcp_tools import search_answer
+
+    hit = _hit(**UNCONFIRMED, source_class="asserted", check_flags=_FLAGS)
+    note = prompt_fence.UNTRUSTED_NOTE
+    for memory, head in (
+        ({"results": [hit]}, "Memory hits:"),
+        ({"results": [], "private_results": [hit]}, "Your private notes"),
+    ):
+        payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+        text = search_answer(payload, {"query": "q"}, "eng")["content"][0]["text"]
+        marker = prompt_fence.DATA_FENCE_MARK.search(text)
+        assert text.count(note) == 1 and marker is not None, head
+        assert text.index(note) < text.index(head) < marker.start(), head
+        assert all(c in text for c in _FENCED_CHECKS), head
+    # Every flag reviewed: no check line, no fence and no sentence.
+    reviewed = _hit(**CONFIRMED, check_flags=[{**f, "reviewed": True} for f in _FLAGS])
+    payload = {
+        "memory": {"results": [reviewed]},
+        "knowledge": {},
+        "profile": {},
+        "conversations": {},
+    }
+    text = search_answer(payload, {"query": "q"}, "eng")["content"][0]["text"]
+    assert note not in text and prompt_fence.DATA_FENCE_MARK.search(text) is None
 
 
 def test_the_reader_block_and_the_cli_label_an_unconfirmed_chat_decision() -> None:

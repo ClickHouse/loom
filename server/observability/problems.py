@@ -152,6 +152,9 @@ class HealthState:
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
+    # Why the online answer judge grades nothing while its sample rate is above 0
+    # (`answer_judge.readiness()`): '' when it is ready or off.
+    answer_judge_unready: str = ""
     # Why this process found the SQL surface admitting no row under the Postgres authority
     # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
     sql_surface_closed: str | None = None
@@ -214,6 +217,9 @@ class HealthState:
     # Audit rows this process could not write, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Trace roots this process exported in the last hour that no entry point or registered
+    # origin opened (`roots.orphan_roots_last_hour()`); None = no trace census here.
+    trace_orphans: int | None = None
     # Each model endpoint host this process called over plain HTTP or with no key in the
     # last hour, with the worse of the two: `plain_http` or `keyless`
     # (`endpoint_posture.observed()`). Empty before boot.
@@ -238,6 +244,9 @@ class HealthState:
     egress_mode_ignored: str | None = None
     # The security canary's newest round (`CanaryHealth`); None = not read here.
     security_canary: CanaryHealth | None = None
+    # Why this process's outbound screen last could not run, within the last 15 minutes
+    # (`server.knowledge.app.outbound_screen.recent_unavailable`); '' = it could.
+    outbound_screen_unavailable: str = ""
     # Whether the security canary's problems are listed: a platform admin's `/v1/health`.
     # `/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
     # canary does not run, tells an attacker when to try, so anyone else reads none of them.
@@ -1933,6 +1942,32 @@ def _audit_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _trace_problems(st: HealthState) -> list[Problem]:
+    """One `trace_orphans` warning while this process exported trace roots, in the last
+    hour, that no entry point or registered origin opened. A `warn`: every request was
+    served. `/v1/health` answers anyone, so it names a count, never a span or a tenant."""
+    n = st.trace_orphans or 0
+    if n <= 0:
+        return []
+    noun = "trace root" if n == 1 else "trace roots"
+    return [
+        Problem(
+            "trace_orphans",
+            "warn",
+            f"This process exported {n} {noun} in the last hour that no request, worker "
+            "pass or registered origin opened: their spans show apart from the work that "
+            "caused them.",
+            "Find them in the trace store your exporter writes to (otel_exporter: the "
+            "ClickHouse otel_traces table or the OTLP endpoint), by the span attribute "
+            "`loom.trace.orphan` = true; the span name and instrumentation scope name the "
+            "code that opened them, which needs a root or to run untraced. The count is "
+            "this process's; LoomTraceOrphans fires on it above the chart's "
+            "traceOrphansThreshold and clears an hour after the last one.",
+            source="runtime",
+        )
+    ]
+
+
 # Hosts the `egress_refused` message names at most; the rest are counted.
 _EGRESS_NAMED = 5
 # What a ledger row's mode says happened to the call.
@@ -2093,6 +2128,24 @@ def _security_canary_problems(st: HealthState) -> list[Problem]:
     return problems
 
 
+def _outbound_screen_problems(st: HealthState) -> list[Problem]:
+    """`outbound_screen_unavailable` while a screen of this process could not run in the
+    last 15 minutes: the answers it held were withheld, never sent unscreened."""
+    if not (reason := st.outbound_screen_unavailable):
+        return []
+    return [
+        Problem(
+            "outbound_screen_unavailable",
+            "warn",
+            f"The outbound screen could not run ({reason}); answers for shared audiences are "
+            "withheld while it cannot.",
+            "Check the term count against outbound_screen_terms_max, ClickHouse, and "
+            "outbound_screen_classifier_model.",
+            source="outbound_screen",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -2121,6 +2174,60 @@ def _sql_surface_problems(state: HealthState) -> list[Problem]:
     return [Problem("sql_surface_unprovisioned", "warn", message, fix, source="runtime")]
 
 
+# Each reason the online answer judge is not ready, in words, and what clears it. The
+# calibration fixes name the docs section first: a chart or image install has no `bench/`
+# until its operator takes a source checkout, which that section says.
+_JUDGE_WHY: Final[Mapping[str, str]] = {
+    "llm_disabled": "LOOM_LLM_PROVIDER=none runs no server-side LLM job",
+    "no_model": "no judge model is set",
+    "no_key": "the judge model's provider has no API key",
+    "same_family": "the judge model is of the assistant model's family",
+    "no_calibration": "it has no calibration snapshot",
+    "calibration_mismatch": "its calibration snapshot is for another judge",
+    "calibration_failing": "its calibration snapshot fails the trust thresholds",
+}
+_JUDGE_FIX: Final[Mapping[str, str]] = {
+    "llm_disabled": "Choose an LLM in Settings → Models & keys or set LOOM_LLM_PROVIDER, or "
+    "set answer_judge_sample_rate to 0.",
+    "no_model": "Set a judge model of another family than the assistant's with `loom settings "
+    "set answer_judge_model <model>`, or set answer_judge_sample_rate to 0.",
+    "no_key": "Set the API key of the provider answer_judge_model runs on, or set "
+    "answer_judge_model to a model whose provider key is set.",
+    "same_family": "Set a judge model of another family than the assistant's with `loom "
+    "settings set answer_judge_model <model>`: a model whose name starts with claude is "
+    "anthropic's, with gpt, o1, o3, o4 or chatgpt openai's, and any other is of the "
+    "provider it runs on.",
+    "no_calibration": "Follow docs/architecture/assistant.md#calibrate-the-judge: from a "
+    "source checkout, judge a labelled set with bench/judge_calibration.py --mode "
+    "online-judge, write its snapshot with --mode snapshot, and set "
+    "answer_judge_calibration to it; or set answer_judge_sample_rate to 0.",
+    "calibration_mismatch": "Follow docs/architecture/assistant.md#calibrate-the-judge for "
+    "the fingerprint /v1/health shows under answer_judge, and set answer_judge_calibration "
+    "to its snapshot.",
+    "calibration_failing": "Follow docs/architecture/assistant.md#calibrate-the-judge with "
+    "more labels or another judge model, or set answer_judge_sample_rate to 0.",
+}
+
+
+def _answer_judge_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """An online answer judge that is on but grades nothing, named in words."""
+    del settings
+    reason = state.answer_judge_unready
+    if not reason:
+        return []
+    return [
+        Problem(
+            "answer_judge_unready",
+            "warn",
+            f"The online answer judge judges nothing: {_JUDGE_WHY.get(reason, 'it is not ready')}.",
+            _JUDGE_FIX.get(reason, "See docs/architecture/assistant.md#online-answer-judge."),
+            # Readiness is read at run time: the assistant's model and the key, not the
+            # settings alone.
+            source="runtime",
+        )
+    ]
+
+
 def collect_problems(settings: Any, state: HealthState | None = None) -> list[Problem]:
     """Every known problem for this process, worst-first. Pure: reads
     `settings`, `state` and `state.env` only."""
@@ -2145,6 +2252,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
+        + _answer_judge_problems(settings, st)
         + _sql_surface_problems(st)
         + _oauth_claim_problems(settings, st)
         + _auth_attempt_problems(st)
@@ -2156,10 +2264,12 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _trace_problems(st)
         + _model_endpoint_problems(settings, st)
         + _rerank_problems(settings)
         + _egress_problems(settings, st)
         + _security_canary_problems(st)
+        + _outbound_screen_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

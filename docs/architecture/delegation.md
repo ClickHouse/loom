@@ -148,6 +148,7 @@ The access token:
 | `delegation_group`           | under a group consent: the group, which every request checks still holds the person                                       |
 | `parents`, `parent_subjects` | the consent, and the bot's subject, so revoking either ends the token; under a group consent also the person's opt-out id |
 | `ns_roles`, `ceiling_bound`  | the consent's namespaces, each at the lower of the role it records and the bot's live role                                |
+| `ns_working`                 | the bot's working namespaces, each at its live role up to writer, which only the working rule reads (see [Reach](#reach)) |
 | `bot_flags`                  | the bot's narrowing flags: `verify_token` serves a read-only bot's token at viewer                                        |
 | `exp`                        | `auth_delegation_token_ttl_s` after issue (300 s by default, at most 900), never past the consent                         |
 | `consent_exp`                | when the consent ends, which `/v1/whoami` answers as `consent_expires_at`                                                 |
@@ -194,6 +195,20 @@ org-readable ones included, is reached only inside the bot's roles, so the bot r
 repository the person could read and the bot could not. A standard repository needs the
 person to have joined it and a restricted one a direct grant, and a refusal of either
 reads as a missing namespace with no hint about joining.
+
+A bot's working namespace (one whose `working_for` names the bot and that carries a
+default label) is the other exception: the token reaches it at the bot's own role, at most
+writer, without the person's grant ([labels](labels.md#a-bots-runs-for-people)). The
+exchange writes the bot's live role on each of its working namespaces, at most writer, to
+the token's `ns_working` claim, whatever the consent records there, and answers a
+retryable 503 when it cannot read what decides them (the label settings, the restricted
+set or the repository registry). Only the working rule reads that claim, as its ceiling,
+and it reads `working_for` again on every request, so the claim admits nothing where the
+rule does not apply: on a build a release behind, once the namespace leaves the rule, and
+for a token delegated from this one, which does not carry it. The working namespace's
+default label is checked as on any read: each namespace the label names must be in the
+consent, within the bot's roles, and read by the person, or the working namespace answers
+as missing.
 
 On a restricted namespace the gate also needs the token's own role at the role asked
 (`authz._check_restricted`), which for a delegation token is its role map's entry, counted

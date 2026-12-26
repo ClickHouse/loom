@@ -56,8 +56,10 @@ NO_REPLAY_WRITES = {
     "delegation.revoke": "a read under the caller's access now",
     "org.scim.issue": "a token, kept out of every store",
     "assistant.ask": "a read under the caller's access now",
+    "assistant.feedback.submit": "a read under the caller's access now",
     "instance.export": "other orgs' rows",
     "instance.import": "other orgs' rows",
+    "instance.absorb": "other orgs' rows",
     "knowledge.source.worker_enroll": "a status that asks for a retry",
     "knowledge.source.worker_link": "a status that asks for a retry",
     "knowledge.source.worker_preview": "a status that asks for a retry",
@@ -152,13 +154,23 @@ def test_a_write_that_answers_a_retry_status_keeps_no_replay() -> None:
     assert asks_retry == []
 
 
+# Each write that keeps no payload in any diagnostic and still replays a keyed resend, and
+# what its stored answer holds: no argument, and nothing its diagnostics leave out.
+PRIVATE_REPLAYS = {
+    "knowledge.source.worker.put_batch": (
+        "each document's status and copy address, never its text: a batch sent again "
+        "answers as the first did and writes nothing"
+    ),
+}
+
+
 def test_a_write_that_keeps_no_payload_keeps_no_replay() -> None:
-    kept = [
+    kept = {
         op.name
         for op in ALL_OPERATIONS
         if op.retains_no_payload and not op.read_only and op.replays
-    ]
-    assert kept == []
+    }
+    assert kept == set(PRIVATE_REPLAYS)
 
 
 def test_the_catalogue_names_the_ops_whose_resend_runs_again() -> None:

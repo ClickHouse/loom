@@ -1,0 +1,282 @@
+"""The per-item check a label's items are read through (docs/architecture/labels.md,
+"Per-item entries"): whether each item's current list admits the request, as a read of
+the item's mirror judges its copy.
+
+An item names a mirror and a source URI. Each live mirror maps to the namespace it mirrors
+(`mirrors.owners_of`); the request must reach that namespace (`authz.row_reach`, asked
+for every namespace at once), and one read plan over the namespaces left then checks every
+item as a fetch of a copy by its address checks it (`source_access.ReadPlan.check`): its
+document still serves it, its source's listing is current, and its list admits the
+reader. A copy shared with the whole org or by link is admitted to every reader its entry
+admits, though search and listing show it only to a reader its list names
+(`ReadPlan.discoverable`): a row derived from it is read by whoever may fetch it. An
+audience-narrowed request gets a plain plan, which admits no item. The check is installed
+by `server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item
+per request.
+
+A write drawn from per-item reads asks which of its target's readers every item's list
+admits (`check_for_readers`): the evidence that does not depend on the reader is read once
+and each reader's own identity is judged against it, so the statements do not grow with
+the readers checked.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
+from typing import Any, Final
+
+from server.auth import authz, reader_identity
+from server.auth.reader_identity import ReaderIdentity
+from server.core import ch, pg
+from server.core.background import bounded_gather
+from server.core.diagnostics import private_work
+from server.core.error_summary import error_summary
+from server.core.label_scope import ItemRef
+from server.core.logging_config import log_value
+from server.knowledge.app import source_access
+from server.knowledge.domain import group_cap
+from server.knowledge.domain.access_list import AccessList, allows, from_json
+from server.knowledge.domain.document_access import fresh, source_id
+from server.knowledge.domain.group_cap import SourceKey
+from server.knowledge.domain.sources import GroupEvidence, group_evidence_value
+from server.knowledge.store import mirrors as mirrors_repo
+from server.knowledge.store import source_access as store
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+# The items one plan check reads, as a mirror read's bounded batch.
+# not a setting: the statement size of one plan check, the same on every deployment
+CHECK_BATCH: Final = 500
+# The namespaces whose reach one check asks the gate about at once.
+# not a setting: one request's fan-out; the client pools bound the total
+REACH_CHECKS_AT_ONCE: Final = 16
+
+
+async def check(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef] | None:
+    """The items of `items` whose current list admits the current request; None when an
+    answer could not be verified (a namespace's reach unverified, a plan unread or a
+    failed read), which admits none."""
+    by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
+    for item in dict.fromkeys(items):
+        by_mirror[item.mirror].append(item)
+    if not by_mirror:
+        return frozenset()
+    # Which namespace's reach an item is checked against decides access: a decision read.
+    with ch.decision_reads(), ch.sequential_reads():
+        named = await mirrors_repo.owners_of([(org, m) for m in by_mirror], live_only=True)
+    owners = {mirror: namespace for (_, mirror), namespace in named.items()}
+    names = sorted(set(owners.values()))
+    reach = await bounded_gather(REACH_CHECKS_AT_ONCE, (authz.row_reach(org, n) for n in names))
+    if None in reach:
+        return None
+    readable = {n for n, reached in zip(names, reach, strict=True) if reached}
+    wanted = [i for m, held in sorted(by_mirror.items()) if owners.get(m) in readable for i in held]
+    if not wanted:
+        return frozenset()
+    plan = await source_access.prepare(org, sorted(readable))
+    admitted: set[ItemRef] = set()
+    for start in range(0, len(wanted), CHECK_BATCH):
+        batch = wanted[start : start + CHECK_BATCH]
+        found = await plan.check(
+            [{"namespace": i.mirror, "source_uri": i.source_uri, "revision": 0} for i in batch],
+            chunks=False,
+        )
+        if plan.failed or plan.unread:
+            return None
+        admitted.update(ItemRef(a.document["namespace"], a.document["source_uri"]) for a in found)
+    return frozenset(admitted)
+
+
+# One item's list and the (mirror, source id) whose group evidence it reads.
+_Evidence = tuple[AccessList, SourceKey]
+# A group entry of an item's source, as its membership rows key it: (mirror, source id, group).
+_Group = tuple[str, str, str]
+
+
+async def check_for_readers(
+    org: str,
+    items: Sequence[ItemRef],
+    people: Iterable[str],
+    *,
+    stop_at_refusal: bool = False,
+    identities: dict[str, ReaderIdentity | None] | None = None,
+) -> frozenset[str] | None:
+    """The people of `people` (subjects) whom every item's current list admits, as a
+    fetch of the item by its address admits a reader: its document still serves it, its
+    source's listing is current, and its list admits the reader's own verified identity
+    (owner, email, domain, or a group whose membership was read within
+    `knowledge_source_acl_stale_seconds`, the org identity source's for a source that
+    declares it, and that the source's over-cap row does not hold back from the reader).
+    An item of a source that is not a shared-credential mirrored one, or whose listing is
+    stale, admits nobody. The evidence that does not depend on the reader is read once,
+    every reader and every list's owner is resolved in one batch
+    (`reader_identity.resolve_readers`, two statements per form field's worth of their
+    subjects, never one per person: an owner is matched by the handle it is read as) and
+    the lists' groups in one read (`_group_rows`). `identities` holds the subjects a
+    caller's earlier checks resolved, and takes those this one resolves, so a caller that
+    checks several item sets against the same people resolves each once. Items that share
+    a list under one source are judged once per reader. With `stop_at_refusal`, the
+    answer stops at the first person an item refuses. It decides an outcome only: nothing
+    is served or recorded. None when the evidence could not be read."""
+    wanted = list(dict.fromkeys(people))
+    distinct = list(dict.fromkeys(items))
+    if not distinct or not wanted:
+        return frozenset(wanted)
+    known = {} if identities is None else identities
+    try:
+        # Decision statements: a wrong read stores a row for a reader its items refuse.
+        with ch.decision_reads(), ch.sequential_reads(), private_work():
+            found = await _evidence(org, distinct)
+            if found is None:
+                return frozenset()
+            evidence, declared = found
+            named = sorted({a.owner for a, _ in evidence if a.owner})
+            if asked_for := [s for s in dict.fromkeys([*wanted, *named]) if s not in known]:
+                known.update(await reader_identity.resolve_readers(org, asked_for))
+            emails = frozenset(e for p in wanted if (r := known.get(p)) for e in r.emails)
+            groups, asked = await _group_rows(org, evidence, declared, emails)
+    except Exception as e:  # noqa: BLE001 — unreadable evidence admits nobody: the write is kept
+        log.warning("reader check of org %s unread: %s", log_value(org), error_summary(e))
+        return None
+    lists = list(dict.fromkeys(evidence))
+    # An owner not resolved to one person matches no reader.
+    owners = {o: r.subject for o in named if (r := known.get(o)) is not None}
+    at = source_access.now()
+    admitted: set[str] = set()
+    for person in wanted:
+        reader = known.get(person)
+        held = _admitting(groups, asked, reader, at) if reader is not None else {}
+        if _admits_all(lists, reader, held, owners):
+            admitted.add(person)
+        elif stop_at_refusal:
+            break
+    return frozenset(admitted)
+
+
+async def _evidence(
+    org: str, items: Sequence[ItemRef]
+) -> tuple[list[_Evidence], dict[SourceKey, GroupEvidence]] | None:
+    """Each item's list with the (mirror, source id) it is read under, and the group
+    evidence of each of those sources that declares `group_evidence: org`; None when some
+    item admits nobody: its mirror is not live, its source is not a shared-credential
+    mirrored source, its listing is stale, or its document no longer serves it."""
+    mirrors = sorted({i.mirror for i in items})
+    named = await mirrors_repo.owners_of([(org, m) for m in mirrors], live_only=True)
+    owner_of = {mirror: namespace for (_, mirror), namespace in named.items()}
+    if set(owner_of) != set(mirrors):
+        return None
+    sources = await store.active_sources(org, sorted(set(owner_of.values())))
+    shared = {
+        (row["namespace"], row["source_id"]): row
+        for row in sources
+        if row.get("credential_mode", "shared") == "shared"
+    }
+    pairs = sorted({(m, sid) for m, ns in owner_of.items() for held, sid in shared if held == ns})
+    at = source_access.now()
+    bound = settings.knowledge_source_acl_stale_seconds
+    current = {
+        key
+        for r in await store.listings(org, pairs)
+        if (key := (r["namespace"], r["source_id"])) in pairs and fresh(r["started_at"], at, bound)
+    }
+    docs = await _documents(org, sorted({(i.mirror, i.source_uri) for i in items}))
+    out: list[_Evidence] = []
+    for item in items:
+        doc = docs.get((item.mirror, item.source_uri))
+        if doc is None:
+            return None
+        key = (item.mirror, source_id(doc["source_uri"], doc["tags"]))
+        if key not in current:
+            return None
+        out.append((from_json(doc.get("access_json") or ""), key))
+    declared = {
+        (m, sid): evidence
+        for m, sid in {key for _, key in out}
+        if (
+            evidence := group_evidence_value(
+                str(shared[(owner_of[m], sid)].get("group_evidence") or "")
+            )
+        ).org
+    }
+    return out, declared
+
+
+async def _documents(
+    org: str, addresses: list[tuple[str, str]]
+) -> dict[tuple[str, str], Mapping[str, Any]]:
+    """The current document at each address that still serves it, by address: the
+    registry's heads under Postgres, the documents' rows otherwise."""
+    if pg.enabled():
+        heads = await store.heads(org, addresses)
+        return {
+            a: h.row
+            for a, h in heads.items()
+            if not h.serving.deleted and h.row.get("revision") == h.serving.revision
+        }
+    rows = await store.metadata(org, addresses)
+    return {
+        (r["namespace"], r["source_uri"]): r
+        for r in rows
+        if r.get("org") == org and r.get("superseded_at") is None
+    }
+
+
+async def _group_rows(
+    org: str,
+    evidence: Sequence[_Evidence],
+    declared: dict[SourceKey, GroupEvidence],
+    emails: frozenset[str],
+) -> tuple[list[dict[str, Any]], list[_Group]]:
+    """The membership rows of every group the lists name, under each item's source (the
+    org identity source's for one that `declared` holds, `source_access.org_groups`), with
+    each source's over-cap row, in one read for every reader: each row names which of the
+    readers' `emails` it lists (`named`), and no other member leaves the store. Beside
+    them, the rows the read asked for. Nothing for no group or no email."""
+    wanted = sorted({(m, sid, g) for access, (m, sid) in evidence for g in access.groups})
+    if not wanted or not emails:
+        return [], []
+    return await source_access.org_groups(org, wanted, declared, emails, named=True)
+
+
+def _admitting(
+    rows: Iterable[Mapping[str, Any]],
+    asked: Iterable[_Group],
+    reader: ReaderIdentity,
+    at: datetime,
+) -> dict[SourceKey, dict[str, datetime]]:
+    """The groups that admit `reader`, by source, from the rows read once for every reader
+    (`_group_rows`): a group whose row names one of their emails and was read within
+    `knowledge_source_acl_stale_seconds` of `at`, of a source whose over-cap row neither
+    names them nor every reader (`group_cap.admission`). A reader costs no statement."""
+    mine = [{**row, "holds": not reader.emails.isdisjoint(row["named"])} for row in rows]
+    bound = int(settings.knowledge_source_acl_stale_seconds)
+    judged = group_cap.admission(mine, requested=asked, bound_s=lambda _key: bound, now=at)
+    return judged.admitting()
+
+
+def _admits_all(
+    evidence: Sequence[_Evidence],
+    reader: ReaderIdentity | None,
+    held: Mapping[SourceKey, Mapping[str, datetime]],
+    owners: Mapping[str, str],
+) -> bool:
+    """Whether every item's list admits `reader` (None: a person not resolved, whom only a
+    list open to anyone admits), each group counted when it admits the reader under the
+    item's own source (`_admitting`)."""
+    if reader is None:
+        return all(allows(access, subject="") for access, _ in evidence)
+    for access, key in evidence:
+        if not allows(
+            access,
+            subject=reader.subject,
+            canonical_owner=owners.get(access.owner, ""),
+            emails=reader.emails,
+            domains=reader.domains,
+            groups=frozenset(held.get(key, {})),
+        ):
+            return False
+    return True

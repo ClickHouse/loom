@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 import server.auth.bearer as bearer
 import server.transport._common as transport_common
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.memory.api.models_stewardship import (
@@ -34,7 +34,7 @@ from server.memory.app import stewardship as app
 from server.memory.domain import stewardship as rules
 from server.memory.store import pg_memory
 from server.memory.store import stewardship as store
-from server.memory.store.reads import live_revisions
+from server.memory.store.reads import label_heads_by_identity_keys, live_revisions
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -50,6 +50,31 @@ STAMP = {"assigned_at"}
 INSERT_EVENT = store.insert_event
 
 
+def _identity_key(row: dict[str, Any]) -> tuple[str, ...]:
+    return (
+        ORG,
+        row["namespace"],
+        row["agent"],
+        row["user_id"],
+        row["session_id"],
+        row["memory_key"],
+    )
+
+
+_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+_LABEL_HEAD = ("version", "input_namespaces", "label_set_id", "reach_removed")
+
+
+def _label_head(
+    key: tuple[str, ...], row: dict[str, Any], *, include_tombstoned: bool
+) -> dict[str, Any]:
+    """A row of the world, or a head of the Postgres authority, as
+    `label_heads_by_identity_keys` reads it: its identity, version and label columns,
+    and its deletion with `include_tombstoned`, never its value."""
+    fields = _LABEL_HEAD + (("tombstoned_at",) if include_tombstoned else ())
+    return dict(zip(_IDENTITY, key, strict=True)) | {c: row.get(c) for c in fields}
+
+
 class _World:
     """The table as a list of rows, read the way the two statements read it, with the
     heads, grants, revocations and groups a handler consults."""
@@ -62,6 +87,7 @@ class _World:
         self.revoked: set[str] = set()
         self.groups: dict[str, list[str]] = {"platform": ["user:u1"]}
         self.fleet = app.STEWARDSHIP_MIGRATION
+        self.rows_asked: list[list[tuple[str, ...]]] = []
 
     async def insert_event(self, row: dict[str, Any], **_: Any) -> None:
         """A row with the table's defaults for the columns its event leaves out."""
@@ -139,16 +165,48 @@ class _World:
     async def live_revisions(
         self, org: str, ns: str, *, identities: Sequence[tuple[str, str, str, str]], **_: Any
     ) -> list[dict[str, Any]]:
+        """The live rows named, under the namespace and its shadow, that the request's
+        label scope admits, as the store's read applies its condition."""
         self.asked += list(identities)
         named = set(identities)
+        scope = await label_scope.scope(org, [ns])
         return [
             dict(r)
             for r in self.memory
             if (r["agent"], r["user_id"], r["session_id"], r["memory_key"]) in named
+            and r["tombstoned_at"] is None
+            and label_scope.admits(r, scope)
         ]
 
+    async def label_heads(
+        self, keys: Sequence[tuple[str, ...]], *, include_tombstoned: bool = False, **_: Any
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        """Each named key's newest row, a deleted one with `include_tombstoned`, whatever
+        the request may read, as `label_heads_by_identity_keys` reads it."""
+        self.rows_asked.append(list(keys))
+        return {
+            key: _label_head(key, r, include_tombstoned=include_tombstoned)
+            for r in self.memory
+            if (key := _identity_key(r)) in keys
+            and (include_tombstoned or r["tombstoned_at"] is None)
+        }
+
+    def deletes(
+        self, key: str, *, agent: str = "-", namespace: str = NS, version: int | None = None
+    ) -> None:
+        """The key's live row under `namespace`, tombstoned at `version` (the next one by
+        default) with the label it carried."""
+        (row,) = (
+            r
+            for r in self.memory
+            if (r["memory_key"], r["agent"], r["namespace"]) == (key, agent, namespace)
+            and r["tombstoned_at"] is None
+        )
+        row.update(tombstoned_at=datetime(2026, 1, 2), version=version or row["version"] + 1)
+
     def holds(self, key: str, *, agent: str = "-", user_id: str = "-", **over: Any) -> None:
-        """A live memory row under `key`, shared unless `user_id` says otherwise."""
+        """A live memory row under `key`, shared unless `user_id` says otherwise, stored
+        in the namespace with no label unless `over` says otherwise."""
         self.memory.append(
             {
                 "agent": agent,
@@ -159,6 +217,11 @@ class _World:
                 "hash_withheld": "",
                 "content_sha256": SHA,
                 "version": 7,
+                "namespace": NS,
+                "label_set_id": 0,
+                "reach_removed": [],
+                "input_namespaces": [],
+                "tombstoned_at": None,
                 **over,
             }
         )
@@ -194,6 +257,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     for name in ("insert_event", "target_events", "namespace_state"):
         monkeypatch.setattr(store, name, getattr(w, name))
     monkeypatch.setattr(app, "live_revisions", w.live_revisions)
+    monkeypatch.setattr(app, "label_heads_by_identity_keys", w.label_heads)
     monkeypatch.setattr(app, "direct_roles", direct_roles)
     monkeypatch.setattr(app, "get_client", lambda: object())
     monkeypatch.setattr("server.auth.machines.fleet_at", fleet_at)
@@ -840,9 +904,10 @@ async def test_a_row_revised_between_the_two_reads_is_read_again(world: _World) 
 
 
 class Postgres:
-    """The Postgres authority over the real `live_revisions`: `heads` holds the
-    authority's live head of the item's key, `published` is the version of that row
-    ClickHouse holds, and nothing is behind when a read waits for ClickHouse."""
+    """The Postgres authority over the real `live_revisions` and the real
+    `label_heads_by_identity_keys`: `heads` holds the authority's live head of the
+    item's key, `published` is the version of that row ClickHouse holds, and nothing is
+    behind when a read waits for ClickHouse."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, key: str = "glossary/sla") -> None:
         self.key = key
@@ -851,14 +916,26 @@ class Postgres:
                 "version": 8,
                 "value": "A promise.",
                 "redacted_at": None,
+                "namespace": NS,
+                "label_set_id": 0,
+                "reach_removed": [],
+                "input_namespaces": [],
             }
         }
         self.published = 8
-        self.ch = RecordingCH().on("FROM loom.memory FINAL", lambda _sql, _params: [self._row()])
+        self.ch = RecordingCH().on("FROM loom.memory FINAL", self._rows)
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg_memory, "heads_by_keys", self._heads_by_keys)
         monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
+        monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", self._label_heads)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
+        monkeypatch.setattr(app, "label_heads_by_identity_keys", label_heads_by_identity_keys)
+
+    def _rows(self, sql: str, _params: Any) -> list[dict[str, Any]]:
+        """ClickHouse's row of the key, which a condition that leaves out the entries
+        its head carries (`hasAny(reach_removed, ...)`) does not return."""
+        carried = any(head["reach_removed"] for head in self.heads.values())
+        return [] if carried and "reach_removed" in sql else [self._row()]
 
     def _row(self) -> dict[str, Any]:
         return {
@@ -878,9 +955,24 @@ class Postgres:
         }
 
     async def _heads_by_keys(
-        self, keys: Sequence[tuple[str, ...]], **_: Any
+        self, keys: Sequence[tuple[str, ...]], *, include_tombstoned: bool = False, **_: Any
     ) -> dict[tuple[str, ...], dict[str, Any]]:
-        return {k: self.heads[k] for k in keys if k in self.heads}
+        return {
+            k: self.heads[k]
+            for k in keys
+            if k in self.heads
+            and (include_tombstoned or self.heads[k].get("tombstoned_at") is None)
+        }
+
+    async def _label_heads(
+        self, keys: Sequence[tuple[str, ...]], *, include_tombstoned: bool = False
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        """`pg_memory.label_heads_by_identity_keys`: the heads' identity, version and
+        label columns alone."""
+        heads = await self._heads_by_keys(keys, include_tombstoned=include_tombstoned)
+        return {
+            k: _label_head(k, h, include_tombstoned=include_tombstoned) for k, h in heads.items()
+        }
 
     async def _nothing_behind(self, *_: Any, **__: Any) -> pg_memory.Barrier:
         return pg_memory.Barrier({})

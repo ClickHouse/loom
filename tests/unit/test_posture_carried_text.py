@@ -25,7 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
-from tests.unit._assistant_script import tool_call
+from tests.unit._assistant_script import tool_call, unlabelled
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -207,6 +207,9 @@ class _Tracker:
 
     async def reads_loom(self) -> bool:
         return False
+
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
 
     async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
         return {"kind": "pr", "number": number, "title": f"crash in {ns}", "body": "the trace"}
@@ -917,7 +920,7 @@ class _NumberedItems:
     async def prs_by_number(self, org: str, ns: str, nums: list[int], **_: object) -> dict:
         return {}
 
-    async def prs_linking_issue(self, org: str, ns: str, nums: list[int], **_: object) -> list:
+    async def prs_among(self, org: str, ns: str, nums: list[int], **_: object) -> list:
         return []
 
 
@@ -1431,6 +1434,57 @@ async def test_a_code_search_that_looked_up_no_number_is_stored_and_replayed(
     assert str(replayed.result["route"]).endswith("+memo") and code_search.rows == []
 
 
+async def test_a_phrase_search_whose_closure_a_sources_link_adds_to_is_not_replayed(
+    code_search, monkeypatch
+) -> None:
+    """A phrase's section lists merged pull requests with the issues they close: the code
+    plane's own links, the same for every reader, and a source's `fixes` link where the
+    caller reads it. A search a source's link added an issue to is not stored, and
+    another caller gets the closure their own reach reads, which is stored."""
+    from server.auth.context import current_auth
+    from server.code.app import closing
+    from server.code.domain import pr_links
+    from server.knowledge.app import item_links_read
+
+    monkeypatch.setattr(settings, "code_search_history_route", "on")  # phrases too
+
+    async def matched(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "pr_number": 11,
+                "title": "Retry the upload",
+                "author": "dana",
+                "merged_at": "2026-11-02 10:00:00",
+                "files": ["src/upload.py"],
+                "pr_score": 2.0,
+            }
+        ]
+
+    async def no_own_links(org: str, ns: str, ends: list[str], **_: Any) -> dict[str, Any]:
+        return {}
+
+    async def readable(org: str, ns: str, ends: Any, direction: str, scopes: Any) -> dict:
+        # the link a source states in a namespace alice reads and bob does not
+        auth = current_auth()
+        if auth is None or auth.subject != "alice":
+            return {}
+        return {e: [pr_links.issue_address("acme/uploads", 12)] for e in ends}
+
+    monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
+    entry = SimpleNamespace(repo="acme/uploads")
+    monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: entry)
+    monkeypatch.setattr(item_links_read, "owned_ends", no_own_links)
+    monkeypatch.setattr(closing, "_readable", readable)
+    query = "which change touched the upload retry"
+    first = await code_search.call("alice", query)
+    [pr] = first.result["history"]["prs"]
+    assert pr["linked_issues"] == [12] and _CodeIndex.memo == {}
+    second = await code_search.call("bob", query)
+    [pr] = second.result["history"]["prs"]
+    assert "linked_issues" not in pr and "memo_hit" not in second.result["retrieval_work"]
+    assert len(_CodeIndex.memo) == 1
+
+
 async def test_a_search_memo_row_of_the_previous_version_is_not_served(
     code_search, monkeypatch
 ) -> None:
@@ -1498,7 +1552,7 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
                 endpoint_posture.note_quoted(ORG, namespace, records=records)
             return result
 
-        monkeypatch.setattr(tools.Tools, "_request", request)
+        monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
         state = agent.State()
         native = tools.Tools(ORG, "open", "t", "r")
         checked = native.prepare("c1", tool, {"query": "q"}, origin="model_tool", wrapped=False)
@@ -1588,7 +1642,7 @@ async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> Non
             await asyncio.sleep(0)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools(ORG, "open", "t", "r")
     with customer.for_org(ORG, namespace="open"):
         one, two = await asyncio.gather(

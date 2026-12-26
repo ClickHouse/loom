@@ -135,8 +135,9 @@ the `url` of a `[mcp_servers.loom]` override in `~/.codex/config.toml`, or run
 `LOOM_TOOLSET` is a label only: the entry's URL decides what Codex lists.
 
 Where the Loom the session talks to holds the checkout's own repository (the
-one at its `origin` remote) in its code index, each prompt is searched there
-and up to three pointers are added to it. Such a checkout needs no instruction
+one at its `origin` remote) in its code index, each qualifying prompt gets
+up to three pointers. A bare “Please continue” skips the code lookup.
+An explicit recheck still qualifies. Such a checkout needs no instruction
 block once its index is ready: the pointer block of a search answer says what
 to do with it. Anywhere else no prompt text is sent to the code index, and
 `LOOM_PROMPT_PACK=off` stops the pointers. Where prompts get none, run the
@@ -158,6 +159,18 @@ pointers, the memory recall and the team vocabulary, for a session whose
 prompt already carries Loom's answer; it does not change the block.
 `LOOM_VOCABULARY=off`, or `"vocabulary": false` in `~/.loom/config.json`,
 stops the team vocabulary alone.
+
+With `LOOM_PROMPT_PLAN=compact`, `LOOM_PROMPT_FOCUS=on` lets up to eight
+recently read or edited paths break search ties in the checkout's own index.
+Set `LOOM_PROMPT_OVERLAP=on` to break close ties locally using verified
+inline output from single-file `cat` or `sed` reads. Set `LOOM_PROMPT_REUSE=on`
+to skip the automatic lookup for a bare edit at a line verified in a completed
+turn. Explicit reads and requests to check again still run. For a disposable
+session, `LOOM_PROMPT_RECEIPTS=on` records the route, outcome and pointer size
+locally without prompt or source text. `LOOM_PROMPT_CONNECTIVITY=support`
+requests graph ranking for structural searches.
+[What a prompt gets](https://loom.clickhouse.com/docs/features/integrations/claude-code/#what-a-prompt-gets)
+covers these independent options and the local state they use.
 
 ## What differs from the Claude Code build
 

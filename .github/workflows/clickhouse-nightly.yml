@@ -51,6 +51,7 @@ on:
       - tests/integration/_op_calls.py
       - tests/integration/_pg_database.py
       - tests/integration/_replica_shapes.py
+      - tests/integration/_replicated_database.py
       - tests/integration/test_clickhouse_mixed_versions.py
       - tests/integration/test_restore_drill.py
       - tests/integration/test_two_replica_recovery.py

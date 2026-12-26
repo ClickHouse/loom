@@ -206,8 +206,9 @@ async def export_memory(
     ch: _CHClient | None = None,
 ) -> list[MemoryExportRow]:
     """Read loom.memory rows for one scope: a user's, a namespace's or a namespace
-    list's, in `MEMORY_KEY` order past `after`. The caller asks one row past its page,
-    as `page_cut` reads it."""
+    list's, in `MEMORY_KEY` order past `after`, with the label columns the audit row of a
+    high row names, which the export serves none of. The caller asks one row past its
+    page, as `page_cut` reads it."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
@@ -218,7 +219,7 @@ async def export_memory(
         SELECT org, namespace, agent, user_id, session_id, memory_id,
                memory_key, memory_type,
                value, confidence, source_trace, version, tombstoned_at, created_at,
-               expires_at, sensitivity
+               expires_at, sensitivity, input_namespaces, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {scope_clause}{tomb_clause}{shown_sql}{after_sql}
         ORDER BY {MEMORY_KEY.order()}
@@ -304,6 +305,9 @@ async def export_memory_heads(
             "created_at": times["created_at"],
             "expires_at": times["expires_at"],
             "sensitivity": head.get("sensitivity", _SPARSE["sensitivity"]),
+            "input_namespaces": list(head.get("input_namespaces") or []),
+            "label_set_id": int(head.get("label_set_id") or 0),
+            "reach_removed": list(head.get("reach_removed") or []),
         }
         out.append(cast("MemoryExportRow", row))
     return out
@@ -734,15 +738,13 @@ async def export_audit_by_subject_substring(
     shown_sql, shown_params = shown.clause()
     erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
     bound_sql, bound_params = _event_bounds(AUDIT_KEY, after, as_of)
-    if earlier:
-        bound_sql += " AND NOT multiSearchAny(subject, {earlier:Array(String)})"
-        bound_params["earlier"] = list(earlier)
+    served_sql = " AND NOT multiSearchAny(subject, {earlier:Array(String)})" if earlier else ""
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
         FROM loom.audit_log
         WHERE org = {{org:String}}
-          AND position(subject, {{needle:String}}) > 0{shown_sql}{erasures}{bound_sql}
+          AND position(subject, {{needle:String}}) > 0{served_sql}{shown_sql}{erasures}{bound_sql}
         ORDER BY {AUDIT_KEY.order()}
         LIMIT {{lim:UInt64}} WITH TIES
         """,
@@ -750,6 +752,7 @@ async def export_audit_by_subject_substring(
             "org": org,
             "needle": needle,
             "lim": int(limit),
+            **({"earlier": list(earlier)} if earlier else {}),
             **shown_params,
             **erasure_params,
             **bound_params,

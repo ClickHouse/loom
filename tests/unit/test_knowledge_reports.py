@@ -3333,23 +3333,57 @@ def test_a_resolution_action_that_does_not_fit_is_refused(
     assert refused.value.reason == "resolution_action_mismatch"
 
 
-def test_a_stored_action_keeps_its_address_and_reads_without_it() -> None:
-    stored = rules.resolution_action_text("deleted_for_good", "r_7", "", "zoom://acme/abc")
+@pytest.mark.parametrize(
+    ("metadata", "item"),
+    [
+        ({"ingested_format": "transcript"}, "meeting"),
+        ({"source_kind": "slack"}, "chat"),
+        ({"source_kind": "github", "source_item_type": "issue_thread"}, "chat"),
+        ({"source_kind": "notion", "source_item_type": "meeting_transcript"}, "meeting"),
+        ({"source_kind": "notion", "source_item_type": "other_document"}, "page"),
+        ({"source_kind": "gdrive", "source_item_type": "other_document"}, ""),
+        ({}, ""),
+    ],
+)
+def test_a_removal_request_reaches_every_document_whose_map_names_its_authors(
+    metadata: dict[str, str], item: str
+) -> None:
+    """Fails when a page whose map names who wrote its blocks, which a person erasure acts
+    on, cannot be asked about, or a document that names no author can."""
+    assert rules.removal_item(metadata) == item
+
+
+def test_a_stored_action_keeps_its_address_and_kind_and_reads_without_them() -> None:
+    stored = rules.resolution_action_text(
+        "deleted_for_good", "r_7", "", "zoom://acme/abc", item="meeting"
+    )
     assert json.loads(stored) == {
         "kind": "deleted_for_good",
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
+        "item": "meeting",
     }
     assert rules.parse_resolution_action(stored) == {
         "kind": "deleted_for_good",
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
+        "item": "meeting",
         "saga": "",
     }
     assert rules.parse_resolution_action("") is None
     assert rules.parse_resolution_action("not json") is None
+    # The kind names the item it took out, and no other.
+    assert rules.recorded_item(stored, "zoom://acme/abc") == "meeting"
+    assert rules.recorded_item(stored, "zoom://acme/other") == ""
+    assert rules.recorded_item(stored, "") == ""
+    unnamed = rules.resolution_action_text("excluded", "", "", "zoom://acme/abc")
+    assert rules.recorded_item(unnamed, "zoom://acme/abc") == ""
+    page = rules.resolution_action_text(
+        "excluded", "", "", "https://wiki.example.com/p", item="page"
+    )
+    assert rules.recorded_item(page, "https://wiki.example.com/p") == "page"
     served = reports_app.served_action(stored)
     assert served is not None and served.model_dump() == {
         "kind": "deleted_for_good",

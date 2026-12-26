@@ -131,7 +131,8 @@ _MEMORY_FINAL_PROJECTION = f"""
             sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
-            on_expire, expire_reason, capture_origin, capture_sha256, client_op_id,
+            on_expire, expire_reason, capture_demote_days,
+            capture_origin, capture_sha256, client_op_id,
             input_namespaces, label_set_id, reach_removed, derived_from_run
         FROM loom.memory FINAL"""
 
@@ -202,7 +203,8 @@ _SEQUENTIAL = "SETTINGS select_sequential_consistency = 1"
 # not a setting: follows the cost of ClickHouse's index set, not a deployment's load
 _INDEX_SET_MAX_KEYS = 10_000
 # Ends a statement whose key-tuple pass hands the primary index its keys (those holding a
-# pinned version, those a change window touches): past the cap the keys filter it unpruned.
+# pinned version, those a change window touches, those of the rows that name a file): past
+# the cap the keys filter it unpruned.
 INDEX_SET_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
 
 

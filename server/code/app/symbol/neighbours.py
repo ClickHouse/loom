@@ -238,7 +238,14 @@ async def _attach_enclosing_neighbours(
         return [r for r in rows if is_doc_path(str(r.get("path") or ""))]
 
     with code_span("enclosing.neighbours", results=len(anchors), depth=k) as sp:
-        callers_read, (callees, _), docs, tmap, misses, (scip_paths, marked) = await asyncio.gather(
+        (
+            callers_read,
+            (callees, _),
+            docs,
+            tmap,
+            misses,
+            (scip_paths, marked, gap),
+        ) = await asyncio.gather(
             _soft(edges("callers"), None),
             _soft(edges("callees"), ([], set())),
             _soft(citing_docs(), []),
@@ -292,6 +299,7 @@ async def _attach_enclosing_neighbours(
             seed_paths=[path],
             scip_paths=scip_paths,
             scip_stale=bool(marked),
+            repair_gap=gap,
             truncated=len(callers_of) > k or aid in callers_cut,
         )
         entry = {

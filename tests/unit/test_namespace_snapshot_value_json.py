@@ -91,6 +91,12 @@ def _ch_row(name: str, *, raw_json_column: bool) -> dict[str, Any]:
     return row
 
 
+def _identity(row: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(
+        row[c] for c in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    )
+
+
 class _CH:
     """Answers `query_all` by the first marker found in the SQL; records inserts."""
 
@@ -101,9 +107,11 @@ class _CH:
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.sqls.append(sql)
+        # A read by identity keys answers only the rows of those keys.
+        keys = {tuple(k) for k in (params or {}).get("keys") or () if len(k) == 6}
         for needle, result in self.routes:
             if needle in sql:
-                return [dict(r) for r in result]
+                return [dict(r) for r in result if not keys or _identity(r) in keys]
         return []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:

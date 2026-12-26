@@ -26,6 +26,7 @@ from server.memory.app import context_pack, for_file, read_receipts, search_page
 from server.memory.app import definition_disputes as disputes
 from server.memory.app.context_pack import _PackState, _render_checked_pack
 from server.memory.app.search import dispute_mark, guidance
+from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import MEMORY, Item, Notes, receipts
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.use_guidance import (
@@ -241,6 +242,37 @@ async def test_a_served_definition_with_a_differing_claim_reads_unresolved_and_c
     }
     assert namespace["order"] == ["located", "names", "heads", "exceptions"]
     assert hit.model_dump()["use_guidance"]["definition_dispute"]["others"][0]["memory_key"] == B
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [
+        ("", "imported"),
+        ("a-class-of-a-later-build", "imported"),
+        ("external", "external"),
+        ("asserted", "asserted"),
+    ],
+    ids=["unclassed", "unknown", "external", "asserted"],
+)
+async def test_a_claim_is_served_under_the_class_a_reader_fences_it_by(
+    namespace: dict[str, Any], stored: str, served: str
+) -> None:
+    """A reader fences a claim by the class it is served under, in the structured half of
+    an answer too. Fails when a claim whose head stores no class, or one this build does
+    not know, is served under a class a reader does not fence."""
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), source_class=stored)
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    [other] = hit.use_guidance.definition_dispute.others
+    assert other.source_class == served
+    answer, fenced = prompt_fence.fence_untrusted(hit.model_dump(mode="json"), "nonce")
+    body = answer["use_guidance"]["definition_dispute"]["others"][0]["body"]
+    if served == "asserted":
+        assert (body, fenced) == (NINETY["body"], 0)
+    else:
+        assert fenced == 2  # the body and the term
+        assert body.startswith("<<data body nonce>>") and NINETY["body"] in body
 
 
 async def test_declared_scopes_read_none_and_carry_both_scopes(namespace: dict[str, Any]) -> None:
@@ -597,8 +629,9 @@ async def test_the_other_claims_of_a_mark_are_noted_as_served(namespace: dict[st
         hits = await _attach(_hit(A))
     finally:
         read_receipts._notes.reset(token)
-    assert list(notes) == [(MEMORY, "n", B)]
-    assert list(notes[(MEMORY, "n", B)]) == [3]
+    # With them, the hit at the version it serves, whose hash its head confirmed.
+    noted = {key: list(held) for (_, _, key), held in notes.items()}
+    assert noted == {A: [1], B: [3]}
     # The answer's receipt names the hit and the claim its mark carries, at its version.
     answer = MemorySearchInput(org="o", namespace="n", agent="bot", query="q")
     items = read_receipts._hit_items(hits, answer.namespace)

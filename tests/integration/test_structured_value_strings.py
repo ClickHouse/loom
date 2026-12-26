@@ -114,7 +114,9 @@ async def test_every_read_serves_an_object_with_its_strings_as_written(
 ) -> None:
     """Fails when a read serves a string of an object in another spelling than the one
     written, or a hash that is not the one the write answered."""
-    written = await _ok(client, me, "memory.set", memory_key="period", value=WRITTEN)
+    written = await _ok(
+        client, me, "memory.set", memory_key="period", value=WRITTEN, wait_for_verdict=True
+    )
     served = await _served(client, me, "period", written["memory_id"])
     assert served == {op: [WRITTEN] for op in served}
 
@@ -421,7 +423,7 @@ async def test_an_object_the_column_does_not_render_as_written_is_embedded(
     with a whole float, or with a null member or an empty object beside another member,
     is dropped and `memory.search` never returns the memory."""
     await _the_clickhouse_authority(control_plane_url)
-    await _ok(client, me, "memory.set", memory_key="shape", value=value)
+    await _ok(client, me, "memory.set", memory_key="shape", value=value, wait_for_verdict=True)
     await _found_by_its_text(client, me, ch_client, "shape", value)
 
 
@@ -437,7 +439,7 @@ async def test_such_an_object_replaces_the_search_row_of_the_value_before_it(
     the value it replaced, and `memory.search` finds the key by that value's text."""
     await _the_clickhouse_authority(control_plane_url)
     before = {"topic": "harbour pilots"}
-    await _ok(client, me, "memory.set", memory_key="shape", value=before)
+    await _ok(client, me, "memory.set", memory_key="shape", value=before, wait_for_verdict=True)
     await _found_by_its_text(client, me, ch_client, "shape", before)
     await _ok(client, me, "memory.set", memory_key="shape", value=NOT_AS_WRITTEN[shape])
     await _found_by_its_text(client, me, ch_client, "shape", NOT_AS_WRITTEN[shape])

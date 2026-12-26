@@ -1,8 +1,8 @@
 /**
  * Settings → Structure → an entity type's entity kind editor: a stored spec fills the form,
- * a save registers the type with `entity` and nothing else changed, a 422 shows each
- * refusal at its field, and a refusal while the servers finish an upgrade shows one line
- * and keeps the form's values.
+ * a save registers the type with `entity` and nothing else changed, never the kind's live
+ * binding, which the server keeps; a 422 shows each refusal at its field, and a refusal while
+ * the servers finish an upgrade shows one line and keeps the form's values.
  */
 import { cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -86,6 +86,24 @@ describe("EntityKindEditor", () => {
       entity: { ...SPEC, identity_attributes: ["tier", "region"] },
     });
     expect(Object.keys(body)).not.toContain("usage_notes");
+    // A server before live bindings refuses the key, even as null.
+    expect(Object.keys(body.entity)).not.toContain("live");
+  });
+
+  it("shows a stored live binding and leaves it out of a save, which keeps it", async () => {
+    post.mockResolvedValue({ registered: true });
+    const live = { registration: "deploys", operation: "service_state", key_param: "service" };
+    const onClose = vi.fn();
+    render(<EntityKindEditor scope={scope} term={term({ ...SPEC, live })} onClose={onClose} />);
+    expect(screen.getByText(/^Live binding: service_state of deploys, called with the key as service\./)).toBeVisible();
+    const names = screen.getByLabelText("Name fields (comma-separated)");
+    await userEvent.clear(names);
+    await userEvent.type(names, "name");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledWith(true));
+    const { entity } = post.mock.calls[0][1];
+    expect(entity).toEqual({ ...SPEC, names: ["name"] });
+    expect(Object.keys(entity)).not.toContain("live");
   });
 
   it("opens empty on a type without a spec and saves once a key pattern is written", async () => {

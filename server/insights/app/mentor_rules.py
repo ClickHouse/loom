@@ -668,7 +668,7 @@ def _rules_shapes(c: _Ctx) -> None:
             id_keyed_sets=idk,
             top_prefix_sets=c.fact("top_prefix_sets"),
         )
-    dup, sets = c.fact("dup_sets"), c.sets
+    dup, sets = c.fact("dup_sets") + c.fact("late_dup_sets"), c.sets
     if dup >= DUP_MIN and sets > 0 and dup >= DUP_SHARE * sets:
         c.add(
             "duplicates_written",

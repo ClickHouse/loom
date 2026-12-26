@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final
 from urllib.parse import quote
 
-from server.live.domain import schema_text
+from server.live.domain import mapped, schema_text
 from server.live.domain.model import Operation
 from server.live.domain.schema_text import ColumnSchema, ObjectSchema
 from server.live.domain.spec import CARD_COLUMN_TEXT_MAX, CARD_DESCRIPTION_MAX
@@ -52,8 +52,9 @@ NOT_FINISHED: Final = "the read did not finish"
 TOO_LONG: Final = f"values longer than {VALUE_MAX_CHARS} characters"
 
 
-# The columns a search operation answers each hit in, as a search reads them; its
-# `EXCERPT_COLUMN`, when it answers one, is the hit's excerpt.
+# The columns a search operation answers each hit's id, title and url in, as a search
+# reads them, unless its item roles name others (`hit_columns`); its `EXCERPT_COLUMN`,
+# when it answers one, is the hit's excerpt.
 SEARCH_COLUMNS: Final = ("id", "title", "url")
 EXCERPT_COLUMN: Final = "content"
 # The string parameter a search operation takes the search's words in.
@@ -293,13 +294,25 @@ def op_line(namespace: str, source_name: str, op: Operation) -> str:
     return clip(" ".join(" · ".join(parts).split()), INDEX_LINE_MAX)
 
 
+def hit_columns(op: Operation) -> tuple[str, str, str] | None:
+    """The columns `op`'s search hits read their id, title and url from: those its item
+    roles name, for a mapped operation, else `SEARCH_COLUMNS`. None for item roles with no
+    url: a hit always links to its row."""
+    roles = mapped.item_roles(op)
+    if roles is None:
+        return SEARCH_COLUMNS
+    return None if roles.url is None else (roles.id, roles.title, roles.url)
+
+
 def joins_search(op: Operation) -> bool:
-    """Whether `op` runs in the live legs of a search: a `search` operation answering the
-    `id`, `title` and `url` columns that takes the search's words as its `query` string,
-    every other parameter optional and outside a time range, so the words alone call it."""
+    """Whether `op` runs in the live legs of a search: a `search` operation answering its
+    hit columns (`hit_columns`) that takes the search's words as its `query` string, every
+    other parameter optional and outside a time range, so the words alone call it."""
+    hit = hit_columns(op)
     return (
         op.kind == "search"
-        and set(SEARCH_COLUMNS) <= {name for name, _ in op.columns}
+        and hit is not None
+        and set(hit) <= {name for name, _ in op.columns}
         and any(p.name == SEARCH_PARAM and p.type == "string" for p in op.params)
         and all(p.name == SEARCH_PARAM or not (p.required or p.pair) for p in op.params)
     )

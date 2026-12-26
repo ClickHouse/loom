@@ -264,6 +264,14 @@ For a team of coding agents that share one codebase, ClickHouse Loom is the self
 
 Index the repository, then save the lesson with its repo tag or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `changed_since` names the commit when one is known, and `namespace.validate` lists those lessons under `code_links_stale`. The states and the report are in [memory linked to code](../use-cases/memory-linked-to-code.md).
 
+### Can I run ClickHouse Loom locally without Docker?
+
+Yes. One person on one machine runs ClickHouse Loom with `loom lite`. The ClickHouse engine runs in that process (`LOOM_STORAGE=chdb`), data stays in `~/.loom/lite`, and clients use `http://127.0.0.1:7777/mcp`. A team runs the full server. [Local memory server without Docker](local-memory-server-without-docker.md).
+
+### How do multiple coding agents share one memory MCP server?
+
+Run one ClickHouse Loom server and point each agent at the same `<server>/mcp` endpoint with a token for the shared namespace. A lesson one agent saves is searchable from the others, and it stays linked to the indexed code it names. [Shared memory for several clients](shared-memory-claude-code-codex-cursor.md).
+
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -364,21 +372,24 @@ Index the repository, then save the lesson with its repo tag or in the repositor
         "@type": "Answer",
         "text": "Index the repository, then save the lesson with its repo tag or in the repository's code namespace. After the index and the memory_code_links worker process a commit on the indexed trunk, a read carries code_state: fresh, moved, changed, unresolved or missing. For changed, unresolved or missing, changed_since names the commit when one is known, and namespace.validate lists those lessons under code_links_stale. The states and the report are on the memory linked to code page."
       }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I run ClickHouse Loom locally without Docker?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. One person on one machine runs ClickHouse Loom with loom lite. The ClickHouse engine runs in that process (LOOM_STORAGE=chdb), data stays in ~/.loom/lite, and clients use http://127.0.0.1:7777/mcp. A team runs the full server."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do multiple coding agents share one memory MCP server?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Run one ClickHouse Loom server and point each agent at the same /mcp endpoint on that server with a token for the shared namespace. A lesson one agent saves is searchable from the others, and it stays linked to the indexed code it names."
+      }
     }
   ]
-}
-</script>
-
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "TechArticle",
-  "headline": "Best memory tools for coding agents, compared",
-  "dateModified": "2026-12-16",
-  "author": {
-    "@type": "Organization",
-    "name": "ClickHouse"
-  }
 }
 </script>
 
