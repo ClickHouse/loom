@@ -8,7 +8,7 @@ import contextlib
 import functools
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -22,6 +22,7 @@ from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
+from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
@@ -156,6 +157,21 @@ def _reinstate_row(
     )
 
 
+async def _refuse_swept(
+    reinstated: Iterable[tuple[dict[str, Any], store.MemoryRow]], policy: dict[tuple[str, str], int]
+) -> None:
+    """Check again the rows a rollback writes over a head a blacklist sweep deleted: the
+    sweep's pattern can be newer than the check before the first write, or than the patterns
+    this process holds."""
+    from server.memory.app import blacklist_guard
+
+    if swept := [row for row, head in reinstated if is_sweep_tombstone(head)]:
+        blacklist_guard.read_again()
+        refused = blacklist_guard.Blacklisted()
+        await blacklist_guard.enforce_rows(swept, policy=policy, refused=refused)
+        refused.refuse()
+
+
 async def _refuse_before_writes(
     org: str,
     namespace: str,
@@ -206,7 +222,8 @@ async def apply_rollback(
     worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
     stub: its excerpt would carry the value into search. Counts in `applied` what landed,
     batch by batch: a key erased since the plan is not reinstated, one deleted since is not
-    removed again, and one protected since stays (`protection_gate.rejudged`)."""
+    removed again but is reinstated, unless the deletion refuses the text, and one protected
+    since stays (`protection_gate.rejudged`)."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
@@ -308,6 +325,7 @@ async def apply_rollback(
             )
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
+        await _refuse_swept([(p.row, p.head) for p in batch], policy)
         await _write(batch, ch=ch, landed=applied.add_reinstated, policy=policy)
         applied.reinstate_protected += len(found) - len(reinstated)
 

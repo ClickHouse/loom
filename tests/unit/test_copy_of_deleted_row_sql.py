@@ -10,14 +10,23 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryDeleteInput, MemoryTouchInput, MemoryUnpinInput
 from server.memory.api.models_observe import ObserveCrystallizeInput
-from server.memory.app import auto_resolution, conflicts, namespace_rollback, observe
+from server.memory.app import (
+    auto_resolution,
+    blacklist_guard,
+    conflicts,
+    namespace_rollback,
+    observe,
+)
 from server.memory.app import handlers as hm
+from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.domain.observation_tags import CRYSTALLIZE_READY_TAG, OBSERVATION_TAG
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import conflicts as conflicts_store
@@ -32,6 +41,8 @@ pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.usefixtures("no_blacklisted_values"),
 ]
+
+_ENFORCE_ROWS = blacklist_guard.enforce_rows  # `no_blacklisted_values` replaces it
 
 _IDS = {
     key: f"00000000-0000-0000-0000-0000000000{i:02d}"
@@ -242,17 +253,17 @@ async def test_a_touch_of_one_row_deleted_after_it_read_it_can_be_sent_again(
     assert refused.value.extra["retryable"] is True
 
 
-async def test_a_rollback_reinstates_a_row_deleted_after_it_read_it(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the deletion refuses the rollback, whose version is asked for by name."""
+async def _roll_back(world: _World) -> tuple[Any, namespace_rollback.Applied]:
+    """`gone` back at the version stored before its value changed, with the delete between the
+    read and the insert of the pass that writes, not in the check before it."""
     await world.store()
-    (then,) = [head for key, head in (await world.heads()).items() if key == "gone"]
+    then = (await world.heads())["gone"]
     await world.ch.insert(
         "loom.memory",
         [memory_repo.build_memory_version_row(then, version=then.version + 1, value="later")],
     )
-    monkeypatch.setattr("server.embedding.get_embedder", _Embedder)
+    world.monkeypatch.setattr("server.embedding.get_embedder", _Embedder)
+    world.reads = -1
     world.deleted_after((memory_repo, "memory_rows_by_identity_keys"))
     action = RollbackAction(
         agent=_ID["agent"],
@@ -272,6 +283,40 @@ async def test_a_rollback_reinstates_a_row_deleted_after_it_read_it(
         ch=world.ch,
         applied=applied,
     )
+    return then, applied
+
+
+async def test_a_rollback_reinstates_a_row_deleted_after_it_read_it(world: _World) -> None:
+    """Fails when the deletion refuses the rollback, whose version is asked for by name."""
+    then, applied = await _roll_back(world)
+    assert (applied.reinstated, world.reads) == (1, 2)
     head = (await world.heads())["gone"]
     assert (head.tombstoned_at, head.value_text) == (None, then.value_text)
-    assert applied.reinstated == 1 and world.reads >= 2
+
+
+async def test_a_rollback_checks_the_blacklist_again_after_a_sweep(world: _World) -> None:
+    """Fails when the rollback stores the text again whose pattern a sweep brought in after
+    the check before the first write."""
+    checked: list[str] = []
+
+    async def match_the_swept(*, value: str, **_: Any) -> Any:
+        checked.append(value)
+        pattern = blacklist_guard.BlacklistPattern("p", "o", "n", "a", "substring", "namespace", "")
+        return pattern if len(checked) > 1 else None
+
+    async def sweep() -> None:
+        head = (await world.heads())["gone"]
+        now = datetime.now(UTC).replace(tzinfo=None)
+        reason = f"{SWEEP_REASON_PREFIX}p"
+        deleted = {"tombstoned_at": now, "status": "tombstoned", "expire_reason": reason}
+        row = memory_repo.build_memory_version_row(head, version=time.time_ns(), **deleted)
+        await world.ch.insert("loom.memory", [row])
+
+    world.delete = sweep
+    world.monkeypatch.setattr(blacklist_guard, "enforce_rows", _ENFORCE_ROWS)
+    world.monkeypatch.setattr(blacklist_guard, "find_match", match_the_swept)
+    world.monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
+    with pytest.raises(HTTPException) as refused:
+        await _roll_back(world)
+    assert refused.value.detail["code"] == "BLACKLISTED"
+    assert len(checked) == 2 and (await world.heads())["gone"].tombstoned_at is not None

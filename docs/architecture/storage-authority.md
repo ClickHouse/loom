@@ -107,7 +107,8 @@ touch, an unpin or a status mark never brings a deleted memory back. A write of 
 rejection, `observe.crystallize`, the reactivation of orphan duplicates) reads its rows
 again and leaves the deleted one; a write of one memory answers the 503. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the
-deletion.
+deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
+sweep, whose patterns the rollback then checks again.
 Under Postgres the copy commits only
 over the head it read (`heads_unchanged`), and a head written since refuses it.
 

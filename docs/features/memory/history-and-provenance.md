@@ -1258,10 +1258,11 @@ version it was written over, and the rollback's audit row names who rolled back
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
   pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
   namespace's writers deleted. A deletion that lands after that check refuses the
-  batch that holds its text, with no row list: the batches before it stay, and the audit
-  row records `completed: false`. The refusal lists the refused rows in `refused_rows`, up
-  to 50 in the plan's order, each with its `memory_key`, `agent`, `user_id` and
-  `session_id`, and counts them all in `refused_rows_total`, as a
+  batch that holds its text, with no row list, and so does a blacklist sweep, with the
+  rows of that batch: the batches before it stay, and the audit row records
+  `completed: false`. The refusal lists the refused rows in `refused_rows`, up to 50 in
+  the plan's order, each with its `memory_key`, `agent`, `user_id` and `session_id`, and
+  counts them all in `refused_rows_total`, as a
   [refused restore](#snapshots-namespacesnapshot-and-namespacerestore) does. Roll back
   the other keys by naming them in `memory_keys`. It names keys, so a key with a refused
   row is left as it is under every agent, user and session. It takes up to 500 keys: a
