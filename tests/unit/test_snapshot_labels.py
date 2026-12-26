@@ -18,6 +18,7 @@ from server.core import naming, per_item_scope, set_ids
 from server.core.errors import OverloadedError
 from server.identity.api.models import _SnapshotMemoryRow
 from server.memory.app import snapshot_rows
+from server.memory.domain.labels import LabelSet
 
 ENTRY = "ops#5"
 REMOVAL = "hr#2:everyone"
@@ -42,6 +43,10 @@ def _payload_row(key: str, **label: Any) -> _SnapshotMemoryRow:
 
 def _sent(*memories: _SnapshotMemoryRow) -> list[snapshot_rows.RestoredRow]:
     return [snapshot_rows.RestoredRow.as_sent(m) for m in memories]
+
+
+def _labels(*memories: _SnapshotMemoryRow) -> list[LabelSet]:
+    return [snapshot_rows.row_label(m) for m in memories]
 
 
 def _rows(*memories: _SnapshotMemoryRow) -> list[dict[str, Any]]:
@@ -131,7 +136,7 @@ async def test_a_restore_stores_each_label_once_before_its_rows_and_no_incarnati
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
     monkeypatch.setattr(namespace_labels, "bump_incarnation", bumped)
-    restored = _sent(
+    restored = _labels(
         _payload_row("plain"),
         _payload_row("a", input_namespaces=[ENTRY]),
         _payload_row("b", input_namespaces=[ENTRY]),
@@ -161,12 +166,12 @@ async def test_a_labelled_restore_waits_for_every_build_to_store_labels(
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
     with pytest.raises(OverloadedError) as refused:
         await snapshot_rows.record_labels(
-            "o", "dest", _sent(_payload_row("a", input_namespaces=[ENTRY])), actor="x"
+            "o", "dest", _labels(_payload_row("a", input_namespaces=[ENTRY])), actor="x"
         )
     detail = refused.value.to_detail()
     assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
     # A restore of plain rows stores nothing and waits for nothing.
-    await snapshot_rows.record_labels("o", "dest", _sent(_payload_row("p")), actor="x")
+    await snapshot_rows.record_labels("o", "dest", _labels(_payload_row("p")), actor="x")
 
 
 @pytest.mark.parametrize(

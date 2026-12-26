@@ -1614,7 +1614,8 @@ class ChecksRequiredError(LoomServerError):
 
     code = "CHECKS_REQUIRED"
     status_code = 409
-    # The entries `detail.held` serves; the error keeps every one in `held`.
+    # The entries `detail.held` serves; `held` keeps every entry the caller may be told of,
+    # and `unnamed` counts the rest.
     WIRE_MAX = 50
     # The read the message names for the hash of a `high` row the request did not carry.
     # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.

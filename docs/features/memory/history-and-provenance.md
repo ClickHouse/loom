@@ -1252,9 +1252,9 @@ version it was written over, and the rollback's audit row names who rolled back
   who read that version read it again. Nothing the caller read is added to its label. The
   answer names a key of the shadow only where the caller reads its rows (its live row, and
   the version it goes back to): `sample` leaves the others out, `held` lists none of them
-  and `held_total` counts them, and a refusal counts them without naming them. A memory
-  kept for another person, or one whose documents' access lists refuse the caller, is
-  such a key.
+  and `held_total` counts them, and a refusal counts them without naming them or the
+  pattern that refuses them. A memory kept for another person, or one whose documents'
+  access lists refuse the caller, is such a key.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.

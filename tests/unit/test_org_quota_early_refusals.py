@@ -62,7 +62,7 @@ async def _restore(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) 
     held = AsyncMock()
     snapshot = namespace_snapshot.memory_snapshot
     monkeypatch.setattr(snapshot, "without_erased", AsyncMock(return_value=([], 0)))
-    planned = [snapshot.RestoredRow.as_built(r) for r in rows]
+    planned = [snapshot.RestoredRow(r, snapshot.version_label(r)) for r in rows]
     monkeypatch.setattr(
         snapshot, "restore_plan", AsyncMock(return_value=(planned, snapshot.RestoreCounts()))
     )

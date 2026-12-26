@@ -1633,10 +1633,7 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
         run.version += len(rows)
         if rows := await _not_forgotten(run, d, rows, rows):
             await snap.record_labels(
-                d.target_org,
-                d.target,
-                [snap.RestoredRow.as_built(r) for r in rows],
-                actor=run.actor,
+                d.target_org, d.target, [snap.version_label(r) for r in rows], actor=run.actor
             )
             await snap.insert_version_rows(rows, ch=run.ch)
             # The alias map is the source's resolution, which the bundle leaves behind:

@@ -79,22 +79,19 @@ async def _plans(
     return plans, held, truncated
 
 
-def _key(name: str, a: svc.RollbackAction) -> tuple[str, ...]:
-    """A move's key as `Held.identity` names it past the org."""
-    return name, a.agent, a.user_id, a.session_id, a.memory_key
-
-
 async def _named(
     org: str, plans: list[tuple[str, svc.RollbackPlan]], keys: Iterable[tuple[str, ...]], ch: Any
 ) -> set[tuple[str, ...]]:
-    """Those of `keys` (`_key`), moves of `plans`, an answer may name: each of the
-    namespace, and each of its derived shadow whose rows the caller's label scope admits
-    (`namespace_rollback.readable`)."""
+    """Those of `keys` (`namespace_rollback.identity`), moves of `plans`, an answer may
+    name: each of the namespace, and each of its derived shadow whose rows the caller's
+    label scope admits (`namespace_rollback.readable`)."""
     (namespace, _), (shadow, plan) = plans
     wanted = set(keys)
-    asked = [a for a in plan.reinstate + plan.remove if _key(shadow, a) in wanted]
+    moves = plan.reinstate + plan.remove
+    asked = [a for a in moves if memory_rollback.identity(org, shadow, a) in wanted]
     read = await memory_rollback.readable(org, shadow, asked, ch=ch)
-    return {k for k in wanted if k[0] == namespace} | {_key(shadow, a) for a in read}
+    readable = {memory_rollback.identity(org, shadow, a) for a in read}
+    return {k for k in wanted if k[1] == namespace} | readable
 
 
 def _naive_utc(ts: datetime) -> datetime:
@@ -160,8 +157,11 @@ async def handle_namespace_rollback(
     moves = [(name, a) for name, plan in plans for a in plan.reinstate + plan.remove]
     # The sample is the plan's first moves, less those of the shadow the caller does not
     # read; `held` lists only the held keys it reads, and `held_total` counts them all.
-    asked = [*(_key(name, a) for name, a in moves[:_SAMPLE]), *(h.identity[1:] for h in held)]
-    named = await _named(input.org, plans, asked, ch)
+    sample = [(memory_rollback.identity(input.org, name, a), a) for name, a in moves[:_SAMPLE]]
+    named = await _named(
+        input.org, plans, [*(k for k, _ in sample), *(h.identity for h in held)], ch
+    )
+    shown = [h for h in held if h.identity in named]
 
     out = NamespaceRollbackOutput(
         dry_run=input.dry_run,
@@ -173,10 +173,10 @@ async def handle_namespace_rollback(
         skipped_already_gone=sum(plan.skipped_already_gone for _, plan in plans),
         skipped_protected=sum(plan.skipped_protected for _, plan in plans),
         truncated=truncated,
-        sample=[a.as_dict() for name, a in moves[:_SAMPLE] if _key(name, a) in named],
+        sample=[a.as_dict() for k, a in sample if k in named],
         held=[
             suite_holds.held_entry(h, value_carried=False)
-            for h in [h for h in held if h.identity[1:] in named][: ChecksRequiredError.WIRE_MAX]
+            for h in shown[: ChecksRequiredError.WIRE_MAX]
         ],
         held_total=len(held),
     )
@@ -186,7 +186,7 @@ async def handle_namespace_rollback(
         # No audit row: it records what landed, and nothing did.
         raise (
             ChecksRequiredError(held, narrowed=request_narrowed())
-            .withhold(lambda h: h.identity[1:] in named)
+            .withhold(lambda h: h.identity in named)
             .mark_hash_read(ChecksRequiredError.ROLLED_BACK_ROW_READ)
         )
 
@@ -214,8 +214,8 @@ async def handle_namespace_rollback(
     except ChecksRequiredError as e:
         # A requirement published since the plan: the held text is the earlier version too,
         # and a held row of the shadow the caller does not read is counted, not named.
-        late = await _named(input.org, plans, (h.identity[1:] for h in e.held), ch)
-        e.withhold(lambda h: h.identity[1:] in late).mark_hash_read(e.ROLLED_BACK_ROW_READ)
+        late = await _named(input.org, plans, (h.identity for h in e.held), ch)
+        e.withhold(lambda h: h.identity in late).mark_hash_read(e.ROLLED_BACK_ROW_READ)
         raise
     finally:
         # Audited with what landed, a rollback a 503 cut off after its first batches too.

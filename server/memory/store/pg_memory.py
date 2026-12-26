@@ -4932,6 +4932,27 @@ async def live_heads_in(
     return [_counted(r) for r in rows]
 
 
+async def kept_head_count(org: str, shadow: str) -> int:
+    """How many live heads of the derived shadow `shadow` carry a person's kept entry
+    (`label_scope.is_kept_entry`), with no read scope: `reads.kept_row_count` on the
+    authority, for a snapshot whose caller reads none of the shadow's rows."""
+    if pg.unstorable((org, shadow)):
+        return 0  # no head holds what Postgres cannot store
+    return int(
+        await pg.fetchval(
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND row->>'tombstoned_at' IS NULL AND EXISTS (SELECT 1 FROM "
+            "jsonb_array_elements_text(row->'input_namespaces') AS e(entry) "
+            "WHERE starts_with(e.entry, $3) AND right(e.entry, $5) = $4)",
+            org,
+            shadow,
+            label_scope.PERSON_ENTRY_PREFIX,
+            label_scope.KEPT_SUFFIX,
+            len(label_scope.KEPT_SUFFIX),
+        )
+    )
+
+
 async def held_in(
     org: str,
     namespace: str,

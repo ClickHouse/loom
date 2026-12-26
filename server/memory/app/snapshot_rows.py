@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Container, Iterable, Mapping, Sequence
+from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, NamedTuple
@@ -258,16 +258,16 @@ async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = Fal
     if pg.enabled():
         heads: list[dict[str, Any]] = []
         names = label_scope.read_names(label)
-        # The shadow's kept heads are counted in the pass that reads its rows, and in one of
-        # their own where the request reads none of them.
-        for name in dict.fromkeys([*names, *([shadow] if kept else [])]):
+        for name in names:
             after = None
             while page := await pg_memory.live_heads_in(org, name, after=after):
-                if name in names:
-                    heads += [h for h in page if label_scope.admits(h, label)]
+                heads += [h for h in page if label_scope.admits(h, label)]
                 if kept and name == shadow:
                     counted += sum(1 for h in page if _kept(h))
                 after = identity_key(page[-1])
+        if kept and shadow not in names:
+            # Counted alone where the request reads none of the shadow's rows.
+            counted = await pg_memory.kept_head_count(org, shadow)
         rows = sorted(heads, key=lambda r: r["created_at"])
     else:
         if kept:
@@ -383,12 +383,6 @@ class RestoredRow:
     def as_sent(cls, memory: Any) -> RestoredRow:
         """The row with the label its payload names (`row_label`)."""
         return cls(memory, row_label(memory))
-
-    @classmethod
-    def as_built(cls, row: Mapping[str, Any]) -> RestoredRow:
-        """A version row `restore_rows` built, with the entries and removals its columns
-        hold: for a caller that writes a payload's rows as they are."""
-        return cls(row, _label(row["input_namespaces"], row["reach_removed"]))
 
 
 @dataclass
@@ -630,6 +624,12 @@ def row_label(m: Any) -> LabelSet:
     return _label(m.input_namespaces, m.reach_removed)
 
 
+def version_label(row: Mapping[str, Any]) -> LabelSet:
+    """The label of a version row `restore_rows` built: the entries and removals its columns
+    hold."""
+    return _label(row["input_namespaces"], row["reach_removed"])
+
+
 def _label(entries: Iterable[str], removed: Iterable[str]) -> LabelSet:
     # The writer rule and kind are no part of a stored label: only the audit row names them.
     return LabelSet(tuple(sorted(set(entries))), tuple(sorted(set(removed))), "person", "person")
@@ -641,35 +641,38 @@ def removals(entries: Iterable[str]) -> LabelSet:
 
 
 async def record_labels(
-    org: str, target: str, restored: Sequence[RestoredRow], *, actor: str
+    org: str,
+    target: str,
+    stored: Iterable[LabelSet],
+    *,
+    actor: str,
+    new_items: Collection[int] = (),
 ) -> None:
-    """Store, before a restore's rows, each label set they carry under the target's shadow
-    and each removal entry in the target's summary (`labels.record_write`), and before
-    those the item set of a label whose items its seal brought: a row whose entry the
-    summary lacks would be served to the readers its removal leaves out. A labelled row
-    waits for every live build to store labelled rows, a removal for every build to apply
-    removals, and a row carrying items or a kept entry for every build to read them
-    (`labels.per_item_ready`): 503 `rollout_incomplete` until then, with nothing
-    written."""
-    found: dict[tuple[Any, ...], RestoredRow] = {}
-    for r in restored:
-        key = (r.label.entries, r.label.reach_removed, r.label.item_set_id)
-        if key not in found or (r.new_items and not found[key].new_items):
-            found[key] = r
-    carried = [r for _, r in sorted(found.items()) if labels.carries_label(r.label)]
-    entries = any(r.label.entries for r in carried)
-    removed = any(r.label.reach_removed for r in carried)
-    per_item = any(r.label.items or _kept_label(r.label) for r in carried)
+    """Store, before a restore's rows, each label set they carry (`stored`, a row's each)
+    under the target's shadow and each removal entry in the target's summary
+    (`labels.record_write`), and before those the item set of a label whose `item_set_id`
+    is in `new_items`, the sets a seal brought: a row whose entry the summary lacks would
+    be served to the readers its removal leaves out. A labelled row waits for every live
+    build to store labelled rows, a removal for every build to apply removals, and a row
+    carrying items or a kept entry for every build to read them (`labels.per_item_ready`):
+    503 `rollout_incomplete` until then, with nothing written."""
+    found: dict[tuple[Any, ...], LabelSet] = {}
+    for label in stored:
+        found.setdefault((label.entries, label.reach_removed, label.item_set_id), label)
+    carried = [label for _, label in sorted(found.items()) if labels.carries_label(label)]
+    entries = any(label.entries for label in carried)
+    removed = any(label.reach_removed for label in carried)
+    per_item = any(label.items or _kept_label(label) for label in carried)
     if (
         (entries and not await namespace_labels.label_writes_ready())
         or (removed and not await namespace_labels.removals_ready())
         or (per_item and not await labels.per_item_ready())
     ):
         raise machines.rollout_refusal()
-    for r in carried:
-        if r.new_items:
-            await labels.record_item_set(org, r.label.items)
-        await labels.record_write(org, target, r.label, actor=actor)
+    for label in carried:
+        if label.item_set_id in new_items:
+            await labels.record_item_set(org, label.items)
+        await labels.record_write(org, target, label, actor=actor)
 
 
 def _kept_label(label: LabelSet) -> bool:

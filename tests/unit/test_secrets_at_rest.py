@@ -134,6 +134,9 @@ def test_a_tag_verifies_under_its_root_and_the_previous_one_and_nothing_else(
     assert not mac_ok("namespace-snapshot", '{"a":2}', tag)
     assert not mac_ok("other-purpose", '{"a":1}', tag)
     assert not mac_ok("namespace-snapshot", '{"a":1}', "")
+    # A tag a payload edited into text no tag is: not verified, never an error.
+    for edited in ("é" * 64, "z" * 64, tag.upper(), tag[:-1]):
+        assert not mac_ok("namespace-snapshot", '{"a":1}', edited)
     # Never the purpose's sealing key: the tag key has a salt of its own.
     fernet_key = hashlib.sha256(b"loom.namespace-snapshot:root-one").digest()
     assert tag != hmac.new(fernet_key, b'{"a":1}', hashlib.sha256).hexdigest()

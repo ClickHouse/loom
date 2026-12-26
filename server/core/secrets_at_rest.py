@@ -199,10 +199,12 @@ def mac_ok(purpose: str, data: str, tag: str) -> bool:
     compared in constant time. A tag made under an older root verifies under neither. While
     the key manager has not unwrapped a configured sealing root, a tag the previous root
     does not verify may be under it: SealingUnavailable, so a caller never reads an
-    unverified tag as a forged one."""
+    unverified tag as a forged one. Compared as bytes: `tag` is the caller's text, which a
+    comparison of strings refuses when it is not ASCII."""
     if not tag:
         return False
-    if any(hmac.compare_digest(_tag(purpose, secret, data), tag) for _, secret in _roots()):
+    given = tag.encode()
+    if any(hmac.compare_digest(_tag(purpose, s, data).encode(), given) for _, s in _roots()):
         return True
     if sealing_state() == "unavailable":
         raise SealingUnavailable()

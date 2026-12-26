@@ -174,7 +174,8 @@ async def test_under_postgres_the_kept_rows_are_counted_in_the_pass_that_reads_t
 ) -> None:
     """Fails when a snapshot under the Postgres authority pages the shadow's heads twice
     to count its kept rows, or counts only those the caller reads. A scope that reads no
-    set of the shadow pages it once, to count, and serves none of its rows."""
+    set of the shadow pages none of its heads: one count answers, and none of its rows is
+    served."""
     heads = {
         "team": [dict(FOUND[0])],
         SHADOW: [
@@ -192,13 +193,20 @@ async def test_under_postgres_the_kept_rows_are_counted_in_the_pass_that_reads_t
         shadows = {SHADOW: (KEPT_SET,)} if reads_shadow else {}
         return LabelScope(targets=("team",), shadows=shadows)
 
+    counted = AsyncMock(return_value=len(heads[SHADOW]))
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(snapshot_rows.pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(snapshot_rows.pg_memory, "kept_head_count", counted)
     monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["memory_key"])
     with per_item_scope.bound(_scope(Items.NONE, Rows.OWN)):
         read = await snapshot_rows.read_namespace(team, org="o", namespace="team")
-    assert [name for name, _ in asked] == ["team", "team", SHADOW, SHADOW]
+    paged = ["team", "team", *([SHADOW, SHADOW] if reads_shadow else [])]
+    assert [name for name, _ in asked] == paged
+    if reads_shadow:
+        counted.assert_not_awaited()
+    else:
+        counted.assert_awaited_once_with("o", SHADOW)
     assert [r["memory_key"] for r in read.rows] == ["plain"]
     # The caller's own kept row is served, and the other person's is counted.
     assert [r["memory_key"] for r, _ in read.labelled] == (["kept"] if reads_shadow else [])
@@ -465,6 +473,10 @@ async def test_a_sealed_row_takes_its_own_label_and_items(
     ((planned,), counts) = await world.plan(edited)
     assert (planned.label.items, planned.new_items) == ((), False)
     assert counts.nonzero() == {"written_as_content": 1}
+    # So is one whose seal was edited into text no seal is, not even ASCII.
+    forged = row.model_copy(update={"seal": "é" * 64})
+    ((planned,), counts) = await world.plan(forged)
+    assert counts.nonzero() == {"written_as_content": 1}
 
 
 async def test_an_unverified_row_is_the_callers_content_kept_or_labelled_and_tagged(
@@ -514,15 +526,16 @@ async def test_a_sealed_rows_item_set_is_stored_before_its_label(
     monkeypatch.setattr(labels, "record_write", label_set)
     row = _payload("mine", entries=("ops#5",))
     label = replace(snapshot_rows.row_label(row), items=(DOC,), item_set_id=9)
-    restored = [
-        snapshot_rows.RestoredRow(row, label, new_items=True),
-        snapshot_rows.RestoredRow(row, label),
-    ]
-    await snapshot_rows.record_labels("o", "dest", restored, actor="x")
+    # Two rows of the one label: its item set and its label set are each stored once.
+    await snapshot_rows.record_labels("o", "dest", [label, label], new_items={9}, actor="x")
     assert order == [f"items {[DOC]}", "label 9"]
+    # A label whose items the org holds already stores its label set alone.
+    order.clear()
+    await snapshot_rows.record_labels("o", "dest", [label], actor="x")
+    assert order == ["label 9"]
     # Until every build reads per-item rows, nothing is stored.
     order.clear()
     monkeypatch.setattr(labels, "per_item_ready", AsyncMock(return_value=False))
     with pytest.raises(OverloadedError):
-        await snapshot_rows.record_labels("o", "dest", restored, actor="x")
+        await snapshot_rows.record_labels("o", "dest", [label], new_items={9}, actor="x")
     assert order == []

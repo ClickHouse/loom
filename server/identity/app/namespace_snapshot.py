@@ -287,7 +287,11 @@ async def _restore_payload(input: NamespaceRestoreInput, version_base: int) -> _
     # alone.
     written = [plan_of[memory_snapshot.row_key(r)] for r in rows]
     await memory_snapshot.record_labels(
-        input.org, input.target_namespace, written, actor=writer_actor()
+        input.org,
+        input.target_namespace,
+        [row.label for row in written],
+        new_items={row.label.item_set_id for row in written if row.new_items},
+        actor=writer_actor(),
     )
     return _Restored(rows, written, erased, protected, counted)
 

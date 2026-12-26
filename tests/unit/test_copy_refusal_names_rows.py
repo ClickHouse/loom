@@ -410,6 +410,56 @@ async def test_a_rollback_names_the_rows_a_previous_deletion_refuses(
     batches.assert_not_awaited()
 
 
+# The derived shadow of `n`, and the label sets of its rows the caller reads (`mine`, its
+# own kept rows) and does not (`theirs`, another person's).
+SHADOW, MINE, THEIRS = shadow_of("n"), 7, 8
+# A text of the shadow's unread rows, refused by a pattern of its own.
+HIDDEN = "the hidden secret"
+
+
+async def _refused_in_shadow(
+    monkeypatch: pytest.MonkeyPatch, plans: dict[str, dict[str, str]]
+) -> dict[str, Any]:
+    """The detail of the refusal of a rollback whose plan reinstates, by name, the value
+    of each key: in the shadow, a key starting `mine` is the caller's kept row and any
+    other key another person's. `HIDDEN` is refused by an org pattern `q` of its own."""
+    patterns = [
+        *blacklist_guard._entry("o").patterns,
+        blacklist_guard.BlacklistPattern("q", "o", "n", "hidden", "substring", "org", "private"),
+    ]
+    monkeypatch.setattr(blacklist_guard, "_cache", blacklist_guard._by_org(patterns))
+
+    def version(name: str, key: str, value: str) -> store.MemoryRow:
+        found = keyed(key, value)
+        if name != SHADOW:
+            return found
+        mine = key.startswith("mine")
+        person, label_set_id = ("owner", MINE) if mine else ("p", THEIRS)
+        return found.model_copy(
+            update={
+                "namespace": SHADOW,
+                "label_set_id": label_set_id,
+                "input_namespaces": (f"user:{person}#kept",),
+            }
+        )
+
+    async def reinstated(org: str, namespace: str, actions: Any, **_: Any) -> list[Any]:
+        found = [version(namespace, a.memory_key, plans[namespace][a.memory_key]) for a in actions]
+        return [(r, r.model_copy(update={"value": "head"})) for r in found]
+
+    readable = label_scope.LabelScope(targets=("n",), shadows={SHADOW: (MINE,)})
+    monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=readable))
+    with pytest.raises(HTTPException) as error:
+        await namespace_rollback.refuse_before_writes(
+            "o",
+            [(name, _plan(*values)) for name, values in plans.items()],
+            applied_at=NOW,
+            ch=object(),
+        )
+    return error.value.detail
+
+
 async def test_a_rollback_counts_a_refused_shadow_row_its_caller_does_not_read(
     monkeypatch: pytest.MonkeyPatch, guarded: Any
 ) -> None:
@@ -417,45 +467,59 @@ async def test_a_rollback_counts_a_refused_shadow_row_its_caller_does_not_read(
     caller's label scope leaves out (another person's kept row), whose key no read serves
     the caller, or leaves it out of the count. A refused shadow row the caller reads is
     named, and the namespace and its shadow are refused by one check."""
-    shadow = shadow_of("n")
-    mine, theirs = 7, 8  # the label sets of the caller's kept row and another person's
-
-    def in_shadow(key: str, label_set_id: int, person: str) -> store.MemoryRow:
-        return keyed(key, BLOCKED).model_copy(
-            update={
-                "namespace": shadow,
-                "label_set_id": label_set_id,
-                "input_namespaces": (f"user:{person}#kept",),
-            }
-        )
-
-    rows = {
-        "n": {"k0": keyed("k0", BLOCKED)},
-        shadow: {
-            "mine": in_shadow("mine", mine, "owner"),
-            "theirs": in_shadow("theirs", theirs, "p"),
-        },
-    }
-
-    async def reinstated(org: str, namespace: str, actions: Any, **_: Any) -> list[Any]:
-        found = [rows[namespace][a.memory_key] for a in actions]
-        return [(r, r.model_copy(update={"value": "head"})) for r in found]
-
-    readable = label_scope.LabelScope(targets=("n",), shadows={shadow: (mine,)})
-    monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)
-    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=readable))
-    plans = [("n", _plan("k0")), (shadow, _plan("theirs", "mine"))]
-    with pytest.raises(HTTPException) as error:
-        await namespace_rollback.refuse_before_writes("o", plans, applied_at=NOW, ch=object())
-    detail = error.value.detail
+    plans = {"n": {"k0": BLOCKED}, SHADOW: {"theirs": BLOCKED, "mine": BLOCKED}}
+    detail = await _refused_in_shadow(monkeypatch, plans)
     assert detail["refused_rows"] == named("k0", "mine")
     assert detail["refused_rows_total"] == 3
     assert "theirs" not in json.dumps(detail)
 
 
+@pytest.mark.parametrize(
+    ("shadow", "refusal"),
+    [
+        (
+            {"theirs": HIDDEN},
+            {
+                "code": "BLACKLISTED",
+                "message": "1 row is refused: the value matches a blacklist pattern",
+                "refused_rows": [],
+                "refused_rows_total": 1,
+            },
+        ),
+        (
+            {"theirs": HIDDEN, "mine": BLOCKED},
+            {
+                "code": "BLACKLISTED",
+                "message": (
+                    "'mine' (agent 'a'): value matches blacklist pattern 'p' "
+                    "(scope=namespace, reason=''); 1 more row is refused"
+                ),
+                "scope": "namespace",
+                "pattern_id": "p",
+                "reason": "",
+                "refused_rows": named("mine"),
+                "refused_rows_total": 2,
+            },
+        ),
+    ],
+    ids=["only-an-unread-row", "an-unread-row-first"],
+)
+async def test_a_rollback_names_no_pattern_of_a_shadow_row_its_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+    guarded: Any,
+    shadow: dict[str, str],
+    refusal: dict[str, Any],
+) -> None:
+    """Fails when the refusal of a rollback names the pattern, scope or reason that refuse a
+    shadow row its caller does not read, which tells what that row's text holds: with no
+    refused row the caller reads, the refusal counts the rows and names no pattern, and
+    with one, it names that row's pattern, not the pattern of an unread row before it."""
+    assert await _refused_in_shadow(monkeypatch, {SHADOW: shadow}) == refusal
+
+
 def _planned(rows: list[dict[str, Any]]) -> Any:
     """`_restore_payload`'s answer for `rows`, each written as its payload names it."""
-    planned = [snapshot_rows.RestoredRow.as_built(r) for r in rows]
+    planned = [snapshot_rows.RestoredRow(r, snapshot_rows.version_label(r)) for r in rows]
     return namespaces._Restored(rows, planned, 0, 0, snapshot_rows.RestoreCounts())
 
 

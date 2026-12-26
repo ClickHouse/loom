@@ -164,7 +164,7 @@ async def readable(
         return []
     scope = await label_scope.scope(org, [naming.target_of(shadow)])
     reinstated = [a for a in actions if a.action == "reinstate"]
-    removed = [_identity(org, shadow, a) for a in actions if a.action != "reinstate"]
+    removed = [identity(org, shadow, a) for a in actions if a.action != "reinstate"]
     read: set[store.IdentityKey] = set()
     if reinstated:
         pairs = await _reinstated(org, shadow, reinstated, ch=ch)
@@ -174,7 +174,7 @@ async def readable(
             removed, ch=ch, sequential=True, include_tombstoned=True
         )
         read |= {k for k, head in heads.items() if _admitted(scope, head)}
-    return [a for a in actions if _identity(org, shadow, a) in read]
+    return [a for a in actions if identity(org, shadow, a) in read]
 
 
 def _admitted(scope: label_scope.LabelScope, *rows: store.MemoryRow | None) -> bool:
@@ -182,7 +182,9 @@ def _admitted(scope: label_scope.LabelScope, *rows: store.MemoryRow | None) -> b
     return all(r is not None and label_scope.admits(r, scope) for r in rows)
 
 
-def _identity(org: str, namespace: str, a: svc.RollbackAction) -> store.IdentityKey:
+def identity(org: str, namespace: str, a: svc.RollbackAction) -> store.IdentityKey:
+    """The identity key of the row a move of `namespace` writes, as `Held.identity` names
+    it."""
     return org, namespace, a.agent, a.user_id, a.session_id, a.memory_key
 
 
@@ -399,7 +401,7 @@ async def apply_rollback(
         leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
         # Their live heads now, read current as the reinstated ones are; one gone is left.
         heads = await store.memory_rows_by_identity_keys(
-            [_identity(org, namespace, a) for a in part], ch=ch, sequential=True
+            [identity(org, namespace, a) for a in part], ch=ch, sequential=True
         )
         batch: list[_Planned] = []
         for head in heads.values():
