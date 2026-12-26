@@ -348,7 +348,8 @@ async def test_an_older_fleet_refuses_every_call_before_any_read(
     assert e.extra == {"retry_after_s": 30, "reason": "rollout_incomplete", "retryable": True}
     (op,) = OPERATIONS
     body = classified(handler_failure_detail(e.to_detail(), 503, op.idempotent), 503)
-    assert (op.idempotent, body["code"], body["reason"]) == (False, "OVERLOADED", e.extra["reason"])
+    assert (op.idempotent, body["code"]) == (False, "OVERLOADED")
+    assert (body["reason"], body["next_step"]) == ("rollout_incomplete", "Retry after 30 seconds.")
     assert (body["retryable"], body["retry_after_s"]) == (True, 30)
     assert w.order == ["fleet"] and not w.uploads.batches and not w.jobs.inserts
 

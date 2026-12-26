@@ -379,6 +379,7 @@ def test_a_mail_column_a_later_build_wrote_answers_a_retry() -> None:
     body = _answer(e.value, ops_sources.knowledge_source_update)
     assert (body["code"], body["reason"]) == ("OVERLOADED", "rollout_incomplete")
     assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+    assert body["next_step"] == "Retry after 30 seconds."
 
 
 # ---- the person stores ----
@@ -965,7 +966,7 @@ async def test_update_of_a_card_a_later_build_wrote_answers_a_retry_and_writes_n
         await catalog_admin.update_card(mail_world.sources["team-chat"], update(mailboxes=[A]))
     body = _answer(e.value, ops_sources.knowledge_source_update)
     assert (body["reason"], body["retryable"]) == ("rollout_incomplete", True)
-    assert body["retry_after_s"] == 30
+    assert (body["retry_after_s"], body["next_step"]) == (30, "Retry after 30 seconds.")
     assert mail_world.written() == [] and w.order == []
 
 
