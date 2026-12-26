@@ -2964,11 +2964,13 @@ def _process_at_other_stamps(monkeypatch: pytest.MonkeyPatch, stage: str = "symb
     monkeypatch.setattr(stamps, "extractor_stamp", lambda: "f" * 16)
 
 
+_SHIPMENT_KEYS = (index_state.SHIPMENT_STAMPS_KEY, index_state.SHIPMENT_SETTINGS_KEY)
+
+
 def _recorded(env: Any) -> dict[str, str]:
     """The stamps and settings the entry records, by state key."""
     held = env.store.state_of(ORG, NS)
-    shipment = ["index_shipment_stamps", "index_shipment_settings"]
-    keys = [k for k in held if k.startswith("extractor_stamp")] + shipment
+    keys = [k for k in held if k.startswith("extractor_stamp")] + list(_SHIPMENT_KEYS)
     return {k: held[k][0] for k in keys if k in held}
 
 
@@ -2983,7 +2985,7 @@ async def test_a_delta_at_other_stamps_is_refused_and_a_complete_snapshot_record
     them applies after it."""
     assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
     before = _recorded(env)
-    assert before["index_shipment_settings"] == apply._canonical(fmt.row_settings())
+    assert before[index_state.SHIPMENT_SETTINGS_KEY] == apply._canonical(fmt.row_settings())
 
     header = _MOVED[moved]
     delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A, **header)
@@ -3037,9 +3039,23 @@ async def test_a_complete_snapshot_records_the_stamps_a_local_pass_wrote_over_ag
     monkeypatch.setattr(env.store, "set_state", recording)
     assert await _apply(env, _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B))
     assert index_state.stamps_shipped(await env.store.all_state(ORG, NS))
-    shipment = ("index_shipment_stamps", "index_shipment_settings")
-    stamps = [k for k in written if k.startswith("extractor_stamp") or k in shipment]
-    assert stamps[-1] == "extractor_stamp" and "index_shipment_stamps" in stamps
+    stamps = [k for k in written if k.startswith("extractor_stamp") or k in _SHIPMENT_KEYS]
+    assert stamps[-1] == "extractor_stamp" and index_state.SHIPMENT_STAMPS_KEY in stamps
+
+
+async def test_a_complete_snapshot_at_the_recorded_stamps_writes_a_stamp_row_the_entry_lacks(
+    env: Any,
+) -> None:
+    """An entry whose stamps the apply recorded last can lack a row its header names, when a
+    build that wrote rows only for the families it runs, and not that one, applied the
+    snapshot. A complete snapshot at the same stamps writes the row, so a pass of a build
+    that runs the family reads it if the entry turns local."""
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    del env.store.state[(ORG, NS, "extractor_stamp_lang_shell")]
+    assert index_state.stamps_shipped(await env.store.all_state(ORG, NS))
+    assert await _apply(env, _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B))
+    held = env.store.state_of(ORG, NS)
+    assert held["extractor_stamp_lang_shell"][0] == language_stamps()["shell"]
 
 
 async def test_a_delta_at_the_recorded_stamps_applies_whatever_this_process_runs(

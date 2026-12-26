@@ -737,8 +737,12 @@ async def _record_stamps(run: _Run, state: IndexState) -> None:
     stages, families = _stamp_rows(run.header, state)
     had_stages = {s: _recorded(state, stage_stamp_key(s)) for s in stages}
     had_families = {f: _recorded(state, language_stamp_key(f)) for f in families}
-    held = all(_recorded(state, k) == v for k, v in deciding.items())
-    if stamps_shipped(state) and held and (had_stages, had_families) == (stages, families):
+    if (
+        stamps_shipped(state)
+        and all(_recorded(state, k) == v for k, v in deciding.items())
+        and had_stages == stages
+        and had_families == families
+    ):
         return
     await _record_stage_stamps(run.repo, run.cfg, stages, had_stages, "shipment")
     await _record_language_stamps(run.repo, run.cfg, families, had_families, "shipment")

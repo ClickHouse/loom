@@ -66,12 +66,12 @@ def header(cfg: Any = None, **overrides: Any) -> fmt.PathsHeader:
     return fmt.PathsHeader(**fields)
 
 
-def recorded_stamps(header: fmt.PathsHeader) -> dict[str, str]:
-    """The stamp and settings rows a complete snapshot at `header` records on an entry that
+def recorded_stamps(shipped: fmt.PathsHeader) -> dict[str, str]:
+    """The stamp and settings rows a complete snapshot at `shipped` records on an entry that
     holds none, by state key."""
-    stages, families = paths_apply._stamp_rows(header, {})
+    stages, families = paths_apply._stamp_rows(shipped, {})
     return (
-        paths_apply._deciding_rows(header)
+        paths_apply._deciding_rows(shipped)
         | {stage_stamp_key(s): stamp for s, stamp in stages.items()}
         | {language_stamp_key(f): stamp for f, stamp in families.items()}
     )
