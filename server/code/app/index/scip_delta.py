@@ -950,9 +950,10 @@ async def _rows_at(
     file whose rows moved since the commit it ran from (`moved_bases_of`), so the rows it
     left hold at both. Two such commits matter:
     - The other of the watermark's and the kept one (`kept_at_held`, `held_at_kept`: the
-      watermark's build ran from the kept commit after a push back). Where each build ran
-      from the other's commit, every row holds at both: over one window both ways, the
-      second build listed only files the first had written, and left them.
+      watermark's build ran from the kept commit after a push back, so a batch built from the
+      watermark's vouches for each row). Where each build ran from the other's commit, every
+      row holds at both: over one window both ways, the second build listed only files the
+      first had written, and left them.
     - The batch's base or commit (`left`). A late build is not counted: a file it lists whose
       rows it finds as a later build wrote them keeps that build's commit, so nothing tells
       it from one the late build left."""
@@ -965,7 +966,7 @@ async def _rows_at(
     ran_from, kept_from = moved_bases_of(entry.get("detail"))
     ends = (base, commit)
     kept_at_held, held_at_kept = same_commit(kept_from, held), same_commit(ran_from, kept)
-    if not held or (not kept and same_commit(held, base)):
+    if not held or (same_commit(held, base) and (not kept or held_at_kept)):
         return None
     if kept_at_held and held_at_kept and any(same_commit(kept, end) for end in ends):
         return None
@@ -995,9 +996,11 @@ async def window_unbuilt(
 
     A `late` batch (`apply_delta`) marks files here only where its build ran from a commit
     that follows its own, as after a push back past the watermark's: it lists nothing the
-    builds since that commit moved. Any other marks none here: the later rows it leaves are
-    those of commits the branch can still hold. A file whose rows an earlier build moved, and
-    whose change was put back before the late batch's commit, then reads as current.
+    builds since that commit moved. For the Go tier, one of the commit the watermark holds
+    marks none, as the batch of another module of its build did. Any other marks none here:
+    the later rows it leaves are those of commits the branch can still hold. A file whose rows
+    an earlier build moved, and whose change was put back before the late batch's commit, then
+    reads as current.
 
     Where the deployment mirrors the entry but the mirror here lacks an end of the window,
     the watermark's commit, the kept one or the base, or cannot tell which commit an
@@ -1034,7 +1037,8 @@ async def window_unbuilt(
     base = delta.base.strip().lower()
     if tier in INDEXED_AT_TIERS or not base or FEATURE_FULL in delta.features:
         return Unbuilt()
-    if (at := await _rows_at(repo, org, ns, tier, base, delta.commit)) is None:
+    at = await _rows_at(repo, org, ns, tier, base, delta.commit)
+    if at is None or (late and tier == "go" and same_commit(at.held, delta.commit)):
         return Unbuilt()
     held, kept = at.held, at.kept
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)

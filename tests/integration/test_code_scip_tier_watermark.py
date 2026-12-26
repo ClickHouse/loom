@@ -6801,6 +6801,18 @@ _STRAYS = {
         [("x", "seed", [TS]), ("b", "", _FOUR), ("x", "b", [_OTHER]), ("w", "x", [_THIRD])],
         {_OTHER},
     ),
+    # `b`'s build ran from `x`, and it and `x`'s listed `lib/imp.ts`, whose rows stayed, as a
+    # C++ build lists each file that includes a changed header
+    "pushed-back-with-a-file-both-found-alike": (
+        [("x", "seed", TS), ("b", "x", _OTHER), ("w", "x", _THIRD)],
+        [
+            ("x", "seed", [TS, f"{_IMP}=one"]),
+            ("b", "x", [_OTHER, f"{_IMP}=one"]),
+            ("x", "b", [_OTHER, f"{_IMP}=one"]),
+            ("w", "x", [_THIRD]),
+        ],
+        {_OTHER},
+    ),
     # so do they where the dropped commits also added a path, which can move any export
     "pushed-back-past-a-new-path": (
         [("x", "seed", TS), ("m", "x", "README.md"), ("b", "m", _OTHER), ("w", "x", _THIRD)],
@@ -6955,7 +6967,7 @@ _STRAYS = {
 async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shape: str, mirror: str
 ) -> None:
-    """No window's diff names `lib/imp.ts`, which a build of `_STRAYS` moved the rows of. It
+    """A build of `_STRAYS` can move the rows of `lib/imp.ts`, though no window's diff names it. It
     reads stale once a batch that does not list it moves the watermark to a commit without
     the change that moved it, and stays current where the commit has that change, whether
     the mirror holds the last batch's commit or has yet to fetch it, or has pruned by then
@@ -6990,6 +7002,49 @@ async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
         await _stage_and_apply(repo, org, ns, monkeypatch, delta, 150 - 20 * step)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c[steps[-1][0]]
     assert await repo.scip_stale_paths(org, ns, _FOUR) == stale
+
+
+@pytest.mark.asyncio
+async def test_each_go_module_s_batch_of_a_push_back_leaves_what_the_first_found(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`b` changes `a/go.mod` and `b/y.go`, and `l` changes `a/go.mod` again. A push back to
+    `seed`, whose job ran from `b`, uploads a batch per module: module `a`'s lists `a/x.go`,
+    whose rows stayed throughout, and module `b`'s lists `b/y.go`, which it leaves stale, as
+    `b`'s build wrote it. The second moves the watermark to the commit it already holds, so it
+    marks nothing the first left, though `l`'s build is the last that wrote `a/x.go`."""
+    x, y, mod = "a/x.go", "b/y.go", "a/go.mod"
+    root = tmp_path / "mirror"
+    first = {mod: "module a\n", "b/go.mod": "module b\n", x: "package a\n", y: "package b\n"}
+    c = _commits(
+        root,
+        [
+            ("seed", first),
+            ("b", {mod: "module a\n// b\n", y: "package b\n// b\n"}),
+            ("l", {mod: "module a\n// l\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-go-pushed-back"), "code-go-pushed-back"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [x, y], _ago(180))
+    for step, (commit, base, path, rows) in enumerate(
+        [
+            ("seed", "", x, "x"),
+            ("seed", "", y, "y"),
+            ("b", "seed", x, "x"),
+            ("b", "seed", y, "y.b"),
+            ("l", "b", x, "x"),
+            ("seed", "b", x, "x"),
+            ("seed", "b", y, "y"),
+        ]
+    ):
+        listed = [_symbol_file(path, rows)]
+        delta = ScipDelta(commit=c[commit], base=c.get(base, ""), files=listed)
+        await _stage(repo, org, ns, delta, producer="go")
+        await _apply_uploads(org, monkeypatch, _ago(170 - 10 * step))
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["seed"]
+    assert await repo.scip_stale_marks(org, ns, "go") == {y}
 
 
 @pytest.mark.asyncio

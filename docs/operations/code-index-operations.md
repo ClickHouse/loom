@@ -3549,7 +3549,8 @@ recorded, the batch marks none of them: built over exactly that window, that bui
 each file whose rows the window moved. Where the batch's own build ran from a commit that
 follows its own, as after a push back past the watermark's commit, it does not list what the
 builds since that base moved, and it marks files as a batch past an unbuilt window does
-(below), where the mirror here holds that base. A batch's move writes the watermark's detail as a
+(below), where the mirror here holds that base. For Go, whose producer uploads a batch per
+module, only the first batch of that commit does. A batch's move writes the watermark's detail as a
 JSON object of the batch's ID (`batch`), the digest of the parts it applied (`digest`),
 its base where that is a full commit id (`base`) and, for a late batch, that later commit
 (`past`) and the base the detail it replaced recorded for that commit's build
@@ -3660,8 +3661,9 @@ skipped no file and is not Go's. Two such files can read as current all the same
 file whose rows such a build retired, as none is left to mark. The other is a file whose rows
 moved while its bytes stayed, once a commit reverts the change that moved them: the list
 above names it only where its rows name the watermark's commit or the kept one. They name
-another where an earlier build or a full run moved them, and where a late build found them as
-a later one wrote them. A late batch reads the list only after a push back. A mark at
+another where an earlier build or a full run moved them, where a late build found them as
+a later one wrote them, and where a commit is built again after another commit's build that
+wrote the same rows. A late batch reads the list only after a push back. A mark at
 the batch's commit, and one with a window no batch builds, stays
 until a delta applies the file or the tier's next full run: the mirror catching up ends
 none. An apply writes the full id of a commit its upload abbreviated where the mirror here
