@@ -522,6 +522,9 @@ class Emitter:
             ]
         elif not required:
             attrs += [self.default_attr(model, field, prop, ty)]
+            if (model, wire) == ("KnowledgeSourceSync", "unfurl"):
+                # A missing count map stays absent when a decoded sync is serialized.
+                attrs.append('skip_serializing_if = "Option::is_none"')
         if required and nullable:
             attrs += ['deserialize_with = "required_nullable"']
         return WireField(field, raw, ty, nullable, required, attrs)

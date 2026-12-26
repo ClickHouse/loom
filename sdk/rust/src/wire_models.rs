@@ -75596,7 +75596,10 @@ pub struct KnowledgeSourceSync {
     pub facet_rules: std::collections::HashMap<String, std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_knowledge_source_sync_block_issues")]
     pub block_issues: Vec<KnowledgeSourceBlockIssue>,
-    #[serde(default = "default_knowledge_source_sync_unfurl")]
+    #[serde(
+        default = "default_knowledge_source_sync_unfurl",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub unfurl: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_knowledge_source_sync_skipped")]
     pub skipped: Integer,
