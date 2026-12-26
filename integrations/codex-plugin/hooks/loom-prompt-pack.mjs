@@ -75,8 +75,9 @@
 //                                   0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
 //   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the bound of a prompt that asks for no pick (one
-//                                   that does not read as a bug report, and a named
-//                                   question whatever it reads as): the repository
+//                                   that does not read as a bug report, a named
+//                                   question whatever it reads as, and every prompt
+//                                   under LOOM_PROMPT_PLAN=compact): the repository
 //                                   lookup, the answer and the test line share it
 //   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 that bound for a searched prompt that reads as
 //                                   a bug report, in place of the one above and on every
