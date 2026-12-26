@@ -603,6 +603,13 @@ def note_served_unknown() -> None:
         served.unknown = True
 
 
+def served_unknown() -> bool:
+    """Whether this request's handler served an item whose namespace could not be read
+    (`note_served_unknown`); False outside a request."""
+    bag = _current.get()
+    return bag is not None and bag.served is not None and bag.served.unknown
+
+
 def served_namespaces() -> list[str]:
     """The namespaces this request's handler noted it served from (`collect_served`),
     sorted; none when it collected none, or outside a request."""
