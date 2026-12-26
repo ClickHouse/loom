@@ -3,10 +3,11 @@ the answer read settles a label that waits as an answer report. Any other caller
 missing label and a run of another org answer as missing; an admin who cannot read the
 note is refused 403 `note_unreadable` before the label's state is told, naming no
 namespace, and one whose reach could not be verified is refused 503 with a retry. The home
-namespace's history rules judge a close its admin check admitted there. A close copies the label with its `ts` and the next version (the round trip
-on clickhouse-local, and a newer label replacing it, is in test_answer_report_worklist.py),
-unless an erasure that deletes the label reached it since the close began. CH-free: the
-label read, the gates, the erasure fence and the insert are stubbed."""
+namespace's history rules judge a close its admin check admitted there. A close copies the
+label with its `ts` and the next version (the round trip on clickhouse-local, and a newer
+label replacing it, is in test_answer_report_worklist.py), unless an erasure that deletes
+the label reached it since the close began. CH-free: the label read, the gates, the
+erasure fence and the insert are stubbed."""
 
 from __future__ import annotations
 

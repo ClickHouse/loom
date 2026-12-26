@@ -2281,8 +2281,9 @@ the labeler does not read its namespace now, when that namespace's history rules
 call (a draft is written there, so they judge it as the home namespace's rules did), or
 when a read of it now no longer finds the cited version (or the cited copy of a
 document). The same label repeated files nothing new, as the problem text is the same.
-The submit answers `drafts_opened`, how many of those drafts exist. Automation's and the
-judge's labels open none.
+The submit answers `drafts_opened`, how many drafts it filed or found on the items it did
+not skip; a skipped item counts none, even when an earlier submit filed its draft.
+Automation's and the judge's labels open none.
 
 A person's `wrong`, `partly_correct` or `unsure` with a note is an answer report: it
 waits in the home namespace's worklist (`namespace.worklist` kind `answer_report`, listed

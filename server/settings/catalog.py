@@ -9695,12 +9695,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # erasure-ledger read per namespace whose erasure deletes the label (eight at once)
     # and one insert.
     "assistant.feedback.close": 400,
-    # A keyed read of the answer row, the labeler's checks and one insert; a person's
-    # `wrong` also files up to 16 review drafts one after another, each a gate check, a
-    # read of the cited item, the report's claim and read, and a fenced insert (an
-    # erasure-ledger read and the insert). The item's namespace's history rules are a
-    # wait the budget does not price.
-    "assistant.feedback.submit": 1500,
+    # A keyed read of the answer row, the labeler's checks and one insert.
+    "assistant.feedback.submit": 400,
     "audit.list": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and
     # the wide columns of the rows it returns.
@@ -11144,6 +11140,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
+    # "drafts": a person's `wrong`, which after the label's own work files up to 16 review
+    # drafts one after another, each a gate check, a read of the cited item, the report's
+    # claim and read, and a fenced insert (an erasure-ledger read and the insert). The
+    # item's namespace's history rules are a wait the budget does not price. Not measured.
+    "assistant.feedback.submit": {"drafts": 1500},
     # "change": a change diagram, which reads a merged PR's diff, drift and lines since the
     # merge on the mirror, or an open PR's overlay, then the touched rows, two one-hop walks
     # and the coverage reads. Three cold-process runs each on an index of 11,557 files: a

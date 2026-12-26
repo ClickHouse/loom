@@ -45,7 +45,7 @@ import pytest
 from server.assistant.domain.feedback import CitedItem, LabelRow, effective_label
 from server.memory.domain.provenance import ANSWER_FEEDBACK_ACTOR
 from server.settings import settings
-from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration import _knowledge_reports
 from tests.integration._answer_fixtures import (
     RETENTION_DAYS,
@@ -885,13 +885,14 @@ async def test_a_persons_wrong_files_a_draft_on_each_cited_item_still_at_its_ver
 
 
 async def test_a_wrong_on_an_answer_citing_the_most_items_stays_in_its_budget(
-    world: World, ch_client: Any
+    world: World, ch_client: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A person's `wrong` on an answer that cited sixteen items, eight documents and eight
-    memories, files sixteen drafts inside the submit's latency budget: twenty labels, each
+    memories, files sixteen drafts inside the submit's `drafts` budget: twenty labels, each
     on a run of its own so each files all sixteen, the slowest of them the p99. Two labels
     sent first are not timed: they warm the caches a first call pays for, which would
-    otherwise decide the slowest of twenty."""
+    otherwise decide the slowest of twenty. The timings print on a pass too, so a run's
+    log holds the figure the drafts' cap is judged by."""
     w = world
     writer = w.person(_email("writer"), [w.home], role="writer")
     cited = [await _document(w, writer, f"kb://acme/page-{i}.md") for i in range(8)]
@@ -913,9 +914,10 @@ async def test_a_wrong_on_an_answer_citing_the_most_items_stays_in_its_budget(
         assert r.json()["drafts_opened"] == 16, r.json()
         if n >= warm_up:
             taken.append(ms)
-    budget = OP_BUDGETS_P99_MS["assistant.feedback.submit"] * settings.latency_budget_multiplier
-    print(f"a wrong filing 16 drafts took {sorted(round(t) for t in taken)} ms")
-    assert max(taken) <= budget, taken
+    drafts_ms = OP_SHAPE_BUDGETS_P99_MS["assistant.feedback.submit"]["drafts"]
+    with capsys.disabled():
+        print(f"\na wrong filing 16 drafts took {sorted(round(t) for t in taken)} ms")
+    assert max(taken) <= drafts_ms * settings.latency_budget_multiplier, taken
 
 
 def _waiting(body: dict[str, Any]) -> list[tuple[str, str, str]]:

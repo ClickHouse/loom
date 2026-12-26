@@ -36,6 +36,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.principals import EVERYONE
+from server.observability.budget_shape import current_budget_shape
 from server.operations import toolsets
 from server.operations.base import Role
 from server.settings import Settings, settings
@@ -161,6 +162,8 @@ def test_the_op_is_a_viewers_idempotent_row_scoped_write() -> None:
         False,
     )
     assert (op.maturity, op.contract) == ("stable", 1)
+    # A label alone keeps the base budget; a person's wrong, which files drafts, its own.
+    assert op.shape_budgets_p99_ms[feedback.DRAFTS_SHAPE] > op.budget_p99_ms
 
 
 def test_mcp_does_not_serve_the_op_and_sends_a_person_elsewhere() -> None:
@@ -445,6 +448,8 @@ async def test_only_a_persons_wrong_drafts_and_a_persons_thumbs_down_note_waits(
     out = await world.submit(auth, label=label, note=note)
     assert (out.drafts_opened, out.answer_report) == (drafts, waits)
     assert len(world.drafted) == drafts
+    # Only a submit that files drafts is held to the drafts' budget.
+    assert current_budget_shape() == (feedback.DRAFTS_SHAPE if drafts else "")
 
 
 async def test_a_wrong_files_one_draft_per_verified_cited_version(world: World) -> None:

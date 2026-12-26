@@ -115,7 +115,7 @@ Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retr
 | `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` | The label stored. |
 | `labeler_kind` | `Literal['person', 'automation']` | person or automation, from the credential. |
 | `recorded_at` | `datetime` | When the server stored the label. |
-| `drafts_opened` | `int` | Review drafts (knowledge reports on the items the answer cited) this label holds, filed now or by an earlier submit of it, whatever their state; 0 for any label but a person's wrong. |
+| `drafts_opened` | `int` | Review drafts (knowledge reports on the items the answer cited) this submit filed or found, whatever their state, on the items still at their cited version in a namespace the labeler reads; 0 for any label but a person's wrong. |
 | `answer_report` | `bool` | True when the label waits for the home namespace's admins as an answer report. |
 
 <!-- prettier-ignore-end -->

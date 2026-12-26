@@ -867,11 +867,11 @@ async def file_answer_drafts(
     cited version (and the cited copy, when the answer read one). A memory target is read
     as a namespace-wide `memory.get` reads it, so a person's own row never takes a draft
     from someone else's label. The problem text names the run, so a repeat of the label
-    files nothing new. Returns how many of the drafts exist now, filed by this call or an
-    earlier one. A target whose namespace's history rules deny the call, or whose reads or
-    filing meet an erasure, an overload or an unavailable backend, is skipped and logged
-    by the error's class: the label is stored already, and the other targets still take
-    theirs."""
+    files nothing new. Returns how many targets hold a draft this call filed or found; a
+    target skipped counts none, even when an earlier call filed its draft. A target whose
+    namespace's history rules deny the call, or whose reads or filing meet an erasure, an
+    overload or an unavailable backend, is skipped and logged by the error's class: the
+    label is stored already, and the other targets still take theirs."""
     held = 0
     started_s = int(time.time())
     for target in targets:

@@ -21538,16 +21538,18 @@ in ClickHouse as before.
      saga has no step for the table, so N writes no row while any live replica has a
      schema version below 442, or no heartbeat has been read. Until then an answer streams
      with no record (its completion's `feedback_recorded` false, counted in
-     `loom.answer.record_failures`), and `assistant.feedback.submit` answers 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`, `retry_after_s` 30) before it reads the run. N-1
-     answers the operation as unknown (404), and a label on a run N-1 answered answers
-     404, since that run has no record. N-1 neither reads nor erases the rows, so before a
-     rollback delete them, and again once every N process has exited
-     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py` and
-     `tests/unit/test_answer_feedback_ops.py` check the gate. The mixed-version gate runs
-     N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503 and
-     N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
-     run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
+     `loom.answer.record_failures`), and `assistant.feedback.submit` and
+     `assistant.feedback.close` answer 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) before they read the run or the label. N-1 answers both
+     operations as unknown (404), and a label on a run N-1 answered answers 404, since
+     that run has no record. N-1 neither reads nor erases the rows, so before a rollback
+     delete them, and again once every N process has exited
+     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py`,
+     `tests/unit/test_answer_feedback_ops.py` and
+     `tests/unit/test_answer_feedback_close.py` check the gate. The mixed-version gate
+     runs N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503
+     and N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for
+     the run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
 
 883. **A namespace's default answer set** (`443_namespace_answer_defaults.sql`, and the
      namespace registry's `173_namespace_answer_defaults.sql` under the Postgres

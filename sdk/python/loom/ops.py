@@ -1381,7 +1381,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "stable",
-        1500,
+        400,
         False,
         False,
         contract=1,

@@ -85,6 +85,7 @@ from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
 from server.memory.domain.worklist import ANSWER_REPORT, Caller, Entry
 from server.observability import degradations, metrics
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 
@@ -100,6 +101,8 @@ CLOSE_NOTE_UNREADABLE = (
 )
 # A close reads the erasure ledger once for each namespace whose erasure deletes the label.
 _ERASURE_CHECKS_AT_ONCE: Final = 8  # not a setting: one call's fan-out
+# The budget shape of a submit that files review drafts (`OP_SHAPE_BUDGETS_P99_MS`).
+DRAFTS_SHAPE = "drafts"
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,6 +289,7 @@ async def handle_assistant_feedback_submit(
     metrics.record_answer_feedback(label=input.label, labeler_kind=labeler.kind)
     drafts = 0
     if labeler.kind == "person" and input.label == "wrong":
+        note_budget_shape(DRAFTS_SHAPE)
         drafts = await reports.file_answer_drafts(
             input.org, input.run_id, draft_targets(record.citations), labeler=labeler.key
         )

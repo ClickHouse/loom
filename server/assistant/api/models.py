@@ -682,9 +682,9 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
-    # Review drafts (knowledge reports on the items the answer cited) this label holds,
-    # filed now or by an earlier submit of it, whatever their state; 0 for any label but a
-    # person's wrong.
+    # Review drafts (knowledge reports on the items the answer cited) this submit filed or
+    # found, whatever their state, on the items still at their cited version in a
+    # namespace the labeler reads; 0 for any label but a person's wrong.
     drafts_opened: int = 0
     # True when the label waits for the home namespace's admins as an answer report.
     answer_report: bool = False
