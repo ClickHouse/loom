@@ -18,7 +18,6 @@ import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
 from typing import Any, Final
 
 from server.cli._client import (
@@ -36,9 +35,11 @@ from server.cli.knowledge_source import (
     _noted,
     _show_sync_request,
     _utc_minute,
+    _utc_time,
 )
 
-# not a setting: an inspect read answers up to 200 documents, so at most one each 10 s.
+# not a setting: at most one inspect read per 10 s while a person waits, 360 in the
+# longest wait.
 QUALIFY_POLL_S: Final = 10
 QUALIFY_WAIT_DEFAULT_S: Final = 600
 QUALIFY_WAIT_MAX_S: Final = 3600
@@ -107,7 +108,7 @@ def digest_hex(text: str) -> str:
     return text
 
 
-def refusal(args: argparse.Namespace) -> str:
+def flag_conflict(args: argparse.Namespace) -> str:
     """Why `sync-now` sends nothing as given; '' when it sends. `--wait` and
     `--profile-digest` go with `--qualify` alone: a server sent `profile_digest` without
     `qualify` refuses it, and one that does not read it records a plain sync. The server
@@ -166,6 +167,7 @@ def qualify(args: argparse.Namespace) -> int:
             _print_json({INSPECT: first})
         else:
             print("\n".join([*_report_lines(contract), NATIVE_PROVEN]))
+            print_notes(first)
         return 0
     digest = args.profile_digest or ""
     assigned = contract.get("spec_digest", "") if isinstance(contract, Mapping) else ""
@@ -182,16 +184,16 @@ def qualify(args: argparse.Namespace) -> int:
     if not args.json:
         _show_sync_request(asked)
         print_notes(_noted(asked, missed))
-    if missed or args.wait == 0:
-        if args.json:
-            _print_json({SYNC_NOW: asked, INSPECT: first})
-        if missed:
-            return refuse_unapplied(asked, sent) or 1
+    elif missed or args.wait == 0:
+        _print_json({SYNC_NOW: asked, INSPECT: first})
+    if (code := refuse_unapplied(asked, sent)) is not None:
+        return code
+    if args.wait == 0:
         requested = f"Qualification requested; {_later(args)}."
         print(requested, file=sys.stderr if args.json else sys.stdout)
         return 0
     if revision:
-        return _wait(args, asked, first, _report_of(digest), _pending_lines)
+        return _wait(args, asked, first, _report_of(digest), _revision_lines)
     return _wait(args, asked, first, _ran_at, _report_lines)
 
 
@@ -204,7 +206,7 @@ def _wait(
 ) -> int:
     """Read the source every `QUALIFY_POLL_S` seconds until `report_of` its contract names
     a report other than the one it named before the request, then print `lines_of` the
-    contract."""
+    contract. A read that fails stops the wait as Ctrl-C does."""
     wait = QUALIFY_WAIT_DEFAULT_S if args.wait is None else args.wait
     held = first.get("contract")
     before = report_of(held) if isinstance(held, Mapping) else None
@@ -214,13 +216,15 @@ def _wait(
         f"{QUALIFY_POLL_S} s; Ctrl-C stops waiting and keeps the request",
         file=sys.stderr,
     )
+    stopped = f"stopped waiting; the request stays recorded; {_later(args)}"
     deadline = time.monotonic() + wait
     try:
         while (left := deadline - time.monotonic()) > 0:
             time.sleep(min(QUALIFY_POLL_S, left))
             got = _ask(args, INSPECT, {"name": args.name})
             if isinstance(got, int):
-                return got
+                # The read failed, its line printed; the request is recorded all the same.
+                return _gave_up(args, asked, last, stopped)
             last = got
             now = got.get("contract")
             if isinstance(now, Mapping) and report_of(now) not in (None, before):
@@ -228,9 +232,9 @@ def _wait(
                     _print_json({SYNC_NOW: asked, INSPECT: got})
                 else:
                     print("\n".join(lines_of(now)))
+                    print_notes(got)
                 return 0
     except KeyboardInterrupt:
-        stopped = f"stopped waiting; the request stays recorded; {_later(args)}"
         return _gave_up(args, asked, last, stopped)
     ended = (
         f"qualification did not finish within {age_words(wait)}; the request stays "
@@ -239,7 +243,9 @@ def _wait(
     return _gave_up(args, asked, last, ended)
 
 
-def _gave_up(args: argparse.Namespace, asked: Any, last: Any, line: str) -> int:
+def _gave_up(
+    args: argparse.Namespace, asked: Mapping[str, Any], last: Mapping[str, Any], line: str
+) -> int:
     if args.json:
         _print_json({SYNC_NOW: asked, INSPECT: last})
     print(line, file=sys.stderr)
@@ -286,13 +292,11 @@ def _report_lines(contract: Mapping[str, Any]) -> list[str]:
     return lines + _word_lines(_words(contract)) + _link_pattern_lines(contract)
 
 
-def _pending_lines(contract: Mapping[str, Any]) -> list[str]:
-    return _revision_lines(contract["revision"])
-
-
-def _revision_lines(revision: Mapping[str, Any]) -> list[str]:
-    """A revision's digest and request, its report, word lines and link pattern check,
-    then whether `knowledge.source.worker_assign` would approve it now."""
+def _revision_lines(contract: Mapping[str, Any]) -> list[str]:
+    """The contract's pending revision: its digest and request, its report, word lines
+    and link pattern check, then whether `knowledge.source.worker_assign` would approve
+    it now."""
+    revision = contract["revision"]
     digest = _shown(revision.get("spec_digest") or "")
     lines = [f"revision {digest}: requested {_utc_minute(revision.get('requested_at'))}"]
     held = revision.get("qualification")
@@ -335,22 +339,31 @@ def _declared(words: Mapping[str, Any]) -> list[str]:
     return [w for w in WORDS if w in named] + sorted(named.difference(WORDS))
 
 
+def _word_state(view: Mapping[str, Any]) -> tuple[str, str, str]:
+    """A declared word's state, `proven`, `failed` or `declared`, the day a proven one
+    was proven, and its note: the limit it holds with, the rule it failed, or why it is
+    not proven; '' for none."""
+    reason = str(view.get("reason") or "")
+    if view.get("proven") is True:
+        return "proven", _day(view.get("proven_at")), _shown(reason)
+    if reason.startswith(_FAILED):
+        return "failed", "", _shown(reason.removeprefix(_FAILED))
+    return "declared", "", _shown(reason)
+
+
 def _word_lines(words: Mapping[str, Any]) -> list[str]:
     """`<word>: proven <day>`, `<word>: failed: <rule>`, `<word>: not proven: <reason>`
     or `<word>: declared, not proven yet`, one line per declared word."""
     lines = []
     for word in _declared(words):
-        view, shown = words[word], _shown(word)
-        reason = str(view.get("reason") or "")
-        if view.get("proven") is True:
-            said = " ".join(filter(None, ("proven", _day(view.get("proven_at")))))
-            lines.append(f"{shown}: {said}" + (f" ({_shown(reason)})" if reason else ""))
-        elif reason.startswith(_FAILED):
-            lines.append(f"{shown}: failed: {_shown(reason.removeprefix(_FAILED))}")
-        elif reason:
-            lines.append(f"{shown}: not proven: {_shown(reason)}")
+        state, day, note = _word_state(words[word])
+        if state == "proven":
+            said = " ".join(filter(None, ("proven", day))) + (f" ({note})" if note else "")
+        elif state == "failed":
+            said = f"failed: {note}"
         else:
-            lines.append(f"{shown}: declared, not proven yet")
+            said = f"not proven: {note}" if note else "declared, not proven yet"
+        lines.append(f"{_shown(word)}: {said}")
     return lines
 
 
@@ -373,13 +386,7 @@ def _pattern_state(pattern: Mapping[str, Any]) -> str:
 
 def _day(raw: object) -> str:
     """The UTC day of an answer's ISO time; '' for none, as sent when it does not read."""
-    if not raw:
-        return ""
-    try:
-        at = datetime.fromisoformat(str(raw))
-    except ValueError:
-        return _shown(raw)
-    return (at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)).date().isoformat()
+    return _utc_time(raw, "%Y-%m-%d") if raw else ""
 
 
 # --- `loom knowledge source list` ---
@@ -417,16 +424,9 @@ def _word_groups(words: Mapping[str, Any]) -> list[str]:
     """The declared words as `proven ...`, `failed ...` and `declared ...` groups."""
     groups: dict[str, list[str]] = {"proven": [], "failed": [], "declared": []}
     for word in _declared(words):
-        view, shown = words[word], _shown(word)
-        reason = str(view.get("reason") or "")
-        if view.get("proven") is True:
-            said = [_day(view.get("proven_at")), _shown(reason)]
-            group, note = "proven", ", ".join(filter(None, said))
-        elif reason.startswith(_FAILED):
-            group, note = "failed", _shown(reason.removeprefix(_FAILED))
-        else:
-            group, note = "declared", _shown(reason)
-        groups[group].append(f"{shown} ({note})" if note else shown)
+        state, day, note = _word_state(words[word])
+        said = ", ".join(filter(None, (day, note)))
+        groups[state].append(f"{_shown(word)} ({said})" if said else _shown(word))
     return [f"{group} {', '.join(named)}" for group, named in groups.items() if named]
 
 

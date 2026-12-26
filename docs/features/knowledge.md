@@ -2742,6 +2742,7 @@ loom knowledge source sync-now --namespace docs --name decks --qualify
 source: decks
 sync enabled on the server: yes
 starts: at the sync worker's next pass (an assigned source: at its worker subject's next claim)
+Stored copies are kept.
 waiting up to 10 min for the qualification report, checking every 10 s; Ctrl-C stops waiting and keeps the request
 qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)
 listing: proven 2026-12-01
@@ -2750,12 +2751,12 @@ facets: declared, not proven yet
 ```
 
 The `waiting` line goes to standard error. `--wait 0` returns once the request is
-recorded, and Ctrl-C stops the wait; either way the request stays recorded and
-`loom knowledge source inspect` shows the report when it lands. A report that fails a
-word is a result, not a refusal. A native kind's words are proven by the release's
-conformance run, so for one the command prints them from the first read and asks for
-nothing. With `--json` it prints the last answer of each op it called, under the op's
-name.
+recorded, and Ctrl-C, or a read of the source that fails, stops the wait; either way the
+request stays recorded and `loom knowledge source inspect` shows the report when it
+lands. A report that fails a word is a result, not a refusal. A native kind's words are
+proven by the release's conformance run, so for one the command prints them from the
+first read and asks for nothing. With `--json` it prints the last answer of each op it
+called, under the op's name.
 
 To change a source's spec, mount the revision beside the assigned one and qualify it
 with `--qualify --profile-digest <sha256>`: the command waits for that revision's
@@ -2780,9 +2781,9 @@ The command exits 0 once the request is recorded or the report printed, 1 when t
 server refused the request or served it without `qualify`, `profile_digest` or `retry`
 (`not applied by this server: <field>; try again after the upgrade` on standard error),
 when the source's contract could not be read, and when a wait timed out or was stopped,
-and 2 for flags it cannot run as given. A
-server that does not serve an op at all answers 404, and the command adds
-`this server does not serve <op>; try again after the upgrade`.
+and 2 for flags it cannot run as given. A server that does not serve an op answers 404
+`UNKNOWN_OP`, or, as an older build does, a 404 or 405 with no Loom refusal, and the
+command adds `this server does not serve <op>; try again after the upgrade`.
 
 `loom knowledge source list` adds, on standard error, a contract line and a health line
 for each source whose entry carries them:
