@@ -3218,20 +3218,26 @@ _TAG_PARAM = "loom_mutation_tag"
 # The statement's own SETTINGS clause: the last, with no parenthesis after it.
 _OWN_SETTINGS = re.compile(r"\bSETTINGS\b(?=[^()]*$)", re.IGNORECASE)
 _MUTATION_POLL_S = 0.5  # not a setting: how often a waited mutation's entries are read
-# One row per mutation the tag names: a resent attempt registers a second. `done` once
-# every server lists it done; `done_where_active` once as many list it done as the table
-# has active replicas (every server for a table that is not replicated), as a removal
-# waits inside `quorum_writes()`.
-_MUTATION_DONE = """
-WITH (SELECT max(active_replicas) FROM system.replicas
-      WHERE database = {{db:String}} AND table = {{t:String}}) AS active
-SELECT count() = {servers} AND min(is_done) = 1 AS done,
-       countIf(is_done = 1) >= if(active > 0, active, {servers}) AS done_where_active,
+# The rest of both reads below: the failure a replica reports, one row per mutation the
+# tag names (a resent attempt registers a second).
+_MUTATION_ENTRIES = """
        anyIf(latest_fail_reason, latest_fail_reason != '') AS failure
 FROM {mutations}
 WHERE database = {{db:String}} AND table = {{t:String}} AND position(command, {{tag:String}}) > 0
 GROUP BY mutation_id
 """
+# `done` once every server lists it done.
+_MUTATION_DONE = "SELECT count() = {servers} AND min(is_done) = 1 AS done," + _MUTATION_ENTRIES
+# `done` once as many list it done as the table has active replicas (every server for a
+# table that is not replicated), as a removal waits inside `quorum_writes()`. Only this
+# read asks for the active replicas, which a replicated table's row reads from Keeper.
+_MUTATION_DONE_WHERE_ACTIVE = (
+    """
+WITH (SELECT max(active_replicas) FROM system.replicas
+      WHERE database = {{db:String}} AND table = {{t:String}}) AS active
+SELECT countIf(is_done = 1) >= if(active > 0, active, {servers}) AS done,"""
+    + _MUTATION_ENTRIES
+)
 
 
 def _waited_table(sql: str, settings: dict[str, Any] | None) -> str:
@@ -3270,16 +3276,15 @@ async def _wait_until_done(ch: _Executes, table: str, tag: str, bound_s: float) 
     db, name = split_table(table)
     query, params = replicas.read(
         await replicas.cluster(ch),
-        _MUTATION_DONE,
+        _MUTATION_DONE_WHERE_ACTIVE if quorum else _MUTATION_DONE,
         {"db": db, "t": name, "tag": tag},
         skip_unavailable=quorum,
     )
-    done = "done_where_active" if quorum else "done"
     began = time.monotonic()
     deadline = began + bound_s if bound_s > 0 else math.inf
     while True:
         rows = await ch.query_all(query, params)
-        if rows and all(r[done] for r in rows):
+        if rows and all(r["done"] for r in rows):
             return
         if failure := next((r["failure"] for r in rows if r.get("failure")), ""):
             raise BackendUnavailableError(

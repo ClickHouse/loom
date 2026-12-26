@@ -452,6 +452,15 @@ class AnswerAlreadyStarted(PreconditionFailed):
     run_id: str = ""
 
 
+#: The `detail` fields `from_response` copies onto each of these errors as text.
+_TEXT_FIELDS: dict[type[LoomError], tuple[str, ...]] = {
+    WrongCell: ("org", "cell", "host", "reason"),
+    OrgMoving: ("org", "state"),
+    AnswerAlreadyStarted: ("run_id",),
+    DelegationRequired: ("consent_link",),
+}
+
+
 ERROR_CODES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "SECRET_REFUSED": SecretRefused,
@@ -567,18 +576,10 @@ def from_response(
         err.retry_after_s = float(retry_after_s)
     if "current_sha256" in err.detail and hasattr(err, "current_sha256"):
         err.current_sha256 = str(err.detail["current_sha256"])
-    if isinstance(err, WrongCell):
-        err.org = str(err.detail.get("org") or "")
-        err.cell = str(err.detail.get("cell") or "")
-        err.host = str(err.detail.get("host") or "")
-        err.reason = str(err.detail.get("reason") or "")
-    if isinstance(err, OrgMoving):
-        err.org = str(err.detail.get("org") or "")
-        err.state = str(err.detail.get("state") or "")
-    if isinstance(err, AnswerAlreadyStarted):
-        err.run_id = str(err.detail.get("run_id") or "")
-    if isinstance(err, DelegationRequired):
-        err.consent_link = str(err.detail.get("consent_link") or "")
+    for kind, names in _TEXT_FIELDS.items():
+        if isinstance(err, kind):
+            for name in names:
+                setattr(err, name, str(err.detail.get(name) or ""))
     if isinstance(err, LabelRefused):
         listed = err.detail.get("namespaces")
         err.namespaces = tuple(str(n) for n in listed) if isinstance(listed, list) else ()

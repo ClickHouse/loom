@@ -72,7 +72,7 @@ def test_a_counted_call_lingers_only_when_it_raises(monkeypatch: pytest.MonkeyPa
     assert org_move.in_flight() == frozenset()
 
 
-_DONE = {"done": 1, "done_where_active": 1}
+_DONE = {"done": 1}
 
 
 class _Client:
@@ -252,8 +252,8 @@ async def test_a_resent_mutation_is_waited_for_on_each_entry_and_a_killed_one_fa
     on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A resent attempt registers a second entry under the tag: done once both are. A
-    mutation not listed yet is waited for, and one no longer listed once a new one shows
-    (`replicas.FIRST_SEEN_S`) was killed."""
+    mutation not listed yet is waited for, and one still unlisted `replicas.FIRST_SEEN_S`
+    after the wait began was killed."""
     monkeypatch.setattr(ch, "_MUTATION_POLL_S", 0)
     sql = "ALTER TABLE loom.memory DELETE WHERE 1 SETTINGS mutations_sync = 2"
     resent = _Client(polls=([], [_DONE, {"done": 0}]), then=[_DONE, _DONE])
@@ -271,24 +271,22 @@ async def test_a_removal_is_done_on_every_active_replica(
     on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Inside `quorum_writes()`, as a removal with a replica down: the read leaves out a
-    replica that does not answer, and every active replica's entry done is enough."""
-    monkeypatch.setattr(ch, "_MUTATION_POLL_S", 0)
+    replica that does not answer, and every active replica's entry done is enough. Outside
+    it every server must list it done, and the table's active replicas are not read."""
 
     async def _cluster(_: Any) -> str:
         return "loom"
 
     monkeypatch.setattr(replicas, "cluster", _cluster)
     sql = "DELETE FROM loom.sources WHERE 1"
-    active_only = {"done": 0, "done_where_active": 1}
     with ch.quorum_writes():
-        removal = _Client(then=[active_only])
+        removal = _Client()
         await ch.mutate_org(["x"], sql, client=removal)  # type: ignore[arg-type]
-    assert len(removal.reads) == 1
-    assert removal.queries[0].endswith("SETTINGS skip_unavailable_shards = 1")
-    other = _Client(polls=([active_only],))
+    other = _Client()
     await ch.mutate_org(["x"], sql, client=other)  # type: ignore[arg-type]
-    assert len(other.reads) == 2  # outside the scope every server must list it done
+    assert removal.queries[0].endswith("SETTINGS skip_unavailable_shards = 1")
     assert other.queries[0].endswith("SETTINGS skip_unavailable_shards = 0")
+    assert "active_replicas" in removal.queries[0] and "active_replicas" not in other.queries[0]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -298,10 +296,11 @@ def test_the_wait_reads_one_row_per_entry_the_tag_names() -> None:
     sent = ch._tagged("ALTER TABLE loom.t DELETE WHERE org = 'x' SETTINGS mutations_sync = 0")
     sent = sent.replace(f"{{{ch._TAG_PARAM}:String}}", f"'{tag}'")
     setup = ["CREATE TABLE loom.t (org String) ENGINE = MergeTree ORDER BY org", sent, sent]
-    query, params = replicas.read("", ch._MUTATION_DONE, {"db": "loom", "t": "t", "tag": tag})
-    rows = clickhouse_local.run(setup, query, params)
-    assert [(r["done"], r["done_where_active"], r["failure"]) for r in rows] == [(1, 1, "")] * 2
-    assert clickhouse_local.run(setup, query, {**params, "tag": "loom-mutation:other"}) == []
+    for statement in (ch._MUTATION_DONE, ch._MUTATION_DONE_WHERE_ACTIVE):
+        query, params = replicas.read("", statement, {"db": "loom", "t": "t", "tag": tag})
+        rows = clickhouse_local.run(setup, query, params)
+        assert [(r["done"], r["failure"]) for r in rows] == [(1, "")] * 2
+        assert clickhouse_local.run(setup, query, {**params, "tag": "loom-mutation:other"}) == []
 
 
 @pytest.mark.asyncio
@@ -350,7 +349,7 @@ _CLEARED = (
     "one delete of every row of a table no path reads under the Postgres authority, which"
     " every cell runs"
 )
-_COORD = "a cell's own budget rows, which a move never copies"
+_KEEPER = "a KeeperMap layout, used only off the Postgres authority, which every cell runs"
 _INVENTORY = (
     "mutations of org rows not yet sent through `mutate_org`: no move starts until a build"
     " sends them through it (`org_move.MUTATIONS_MIGRATION`)"
@@ -368,8 +367,9 @@ _RAW_MUTATIONS = {
     "server/core/instances.py": _NO_ORG,
     "server/core/leases.py": _NO_ORG,
     "server/core/org_registry.py": _POSTGRES,
-    "server/core/upstream_budget.py": _COORD,
+    "server/core/upstream_budget.py": _KEEPER,
     "server/erasure/store/mutations.py": _ERASURE,
+    "server/erasure/store/steps_item_links.py": _ERASURE,
     "server/erasure/store/steps_lineage.py": _ERASURE,
     "server/erasure/store/steps_living_documents.py": _ERASURE,
     "server/erasure/store/steps_memory.py": _ERASURE,
@@ -377,6 +377,7 @@ _RAW_MUTATIONS = {
     "server/identity/store/org_replica.py": _POSTGRES,
     "server/insights/store/provider_participants.py": _NO_ORG,
     "server/knowledge/store/ingestions.py": _CLEARED,
+    "server/memory/store/graph_projections.py": _KEEPER,
     "server/memory/store/webhooks.py": _CLEARED,
     "server/code/store/index/answers.py": _INVENTORY,
     "server/code/store/index/base.py": _INVENTORY,
@@ -450,7 +451,8 @@ _PG_PLACEHOLDER = re.compile(r"\$\d")
 # The string methods whose result starts as the string they are called on does.
 _STR_METHODS = frozenset({"format", "replace", "strip", "lstrip", "rstrip"})
 _Bound = dict[str, list[ast.expr]]
-_Returns = dict[str, list[list[ast.expr]]]
+# Per function of the module, each tuple it returns, as the texts each element may hold.
+_Returns = dict[str, list[list[list[str]]]]
 _Def = ast.FunctionDef | ast.AsyncFunctionDef
 
 
@@ -461,18 +463,19 @@ def _any_of(node: ast.expr) -> ast.expr:
 
 def _bind(bound: _Bound, target: ast.expr, value: ast.expr, returns: _Returns) -> None:
     """Bind `target` to `value`: each name of a tuple target to its element of a tuple
-    value, or of each tuple the module's function it calls returns (`returns`)."""
+    value, or to each text its element of a tuple the module's function it calls returns
+    may hold (`returns`), as a literal."""
     if isinstance(target, ast.Name):
         bound.setdefault(target.id, []).append(value)
-    elif isinstance(target, ast.Tuple):
-        tuples: list[list[ast.expr]] = []
-        if isinstance(value, ast.Tuple):
-            tuples = [value.elts]
-        elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-            tuples = returns.get(value.func.id, [])
-        for elts in tuples:
-            for t, v in zip(target.elts, elts, strict=False):
-                _bind(bound, t, v, returns)
+    elif isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple):
+        for t, v in zip(target.elts, value.elts, strict=False):
+            _bind(bound, t, v, returns)
+    elif isinstance(target, ast.Tuple) and isinstance(value, ast.Call):
+        name = value.func.id if isinstance(value.func, ast.Name) else ""
+        for elts in returns.get(name, []):
+            for t, texts in zip(target.elts, elts, strict=False):
+                if isinstance(t, ast.Name):
+                    bound.setdefault(t.id, []).extend(ast.Constant(text) for text in texts)
 
 
 def _bindings(nodes: list[ast.stmt], returns: _Returns) -> _Bound:
@@ -490,37 +493,55 @@ def _bindings(nodes: list[ast.stmt], returns: _Returns) -> _Bound:
     return bound
 
 
+def _key(node: ast.expr) -> str:
+    """The name a scope binds `node` under: a name, or a class attribute read as
+    `self.X`, `cls.X` or `Class.X`; '' for anything else."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return f"{node.value.id}.{node.attr}"
+    return ""
+
+
+def _bound_to(key: str, scope: list[_Bound]) -> list[ast.expr]:
+    """The values `key` is bound to in the innermost bindings of `scope` that bind it."""
+    return next((b[key] for b in scope if key in b), [])
+
+
 def _elements(node: ast.expr, scope: list[_Bound], seen: frozenset[str]) -> list[ast.expr]:
     """The elements of a tuple, list or set, or a dict's values, read through names."""
     if isinstance(node, ast.Tuple | ast.List | ast.Set):
         return list(node.elts)
     if isinstance(node, ast.Dict):
         return [v for v in node.values if v is not None]
-    if isinstance(node, ast.Name) and node.id not in seen:
-        values = next((b[node.id] for b in scope if node.id in b), [])
-        return [e for v in values for e in _elements(v, scope, seen | {node.id})]
+    if (key := _key(node)) and key not in seen:
+        return [e for v in _bound_to(key, scope) for e in _elements(v, scope, seen | {key})]
     return []
 
 
 def _texts(node: ast.expr, scope: list[_Bound], seen: frozenset[str] = frozenset()) -> list[str]:
-    """The literal texts a statement argument may start with, its formatted parts left out:
-    a name read as each value it is bound to in its function, else in the module (`scope`),
-    and a subscript as any element of what it reads."""
+    """The literal texts a statement argument may start with: an f-string with its
+    formatted parts left out but the one it starts with read through, a name or class
+    attribute as each value it is bound to in its function, else its class, else the
+    module (`scope`), and a subscript as any element of what it reads."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return [node.value]
     if isinstance(node, ast.JoinedStr):
-        return ["".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)]
+        parts = [v.value if isinstance(v, ast.Constant) else "{}" for v in node.values]
+        rest = "".join(parts[1:])
+        if node.values and isinstance(node.values[0], ast.FormattedValue):
+            return [t + rest for t in _texts(node.values[0].value, scope, seen)]
+        return ["".join(parts)]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Mod):
         return _texts(node.left, scope, seen)
     if isinstance(node, ast.IfExp):
         return _texts(node.body, scope, seen) + _texts(node.orelse, scope, seen)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         return _texts(node.func.value, scope, seen) if node.func.attr in _STR_METHODS else []
-    if isinstance(node, ast.Name) and node.id not in seen:
-        values = next((b[node.id] for b in scope if node.id in b), [])
-        return [t for v in values for t in _texts(v, scope, seen | {node.id})]
     if isinstance(node, ast.Subscript):
         return [t for e in _elements(node.value, scope, seen) for t in _texts(e, scope, seen)]
+    if (key := _key(node)) and key not in seen:
+        return [t for v in _bound_to(key, scope) for t in _texts(v, scope, seen | {key})]
     return []
 
 
@@ -529,24 +550,33 @@ def _raw_mutations(path: Path) -> list[int]:
     tree = ast.parse(path.read_text())
     defs = [n for n in tree.body if isinstance(n, _Def)]
     classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
-    methods = [m for c in classes for m in c.body if isinstance(m, _Def)]
     rest = [n for n in tree.body if not isinstance(n, _Def | ast.ClassDef)]
     module = _bindings(rest, {})
-    # Each tuple a function of the module returns, each element as the texts it may be in
-    # the function.
+    # Each class's own assignments, read in the module as `Class.X` and in its methods as
+    # `self.X` or `cls.X` too.
+    attributes = {
+        c.name: _bindings([n for n in c.body if not isinstance(n, _Def | ast.ClassDef)], {})
+        for c in classes
+    }
+    for owner, attrs in attributes.items():
+        module.update({f"{owner}.{name}": values for name, values in attrs.items()})
     returns: _Returns = {}
     for f in defs:
         scope = [_bindings([f], {}), module]
-        tuples = [n.value for n in ast.walk(f) if isinstance(n, ast.Return)]
         returns[f.name] = [
-            [
-                _any_of(ast.List([ast.Constant(t) for t in _texts(e, scope)], ast.Load()))
-                for e in r.elts
-            ]
-            for r in tuples
-            if isinstance(r, ast.Tuple)
+            [_texts(e, scope) for e in r.value.elts]
+            for r in ast.walk(f)
+            if isinstance(r, ast.Return) and isinstance(r.value, ast.Tuple)
         ]
-    units = [(f, [_bindings([f], returns), module]) for f in [*defs, *methods]]
+    units = [(f, [_bindings([f], returns), module]) for f in defs]
+    for c in classes:
+        own = {
+            f"{owner}.{name}": values
+            for owner in ("self", "cls")
+            for name, values in attributes[c.name].items()
+        }
+        methods = [m for m in c.body if isinstance(m, _Def)]
+        units += [(m, [_bindings([m], returns), own, module]) for m in methods]
     lines = []
     for unit, scope in [*units, *((n, [module]) for n in rest)]:
         for node in ast.walk(unit):
@@ -584,7 +614,9 @@ def test_no_move_starts_while_a_module_sends_its_own_mutations_of_org_rows() -> 
         assert len(list(MIGRATIONS_DIR.glob(f"{marker}_*.sql"))) == 1
 
 
-def test_the_mutation_scan_reads_literals_names_loops_and_tuples(tmp_path: Path) -> None:
+def test_the_mutation_scan_reads_literals_names_attributes_loops_and_tuples(
+    tmp_path: Path,
+) -> None:
     module = tmp_path / "planted.py"
     module.write_text(
         "_SQL = 'ALTER TABLE loom.a DELETE WHERE 1'\n"
@@ -609,11 +641,22 @@ def test_the_mutation_scan_reads_literals_names_loops_and_tuples(tmp_path: Path)
         "    await ch.execute(_SQL.replace('a', t))\n"
         "    sql = 'SELECT 3'\n"
         "class Repo:\n"
+        "    _DROP = 'ALTER TABLE loom.g DELETE WHERE 1'\n"
         "    async def g(self):\n"
         "        sql = 'UPDATE loom.f SET a = 1 WHERE 1'\n"
         "        await self.ch.execute(sql=sql)\n"
+        "        await self.ch.execute(self._DROP)\n"
+        "        await self.ch.execute(self._sql)\n"
+        "    @classmethod\n"
+        "    async def h(cls, ch):\n"
+        "        await ch.execute(cls._DROP)\n"
+        "async def k(ch, t):\n"
+        "    await ch.execute(Repo._DROP)\n"
+        "    await ch.execute(f'{_SQL} AND org = {t}')\n"
+        "    await ch.execute(f'{_SQL} AND org = $1')\n"
+        "    await ch.execute(f'{t} AND 1')\n"
     )
-    assert sorted(_raw_mutations(module)) == [9, 10, 11, 16, 19, 20, 25]
+    assert sorted(_raw_mutations(module)) == [9, 10, 11, 16, 19, 20, 26, 27, 31, 33, 34]
 
 
 def test_call_classes() -> None:

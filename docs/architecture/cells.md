@@ -1875,9 +1875,9 @@ below are what a cell answers once a move writes them.
   lightweight `UPDATE ... SET` writes its patch parts within its attempt, so the write limit
   bounds all of it: the retention restamp worker splits a statement that times out by
   namespace on a cell (by halves elsewhere), so each part fits the limit. A test reads the
-  statement each module passes to `execute` (a literal, a constant, a local or loop
-  variable, or a tuple one of the module's functions returns) and lists every module that
-  sends a mutation that way, each with why.
+  statement each module passes to `execute` (a literal, a module or class constant, a local
+  or loop variable, or a tuple one of the module's functions returns) and lists every
+  module that sends a mutation that way, each with why.
 - **Reader rows.** Each `loom.cell_readers` row carries `window_s`, its writer's own
   `org_registry.fence_window()` plus `ch.write_limit_s()`, so a move judges a row that has
   not acknowledged by the settings of the process that wrote it.
