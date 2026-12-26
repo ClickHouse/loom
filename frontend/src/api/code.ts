@@ -5,6 +5,7 @@ import { LONG_CALL_MS, post } from "../api";
 import type { CheckSummary, CodeId, RequestOpts, RunDecision, RunSummaryWire } from "../api";
 import type { TierHealth } from "../lib/tierHealth";
 import type { SourceCardSummary } from "./catalog";
+import type { WithheldTarget } from "./grants";
 
 // ---------------------------------------------------------------------------
 // Code plane (server/code/api/). Every input extends _CodeIdentity:
@@ -418,16 +419,25 @@ export interface RepoAudienceCounts {
   rows: number;
 }
 
+/** A dry run of an audience grants change: its counts, the hash its confirm sends and, for a
+ *  change that adds or drops `public`, each place the caller reads whose rows it withholds
+ *  (`withheld`, cut at its first 200 places when `withheld_truncated`). */
+export type RepoAudiencePreview = RepoAudienceCounts & {
+  preview_sha256: string;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
+};
+
 /** An audience grants change, as `code.repo.set_access` answers it: the list before and
- *  after (unchanged by a dry run), who set it, a dry run's counts with the hash its confirm
- *  sends, or a confirmed `public` addition's counts as it applied. */
+ *  after (unchanged by a dry run), who set it, a dry run's preview, or a confirmed `public`
+ *  addition's counts as it applied. */
 export interface CodeRepoSetAudienceResult {
   org: string;
   namespace: string;
   audience_grants: string[];
   previous_audience_grants: string[];
   audience_grants_source: AudienceGrantsSource;
-  audience_preview?: (RepoAudienceCounts & { preview_sha256: string }) | null;
+  audience_preview?: RepoAudiencePreview | null;
   audience_applied?: RepoAudienceCounts | null;
   ignored_args?: string[] | null;
 }

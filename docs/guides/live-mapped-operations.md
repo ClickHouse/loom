@@ -250,17 +250,17 @@ an admin connects their own account there before approving. A failing call answe
 with `reason` `check_failed`, naming the operation and its code, with that code's fix in
 the check item's `statement`, and the approved spec keeps serving:
 
-| Code                    | Cause                                                                                  |
-| ----------------------- | -------------------------------------------------------------------------------------- |
-| `mapping_changed`       | The worker holds the operation under another definition, or the tool changed upstream. |
-| `denied`                | The worker refused the grant, the profile, the mode or the record.                     |
-| `reconnect`             | The account needs connecting again.                                                    |
-| `columns_missing`       | The answer's column names are not the declared ones, in order.                         |
-| `cut_off`               | The answer passed the operation's `max_result_bytes`: narrow the golden parameters.    |
-| `upstream_error`        | The upstream failed.                                                                   |
-| `timeout`               | The call did not answer within the check's time.                                       |
-| `no_account`            | A person's operation, and the approving admin has no active account on the profile.    |
-| `golden_params_invalid` | The golden parameters no longer bind to the operation's parameters; nothing was sent.  |
+| Code                    | Cause                                                                                                                      |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `mapping_changed`       | The worker holds the operation under another definition, or the tool changed upstream.                                     |
+| `denied`                | The worker refused the grant, the profile, the mode or the record.                                                         |
+| `reconnect`             | The account needs connecting again.                                                                                        |
+| `columns_missing`       | The answer's column names are not the declared ones, in order.                                                             |
+| `cut_off`               | The answer passed the operation's `max_result_bytes`: narrow the golden parameters.                                        |
+| `upstream_error`        | The upstream failed.                                                                                                       |
+| `timeout`               | The call did not answer within the check's time.                                                                           |
+| `no_account`            | A person's operation, and the approving admin has no active account on the profile.                                        |
+| `golden_params_invalid` | The golden parameters no longer bind to the operation's parameters, or the worker's schema refuses them; nothing was sent. |
 
 ## Credential modes
 

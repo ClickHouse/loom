@@ -930,8 +930,10 @@ A body with another digest or of another shape answers `400 invalid` and reads n
 - `refused` with `mapping_changed`: the operation is not the one Loom approved, or the
   server does not advertise its tool once, read-only and as pinned; nothing is called.
 - `refused` with `param_invalid`: a parameter the schema refuses, or a path parameter
-  that is empty or holds a `.` or `..` segment once decoded, named in `parameter`;
-  nothing is sent. Each path parameter is one percent-encoded segment.
+  that is empty or holds a `.` or `..` segment once decoded, named in `parameter`; or
+  a request whose path and query pass 2,048 characters once percent-encoded, with
+  `parameter` null. Nothing is sent. Each path parameter is one percent-encoded
+  segment.
 - `rate_limited`: the upstream asked for a wait, in `retry_after_s` when it named one.
 - `unavailable` with `upstream_error`: the upstream failed or redirected.
 

@@ -1695,9 +1695,9 @@ class KnowledgeSourceWorkerPutIdentitiesOutput(BaseModel):
     users_refused: int = 0
     # Groups stored, with their members or with none.
     groups_written: int = 0
-    # Groups stored with no member, because they were sent incomplete or with more members
-    # than one group holds, or not stored, because they passed the bound on one source's
-    # groups, had a blank id or repeated an id of the page; each counted once.
+    # Groups stored with no member, because they were sent incomplete, or not stored,
+    # because they passed the bound on one source's groups, had a blank id or repeated an
+    # id of the page; each counted once.
     groups_incomplete: int = 0
     # Groups not stored, because the source's copies are not mirrored.
     groups_skipped: int = 0

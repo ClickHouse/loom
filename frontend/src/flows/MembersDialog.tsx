@@ -936,7 +936,9 @@ export function MembersDialog({
                           onChange={(classes) => onSetClasses(r, classes)}
                         />
                       )}
-                      {r.expires_at && (
+                      {r.expires_at && r.subject !== PUBLIC_SUBJECT && (
+                        // A grant to the public changes only through its own dry run and
+                        // confirm: a write without the dry run's hash is answered as one.
                         <IconButton
                           icon="calendar"
                           size="sm"

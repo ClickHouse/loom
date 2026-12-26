@@ -166,6 +166,10 @@ def test_a_search_operation_a_search_cannot_call_is_stored_and_joins_none(
             ("live_ops[0].item", "shape", "item_roles_not_columns"),
         ),
         (
+            _search(item={"id": "", "title": "title", "url": "url"}),
+            ("live_ops[0].item", "shape", "item_roles_not_columns"),
+        ),
+        (
             _op(golden={"id": "x" * 65}),
             ("live_ops[0].golden.id", "golden_params", "id"),
         ),

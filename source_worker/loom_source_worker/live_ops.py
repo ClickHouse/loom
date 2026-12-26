@@ -40,7 +40,16 @@ from ._syntax import loads_once, utf8_size
 from .credential_store import CredentialRecord
 from .direct_backend import CredentialStore, DirectBackend
 from .live_profiles import LiveOpEntry, LiveProfile
-from .mapping import PARAM, ColumnType, HttpCall, LiveOp, ToolCall, definition_digest, fill_typed
+from .mapping import (
+    PARAM,
+    ColumnType,
+    HttpCall,
+    LiveOp,
+    PathSpec,
+    ToolCall,
+    definition_digest,
+    fill_typed,
+)
 from .mapping_read import (
     at,
     found,
@@ -260,7 +269,7 @@ def _cell(value: Any, kind: ColumnType) -> Scalar | _Cut:
     return None
 
 
-def _column_value(element: Any, path: Any) -> Any:
+def _column_value(element: Any, path: PathSpec) -> Any:
     """The value at a column's path, None where the element holds none."""
     try:
         return found(element, path)

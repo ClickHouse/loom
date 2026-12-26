@@ -1491,14 +1491,17 @@ that keeps its own readers has a list of its own, which the card does not show: 
 - **Grant readable outside the org…** is offered to a maintainer who is also an org admin,
   and to a platform admin; anyone else sees it disabled, with the reason. It runs the dry
   run on the list stored at that moment and shows the code chunks, files and rows written
-  for no one user that become readable outside the org, and the namespaces that hold them.
-  When another change moved the list since the card was read, the card shows the stored
-  list and runs the dry run again on it; when that change made the repository readable
-  outside the org, the card says so and opens no confirm. **Confirm** sends the dry run's
-  hash. A confirm refused with `preview_changed` reads "Access changed since the dry run.
-  Run it again.", and **Dry run** takes it again. When another change has already made the
-  repository readable outside the org after the dry run, **Confirm** stores the list the
-  dry run showed, and the card names what it put back or took away, as after a save.
+  for no one user that become readable outside the org, and the namespaces that hold them,
+  then each place you read whose rows stay withheld from readers outside the org, by its
+  title, with its rows by the rule they were written under, as a collection's dry run
+  names them. When another change moved the list since the card was read, the card shows
+  the stored list and runs the dry run again on it; when that change made the repository
+  readable outside the org, the card says so and opens no confirm. **Confirm** sends the
+  dry run's hash. A confirm refused with `preview_changed` reads "Access changed since the
+  dry run. Run it again.", and **Dry run** takes it again. When another change has already
+  made the repository readable outside the org after the dry run, **Confirm** stores the
+  list the dry run showed, and the card names what it put back or took away, as after a
+  save.
 - On a restricted repository, only an org admin with a direct admin grant on it adds a
   group, its maintainers remove entries, and nobody makes it readable outside the org.
 

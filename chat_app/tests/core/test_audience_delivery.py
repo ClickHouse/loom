@@ -175,6 +175,25 @@ async def test_a_conversation_whose_members_cannot_be_read_is_refused_before_loo
     assert (fake_loom.requests, fake_loom.members_asked) == ([], [])
 
 
+@pytest.mark.parametrize("listed", [[], ["gone-1"]])
+async def test_a_conversation_listed_with_no_reader_is_refused_before_loom(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    listed: list[str],
+) -> None:
+    """The asker is a reader of the conversation, so a member list that holds none is no
+    answer: a guest it left out would read an answer posted for the workspace."""
+    in_channel(platform, "public")
+    platform.members_of["channel-1"] = listed
+    platform.people["gone-1"] = member("gone-1", deactivated=True)
+    done = await mention(store, platform, make_runner(identity=OWNER))
+    assert (done.state, done.outcome, done.reason) == ("failed", "refused", "conversation_lookup")
+    assert placed(platform) == [("check_failed", THREAD, "member-1")]
+    assert (fake_loom.requests, fake_loom.members_asked) == ([], [])
+
+
 async def test_a_large_conversation_is_refused_while_the_directory_cannot_be_read(
     store: Store,
     platform: MemoryPlatform,

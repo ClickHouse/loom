@@ -7,9 +7,10 @@ each quote mark, backslash, control character, separator and character that rend
 nothing written as an escape. A refusal names the org and namespace a request sent as one
 such name (`quoted_scope`), and lists several names together or not at all
 (`quoted_names`). The transports bound the argument names an answer lists with the same
-rule (`names_fit`). An error's place in a call's arguments ends at the parent of a key
-that cannot be listed, and its message then says so (`shown_loc`, `KEY_NOT_SHOWN`); a line
-that holds a place within a bound ends it the same way (`line_place`).
+rule (`names_fit`), and write them in its header one way (`header_names`). An error's
+place in a call's arguments ends at the parent of a key that cannot be listed, and its
+message then says so (`shown_loc`, `KEY_NOT_SHOWN`); a line that holds a place within a
+bound ends it the same way (`line_place`).
 """
 
 from __future__ import annotations
@@ -61,6 +62,13 @@ def names_fit(names: Iterable[str]) -> bool:
             return False
         budget -= size + _NAME_SEPARATOR_BYTES
     return True
+
+
+def header_names(names: Iterable[str]) -> str:
+    """`names` as the `X-Loom-Ignored-Args` header lists them, on an op's answer and on
+    the assistant route's alike: each once, in order, percent-encoded and joined with
+    commas; "" for none."""
+    return ",".join(quote(name, safe="") for name in dict.fromkeys(names))
 
 
 # What an answer says where a name the caller chose cannot be listed.

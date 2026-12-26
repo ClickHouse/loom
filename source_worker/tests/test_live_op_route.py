@@ -246,6 +246,29 @@ async def test_a_number_no_json_writes_is_refused_though_it_passes_its_bounds() 
     assert origin.requests == []
 
 
+async def test_a_request_past_the_bound_of_a_path_once_encoded_names_no_parameter() -> None:
+    """A value the schema admits can take the path and query past 2,048 characters once
+    percent-encoded: each parameter passed, so the refusal names none."""
+    origin = Origin(_items)
+    text = {"type": "string", "maxLength": 4096}
+    op = http_op(
+        "list_items",
+        kind="query",
+        call={"path": ["v1", "items"], "query": {"q": {"$param": "q"}}},
+        parameters={**_NO_PARAMETERS, "properties": {"q": text}},
+        golden={"q": "lag"},
+    )
+    live = Live(origin, [op])
+    status, answer = await live.call("list_items", {"q": "\u00e9" * 400})
+    assert (status, answer["status"], answer["reason"], answer["parameter"]) == (
+        200,
+        "refused",
+        "param_invalid",
+        None,
+    )
+    assert origin.requests == []
+
+
 async def test_a_parameter_is_one_encoded_segment_on_the_profiles_host() -> None:
     origin = Origin(_items)
     live = Live(origin, [http_op()])

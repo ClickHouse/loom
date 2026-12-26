@@ -15,12 +15,16 @@ import pytest
 from server.assistant.domain import support as rule
 from server.assistant.domain.budgets import WRAP_UP_MESSAGE
 from server.insights.domain.doc_sets import statement_of
+from server.knowledge.app import facet_reads
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.llm import agent as model
 from server.llm.billing import Usage
 from server.settings import settings
 from tests.unit._assistant_script import NAMESPACE, ScriptedModel, Turn, run_answer
 
 SOURCE = {"type": "source", "namespace": NAMESPACE, "name": "runbooks", "kind": "web"}
+# A facet field the source declares, so the answer is offered the facet tool beside SQL.
+DECLARED = {"priority": DeclaredField(frozenset({"keyword"}))}
 # A price reference with a rate, so the answer's cost is reserved and projected.
 PRICED = "claude-haiku-4-5"
 # The sized deployment's bounds, and the defaults they replace.
@@ -37,7 +41,7 @@ DEFAULTS = {
 # Each read's text: about 10 KB, so a round of two adds about 20 KB to every later turn.
 TEXT = "Restart the queue worker after a deploy, then check its lag before paging. " * 133
 ROUNDS = 5
-# A thread of 30 messages, about 50 KB: the last request, about 192 KB, leaves about 16 KB
+# A thread of 30 messages, about 50 KB: the last request, about 198 KB, leaves about 10 KB
 # of the wrap-up share of the context bound free, so a longer tool description does not
 # end the answer early.
 THREAD = [
@@ -64,12 +68,13 @@ def _reads(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 class _Sized(ScriptedModel):
     """Plays its turns, reporting each request's input tokens as its bytes over four,
-    and keeps each request's bytes (`sizes`); a request that asks it to finish is answered
-    with `ANSWER` at once."""
+    and keeps each request's bytes (`sizes`) and the tools offered (`offered`); a request
+    that asks it to finish is answered with `ANSWER` at once."""
 
     def __init__(self, turns: Sequence[Turn | str]) -> None:
         super().__init__(turns)
         self.sizes: list[int] = []
+        self.offered: set[str] = set()
 
     async def stream(
         self,
@@ -82,6 +87,7 @@ class _Sized(ScriptedModel):
         if any(m.get("content") == WRAP_UP_MESSAGE for m in messages):
             self.turns[at:] = [Turn(text=ANSWER)]
         self.sizes.append(len(json.dumps([messages, tools]).encode()))
+        self.offered |= {tool["function"]["name"] for tool in tools}
         self.turns[at] = replace(self.turns[at], usage=Usage(self.sizes[-1] // 4, 200))
         async for text in super().stream(messages, tools, max_tokens, turn):
             yield text
@@ -108,6 +114,11 @@ def _run(
     monkeypatch: pytest.MonkeyPatch, question: str, turns: Sequence[Turn | str], **run: Any
 ) -> tuple[Any, list[Any], _Sized]:
     played = _Sized(turns)
+
+    async def declared(_org: str, _namespaces: Sequence[str]) -> dict[str, DeclaredField]:
+        return DECLARED
+
+    monkeypatch.setattr(facet_reads, "declared", declared)
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
     answer, events = run_answer(
         monkeypatch,
@@ -141,6 +152,7 @@ def test_a_sized_deployment_answers_a_long_thread_through_five_rounds_of_reads(
     assert (event["support"], event["wrapped_up"]) == (rule.SUPPORTED, False)
     assert event["history_used"]["read"] == len(THREAD) == 30
     assert _fetched(answer) == ROUNDS and len(played.sizes) == ROUNDS + 1
+    assert {"loom_insights_query", "loom_knowledge_query"} <= played.offered
     assert answer.state.input_tokens + answer.state.output_tokens < SIZED["assistant_max_tokens"]
     # The last request, the largest, fit under the wrap-up share of the context bound.
     share = settings.assistant_wrap_up_share * SIZED["assistant_max_context_bytes"]

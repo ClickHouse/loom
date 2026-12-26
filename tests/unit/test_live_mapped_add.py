@@ -430,6 +430,19 @@ async def test_approval_runs_each_operation_through_the_worker(
             ),
             "cut_off",
         ),
+        # The worker's schema refuses the golden parameters: no retry of them passes.
+        (
+            WorkerLiveOpReply.model_validate(
+                {
+                    "status": "refused",
+                    "reason": "param_invalid",
+                    "parameter": "service",
+                    "request_id": "00000000-0000-4000-8000-000000000000",
+                },
+                strict=False,
+            ),
+            "golden_params_invalid",
+        ),
     ],
 )
 async def test_a_failed_golden_call_refuses_the_approval(
