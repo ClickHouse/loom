@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
 from typing import Any, Final, NoReturn
 
 import pydantic
@@ -407,15 +408,28 @@ _UNLISTED_OPTIONS = (
 )
 
 
-def ask_options(raw: Any) -> tuple[AskOptions, str, list[str]]:
-    """The body's `loom` object as the answer's options, the audience it names ('': none)
-    and the keys of it this build does not read, each as `loom.<key>`. Absent: the
-    defaults. Not an object, an audience that is no string, a value an option refuses, or
-    unread keys that cannot all be listed (`names_fit`): 422 `option_invalid`, or
-    `namespaces_over_limit` for a namespace list past the wire's bound, as
-    `assistant.ask` reads the same errors (`validation_reason`)."""
+@dataclass(frozen=True, slots=True)
+class Asked:
+    """What a chat request asks of its answer beside its messages: the body's `loom`
+    object read as the answer's options, the audience that object names and the one
+    `X-Loom-Audience` names ('' for none), and the keys of the object this build does not
+    read, each as `loom.<key>`."""
+
+    options: AskOptions
+    audience: str
+    header: str
+    ignored: list[str]
+
+
+def ask_options(raw: Any, header: str = "") -> Asked:
+    """The body's `loom` object `raw` read as the answer's options, beside the
+    `X-Loom-Audience` `header`. Absent: the defaults. Not an object, an audience that is
+    no string, a value an option refuses, or unread keys that cannot all be listed
+    (`names_fit`): 422 `option_invalid`, or `namespaces_over_limit` for a namespace list
+    past the wire's bound, as `assistant.ask` reads the same errors
+    (`validation_reason`)."""
     if raw is None:
-        return AskOptions(), "", []
+        return Asked(AskOptions(), "", header, [])
     if not isinstance(raw, dict):
         raise ValidationError("the loom options must be a JSON object", reason="option_invalid")
     audience = raw.get("audience")
@@ -433,7 +447,7 @@ def ask_options(raw: Any) -> tuple[AskOptions, str, list[str]]:
         name = ".".join(str(part) for part in first["loc"])
         reason = validation_reason(e.errors()) or "option_invalid"
         raise ValidationError(f"loom.{name}: {first['msg']}", reason=reason) from e
-    return options, audience or "", ignored
+    return Asked(options, audience or "", header, ignored)
 
 
 def _ignored_header(ignored: list[str]) -> dict[str, str]:
@@ -444,15 +458,22 @@ def _ignored_header(ignored: list[str]) -> dict[str, str]:
     return {"X-Loom-Ignored-Args": header_names(ignored)}
 
 
-async def _reach(auth: AuthInfo, org: str, audience: str, header: str) -> reach.Reach:
+async def _reach(auth: AuthInfo, org: str, asked: Asked) -> reach.Reach:
     """The answer's reach, as the op gate resolves `assistant.ask`'s (`gates.audience`):
     the audience the body or the header names, or the token's bound one. A refusal is
     raised for the route to answer and ledger, an access refusal and a bot's missing
     audience counted in `loom.auth.refusals` too, but `audience_user_rows`, as the op
-    gate counts them."""
+    gate counts them. Always read for content: the callers the op gate reads for
+    themselves never get here, a grants-only bot refused by the bearer check
+    (`_bearer`) and a token that may not act in the org by `check_acted_for`."""
     try:
         return await reach.resolve(
-            auth, org, field=audience, header=header, content=True, pinned=bool(pinned_user(auth))
+            auth,
+            org,
+            field=asked.audience,
+            header=asked.header,
+            content=True,
+            pinned=bool(pinned_user(auth)),
         )
     except (AuthInsufficientError, AudienceRequiredError) as e:
         if e.extra.get("reason") != "audience_user_rows":
@@ -464,17 +485,15 @@ async def _opened(
     row: _Row,
     namespace: str,
     payload: dict[str, Any],
-    options: AskOptions,
-    audience: str,
-    header: str,
+    asked: Asked,
     charge: ratelimit.CallerCharge,
     slots: contextlib.ExitStack,
 ) -> runtime.Ticket:
-    """The answer opened under its reach, the audience the body's `loom` object or
-    `header` names: authorized, classed, its namespace's bucket and the bot's daily cost
-    drawn, the org's slot held in `slots` and its set read (`runtime.open_answer`)."""
+    """The answer opened under its reach, the audience `asked` names: authorized, classed,
+    its namespace's bucket and the bot's daily cost drawn, the org's slot held in `slots`
+    and its set read (`runtime.open_answer`)."""
     auth, org = row.auth, row.org
-    answer_reach = row.reach = await _reach(auth, org, audience, header)
+    answer_reach = row.reach = await _reach(auth, org, asked)
     # The gate reads the reach as it does on the op path: the home namespace and each
     # namespace of the answer set are admitted only where the audience reads them too.
     with reach.bound(answer_reach):
@@ -496,8 +515,8 @@ async def _opened(
             auth,
             org,
             namespace,
-            turn_key=options.turn_key,
-            declared=options.namespaces,
+            turn_key=asked.options.turn_key,
+            declared=asked.options.namespaces,
             answer_reach=answer_reach,
         )
 
@@ -585,7 +604,7 @@ async def _answer(request: Request, row: _Row) -> Any:
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
         # Refused before anything is spent on the answer.
-        options, audience, ignored = ask_options(payload.get("loom"))
+        asked = ask_options(payload.get("loom"), request.headers.get(reach.AUDIENCE_HEADER) or "")
         org = auth.org
         charge = _charge(auth, row.sent, payload, slots)
         namespace = _sent_namespace(row) or await default_namespace(auth, org)
@@ -594,8 +613,7 @@ async def _answer(request: Request, row: _Row) -> Any:
         row.bind_identity(auth, org, namespace)
         messages = runtime.admitted_messages(payload.get("messages"))
         await check_acted_for(auth, org)
-        header = request.headers.get(reach.AUDIENCE_HEADER) or ""
-        ticket = await _opened(row, namespace, payload, options, audience, header, charge, slots)
+        ticket = await _opened(row, namespace, payload, asked, charge, slots)
         charge.kept = True  # the answer opened: the early charge is spent
         row.call.admitted(org, namespace)  # the root named `-` until the gate admitted it
     except (LoomServerError, HTTPException, PermissionError) as e:
@@ -608,7 +626,7 @@ async def _answer(request: Request, row: _Row) -> Any:
         # INTERNAL_ERROR as the op transport records it, or HTTP_499 for a cancellation.
         row.write(e)
         _raise_failure(e, row.request_id)
-    held = _Held(ticket, row, slots, ignored)
+    held = _Held(ticket, row, slots, asked.ignored)
     try:
         await note_restricted_access(
             auth, op=runtime.ASSISTANT_OP, org=org, namespace=namespace, transport="http"
@@ -619,9 +637,9 @@ async def _answer(request: Request, row: _Row) -> Any:
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
     if payload.get("stream"):
-        chunks = runtime.stream(ticket, messages, held.answer, progress=True, options=options)
+        chunks = runtime.stream(ticket, messages, held.answer, progress=True, options=asked.options)
         return _AnswerStream(_streamed(chunks, held), held)
-    return await _whole(runtime.stream(ticket, messages, held.answer, options=options), held)
+    return await _whole(runtime.stream(ticket, messages, held.answer, options=asked.options), held)
 
 
 async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[bytes]:

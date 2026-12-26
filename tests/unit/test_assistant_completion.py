@@ -121,7 +121,6 @@ def test_a_failed_check_ends_the_stream_without_a_completion(
     work = request_work.begin()
     ticket = runtime.Ticket(
         "acme",
-        "acme-handbook",
         "answer-token",
         1,
         "viewer",
@@ -278,7 +277,6 @@ def test_queue_time_counts_from_arrival_and_duration_from_the_start(
 
     waited = runtime.Ticket(
         "acme",
-        "acme-handbook",
         "answer-token",
         1,
         "viewer",

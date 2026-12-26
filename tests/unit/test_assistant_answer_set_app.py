@@ -566,9 +566,7 @@ def test_a_home_the_delegation_cannot_carry_refuses_alike_whatever_else_it_carri
 
 def test_an_answers_ledger_facts_count_its_set_and_name_only_its_audience_kind() -> None:
     read = AnswerSet(NS, (NS, "docs-public"), unread_count=2, audience="group:g")
-    ticket = runtime.Ticket(
-        ORG, NS, "t", 1, "viewer", read, reader_digest="reader", answer_reach=GROUP
-    )
+    ticket = runtime.Ticket(ORG, "t", 1, "viewer", read, reader_digest="reader", answer_reach=GROUP)
     facts = ledger_facts.facts(None, answer_set=read, audience=ticket.audience_kind)
     assert (facts["namespaces_read"], facts["namespaces_skipped"], facts["audience"]) == (
         "2",
@@ -609,6 +607,51 @@ def test_a_refusal_after_the_reach_resolved_records_its_bot_and_audience(
     assert row["error_code"] == "VALIDATION_FAILED"
     assert (row["turn"].audience, row["turn"].bot) == ("group:g", "helper")
     assert native_model == []
+
+
+def test_one_set_asked_for_an_audience_reads_a_catalogue_of_its_own(
+    world: Any, gate: list[str], fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process keeps a catalogue by who the answer reads as, its audience included
+    (`principal_of`): the same set asked by its asker and then for a group is read again
+    under the group's token, and the group's answer holds no card only the asker's token
+    reads."""
+    from server.assistant.app import catalogue, tools
+
+    read_for: list[str] = []
+
+    async def cards(_tools: Any, namespaces: Any) -> catalogue.CatalogueRead:
+        # As `knowledge.catalog` answers the answer token: for its audience.
+        audience = world.minted.aud_principal
+        read_for.append(audience)
+        shown = [{"type": "source", "namespace": ns, "name": "wiki"} for ns in namespaces]
+        if not audience:
+            shown.append({"type": "source", "namespace": NS, "name": "own-notes"})
+        return catalogue.CatalogueRead(
+            cards=tuple(shown), more=False, failed=False, partial=False, size=1
+        )
+
+    monkeypatch.setattr(catalogue, "_read", cards)
+    catalogue._cards.clear()
+
+    async def ask(answer_reach: reach.Reach) -> tuple[tuple[str, ...], set[str]]:
+        set_current_auth(_caller())
+        with reach.bound(answer_reach):
+            ticket = await runtime.open_answer(
+                _caller(), ORG, NS, declared=["docs-public"], answer_reach=answer_reach
+            )
+        ticket.release()
+        native = tools.Tools(ORG, NS, ticket.token, ticket.run_id, ticket.members)
+        got = await catalogue.read(
+            native, ticket.members, reader_digest=ticket.reader_digest, mirrored=False
+        )
+        return ticket.members, {c["name"] for c in got.cards}
+
+    own = asyncio.run(ask(reach.Reach(org=ORG)))
+    shared = asyncio.run(ask(dataclasses.replace(GROUP, recorded=True)))
+    assert own == ((NS, "docs-public"), {"wiki", "own-notes"})
+    assert shared == ((NS, "docs-public"), {"wiki"})
+    assert read_for == ["", "group:g"]
 
 
 def test_an_answer_records_each_namespace_of_its_set_as_its_runs_reads(

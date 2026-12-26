@@ -53,9 +53,9 @@ are dropped; an empty string fails the op's input model, 422. More than
 `VALIDATION_FAILED`, reason `namespaces_over_limit`. The list is stored as written and
 never checked against the writer's reach: each answer applies its asker's checks to
 every member (see "Choosing the set" below). The dashboard sets it on the Answers tab of
-a namespace's or a collection's settings, and Ask AI's **Reads** chip starts from it within
-the asker's namespace list and the collections they read, and sends the asker's choice as
-`namespaces` ([dashboard](../features/dashboard.md)).
+a namespace's or a collection's settings, and Ask AI's **Reads** chip starts from it
+within the asker's namespace list and the collections they read, and sends the asker's
+choice as `namespaces` ([dashboard](../features/dashboard.md)).
 
 The request decides which list an answer reads:
 
@@ -195,8 +195,8 @@ An answer of `assistant.ask` records its whole set as its run's reads
 own, and its text may hold an item of any namespace of the set, so a write made from it
 is labelled from every one of them.
 
-A build that does not read `namespaces`, an audience or `live` answers without these fields;
-both SDKs then raise `NotAppliedError` in place of the answer
+A build that does not read `namespaces`, an audience or `live` answers without these
+fields; both SDKs then raise `NotAppliedError` in place of the answer
 ([unknown fields](../reference/http-api.md#unknown-and-removed-fields)).
 
 ## Rolling upgrades
@@ -232,11 +232,12 @@ alone to a host that asked for an audience. Rules 879 and 883 of
   set's bound, fleet gate and reach-filtered reads.
 - `server/assistant/app/runtime.py` (`open_answer`, `answer_token`, `read_echo`).
 - `server/assistant/app/tools.py` (`Tools`, `Tools.allowed`, `Tools.forced`) and
-  `server/operations/toolsets.py` (`ASSISTANT_SET_MEMBER_OPS`, `ASSISTANT_SET_SEARCH_OPS`).
+  `server/operations/toolsets.py` (`ASSISTANT_SET_MEMBER_OPS`,
+  `ASSISTANT_SET_SEARCH_OPS`).
 - `server/assistant/app/agent.py` (`_mode`): the catalogue read over the set;
   `server/assistant/app/ledger_facts.py`: the ledger row's counts.
-- `server/assistant/app/routes.py` (`ask_options`, `_reach`, `_Row`): the chat route's `loom`
-  object, and the reach its ledger row records.
+- `server/assistant/app/routes.py` (`ask_options`, `_reach`, `_Row`): the chat route's
+  `loom` object, and the reach its ledger row records.
 - `server/assistant/app/ask.py`: the run's reads of an `assistant.ask` answer.
 - `server/settings/catalog.py` (`assistant_max_namespaces`).
 

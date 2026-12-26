@@ -115,7 +115,7 @@ async def test_the_checks_run_side_by_side_within_their_bound(
     """Many names wait for a few checks, never more than the bound at once, and keep their
     order; a check that could not read what it needed leaves that noted for the caller,
     as a check run in line does."""
-    names = [f"n{i}" for i in range(3 * readable._CHECKS_AT_ONCE)]
+    names = [f"n{i}" for i in range(3 * fail_closed.NOTED_READS_AT_ONCE)]
     running = most = 0
 
     async def check_authorized(auth: Any, role: Any, *, org: str, namespace: str) -> None:
@@ -132,7 +132,7 @@ async def test_the_checks_run_side_by_side_within_their_bound(
     fail_closed.reset()
     out = await readable.readable_subset("o", "team", names)
     assert out == ["team", *(n for n in names if n != "n3")]
-    assert most == readable._CHECKS_AT_ONCE
+    assert most == fail_closed.NOTED_READS_AT_ONCE
     assert fail_closed.unreadable()
 
 

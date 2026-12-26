@@ -25784,9 +25784,9 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
 
 _ASKED = "What changed in the renewal plan this week?"
 _CHAT = "/v1/assistant/chat/completions"
-# What differs between two answers to one question: their ids, and how long each host
-# context read, tool call and model turn of a streamed answer took.
-_PER_ANSWER = ("id", "run_id", "request_id", "duration_ms")
+# What differs between two answers to one question, at any depth: their ids, how long
+# each answer waited and ran (its `completion`), and how long each of its steps took.
+_PER_ANSWER = frozenset({"id", "run_id", "request_id", "duration_ms", "queue_ms"})
 
 
 def _assistant_off(r: httpx.Response) -> bool:
@@ -25837,20 +25837,21 @@ def _echo(answers: dict[str, httpx.Response]) -> list[tuple[Any, ...]]:
     return [tuple(b.get(k) for k in keys) for b in (*bodies, checked)]
 
 
+def _bare(value: Any) -> Any:
+    """`value` without the keys `_PER_ANSWER` names, at every depth."""
+    if isinstance(value, dict):
+        return {k: _bare(v) for k, v in value.items() if k not in _PER_ANSWER}
+    if isinstance(value, list):
+        return [_bare(v) for v in value]
+    return value
+
+
 def _comparable(answers: dict[str, httpx.Response]) -> list[Any]:
     """Each surface's answer, every streamed event included, without the ids and timings
     two answers never share."""
-
-    def bare(body: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in body.items() if k not in _PER_ANSWER}
-
     for name in ("op", "whole"):
         assert answers[name].status_code == 200, f"{name}: {answers[name].text[:400]}"
-    return [
-        bare(answers["op"].json()),
-        bare(answers["whole"].json()),
-        [bare(f) for f in _frames(answers["stream"])],
-    ]
+    return _bare([answers["op"].json(), answers["whole"].json(), _frames(answers["stream"])])
 
 
 def test_answer_set_hides_unreadable_names(control_plane_url, mint_test_token) -> None:

@@ -46,10 +46,6 @@ DEFAULT_TTL_DAYS = 90
 MAX_CHAIN_DEPTH = 8
 # The most characters of an unknown role's entry its refusal repeats.
 _ROLE_SHOWN_CHARS = 64  # not a setting: a wire bound of the refusal
-# The creator's grants one mint reads at once, each holding a connection: an assistant
-# answer's token names up to 100 namespaces.
-# not a setting: one mint's fan-out; the ClickHouse and Postgres pools bound the total
-_GRANT_READS_AT_ONCE = 8
 
 
 @dataclass(frozen=True)
@@ -459,13 +455,10 @@ async def _creator_grants(
     org: str, namespaces: Iterable[str], creator: str
 ) -> dict[str, Role | None]:
     """The creator's role on each of `namespaces` but `*`, None where it holds none or the
-    read failed (`creator_role`). The reads run side by side, at most
-    `_GRANT_READS_AT_ONCE` at once, so a child over many namespaces waits for a few reads,
-    not one after another."""
+    read failed (`creator_role`). The reads run side by side (`gather_noted`), so a child
+    over many namespaces waits for a few reads, not one after another."""
     names = [ns for ns in namespaces if ns != "*"]
-    roles = await gather_noted(
-        _GRANT_READS_AT_ONCE, (creator_role(org, ns, creator) for ns in names)
-    )
+    roles = await gather_noted(lambda ns: creator_role(org, ns, creator), names)
     return dict(zip(names, roles, strict=True))
 
 

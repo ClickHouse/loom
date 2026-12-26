@@ -11,12 +11,17 @@ from __future__ import annotations
 import functools
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Final
 
 from server.core import request_work
 from server.core.background import bounded_gather
 
 _unreadable: ContextVar[bool] = ContextVar("authz_unreadable", default=False)
+# The reads one `gather_noted` awaits at once, each holding a connection: an assistant
+# answer's token names up to 100 namespaces, each a grant read of its delegation and a
+# read check of `readable_subset`.
+# not a setting: one request's fan-out; the ClickHouse and Postgres pools bound the total
+NOTED_READS_AT_ONCE: Final = 8
 
 
 class _Heard:
@@ -99,15 +104,16 @@ async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
             note_unreadable()
 
 
-async def gather_noted[T](limit: int, aws: Iterable[Awaitable[T]]) -> list[T]:
-    """The results of `aws` in order, at most `limit` awaited at once (`bounded_gather`).
-    Each runs in a task of its own, which keeps a failed read it notes to itself, so one
-    noted by any of them is noted here too."""
+async def gather_noted[K, T](read: Callable[[K], Awaitable[T]], keys: Iterable[K]) -> list[T]:
+    """`read` of each of `keys`, in order, at most `NOTED_READS_AT_ONCE` awaited at once
+    (`bounded_gather`). Each runs in a task of its own, which keeps a failed read it notes
+    to itself, so one noted by any of them is noted here too. A read is made only once its
+    turn comes, so none that a failure stops is left unawaited."""
 
-    async def run(aw: Awaitable[T]) -> tuple[T, bool]:
-        return await aw, unreadable()
+    async def run(key: K) -> tuple[T, bool]:
+        return await read(key), unreadable()
 
-    done = await bounded_gather(limit, map(run, aws))
+    done = await bounded_gather(NOTED_READS_AT_ONCE, map(run, keys))
     if any(noted for _, noted in done):
         note_unreadable()
     return [result for result, _ in done]

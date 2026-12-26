@@ -829,7 +829,6 @@ def mirrored_answer(
         alone = AnswerSet("open", ("open",))
         ticket = runtime.Ticket(
             org,
-            "open",
             "t",
             0,
             "viewer",

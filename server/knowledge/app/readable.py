@@ -14,11 +14,6 @@ from server.operations.base import Role
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
 
-# The read checks one lenient read (`readable_subset`, `readable_named`) runs at once: a
-# read names up to 100 namespaces.
-# not a setting: one request's fan-out; the ClickHouse and Postgres pools bound the total
-_CHECKS_AT_ONCE = 8
-
 
 async def readable_namespaces(org: str, namespace: str, names: list[str]) -> list[str]:
     """`namespace` (the transport gated it) and `names`, each gated as a read of
@@ -75,9 +70,9 @@ async def _gated(
     """Each of `names` once, in order, gated as a read for `auth` (the request's when
     None), `namespace` passing unchecked, and how many distinct names were left out.
     `strict` checks them one at a time and raises for the first one the caller may not
-    read; otherwise at most `_CHECKS_AT_ONCE` checks run at once, a failed read any of
-    them notes is noted for the request (`gather_noted`), and a name refused,
-    unverifiable or unresolvable is left out and counted."""
+    read; otherwise the checks run side by side (`gather_noted`), a failed read any of
+    them notes is noted for the request, and a name refused, unverifiable or unresolvable
+    is left out and counted."""
     auth = auth if auth is not None else current_auth()
     out: list[str] = []
     seen: set[str] = set()
@@ -97,7 +92,7 @@ async def _gated(
         out.append(resolved)
     if not strict:
         others = [ns for ns in out if ns != namespace]
-        reads = await gather_noted(_CHECKS_AT_ONCE, (_reads(auth, org, ns) for ns in others))
+        reads = await gather_noted(lambda ns: _reads(auth, org, ns), others)
         refused = {ns for ns, read in zip(others, reads, strict=True) if not read}
         out = [ns for ns in out if ns not in refused]
     return out, len(seen) - len(out)

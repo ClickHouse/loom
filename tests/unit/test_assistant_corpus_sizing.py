@@ -214,7 +214,7 @@ def test_an_aggregate_question_counts_with_sql_charts_the_rows_and_cites_the_sta
     work = request_work.begin()
     read = AnswerSet(NAMESPACE, (NAMESPACE,))
     ticket = runtime.Ticket(
-        ORG, NAMESPACE, "answer-token", 1, "viewer", read, work=work, reader_digest="reader"
+        ORG, "answer-token", 1, "viewer", read, work=work, reader_digest="reader"
     )
     answer, events = run_answer(
         monkeypatch,

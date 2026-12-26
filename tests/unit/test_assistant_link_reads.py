@@ -176,7 +176,7 @@ def test_an_answer_that_walks_links_names_nothing_the_asker_cannot_read(
         turns=[Turn(calls=[("loom_fetch", call)]), text],
         tools_answer=answer,
         ticket=runtime.Ticket(
-            ORG, NS, "answer-token", 1, "viewer", AnswerSet(NS, (NS,)), reader_digest="reader"
+            ORG, "answer-token", 1, "viewer", AnswerSet(NS, (NS,)), reader_digest="reader"
         ),
     )
 

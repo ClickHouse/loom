@@ -38,6 +38,8 @@ from server.assistant.api.models_chat import (
 )
 from server.assistant.app import routes, runtime, turn_keys
 from server.assistant.domain import outcomes
+from server.assistant.domain.answer_set import AnswerSet
+from server.auth import reach
 from server.auth.jwt import AuthInfo
 from server.core import idempotency, leases
 from server.core.errors import AnswerAlreadyStartedError, AuthInsufficientError
@@ -95,6 +97,19 @@ HIT = {
     "synced_from": {"name": "team-wiki", "kind": "wiki", "synced_at": "2026-03-04T06:00:00+00:00"},
 }
 WIKI = SourceCoverage(name="team-wiki", kind="wiki", state="current")
+# An answer for the public reads the collection the public reads: the request's reach as
+# the op gate resolves it once every replica reads an audience.
+PUBLIC_DOCS = "acme-public-docs"
+PUBLIC = reach.Reach(org="acme", audience=reach.Audience("public", sent="public"), recorded=True)
+REFUNDS = "[doc:handbook/refunds.md § Refunds]"
+REFUNDS_HIT = {
+    **HIT,
+    "source_uri": "handbook/refunds.md",
+    "chunk_idx": 0,
+    "content": "Refunds reach the card within a week.",
+    "section": "Refunds",
+    "namespace": PUBLIC_DOCS,
+}
 
 
 def _covered(leg: LegCoverage, *sources: SourceCoverage) -> dict[str, Any]:
@@ -124,6 +139,16 @@ def _answering(knowledge: LegCoverage) -> Callable[[str, dict[str, Any]], dict[s
     return answer
 
 
+def _for_the_public(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Tool answers as reads for the public answer them, each echoing its audience: a
+    document search finds two documents of the public collection, a memory search
+    nothing."""
+    answer = _answering(LegCoverage(leg="knowledge", state="searched", hits=2))(name, arguments)
+    if name == "loom_knowledge_search":
+        answer["results"] = [{**HIT, "namespace": PUBLIC_DOCS}, REFUNDS_HIT]
+    return {**answer, "audience": "public"}
+
+
 def _refused_tool(_name: str, _arguments: dict[str, Any]) -> Response:
     result = {"isError": True, "content": [], "structuredContent": {"code": "INTERNAL_ERROR"}}
     return JSONResponse({"jsonrpc": "2.0", "id": 1, "result": result})
@@ -132,8 +157,9 @@ def _refused_tool(_name: str, _arguments: dict[str, Any]) -> Response:
 QUESTION = "When do deploys freeze?"
 FOUND = LegCoverage(leg="knowledge", state="searched", hits=1)
 OUTCOMES = ("ok", "ok_partial", "no_answer", "too_broad", "timeout", "error")
-# The streams played offline: one per outcome, and a supported answer with a chart.
-STREAMS = (*OUTCOMES, "chart")
+# The streams played offline: one per outcome, a supported answer with a chart, and one
+# for the public over a declared set.
+STREAMS = (*OUTCOMES, "chart", "public_audience")
 FREEZES = "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
 FREEZES_RESULT = {
     "columns": [{"name": "weekday", "type": "String"}, {"name": "n", "type": "UInt64"}],
@@ -227,6 +253,20 @@ def _outcome(name: str) -> dict[str, Any]:
                 f"Most freezes fall on a Friday.\n\n```sql\n{FREEZES}\n```",
             ],
             "tools_answer": _counted,
+        },
+        # A supported answer for the public over the public collection and one more name,
+        # which the public cannot read: counted, never named. It cites two documents of
+        # the collection and echoes the audience it read for.
+        "public_audience": {
+            "turns": [
+                Turn(calls=[("loom_knowledge_search", {"query": "freeze and refunds"})]),
+                f"Deploys freeze from Friday noon {CITED}; refunds take a week {REFUNDS}.",
+            ],
+            "tools_answer": _for_the_public,
+            "answer_set": AnswerSet(
+                PUBLIC_DOCS, (PUBLIC_DOCS,), unread_count=1, audience=PUBLIC.audience.wire()
+            ),
+            "answer_reach": PUBLIC,
         },
     }[name]
 
@@ -451,6 +491,24 @@ def test_event_order_holds_in_every_stream() -> None:
             assert kinds[-3:] == ["loom.citations", "loom.done", "[DONE]"], name
         # A failed answer sends no completion: its error event ends the stream.
         assert ("loom.done" in kinds) is not failed, name
+
+
+def test_an_answer_for_the_public_echoes_what_it_read_whole_and_streamed() -> None:
+    """The `public_audience` stream's `loom.citations` event, and the whole answer to the
+    same request, name the audience, the one namespace read and the one left out, and
+    cite only documents of the public collection."""
+    with pytest.MonkeyPatch.context() as mp:
+        answer, _ = run_answer(mp, QUESTION, **_outcome("public_audience"))
+    whole = json.loads(bytes(whole_response(answer).body))
+    streams = _snapshot()["streams"]
+    (checked,) = [e for e in streams["public_audience"] if _kind(e) == "loom.citations"]
+    for body in (checked, whole):
+        echo = (body["audience"], body["namespaces_read"], body["namespaces_unread_count"])
+        assert echo == ("public", [PUBLIC_DOCS], 1)
+        assert [(c["verified"], c["namespace"]) for c in body["citations"]] == [
+            (True, PUBLIC_DOCS),
+            (True, PUBLIC_DOCS),
+        ]
 
 
 def test_sdk_readers_skip_unknown_events() -> None:

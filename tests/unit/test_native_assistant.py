@@ -1302,7 +1302,7 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(blocked))
     monkeypatch.setattr(settings, "assistant_answer_ttl_s", 0.02)
-    ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader")
+    ticket = runtime.Ticket("org", "t", 1, "viewer", ALONE, reader_digest="reader")
 
     async def scenario() -> None:
         with pytest.raises(AssistantUpstreamError, match="deadline"):
@@ -1812,7 +1812,7 @@ def test_mirror_marker_precedes_native_producer_work(monkeypatch):
 
     async def scenario():
         stream = runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, True, reader_digest="reader"),
+            runtime.Ticket("org", "t", 1, "viewer", ALONE, True, reader_digest="reader"),
             [{"role": "user", "content": "policy"}],
             runtime.Answer(ALONE),
         )
@@ -1845,9 +1845,7 @@ def _whole_answer(
         received = [
             frame
             async for frame in runtime.stream(
-                runtime.Ticket(
-                    "org", "ns", "t", 1, "viewer", ALONE, mirrored, reader_digest="reader"
-                ),
+                runtime.Ticket("org", "t", 1, "viewer", ALONE, mirrored, reader_digest="reader"),
                 [{"role": "user", "content": question}],
                 answer,
             )
@@ -2048,7 +2046,7 @@ def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict
     async def scenario() -> AssistantUpstreamError:
         with pytest.raises(AssistantUpstreamError) as raised:
             async for _ in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+                runtime.Ticket("org", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": "policy"}],
                 runtime.Answer(ALONE),
             ):
@@ -2130,7 +2128,7 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
         monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
         answer, received = runtime.Answer(ALONE), []
         async for frame in runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+            runtime.Ticket("org", "t", 1, "viewer", ALONE, reader_digest="reader"),
             runtime.admitted_messages(messages),
             answer,
         ):
@@ -2232,7 +2230,7 @@ def test_provisional_text_above_the_character_cap_withholds_done(offline, monkey
     monkeypatch.setattr(model, "model_for", lambda *_: Oversized())
 
     async def scenario():
-        ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader")
+        ticket = runtime.Ticket("org", "t", 1, "viewer", ALONE, reader_digest="reader")
         seen = []
         with pytest.raises(AssistantUpstreamError, match="output bound"):
             async for chunk in runtime.stream(
@@ -2347,7 +2345,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         received = []
         with pytest.raises(AssistantUpstreamError, match="injected tool failure"):
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+                runtime.Ticket("org", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": "policy"}],
                 answer,
                 progress=True,
@@ -2890,7 +2888,7 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
         return [
             frame
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+                runtime.Ticket("org", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": "What waits for a decision here?"}],
                 answer,
             )

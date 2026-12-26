@@ -284,7 +284,6 @@ def test_a_chart_of_a_live_call_plots_that_call_s_rows_and_the_ledger_counts_it(
     work = request_work.begin()
     ticket = runtime.Ticket(
         ORG,
-        NAMESPACE,
         "answer-token",
         1,
         "viewer",

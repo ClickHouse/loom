@@ -965,7 +965,6 @@ def test_an_answer_keeps_its_catalogue_by_its_tickets_reader_and_mirror_admissio
         whose token reads mirrors when `reads_mirrors`, has streamed."""
         ticket = runtime.Ticket(
             "acme",
-            "handbook",
             "answer-token",
             1,
             "viewer",

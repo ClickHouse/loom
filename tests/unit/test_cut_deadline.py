@@ -225,7 +225,6 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     monkeypatch.setattr(runtime, "_ended", _ended)
     ticket = runtime.Ticket(
         org="o",
-        namespace="n",
         token="t",
         slot=0,
         asker="",
@@ -279,7 +278,6 @@ async def test_an_answer_whose_step_outlives_its_ttl_is_cut_at_its_state_s_end(
     monkeypatch.setattr(agent, "run", _run)
     ticket = runtime.Ticket(
         org="o",
-        namespace="n",
         token="t",
         slot=0,
         asker="",

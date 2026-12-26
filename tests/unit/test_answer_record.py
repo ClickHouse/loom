@@ -71,7 +71,6 @@ RECEIPTS = [
 def _ticket(**kw: Any) -> runtime.Ticket:
     base: dict[str, Any] = {
         "org": ORG,
-        "namespace": HOME,
         "token": "t",
         "slot": 1,
         "asker": "",

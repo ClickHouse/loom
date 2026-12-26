@@ -342,10 +342,10 @@ related memories, is refused 400 `audience_required` before anything is read, an
 watch stream, which takes no audience, refuses its token 403 `audience_unsupported`; a
 bot that is grants-only too is refused as grants-only first on both. `assistant.ask`
 and the chat route answer 400 `audience_required` without an audience, and with one
-answer for it ([the assistant under an audience](#the-assistant-under-an-audience)). MCP's startup instructions, `loom` prompt, primer resource and
-`loom_activate` serve the bot without its profile. `bots.create` sets the flag once
-every replica refuses such calls; until then it answers 422 naming the migration it
-waits for.
+answer for it ([the assistant under an audience](#the-assistant-under-an-audience)).
+MCP's startup instructions, `loom` prompt, primer resource and `loom_activate` serve the
+bot without its profile. `bots.create` sets the flag once every replica refuses such
+calls; until then it answers 422 naming the migration it waits for.
 
 ## Choosing an audience
 

@@ -183,7 +183,7 @@ async def test_the_creator_s_grants_are_read_side_by_side_within_their_bound(
     """A child over many namespaces reads the creator's grant on each side by side, never
     more than the bound at once, and keeps request order; a read that failed leaves the
     namespace out and stays noted for the caller, as a read in line does."""
-    names = [f"n{i}" for i in range(3 * delegation._GRANT_READS_AT_ONCE)]
+    names = [f"n{i}" for i in range(3 * fail_closed.NOTED_READS_AT_ONCE)]
     running = most = 0
 
     async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
@@ -209,7 +209,7 @@ async def test_the_creator_s_grants_are_read_side_by_side_within_their_bound(
         skip_refused=True,
     )
     assert kept.namespaces == [n for n in names if n != "n3"]
-    assert most == delegation._GRANT_READS_AT_ONCE
+    assert most == fail_closed.NOTED_READS_AT_ONCE
     assert fail_closed.unreadable()
 
 

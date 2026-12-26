@@ -140,14 +140,13 @@ class Ticket:
     """An admitted answer: where it runs, the token it reads under, and its slot."""
 
     org: str
-    namespace: str
     # The delegated token stays out of logs and assertion representations.
     token: str = field(repr=False)
     slot: int
     # Caller-credential context (`asker_line`), which opens the native run's final user
     # message, after the cached prefix.
     asker: str
-    # The namespaces it reads, `namespace` first: exactly its token's claims.
+    # The namespaces it reads, its home namespace first: exactly its token's claims.
     answer_set: AnswerSet
     mirrored: bool = False
     # Whether its token reads the set's mirrors: a `mirrored` answer under the caller's
@@ -180,6 +179,11 @@ class Ticket:
     asker_labeler: Labeler | None = field(default=None, repr=False, kw_only=True)
     # Its in-flight entry until the slot is given back; None for a mirrored answer.
     inflight: InflightEntry | None = field(default=None, repr=False, compare=False, kw_only=True)
+
+    @property
+    def namespace(self) -> str:
+        """The answer's home namespace, which its spend, slot and ledger row stay on."""
+        return self.answer_set.home
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -751,7 +755,6 @@ async def _admitted(
     inflight.end_request()  # an assistant.ask call is tracked by its answer from here
     return Ticket(
         org,
-        namespace,
         token,
         slot,
         asker,

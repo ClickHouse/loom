@@ -244,7 +244,6 @@ def run_answer(
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         admitted = ticket or runtime.Ticket(
             ORG,
-            read.home,
             "answer-token",
             1,
             "viewer",

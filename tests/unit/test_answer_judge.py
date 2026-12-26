@@ -366,7 +366,6 @@ GET = Receipt(
 def _ticket() -> runtime.Ticket:
     return runtime.Ticket(
         org=ORG,
-        namespace=HOME,
         token="t",
         slot=1,
         asker="",
