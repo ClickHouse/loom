@@ -645,7 +645,7 @@ async def _go_lane_context(
         )
     wanted = candidate_method_keys(pf, name_table)
     if wanted:
-        # At most 500 keys a file, the limit the ID read had
+        # At most 500 keys a file, so one file's read stays bounded
         rows = await repo.symbols_by_keys(org, ns, wanted[:500])
         lane_context["go_method_sigs"] = {
             str(r["symbol_id"]): str(r.get("signature") or "") for r in rows

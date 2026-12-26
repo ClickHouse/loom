@@ -223,8 +223,8 @@ async def test_the_lane_reads_its_rows_by_the_keys_of_its_name_table(monkeypatch
 
 
 async def test_the_lane_reads_at_most_500_keys_a_file(monkeypatch) -> None:
-    """A name table that yields more than 500 candidates still reads the first 500, the
-    limit the id read had, however many statements the store splits them into."""
+    """A name table that yields more than 500 candidates still reads the first 500, however
+    many statements the store splits them into."""
     from server.code.app.index import ingest_edges
 
     parsed, table, index = _module()

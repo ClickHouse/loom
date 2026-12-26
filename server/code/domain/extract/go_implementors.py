@@ -337,10 +337,10 @@ def candidate_method_keys(
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
 ) -> list[tuple[str, str]]:
-    """The (qualified_name, symbol_id) keys of every row outside this file that the Go lane
-    reads: the methods an interface here requires, the fields a receiver chain types
+    """The (qualified_name, symbol_id) keys of every row outside this file that the lane
+    reads by key: the methods an interface here requires, the fields a receiver chain types
     through, the bound types' struct and type rows, and the consts and vars the receivers
-    name. The ingest reads them once, by key, for `go_method_sigs`, `go_struct_embeds`,
+    name. The ingest reads them once for `go_method_sigs`, `go_struct_embeds`,
     `go_value_types`, `go_type_elems` and `go_type_aliases`."""
     if pf.lang != "go":
         return []
