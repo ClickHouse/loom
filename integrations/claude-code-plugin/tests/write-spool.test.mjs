@@ -14,6 +14,7 @@ import {
   MAX_AGE_MS,
   MAX_BYTES,
   MAX_EVENTS,
+  REPLAY_DEADLINE_MS,
   SPOOLED_OPS,
   appendWrite,
   replayWrites,
@@ -290,6 +291,20 @@ test("a spool over 8 MiB drops its oldest lines; one line over 8 MiB is dropped"
     assert.equal(spoolBacklog({ tmp, now }).events, b.events);
   }));
 
+test("a line over the size a trim cuts to is refused, and what waits stays; one just under it stays", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const sized = (key, share) =>
+      appendWrite(write({ key, body: { big: "x".repeat(Math.floor(MAX_BYTES * share)) }, ts_ms: now }), { tmp, now });
+    seed(tmp, [{ key: "waits", ts_ms: now - 1000 }]);
+    assert.equal(sized("over", 0.95), false);
+    assert.deepEqual(keys(tmp), ["waits"]);
+    assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 1);
+    assert.equal(sized("under", 0.89), true);
+    assert.equal(sized("next", 0.89), true);
+    assert.deepEqual(keys(tmp), ["next"], "the oldest lines go, never the newest");
+  }));
+
 test("a line older than 24 h is not counted as waiting, and a trim drops it as expired", () =>
   inTmp(({ tmp }) => {
     const now = Date.now();
@@ -413,6 +428,45 @@ test("a replay that claims the spool between a writer's open and its write does 
       next.calls.map((c) => c.key),
       [b.key],
     );
+  }));
+
+test("an append whose claimed file is gone keeps its line though a new spool gets that file's inode number", (t) =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const spool = spoolFile(tmp);
+    seed(tmp, [{ key: "old", ts_ms: now - 2000 }]);
+    const { ino } = fs.statSync(spool);
+    const real = { write: fs.writeSync, close: fs.closeSync, stat: fs.statSync, fstat: fs.fstatSync };
+    let fd = 0;
+    let reused = 0;
+    // A replayer claims the spool, reads it and removes its claim just before the line lands.
+    t.mock.method(fs, "writeSync", (...args) => {
+      if (!fd) {
+        fd = args[0];
+        fs.unlinkSync(claimFile(spool, { kind: "write-spool-claim", ext: ".writes.jsonl", tmp }));
+      }
+      return real.write(...args);
+    });
+    // The close frees the inode, and another writer's new spool gets its number.
+    t.mock.method(fs, "closeSync", (f) => {
+      real.close(f);
+      if (f === fd && !reused) {
+        reused = -1; // writeFileSync closes through here too
+        fs.writeFileSync(
+          spool,
+          `${JSON.stringify({ v: 1, ts_ms: now, srv: URL_, tid: "t", op: "observe.record", key: "other" })}\n`,
+          { mode: 0o600 },
+        );
+        reused = real.stat(spool).ino;
+      }
+    });
+    const renumbered = (st) => (st && st.ino === reused ? Object.assign(st, { ino }) : st);
+    t.mock.method(fs, "statSync", (...args) => renumbered(real.stat(...args)));
+    t.mock.method(fs, "fstatSync", (...args) => renumbered(real.fstat(...args)));
+    assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
+    t.mock.restoreAll();
+    assert.ok(reused, "the number was reused");
+    assert.deepEqual(keys(tmp), ["other", "new"]);
   }));
 
 test("spoolBacklog counts waiting lines, their oldest and the drops, over every identity", () =>
@@ -1015,14 +1069,14 @@ test("a line whose session goes off the record during a post that got no answer 
     assert.deepEqual(keys(tmp), [b.key]);
   }));
 
-test("replay expires a line a minute before the server's record of its key does", () =>
+test("replay expires a line two minutes before the server's record of its key does", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
     seed(
       tmp,
       [
-        { key: "nearly", ts_ms: now - MAX_AGE_MS + 30_000 },
-        { key: "past", ts_ms: now - MAX_AGE_MS + 90_000 },
+        { key: "nearly", ts_ms: now - MAX_AGE_MS + 90_000 },
+        { key: "past", ts_ms: now - MAX_AGE_MS + 150_000 },
       ].reverse(),
     );
     const s = server();
@@ -1037,7 +1091,7 @@ test("replay expires a line a minute before the server's record of its key does"
 test("replay's deadline counts the claim and read, so no post starts or waits past the server's record of its key", (t) =>
   inTmp(async ({ tmp }) => {
     let clock = Date.now();
-    const sentAt = clock - 86_339_900;
+    const sentAt = clock - 86_279_900;
     seed(
       tmp,
       Array.from({ length: 60 }, (_, i) => ({ key: `late-${i}`, ts_ms: sentAt })),
@@ -1064,9 +1118,10 @@ test("replay's deadline counts the claim and read, so no post starts or waits pa
     t.mock.restoreAll();
     assert.equal(slow, 0, "the claim was read");
     // Ages only grow, so the last post started oldest.
-    assert.ok(ages.at(-1) < MAX_AGE_MS, `the last post started at age ${ages.at(-1)}`);
+    const limit = MAX_AGE_MS - REPLAY_DEADLINE_MS;
+    assert.ok(ages.at(-1) < limit, `the last post started at age ${ages.at(-1)}`);
     for (const [i, age] of ages.entries()) {
-      assert.ok(age + s.calls[i].timeoutMs <= MAX_AGE_MS, `post ${i} may wait to age ${age + s.calls[i].timeoutMs}`);
+      assert.ok(age + s.calls[i].timeoutMs <= limit, `post ${i} may wait to age ${age + s.calls[i].timeoutMs}`);
     }
     assert.equal(s.calls.length, 58);
     assert.equal(out.kept, 2);
@@ -1077,7 +1132,7 @@ test("replay's deadline counts the claim and read, so no post starts or waits pa
 test("a session read that uses up the time left stops the post, so none starts past the server's record of its key", (t) =>
   inTmp(async ({ tmp }) => {
     let clock = Date.now();
-    seed(tmp, [{ key: "late", ts_ms: clock - 86_339_900 }]);
+    seed(tmp, [{ key: "late", ts_ms: clock - 86_279_900 }]);
     t.mock.method(Date, "now", () => clock);
     const reads = [59_900, 201];
     const isOff = () => {
@@ -1091,6 +1146,55 @@ test("a session read that uses up the time left stops the post, so none starts p
     assert.equal(s.calls.length, 0);
     assert.equal(out.kept, 1);
     assert.deepEqual(keys(tmp), ["late"]);
+  }));
+
+test("a wall clock set back during a pass does not extend its deadline", (t) =>
+  inTmp(async ({ tmp }) => {
+    let wall = Date.now();
+    let ticks = performance.now();
+    seed(tmp, [
+      { key: "one", ts_ms: wall - 2000 },
+      { key: "two", ts_ms: wall - 1000 },
+    ]);
+    t.mock.method(Date, "now", () => wall);
+    t.mock.method(performance, "now", () => ticks);
+    const s = server(() => {
+      ticks += REPLAY_DEADLINE_MS + 1;
+      wall -= HOUR;
+      return 200;
+    });
+    const out = await replayWrites({ tmp, post: s.post, isOff: () => false });
+    t.mock.restoreAll();
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["one"],
+    );
+    assert.equal(out.kept, 1);
+    assert.deepEqual(keys(tmp), ["two"]);
+  }));
+
+test("a replay marker and a claim from before the clock was set back hold off no replay", () =>
+  inTmp(async ({ tmp }) => {
+    const ahead = Date.now();
+    const now = ahead - HOUR;
+    const spawn = () => true;
+    seed(tmp, [{ key: "waits", ts_ms: now - 1000 }]);
+    assert.equal(startReplay({ tmp, now: ahead, spawn }), true);
+    assert.equal(startReplay({ tmp, now, spawn }), true, "the marker is an hour ahead");
+    assert.equal(startReplay({ tmp, now, spawn }), false, "one started just now");
+    // The claim's ctime is the real clock's, so an hour ahead of `now`.
+    claimFile(spoolFile(tmp), { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+    const later = now + 2 * REPLAY_DEADLINE_MS;
+    assert.equal(startReplay({ tmp, now: later, spawn, orphans: true }), true, "the claim is an orphan");
+    const s = server();
+    await replayWrites({ tmp, now: later, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["waits"],
+    );
+    seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }], "u");
+    claimFile(spoolFile(tmp, "u"), { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+    assert.equal(sweepExpiredSpools({ tmp, now }), 1, "the sweep takes such a claim too");
   }));
 
 test("startReplay: a claim a dead replayer left starts one only when asked for orphans", () =>

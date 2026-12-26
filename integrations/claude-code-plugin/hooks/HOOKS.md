@@ -207,7 +207,7 @@ is JSON on stdin.
   rest; it reads each line's session just before its post, and again after such
   an answer, and drops a line of one that went off the record meanwhile and goes
   on. It also drops a line the server refuses for good (a 403 or 404 included)
-  and a line past 24 hours less a minute. A line whose cited run the server does
+  and a line past 24 hours less two minutes. A line whose cited run the server does
   not know (422 `derivation_unknown`) is posted once more without the citation.
   No hook waits for any of it, and no bound above changes.
   `loom doctor --client` shows what waits and what was dropped.

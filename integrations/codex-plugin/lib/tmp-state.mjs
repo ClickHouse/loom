@@ -108,14 +108,14 @@ export function readJsonFile(file, fallback = {}) {
   }
 }
 
-/** Write (or append) `text` to `file` with mode 0600; the stat of the file
- *  written, whose dev and ino tell whether it is still the one at `file`.
+/** Write (or append) `text` to `file` with mode 0600.
  *  Throws, changing nothing, when the path is a symlink, not a regular file, a
  *  hard link, or owned by another user: someone else may have planted it in a
  *  shared tmp dir. A file removed, or with a second link, at the check is
  *  opened again a few times, then throws EREMOVED or ELINKED. With `whole`, a
  *  write the system cut short throws ESHORT, its part left in the file, instead
- *  of going on after it. */
+ *  of going on after it, and one whose file is no longer at `file` once it is
+ *  written throws EMOVED. */
 export function writePrivateFile(file, text, { append = false, whole = false } = {}) {
   const c = fs.constants;
   // No O_TRUNC: truncate only after the checks, so a planted hard link to a
@@ -156,7 +156,13 @@ export function writePrivateFile(file, text, { append = false, whole = false } =
         if (!(n > 0)) throw new Error(`${file} took no more bytes`);
         done += n;
       }
-      return st;
+      if (whole) {
+        // Before the close: a file open here keeps its inode number, so no later file can have it.
+        const at = fs.statSync(file, { throwIfNoEntry: false });
+        if (at?.dev !== st.dev || at.ino !== st.ino)
+          throw Object.assign(new Error(`${file} moved`), { code: "EMOVED" });
+      }
+      return;
     } finally {
       fs.closeSync(fd);
     }

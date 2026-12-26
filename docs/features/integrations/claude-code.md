@@ -318,22 +318,23 @@ session starts. The code hook's record of the reads and searches it checked (pat
 line ranges and search patterns, no prompt or file content) stays until the server
 has stored it, at most seven days (`LOOM_SHUNT_REPORT=off` keeps none).
 An `observe.record` or `cost.record_turns` request that got no answer (the connection
-was refused or unreachable, the request bound passed, the hook process exited first, or a
-proxy in front of a stopped server answered 502, 503 or 504 with no Loom error), or a
+was refused or unreachable, the request bound passed, the hook process exited first, or
+a proxy in front of a stopped server answered 502, 503 or 504 with no Loom error), or a
 5xx the server marks retryable, is kept in `loom-write-spool-<hash>.writes.jsonl`, one
-file for each server and token, mode 0600. A line holds the request body as it was sent, redacted, so it
-holds prompt and tool text, and the headers except the token and any cookie. It holds
-at most 2,000 writes or 8 MiB, the oldest dropped first. A line is never sent once it
-is 24 hours old, and it leaves the disk at the next replay or session start after that, and
-usually at the next append; a session start also removes the expired lines of a file no
-replay reaches.
-A detached process
-posts the file again at a session start, or when a later `observe.record` or
-`cost.record_turns` is answered 2xx, with the first send's `Idempotency-Key`, and
-removes each line once the server took or refused it. A line whose cited run the server
-does not know is posted once more, without the citation. A session off the record writes
-none, and a token with no `jti` has no file. `loom-write-spool-<hash>.drops.json` holds
-only counts of the writes dropped, by reason. `loom doctor --client` shows both.
+file for each server and token, mode 0600. A line holds the request body as it was sent,
+redacted, so it holds prompt and tool text, and the headers except the token and any
+cookie. It holds at most 2,000 writes or 8 MiB, the oldest dropped first. A line is
+never sent once it is 24 hours old, and it leaves the disk at the next replay or session
+start after that, and usually at the next append; a session start also removes the
+expired lines of a file no replay reaches.
+A detached process posts the file again at a session start, or when a later
+`observe.record` or `cost.record_turns` is answered 2xx, with the first send's
+`Idempotency-Key`, and removes each line once the server took or refused it. A line
+whose cited run the server does not know is posted once more, without the citation. A
+session off the record writes none, and a line that waits from before the switch is
+dropped at the next replay. A token with no `jti` has no file.
+`loom-write-spool-<hash>.drops.json` holds only counts of the writes dropped, by reason.
+`loom doctor --client` shows both.
 
 Under `~/.loom/state/` the plugin keeps one small file for each notice shown once and each
 attention line shown weekly, per server, org and namespace: when it was shown, with a

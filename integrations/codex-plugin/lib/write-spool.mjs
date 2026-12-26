@@ -83,11 +83,16 @@ const NETWORK_CODES = new Set([
 ]);
 // A full spool is trimmed to this share of each cap, so one rewrite serves many appends.
 const TRIM_TO = 0.9;
-// The server keeps the answer of a key for 24 h from its store, which follows the
-// send. A line at most this old when a pass starts, sent within the pass's deadline
-// counted from the same moment, reaches the server, its request bound included,
-// before the key expires.
-const REPLAY_MAX_AGE_MS = MAX_AGE_MS - REPLAY_DEADLINE_MS;
+// The server keeps the answer of a key for 24 h from the first request that claimed
+// or stored it, which follows the send. A line at most this old when a pass starts is
+// posted within one deadline of that, which leaves another for the server: it can
+// look the key up well after the request was sent.
+const REPLAY_MAX_AGE_MS = MAX_AGE_MS - 2 * REPLAY_DEADLINE_MS;
+
+/** Whether the process that took the claim with the stat `st` is gone, by ctime, the time
+ *  of its rename. A ctime that far in the future was set before the clock went back: its
+ *  age is unknown, and a claim nobody takes over loses its lines. */
+const claimStale = (st, now) => Math.abs(now - st.ctimeMs) >= CLAIM_STALE_MS;
 
 /** Whether a write whose answer was `res` ({status, body, error, code}, as
  *  lib/loom-client.mjs requestJson gives it) waits in the spool: no answer for
@@ -192,11 +197,10 @@ function addDrops(srv, tid, counts, { tmp, now }) {
 function appendLine(file, raw) {
   for (let tries = 0; tries < 4; tries += 1) {
     try {
-      const written = unlinked(file, () => writePrivateFile(file, `\n${raw}\n`, { append: true, whole: true }));
-      const at = fs.statSync(file);
-      if (at.dev === written.dev && at.ino === written.ino) return;
+      unlinked(file, () => writePrivateFile(file, `\n${raw}\n`, { append: true, whole: true }));
+      return;
     } catch (e) {
-      if (e?.code !== "ENOENT" && e?.code !== "ESHORT") throw e;
+      if (e?.code !== "EMOVED" && e?.code !== "ESHORT") throw e;
     }
   }
   throw Object.assign(new Error(`${file} was moved or cut short again and again while appended`), { code: "EMOVED" });
@@ -299,7 +303,7 @@ function trim(srv, tid, { tmp, now }) {
  *  a failure leaves the spool as it was. What was appended meanwhile is claimed
  *  and merged in.
  *  A writer whose append lands in a claim, or in a file claimed since, is
- *  appended again by appendLine (its dev and ino check); one that creates a
+ *  appended again by appendLine (writePrivateFile's `whole`); one that creates a
  *  fresh spool before the link makes the link fail (EEXIST), and that spool is
  *  claimed and merged too, a few times over. Throws, leaving every claim it
  *  took for a later replay to take over once stale, when it cannot read one or
@@ -364,7 +368,8 @@ function countLost(srv, tid, { tmp, now }) {
  * `authorization` and any cookie dropped from `headers`. Nothing is written for
  * a line with no `tid` (a token with no jti), one that holds `bearer`, the
  * token the request was sent with (given, never read or written here), or one
- * over MAX_BYTES (counted as evicted). Returns whether the line was written;
+ * over the size a trim cuts the spool to, which would evict every line and then
+ * itself (counted as evicted). Returns whether the line was written;
  * never throws, and never reads the network or renews a token, so it may run
  * in a process's exit.
  */
@@ -388,7 +393,7 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
       body: line.body,
     });
     if (bearer && raw.includes(bearer)) return false;
-    if (Buffer.byteLength(raw) + 2 > MAX_BYTES) {
+    if (Buffer.byteLength(raw) + 2 > MAX_BYTES * TRIM_TO) {
       countLost(line.srv, line.tid, { tmp, now });
       return false;
     }
@@ -493,9 +498,10 @@ function postOp(srv) {
  * Post the current server's and token's spooled writes again, oldest first,
  * each with the headers it was sent with and its own Idempotency-Key, until
  * `deadlineMs` (a duration, counted from the call, claiming and reading the
- * lines included) is used up. The spool is claimed by rename, so a
+ * lines included, by the wall clock or the monotonic one, whichever ran further)
+ * is used up. The spool is claimed by rename, so a
  * second replayer finds nothing; a claim left by a process that died is taken
- * over after CLAIM_STALE_MS. Per line: older than MAX_AGE_MS less a minute is
+ * over after CLAIM_STALE_MS. Per line: older than REPLAY_MAX_AGE_MS is
  * dropped (`expired`); an op that is not in SPOOLED_OPS is dropped
  * (`refused`); another server's or token's line, or one whose op
  * `allowed(op)` refuses, is kept untouched; a line of a session that is off the
@@ -522,6 +528,7 @@ export async function replayWrites({
   allowed = () => true,
 } = {}) {
   const started = Date.now();
+  const ticks = performance.now();
   const sum = { sent: 0, kept: 0, expired: 0, off_record: 0, conflict: 0, refused: 0 };
   const claims = [];
   const drops = new Map();
@@ -554,7 +561,7 @@ export async function replayWrites({
     const own = claimOf(spoolPath(srv, tid, tmp), tmp);
     if (own) claims.push(own);
     for (const { file, st } of ownFiles(tmp, CLAIM_RE)) {
-      if (now - st.ctimeMs >= CLAIM_STALE_MS && !claims.includes(file)) {
+      if (claimStale(st, now) && !claims.includes(file)) {
         const taken = claimOf(file, tmp);
         if (taken) claims.push(taken);
       }
@@ -611,7 +618,8 @@ export async function replayWrites({
         const headers = { ...line.headers, "Idempotency-Key": line.key };
         const bound = requestTimeoutMs();
         // Last, so that the time the reads above took counts.
-        const left = deadlineMs - (Date.now() - started);
+        // The wall clock can be set back during a pass; the monotonic one can stop in a sleep.
+        const left = deadlineMs - Math.max(Date.now() - started, performance.now() - ticks);
         return left > 0 ? send(op, body, { headers, token, timeoutMs: Math.min(bound, left) }) : held;
       };
       let res;
@@ -666,10 +674,12 @@ export function startReplay({
     if (!tid) return false;
     const waits =
       fs.existsSync(spoolPath(srv, tid, tmp)) ||
-      (orphans && ownFiles(tmp, CLAIM_RE).some(({ st }) => now - st.ctimeMs >= CLAIM_STALE_MS));
+      (orphans && ownFiles(tmp, CLAIM_RE).some(({ st }) => claimStale(st, now)));
     if (!waits) return false;
     const marker = tmpStatePath("write-spool-replayed", `${srv}|${tid}`, { tmp });
-    if (now - Number(readJsonFile(marker, {}).ts) < REPLAY_EVERY_MS) return false;
+    const age = now - Number(readJsonFile(marker, {}).ts);
+    // A marker from the future was written before the clock was set back: it holds off nothing.
+    if (age >= 0 && age < REPLAY_EVERY_MS) return false;
     writeJsonFile(marker, { ts: now });
     const env = { ...process.env, LOOM_CLIENT: hookClient() };
     delete env.LOOM_GATE_OFF;
@@ -712,7 +722,7 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
     }
     for (const { name, file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
       // A young claim (ctime, the rename's) is a live replayer's or trim's: taking it counts its lines twice.
-      if (CLAIM_RE.test(name) && now - st.ctimeMs < CLAIM_STALE_MS) continue;
+      if (CLAIM_RE.test(name) && !claimStale(st, now)) continue;
       // A file written today can still hold a line a day old.
       if (now - st.mtimeMs <= MAX_AGE_MS && !holdsOldLine(file, now)) continue;
       const taken = claimOf(file, tmp);
