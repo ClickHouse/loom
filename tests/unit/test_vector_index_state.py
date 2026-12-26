@@ -185,11 +185,29 @@ def test_each_slot_has_its_writers() -> None:
         if not name.startswith("_") and isinstance(v, str) and v.startswith("INSERT INTO ")
     }
     layered = {pg_state.WRITE_TERMS, pg_state.WRITE_TERMS_RESET}
-    assert statements == set(pg_inserts) | layered | {pg_state.COPY_ROWS}
+    report = {pg_state.WRITE_REPORT_SLOTS}
+    assert statements == set(pg_inserts) | layered | report | {pg_state.COPY_ROWS}
     for statement, slot in pg_inserts.items():
         written = statement.split(" FROM ")[0]
         assert f", '{slot}', " in written and "clock_timestamp()" in statement
         assert not any(f"'{other}'" in written for other in vi.SLOTS if other != slot)
+    # The threshold watch's rows take their slots as parameters, of its own kinds alone.
+    assert not any(f"'{slot}'" in pg_state.WRITE_REPORT_SLOTS for slot in vi.SLOTS)
+    assert "split_part(r.slot, '/', 1) = ANY($7::text[])" in pg_state.WRITE_REPORT_SLOTS
+    assert not set(vi.REPORT_KINDS) & set(vi.SLOTS)
+
+
+def test_only_the_threshold_watch_writes_its_slots() -> None:
+    call = re.compile(r"(?<![\w.])(?:\w+\.)*write_report_slots\(")
+    callers = {
+        path
+        for path, text in _sources().items()
+        if any(
+            call.search(line) and not line.lstrip().startswith(("async def ", "def "))
+            for line in text.splitlines()
+        )
+    }
+    assert callers == {STORE, "server/knowledge/store/vector_method_watch.py"}
 
 
 def test_the_fleet_gate_names_its_migration_file() -> None:

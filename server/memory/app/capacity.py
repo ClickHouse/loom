@@ -40,21 +40,30 @@ def model() -> dict[str, object]:
     }
 
 
-def selection_valid(org: str | None, namespace: str | None) -> bool:
-    """A paired explicit selector, never a wildcard or enumeration request."""
-    if org is None and namespace is None:
-        return True
-    return cell.named_org(org) is not None and all(
+def _explicit(value: str | None) -> bool:
+    """One name selected explicitly, never a wildcard or enumeration request."""
+    return (
         isinstance(value, str)
-        and value
+        and bool(value)
         and value not in cell.ORG_FREE
         and value == value.strip()
         and "*" not in value
         and not pg.unstorable(value)
         and not any(ord(char) < 32 for char in value)
         and len(value.encode("utf-8")) <= 255
-        for value in (org, namespace)
     )
+
+
+def selection_valid(org: str | None, namespace: str | None) -> bool:
+    """A paired explicit selector, never a wildcard or enumeration request."""
+    if org is None and namespace is None:
+        return True
+    return org_valid(org) and _explicit(namespace)
+
+
+def org_valid(org: str | None) -> bool:
+    """An org named explicitly, by the rule each name of a paired selector meets."""
+    return cell.named_org(org) is not None and _explicit(org)
 
 
 def _unknown(source: str, reason: str = "unavailable") -> dict[str, object]:

@@ -11200,6 +11200,25 @@ impl crate::Client {
         self.call("knowledge.vector_search_set", &request, options)
             .await
     }
+    /// Call `knowledge.vector_search_report`.
+    pub async fn knowledge_vector_search_report(
+        &self,
+        request: crate::VectorSearchReportInput,
+    ) -> Result<crate::VectorSearchReportOutput, crate::Error> {
+        self.knowledge_vector_search_report_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_report` with per-request options and metadata.
+    pub async fn knowledge_vector_search_report_with_options(
+        &self,
+        request: crate::VectorSearchReportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchReportOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_report", &request, options)
+            .await
+    }
     /// Call `knowledge.grep`.
     pub async fn knowledge_grep(
         &self,

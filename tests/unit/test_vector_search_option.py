@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import re
 import string
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -66,6 +66,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import degradations
 from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
@@ -1883,3 +1884,146 @@ async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> Non
     scope = _scope(await _status())
 
     assert (scope.phase, scope.reason, scope.replicas) == ("building", "building", [])
+
+
+def _report_slots(
+    at: Any,
+    cls: str = "documents",
+    scope: str = "",
+    state: str = "report",
+    share: float = 0.85,
+    binding: str = "vector_rows",
+) -> list[watch_store.SlotRow]:
+    """One scope's threshold and not-helping rows, written at `at`: reported."""
+    detail = {
+        "vector_class": cls,
+        "serving": "codes_first",
+        "share": share,
+        "binding": binding,
+        "recommended": ["hnsw"],
+        "scope_vectors": 1_870_000,
+        "projected_p95_ms": 212.5,
+        "cpu_ms_per_search": 850.0,
+        "filtered_share": 0.1,
+        "scan_cpu_share": 0.4,
+        "rate_source": "ledger",
+        "evaluated_at": at.isoformat(),
+    }
+    return [
+        watch_store.SlotRow(ORG, NS, f"threshold/{cls}/{scope}", state, detail, at),
+        watch_store.SlotRow(ORG, NS, f"not_helping/{cls}/{scope}", "clear", detail, at),
+    ]
+
+
+@pytest.mark.parametrize("held", ["none", "unread", "expired"])
+async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold(
+    world: World, held: str
+) -> None:
+    """No slot, an unread one (named in `degraded`) and one the watch stopped rewriting
+    two hours ago answer the documents scope's threshold null."""
+    degradations.begin()
+    if held == "unread":
+        world.threshold = RuntimeError("state down")
+    elif held == "expired":
+        world.threshold = _report_slots(datetime.now(UTC) - timedelta(hours=2))
+    assert _scope(await _status()).threshold is None
+    noted = "knowledge: threshold_unread" in degradations.current()
+    assert noted == (held == "unread")
+
+
+async def test_the_status_carries_the_watchs_report_of_the_namespace(world: World) -> None:
+    """Each scope carries what the watch found of it for an admin, from one read of the
+    listed classes' slots: the documents whole-namespace scope its own, and the memory
+    one none while the watch holds none of the memory scopes."""
+    world.present = frozenset({"documents", "memory"})
+    at = datetime.now(UTC).replace(microsecond=0)
+    world.threshold = _report_slots(at)
+    answer = await _status()
+    held = _scope(answer).threshold
+    assert held is not None
+    assert (held.threshold_state, held.evaluated_method, held.binding) == (
+        "report",
+        "codes_first",
+        "vector_rows",
+    )
+    assert (held.share, held.scope_vectors, held.recommended) == (0.85, 1_870_000, ["hnsw"])
+    assert (held.filtered_share, held.rate_source, held.evaluated_at) == (0.1, "ledger", at)
+    assert held.flags == ["method_threshold_passed"]
+    assert _scope(answer, "memory").threshold is None
+    assert world.threshold_read == [("documents", "memory")]
+
+
+async def test_the_memory_scope_carries_the_most_pressing_of_the_scopes_it_sets(
+    world: World,
+) -> None:
+    """The memory class's namespace-wide scope, whose method its `private`, `shared` and
+    `chunks` scopes read, carries the one furthest past its threshold: the private
+    scope's conflict check here. A derived shadow's, which takes a method of its own, is
+    not among them."""
+    world.present = frozenset({"documents", "memory"})
+    at = datetime.now(UTC).replace(microsecond=0)
+    world.threshold = [
+        *_report_slots(at, "memory", "shared", "report", 0.9),
+        *_report_slots(at, "memory", "private", "over", 1.12, "conflict_scan"),
+        *_report_slots(at, "memory", "chunks", "clear", 0.3),
+        *_report_slots(at, "memory", "derived", "over", 1.5),
+    ]
+    answer = await _status()
+    held = _scope(answer, "memory").threshold
+    assert held is not None
+    assert (held.threshold_state, held.share, held.binding) == ("over", 1.12, "conflict_scan")
+    assert held.flags == ["method_threshold_passed"]
+    assert _scope(answer).threshold is None
+
+
+@pytest.mark.parametrize(("reads", "warned"), [(100, True), (99, False)])
+async def test_a_graph_over_mostly_filtered_searches_warns_it_is_rarely_served(
+    world: World, reads: int, warned: bool
+) -> None:
+    """The dry run of a graph over a scan scope whose legs were filtered on 80 of 100
+    reads warns `rarely_served`, naming the not-helping share; under 100 reads the watch
+    holds no filtered share, so it does not."""
+    slots = _report_slots(datetime.now(UTC).replace(microsecond=0), state="clear")
+    # The two rows share one detail, as the watch writes them.
+    slots[0].detail.update(filtered_share=0.8 if reads >= 100 else None, rarely_served=warned)
+    world.threshold = slots
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    # One read serves the dry run and the status of the asked class after it.
+    assert world.threshold_read == [("documents",)]
+    found = [w for w in answer.dry_run.warnings if w.code == "rarely_served"]
+    if not warned:
+        assert found == []
+        return
+    [warning] = found
+    assert warning.setting == "vector_method_not_helping_share"
+    assert warning.text.startswith("80% of this scope's searches in the last hour")
+
+
+@pytest.mark.parametrize(("filtered", "shown"), [(0.3, []), (0.5, ["50%"]), (0.625, ["63%"])])
+async def test_a_listed_scope_warns_rarely_served_from_the_not_helping_share(
+    world: World, monkeypatch: pytest.MonkeyPatch, filtered: float, shown: list[str]
+) -> None:
+    """A scope the report lists carries its filtered share whatever it is: the dry run of
+    a graph warns `rarely_served` only once that share reaches the not-helping share, and
+    words it as a whole percent rounded as every other surface rounds it."""
+    monkeypatch.setattr(settings, "vector_method_not_helping_share", 0.5)
+    slots = _report_slots(datetime.now(UTC).replace(microsecond=0))
+    # The two rows share one detail, as the watch writes them.
+    slots[0].detail["filtered_share"] = filtered
+    world.threshold = slots
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    found = [w.text for w in answer.dry_run.warnings if w.code == "rarely_served"]
+    assert [t.split(" of ")[0] for t in found] == shown
+
+
+async def test_a_viewer_reads_no_threshold_and_no_slot_of_the_watch(world: World) -> None:
+    """The report's share of the deployment's scan CPU and its graph refusals are an
+    admin's: a viewer's status reads none of the watch's slots, so none goes unread."""
+    world.admin = False
+    world.threshold = RuntimeError("not read for a viewer")
+    degradations.begin()
+    assert _scope(await _status()).threshold is None
+    assert "knowledge: threshold_unread" not in degradations.current()
+    assert world.threshold_read == []

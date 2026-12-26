@@ -54,6 +54,7 @@ _MAX_SKIPPED = 16
 _MAX_VECTOR_FALLBACKS = 4  # not a setting: the reasons one ledger row names
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
 _MAX_DOCUMENT_SECTIONS = 3  # not a setting: the covering rows one file read prints
+_MAX_VECTOR_LEGS = 32  # not a setting: the vector legs one ledger row names
 _SECTION_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
 _MAX_TRAIL_KEYS = 8  # not a setting: an answer's trail has five figures
 _TRAIL_VALUE_CHARS = 32  # not a setting: a trail figure is a count or a closed word
@@ -286,6 +287,13 @@ class RequestWork:
     # be it while a key holds it. Not an init field: no caller can pass another bag's key,
     # and a copy (`dataclasses.replace`) gets its own.
     share_key: object = field(default_factory=object, init=False, compare=False, repr=False)
+    # The vector legs the request ran (`note_vector_leg`), at most _MAX_VECTOR_LEGS, each
+    # `namespace|class|scope|method|skipped|would_skip|stage` with `-` for no reason: the
+    # threshold watch counts each scope's reads, and those a filter or a version
+    # resolution would keep from a graph, from the ledger. Each names closed words and a
+    # namespace an admin sets, never a row, so a row whose arguments are withheld, or a
+    # mirror-marked one, keeps them (`event_args.private_vector_legs`).
+    vector_legs: list[str] = field(default_factory=list)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -1157,6 +1165,31 @@ def note_accepted() -> None:
         bag.accepted_at = time.perf_counter()
 
 
+def note_vector_leg(
+    namespace: str,
+    cls: str,
+    scope: str,
+    method: str,
+    skipped: str | None,
+    would_skip: str | None,
+    stage: str = "search",
+) -> None:
+    """One vector leg over a scope: the method that ranked it, why it is not its own
+    method (`skipped`), why a graph could not serve it whatever the scope's method
+    (`would_skip`: a filter, label removals or a past record time) and the stage that
+    read it (`search`, or `conflict` for a write's conflict check). A leg is named by the
+    address its control sets it by: a derived shadow's as its target's scope `derived`,
+    and a mirror's not at all, as no ledger row names a mirror. No bag bound: nothing
+    happens."""
+    bag = current()
+    if bag is None or len(bag.vector_legs) >= _MAX_VECTOR_LEGS or naming.is_mirror_name(namespace):
+        return
+    if naming.is_shadow(namespace):
+        namespace, scope = naming.target_of(namespace), "derived"
+    fields = (namespace, cls, scope, method, skipped or "-", would_skip or "-", stage)
+    bag.vector_legs.append("|".join(fields))
+
+
 def mark_stage(name: str) -> None:
     """Charge the wall since the previous mark (or the bag's start) to
     `name`. No bag bound: nothing happens."""
@@ -1378,6 +1411,7 @@ __all__ = [
     "note_served_hits",
     "note_share_held",
     "note_share_wait",
+    "note_vector_leg",
     "policy_call",
     "row_namespace",
     "summary_int",

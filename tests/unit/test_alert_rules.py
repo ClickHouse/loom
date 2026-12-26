@@ -76,6 +76,10 @@ CLOSED = {
     "check_failed",
     # The decision stratum gauge's origin: meeting, chat, email, issue or document.
     "origin",
+    # The vector threshold gauges' class and method: the seven vector classes and the
+    # search methods.
+    "class",
+    "method",
     # An `after_write.schedule` step's name: a fixed one, or an op's name with a fixed
     # suffix, such as `<op>.follow` or `<op>.drop-undeclared`.
     "step",

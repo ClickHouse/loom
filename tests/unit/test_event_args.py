@@ -941,6 +941,66 @@ def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     assert request_work_columns(bag)["out_idempotent_replay"] == "committed"
 
 
+def test_the_vector_legs_reach_the_ledger_whole_and_bounded() -> None:
+    """At most 32 legs a row, each with its would-skip reason, the legs past the
+    character bound left out whole, and never a mirror's."""
+    bag = rw.begin()
+    assert "out_vector_legs" not in request_work_columns(bag)
+    rw.note_vector_leg("acl-0123456789abcdef01234567", "documents", "", "codes_first", None, None)
+    rw.note_vector_leg("docs", "documents", "", "codes_first", None, "filtered")
+    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, stage="conflict")
+    legs = json.loads(request_work_columns(bag)["out_vector_legs"])
+    assert legs == [
+        "docs|documents||codes_first|-|filtered|search",
+        "team|memory|private|hnsw|-|-|conflict",
+    ]
+    bag = rw.begin()
+    for i in range(40):
+        rw.note_vector_leg(f"ns-{i}", "documents", "", "exact", "filtered", "filtered")
+    legs = json.loads(request_work_columns(bag)["out_vector_legs"])
+    assert len(bag.vector_legs) == 32 and legs == bag.vector_legs[: len(legs)]
+    bag = rw.begin()
+    for i in range(32):
+        rw.note_vector_leg("n" * 100 + str(i), "documents", "", "exact", None, None)
+    packed = request_work_columns(bag)["out_vector_legs"]
+    assert len(packed) <= 2048 and 0 < len(json.loads(packed)) < 32
+
+
+def test_a_withheld_or_mirror_marked_row_keeps_its_vector_legs() -> None:
+    """The threshold watch counts the reads of a request that touched a labelled row or
+    read a mirror: a shadow's leg is named by its target's `derived` scope, and the
+    private projections keep each leg of the noted shape and none naming a reserved
+    namespace."""
+    from server.observability import ledger
+    from server.observability.event_args import marked_request_args, private_work_columns
+
+    bag = rw.begin()
+    rw.note_vector_leg("docs", "documents", "", "hnsw", None, "permission")
+    rw.note_vector_leg("docs~derived", "documents", "", "codes_first", None, None)
+    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, stage="conflict")
+    legs = [
+        "docs|documents||hnsw|-|permission|search",
+        "docs|documents|derived|codes_first|-|-|search",
+        "team|memory|private|hnsw|-|-|conflict",
+    ]
+    assert bag.vector_legs == legs
+    withheld: dict[str, str] = {}
+    ledger._add_request_work(withheld, withheld=True)
+    assert json.loads(withheld["out_vector_legs"]) == legs
+    assert json.loads(marked_request_args(withheld)["out_vector_legs"]) == legs
+    odd = [
+        "acl-0123456789abcdef01234567|documents||codes_first|-|-|search",
+        "crs-0123456789abcdef01234567|code||codes_first|-|-|search",
+        "docs~derived|documents||codes_first|-|-|search",
+        "docs|documents|doc://a#1|codes_first|-|-|search",
+        "docs|documents||codes_first|-|-",
+    ]
+    columns = {"out_vector_legs": json.dumps([*odd, legs[0]])}
+    assert json.loads(private_work_columns(columns)["out_vector_legs"]) == [legs[0]]
+    assert "out_vector_legs" not in marked_request_args({"out_vector_legs": json.dumps(odd)})
+    assert "out_vector_legs" not in marked_request_args({"out_vector_legs": "not json"})
+
+
 def test_a_search_answer_puts_its_coverage_on_the_ledger() -> None:
     answer = {
         "coverage": {

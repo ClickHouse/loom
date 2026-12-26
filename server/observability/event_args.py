@@ -46,7 +46,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
@@ -55,8 +55,10 @@ from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
+from server.core.naming import is_reserved_name
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.request_work import IDEMPOTENT_ANSWERS
+from server.core.vectors.index.classes import VECTOR_CLASSES, Method
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
@@ -1240,6 +1242,28 @@ def _json_list(entries: list[Any]) -> str:
     return json.dumps([str(e) for e in entries], ensure_ascii=False, separators=(",", ":"))
 
 
+# not a setting: a row names at most 32 vector legs, so this keeps every leg of a
+# request whose namespaces have names of common length
+_MAX_VECTOR_LEG_CHARS = 2048
+
+
+def _vector_leg_columns(work: Any) -> dict[str, str]:
+    """`out_vector_legs`: the vector legs as a JSON array, the legs past
+    `_MAX_VECTOR_LEG_CHARS` left out whole, so the array always parses; none when the bag
+    noted none or not even the first fits."""
+    legs = getattr(work, "vector_legs", None)
+    if not isinstance(legs, list):
+        return {}
+    kept: list[Any] = []
+    size = 2  # the brackets
+    for leg in legs:
+        size += len(json.dumps(str(leg), ensure_ascii=False)) + (1 if kept else 0)
+        if size > _MAX_VECTOR_LEG_CHARS:
+            break
+        kept.append(leg)
+    return {RESULT_PREFIX + "vector_legs": _json_list(kept)} if kept else {}
+
+
 def request_work_columns(work: Any) -> dict[str, str]:
     """The request's own work bag (`core.request_work`) flattened onto the row:
     `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms` from
@@ -1257,17 +1281,19 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; the five `out_*` figures of an assistant answer's quality
-    trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
-    how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
-    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
-    `out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound screen
-    it ran (never its text or a term); `reply_chars` and `cut`, the reply budget and its cut
-    (`_reply_columns`); each of an assistant answer's facts as `out_<key>`
-    (`_answer_fact_columns`); and, when the handler marked stages of its own and the result
-    carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns
-    from the bag's partition. Pure; anything odd yields nothing; a bag that recorded
-    nothing yields nothing."""
+    JSON array of the same form; `out_vector_legs`, the vector legs it ran, a JSON array
+    of `namespace|class|scope|method|skipped|would_skip|stage` (`note_vector_leg`), the
+    legs past a character bound left out whole (`_vector_leg_columns`); the five `out_*`
+    figures of an assistant answer's quality trail, on its row however the request ends
+    once its checks ran; `out_idempotent_replay`, how the call's idempotency key answered
+    it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`, the writer
+    rule and kind of the label a write computed; `out_screen_verdict`, `out_screen_spans`
+    and `out_screen_revision`, the outbound screen it ran (never its text or a term);
+    `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`); each of an
+    assistant answer's facts as `out_<key>` (`_answer_fact_columns`); and, when the handler
+    marked stages of its own and the result carries no `retrieval_work` partition
+    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure; anything
+    odd yields nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1312,6 +1338,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
             | _screen_columns(work)
             | _reply_columns(work)
             | _answer_fact_columns(work)
+            | _vector_leg_columns(work)
         )
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
@@ -2104,11 +2131,11 @@ _WRITER_WORD: Final = re.compile(r"[a-z_]{1,32}")
 
 def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
     """What a row whose arguments are withheld keeps of its request's work columns
-    (`request_work_columns`): the numeric counters and waits a marked row keeps
-    (`marked_request_args`), how its idempotency key answered it, and the writer rule and
-    kind of the label its write computed, each a closed word. Never a section, a table, a
-    cut or an answer fact: a marked or covering section names a document's address, a
-    shadow's among them, before the answer renames it."""
+    (`request_work_columns`): the numeric counters, waits and vector legs a marked row
+    keeps (`marked_request_args`), how its idempotency key answered it, and the writer
+    rule and kind of the label its write computed, each a closed word. Never a section, a
+    table, a cut or an answer fact: a marked or covering section names a document's
+    address, a shadow's among them, before the answer renames it."""
     kept = marked_request_args(columns)
     replay = columns.get(RESULT_PREFIX + "idempotent_replay")
     if replay in IDEMPOTENT_ANSWERS:
@@ -2120,8 +2147,9 @@ def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
 
 
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
-    """A marked row keeps numeric work, a closed outcome status and the MCP listing the
-    request came from (a closed label), never result identifiers or error prose."""
+    """A marked row keeps numeric work, a closed outcome status, the MCP listing the
+    request came from (a closed label) and its vector legs (`private_vector_legs`), never
+    result identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -2154,7 +2182,37 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         kept["out_status"] = args["out_status"]
     if toolset := named_toolset(args.get("toolset")):
         kept["toolset"] = toolset
-    return kept
+    return kept | private_vector_legs(args)
+
+
+# A vector leg a marked or withheld row keeps (`request_work.note_vector_leg`): a
+# namespace, then closed words, the scope's among them.
+_PRIVATE_LEG: Final = re.compile(
+    rf"(?P<namespace>[^|]+)\|(?:{'|'.join(VECTOR_CLASSES)})\|[a-z_]{{0,32}}"
+    rf"\|(?:{'|'.join(get_args(Method))})\|(?:[a-z_]{{1,32}}|-)\|(?:[a-z_]{{1,32}}|-)"
+    r"\|(?:search|conflict)"
+)
+
+
+def private_vector_legs(args: Mapping[str, str]) -> dict[str, str]:
+    """`out_vector_legs` as a marked or withheld row keeps it: the legs of the shape
+    `note_vector_leg` writes that name no mirror, code store or derived shadow, so the
+    threshold watch counts the reads of a request that touched a labelled row or read a
+    mirror. A leg names a namespace an admin sets and closed words, never a row."""
+    try:
+        legs = json.loads(args.get(RESULT_PREFIX + "vector_legs") or "[]")
+    except ValueError:
+        return {}
+    if not isinstance(legs, list):
+        return {}
+    kept = [
+        leg
+        for leg in legs
+        if isinstance(leg, str)
+        and (m := _PRIVATE_LEG.fullmatch(leg)) is not None
+        and not is_reserved_name(m["namespace"])
+    ]
+    return {RESULT_PREFIX + "vector_legs": _json_list(kept)} if kept else {}
 
 
 __all__ = [
@@ -2173,6 +2231,7 @@ __all__ = [
     "held_args",
     "is_count",
     "marked_request_args",
+    "private_vector_legs",
     "private_work_columns",
     "project_args",
     "project_result",

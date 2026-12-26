@@ -133,6 +133,22 @@ def writable_slot(slot: str) -> str:
     return slot
 
 
+# The kinds of the vector method threshold watch's slots, `<kind>/<class>/<scope>`: its
+# own rows beside the index's, which no index reader reads (`write_report_slots`).
+REPORT_KINDS: Final = ("threshold", "not_helping")
+
+
+class ReportSlot(NamedTuple):
+    """One row of the threshold watch, `detail` its JSON."""
+
+    org: str
+    namespace: str
+    vector_class: str
+    slot: str
+    value: str
+    detail: str
+
+
 # How long the first windowed purge request of a namespace waits before the audit
 # rebuilds: every automatic purge of the window shares that one rebuild. The window, an
 # audit period and a rebuild stay inside the 24 hours a privacy removal's copies may

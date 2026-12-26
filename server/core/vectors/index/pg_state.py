@@ -55,12 +55,14 @@ from server.core.vectors.index.domain import (
     PURGE_DUE,
     READY,
     READY_AT,
+    REPORT_KINDS,
     RESET,
     SERVING,
     SOURCE,
     UPGRADE,
     HeldBytes,
     IndexState,
+    ReportSlot,
     build_rows,
     fill_wait_ms,
     index_state,
@@ -93,6 +95,18 @@ WRITE_UNSET_METHODS = (
     + f"SELECT $1, ns, '{METHOD}', $3, $4::jsonb, $5, {_NOW} "
     + 'FROM unnest($2::text[]) AS ns ORDER BY ns COLLATE "C" '
     + "ON CONFLICT (org, namespace, slot) DO NOTHING"
+)
+# The threshold watch's rows (`REPORT_KINDS`), their slots its parameters: a row of any
+# other slot is left out, so it writes no index slot.
+WRITE_REPORT_SLOTS = (
+    _INSERT
+    + f"SELECT r.org, r.namespace, r.slot, r.value, r.detail::jsonb, $6, {_NOW} "
+    + "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) "
+    + "AS r(org, namespace, slot, value, detail) "
+    + "WHERE split_part(r.slot, '/', 1) = ANY($7::text[]) "
+    + "ON CONFLICT (org, namespace, slot) DO UPDATE SET "
+    + "value = EXCLUDED.value, detail = EXCLUDED.detail, actor = EXCLUDED.actor, "
+    + f"written_at = {_VERSION}"
 )
 WRITE_PURGE = _INSERT + f"VALUES ($1, $2, '{PURGE}', '', '{{}}', $3, {_NOW}) " + _REPLACE
 # The namespaces sorted in the key's byte order, whatever the database's collation.
@@ -449,6 +463,25 @@ async def write_unset_methods(
     if not names or pg.unstorable(org):
         return
     await pg.execute(WRITE_UNSET_METHODS, org, names, value, encoded(detail), _actor(actor))
+
+
+async def write_report_slots(rows: Sequence[ReportSlot], *, actor: str) -> None:
+    """The threshold watch's rows, but for a name Postgres cannot store."""
+    kept = [r for r in rows if not pg.unstorable_key([r.org, r.namespace, r.slot])]
+    if not kept:
+        return
+    orgs, namespaces, _, slots, values, details = (list(c) for c in zip(*kept, strict=True))
+    encoded_details = [json.dumps(encoded(d)) for d in details]
+    await pg.execute(
+        WRITE_REPORT_SLOTS,
+        orgs,
+        namespaces,
+        slots,
+        values,
+        encoded_details,
+        _actor(actor),
+        list(REPORT_KINDS),
+    )
 
 
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:
