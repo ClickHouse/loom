@@ -1,6 +1,7 @@
 """The deleted-row share of the derived tables on a migrated ClickHouse: each table's
-statement reads its one-byte tombstone column and nothing else, never with FINAL, and a
-pass publishes the share of every table in the list.
+statement reads its one-byte tombstone column, plus the delete mask of a part that has
+one, and no other column, never with FINAL, and a pass publishes the share of every table
+in the list.
 
 The suite's ClickHouse is shared, so no case asserts a deployment-wide count; each case
 writes a row of every table under an org of its own, so no statement reads an empty
@@ -70,7 +71,9 @@ def seeded(ch_client: Any) -> Iterator[str]:
             )
 
 
-async def test_each_statement_reads_only_the_tombstone_column(ch_client: Any, seeded: str) -> None:
+async def test_each_statement_reads_at_most_two_bytes_a_row_without_final(
+    ch_client: Any, seeded: str
+) -> None:
     assert set(SEEDED) == set(DERIVED_TABLES)
     tag = f"test.derived_share.{uuid.uuid4().hex[:12]}"
     set_query_tag(tag)

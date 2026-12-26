@@ -2,9 +2,9 @@
 table's share of tombstone rows and their count, for LoomDerivedTableDeletedShare.
 
 The process that holds the workers' lease publishes them as gauges. Each table is one
-statement that reads only its tombstone column (`derived_share.table_share`). A table
-that cannot be read is a noted failure, and the others are still published. The pass
-writes no row: its readings are this process's telemetry, reported for three hours
+statement over its tombstone column (`derived_share.table_share`). A table that cannot be
+read is a noted failure, and the others are still published. The pass writes no row: its
+readings are this process's telemetry, reported for three hours
 (`metrics_gauges.set_derived_share`), and its outcome on the worker's status row carries
 each table's share for the Health page and `loom workers status`."""
 
