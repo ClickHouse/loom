@@ -353,7 +353,8 @@ def test_an_unknown_auth_mode_fails_at_load(typo: str) -> None:
 )
 def test_auth_off_refuses_an_answer_token_that_fails_verification(monkeypatch, claims) -> None:
     """Served as no token, an answer's tool call would lose its one-namespace viewer
-    scope, so open mode refuses it rather than falling back."""
+    scope, so open mode refuses it rather than falling back: a request and the end of its
+    session alike."""
     import time
 
     c = _client(monkeypatch, auth_required=False)
@@ -367,13 +368,16 @@ def test_auth_off_refuses_an_answer_token_that_fails_verification(monkeypatch, c
         issued_at=int(time.time()) - 600,
         **claims,
     )
+    bearer = {"Authorization": f"Bearer {expired}"}
     r = c.post(
         "/mcp?toolset=assistant",
         json={"jsonrpc": "2.0", "id": 7, "method": "ping"},
-        headers={"Authorization": f"Bearer {expired}"},
+        headers=bearer,
     )
     _assert_challenge(r, invalid_token=True)
     _assert_frame_id_echoes(r, 7)
+    ended = c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})
+    _assert_challenge(ended, invalid_token=True)
 
 
 def test_auth_off_still_serves_another_failed_bearer_as_no_token(monkeypatch) -> None:
@@ -407,7 +411,8 @@ def test_auth_off_refuses_a_bot_whose_flags_this_server_does_not_enforce(monkeyp
     bearer = {"Authorization": f"Bearer {pending}"}
     r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 9, "method": "ping"}, headers=bearer)
     assert r.json()["id"] == 9
-    for refused in (r, c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})):
-        assert refused.status_code == 503, refused.text
-        assert refused.headers.get("Retry-After") == "30"
-        assert refused.json()["error"]["data"]["reason"] == "bot_flags_pending"
+    ended = c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})
+    for route, refused in (("POST", r), ("DELETE", ended)):
+        assert refused.status_code == 503, (route, refused.text)
+        assert refused.headers.get("Retry-After") == "30", route
+        assert refused.json()["error"]["data"]["reason"] == "bot_flags_pending", route
