@@ -986,8 +986,6 @@ async def authenticate_token(
             else await scim.refuses_auth(auth)
         )
     except login.SignInUnavailable as e:
-        # A wait: every surface answers 503, and MCP's open mode refuses it as it refuses
-        # every wait, never serving the call without a principal (`_served_without_token`).
         raise AuthUnavailable(ACCOUNT_STATE_UNREAD) from e
     if refused:
         raise TokenError(
