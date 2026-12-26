@@ -533,8 +533,8 @@ table. Requirements, as the module meets them:
     their publish jobs (`conversation_states.publish`) in a transaction of its own, waits
     out their leases and deletes the jobs it cancelled, and `conversations.tombstone`, which
     runs next, finds every projection row the jobs of either kind could land. The saga's
-    census counts the thread head, the message heads, the extraction jobs and the runs'
-    reads.
+    census counts the thread head, the message heads, the extraction jobs, the runs' reads
+    and their item entries.
   - _Redaction._ Scrubs the redacted text from the jobs that name the memory, matched by
     namespace and id, since a memory id is not unique within an org, in `pg_memory.redact`'s
     transaction. It waits with its deliveries' leases and keeps the index rows, so a retry

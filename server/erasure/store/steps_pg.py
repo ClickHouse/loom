@@ -5632,7 +5632,7 @@ async def pg_residue(
     has no catalog row (`_lone_records`). A user's memory rows naming them as a writer or
     a resolver are counted on the memories `named`, read here unless the caller read them
     (`memory_names.named_memories`). A session scope counts its thread head, its message
-    heads, its extraction jobs and its runs' reads (`PG_SESSION`)."""
+    heads, its extraction jobs, its runs' reads and their item entries (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
