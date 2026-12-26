@@ -817,8 +817,10 @@ async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[H
     alias of its key names a live head, or where a stored form of its address has a live
     head in the link's own namespace; an entity where a live record answers it
     (`entity_read.holders`), an alias to an entity address included. A namespace with a
-    reserved name holds it as a mirror. A key nothing holds is absent. One alias read,
-    one head read per namespace and one entity read, each per form field's worth."""
+    reserved name holds it as a mirror. Each holder carries the removals of the head that
+    holds the target (an entity record carries none). A key nothing holds is absent. One
+    alias read, one head read per namespace and one entity read, each per form field's
+    worth."""
     items = {e.key: e for e in ends if parse_entity(e.address) is None}
     entities: dict[str, set[int]] = defaultdict(set)
     for e in ends:
@@ -834,14 +836,18 @@ async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[H
         else:
             candidates[(ns, address)].add(k)
     found: dict[int, set[Holder]] = defaultdict(set)
-    for ns, uri in await link_targets.document_heads(org, candidates):
+    for (ns, uri), head in (await link_targets.document_heads(org, candidates)).items():
+        holder = Holder(ns, naming.is_reserved_name(ns), tuple(head.reach_removed))
         for k in candidates[(ns, uri)]:
-            found[k].add(Holder(ns, naming.is_reserved_name(ns)))
+            found[k].add(holder)
     if entities:
         for address, namespaces in (await entity_read.holders(org, entities)).items():
             for k in entities[address]:
                 found[k].update(Holder(ns, naming.is_reserved_name(ns)) for ns in namespaces)
-    return {k: tuple(sorted(hs, key=lambda h: h.namespace)) for k, hs in found.items()}
+    return {
+        k: tuple(sorted(hs, key=lambda h: (h.namespace, h.reach_removed)))
+        for k, hs in found.items()
+    }
 
 
 Derivation = store.Derivation

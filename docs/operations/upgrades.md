@@ -4166,6 +4166,13 @@ Follow its lines:
   roll-forward, where `loom bot list` no longer shows the flag, re-create the bot with the
   command the line prints, which carries every setting of its registry row; a bot that
   signs in with a key also needs `--public-key` and its public key file.
+- `rollback_link_check_labels`, below the release whose link target checks carry
+  removals (migration 457), fails while a check row carries one, its link's or its
+  target holders'. The older build rewrites a check row without them, and its unresolved
+  report would count links some admins may not see. Roll forward instead. Its read waits
+  up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. A rollback it lets through finds no
+  such row, and once the newer build serves again it walks every namespace the older
+  build's worker checked once more ([links](../architecture/links.md#target-checks)).
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.

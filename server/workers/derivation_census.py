@@ -341,7 +341,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "writes a source's items again from their stored rows, each keeping its row's "
             "label columns",
         ),
-        "link_target_check": ("no_content", _GRAPH),
+        "link_target_check": (
+            "union",
+            "a check row carries its link row's removals; reserved namespaces, shadows "
+            "included, are never visited",
+        ),
         "knowledge_source_probes": ("no_content", "probes failed sources and stores their state"),
     }
 )
@@ -412,5 +416,13 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "run_distillation",
         "skips_shadow",
         "distils reflections from session digests whose every source is a plain row",
+    ),
+    DerivationLeg(
+        "link_target_check",
+        "server.knowledge.app.link_checks",
+        "_new_links",
+        "carries",
+        "a check row copies its one link row's removals through labels.removals_of, with "
+        "label set 0",
     ),
 )

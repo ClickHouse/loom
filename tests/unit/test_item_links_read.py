@@ -1628,10 +1628,12 @@ async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(
 ) -> None:
     """A target is held where a stored form of its address has a live head in the link's
     namespace, where a live alias of its key names a head or an entity, and as a mirror in
-    a reserved namespace; a key nothing holds is absent."""
+    a reserved namespace, each holder with the removals of the head that holds it and an
+    entity record's with none; a key nothing holds is absent."""
     from server.knowledge.app import link_targets
     from server.knowledge.app.item_links_read import TargetEnd, resolve_keys
     from server.knowledge.domain.link_checks import Holder
+    from server.knowledge.store.documents import DocumentHead
     from server.memory.app import entity_read
 
     mirror = "acl-" + "0" * 24
@@ -1650,8 +1652,16 @@ async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(
             (k[moved], "team", project),
         ]
 
-    async def document_heads(org: str, targets: Any) -> dict[tuple[str, str], object]:
-        return {t: object() for t in targets if t in heads}
+    lapsed = ("x#1:everyone",)
+
+    async def document_heads(org: str, targets: Any) -> dict[tuple[str, str], DocumentHead]:
+        # the moved document's head carries a removal
+        carried = {("team", "kb://new.md"): lapsed}
+        return {
+            t: DocumentHead(1, "", "-", 1, reach_removed=carried.get(t, ()))
+            for t in targets
+            if t in heads
+        }
 
     async def holders(org: str, addresses: Any) -> dict[str, tuple[str, ...]]:
         asked.append(sorted(addresses))
@@ -1666,7 +1676,7 @@ async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(
     )
     assert got == {
         k[plan]: (Holder(mirror, True), Holder("pub", False)),
-        k[moved]: (Holder(mirror, True), Holder("eng", False), Holder("team", False)),
+        k[moved]: (Holder(mirror, True), Holder("eng", False), Holder("team", False, lapsed)),
         k[service]: (Holder("ops", False),),
     }
     # the alias read takes only item keys; the entity read the entities and aliased ones

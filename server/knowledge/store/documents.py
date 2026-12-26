@@ -1611,14 +1611,15 @@ async def _revision_rows(
 class DocumentHead(NamedTuple):
     """A document's row version, its stored `content_sha256` ('' on a row stored
     without one), the user it belongs to ('-' for the namespace's own), the revision
-    its text was last written as and whether the head is a deleted one, which only a
-    read that asks for deleted heads returns."""
+    its text was last written as, whether the head is a deleted one, which only a
+    read that asks for deleted heads returns, and the removals its row carries."""
 
     version: int
     content_sha256: str
     user_id: str
     revision: int
     deleted: bool = False
+    reach_removed: tuple[str, ...] = ()
 
 
 async def document_heads(
@@ -1657,7 +1658,12 @@ async def document_heads(
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
             if uri not in newest or newest[uri].version < head.version:
                 newest[uri] = DocumentHead(
-                    head.version, head.content_sha256, head.user_id, head.revision, head.deleted
+                    head.version,
+                    head.content_sha256,
+                    head.user_id,
+                    head.revision,
+                    head.deleted,
+                    head.reach_removed,
                 )
         live = (u for u, head in newest.items() if not head.deleted)
         headless = _headless(own_write, live, heads)
@@ -1675,7 +1681,7 @@ async def _head_rows(
     unless `deleted`."""
     rows = await ch.query_all(
         "SELECT source_uri, version, content_sha256, user_id, revision,"
-        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
+        " superseded_at IS NOT NULL AS deleted, reach_removed FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)}"
         + ("" if deleted else " AND superseded_at IS NULL")
@@ -1689,6 +1695,7 @@ async def _head_rows(
             str(r["user_id"]),
             int(r["revision"]),
             bool(r["deleted"]),
+            tuple(str(e) for e in r["reach_removed"]),
         )
         for r in rows
     }

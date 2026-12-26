@@ -3,21 +3,27 @@ binds and answers as the pass reads it (current versions in key order after a cu
 raw versions in version order for the tail, tombstones where the pass needs them); a
 key-order page reads a small multiple of its size however large the namespace is, where
 the same page with its cursor as one tuple comparison reads from the start; and a tail
-page reads the granules that hold its backlog, about min(backlog, granules) of them."""
+page reads the granules that hold its backlog, about min(backlog, granules) of them. Each
+takes its namespace term from the label scope, the plain term with no caller, and the
+report leaves out a check row the scope hides and resolves no link through holding rows
+it hides."""
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import label_scope, pg
 from server.core.key_range import after_key_sql
+from server.core.label_scope import LabelScope
 from server.knowledge.app import link_checks as checks
 from server.knowledge.domain import link_checks as domain
 from server.knowledge.domain.addresses import key
-from server.knowledge.store import item_links
+from server.knowledge.store import documents, item_links
 from server.knowledge.store import link_checks as store
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import KeptCH, ddl
@@ -28,6 +34,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 NS = "pub"
+LAPSED = "x#1:everyone"
 
 
 class _Recorded:
@@ -361,14 +368,66 @@ async def test_a_tail_page_after_a_merge_reads_the_granules_holding_its_backlog(
     assert pages == -(-b // n)
 
 
-def test_every_page_read_turns_the_condition_cache_off_and_final_pins_one_thread() -> None:
+class _Sent:
+    """`ch` that keeps each statement with its parameters and answers no rows."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.sent.append((sql, dict(params or {})))
+        return []
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
+        self.sent.append((sql, dict(params or {})))
+
+
+async def _every_statement() -> list[tuple[str, dict[str, Any]]]:
+    """Each statement of the store once, the report with and without the holders' term."""
+    ch: Any = _Sent()
+    link_key = ("kb://a.md", "field:refs", "mentions", 1, 2)
+    await store.backfill_links(ORG, NS, after=domain.LINK_KEY_ZERO, before=5, n=1_000, ch=ch)
+    await store.new_links(ORG, NS, after=(0, "", "", "", 0, 0), settled=5, n=10, ch=ch)
+    await store.owner_sources(ORG, NS, ["kb://a.md"], ch=ch)
+    await store.check_page(ORG, NS, after=domain.CHECK_KEY_ZERO, n=1_000, ch=ch)
+    await store.check_page(ORG, NS, after=domain.CHECK_KEY_ZERO, n=1_000, sources=["t"], ch=ch)
+    await store.linked_keys(ORG, NS, [link_key], ch=ch)
+    await store.delete_keys(ORG, NS, [("tracker", *link_key)], ch=ch)
+    await store.holder_namespaces(ORG, NS, n=10, ch=ch)
+    await store.report(ORG, NS, ["tracker"], [NS], samples=20, groups=50, ch=ch)
+    await store.report(ORG, NS, ["tracker"], [NS], strict=True, samples=20, groups=50, ch=ch)
+    return ch.sent
+
+
+async def test_every_page_read_turns_the_condition_cache_off_and_final_pins_one_thread() -> None:
     pinned = "SETTINGS max_threads = 1, max_block_size = 1000, use_query_condition_cache = 0"
-    assert store.backfill_sql(1_000).endswith(pinned)
-    assert store.check_page_sql(1_000, sources=False).endswith(pinned)
-    assert store.check_page_sql(1_000, sources=True).endswith(pinned)
-    assert store.NEW_LINKS.endswith("SETTINGS use_query_condition_cache = 0")
+    backfill, tail, _, page, of_sources = (sql for sql, _ in (await _every_statement())[:5])
+    assert backfill.endswith(pinned)
+    assert page.endswith(pinned) and of_sources.endswith(pinned)
+    assert tail.endswith("SETTINGS use_query_condition_cache = 0")
     # the cursor binds per key column, which key analysis reads
-    assert "owner_uri > {a0:String}" in store.backfill_sql(10)
+    assert "owner_uri > {a0:String}" in backfill
+
+
+_BOUND = re.compile(r"\{(\w+):")
+
+
+async def test_with_no_caller_every_statement_reads_the_plain_namespace_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker has no caller: each statement keeps the namespace term it had, on the
+    same key prefix, and binds every parameter it names."""
+    monkeypatch.setattr(label_scope, "_loader", None)
+    sent = await _every_statement()
+    assert len(sent) == 10
+    for sql, params in sent:
+        assert "org = {org:String} AND (namespace = {ls_t0:String})" in sql
+        assert (params["org"], params["ls_t0"]) == (ORG, NS)
+        assert set(_BOUND.findall(sql)) <= set(params)
+        assert "reach_removed" not in sql.split("FROM", 1)[1]
+    plain, hiding = sent[-2][0], sent[-1][0]
+    assert "holder_removed" not in plain and plain == plain.replace("/*", "")
+    assert "hasAny(holder_removed, {hidden:Array(String)})" in hiding
 
 
 def _held(owner: str, to: str, *holders: str, mirrored: bool = False, **kw: Any) -> dict[str, Any]:
@@ -499,3 +558,80 @@ async def test_the_holder_namespaces_are_each_named_once_in_order(tmp_path: Path
     )
     assert await store.holder_namespaces(ORG, NS, n=10, ch=ch) == ["ops", "sales"]
     assert await store.holder_namespaces(ORG, NS, n=1, ch=ch) == ["ops"]
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, unheld: tuple[str, ...]) -> None:
+    """A caller whose label scope does not hold `unheld`, lapsed in the namespace."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={NS: unheld} if unheld else {})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def test_the_report_leaves_out_a_check_row_the_callers_scope_hides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link owned by a row whose removal lapsed is neither counted nor sampled for a
+    caller without the lapsed namespace, and is for one who holds it."""
+    ch = kept(tmp_path)
+    await insert(
+        ch,
+        "loom.link_target_checks",
+        [
+            check("kb://a.md", "kb://pub/hidden.md", reach_removed=(LAPSED,)),
+            check("kb://b.md", "kb://pub/plain.md"),
+            _held("kb://c.md", "kb://ops/held.md", "ops", reach_removed=(LAPSED,)),
+        ],
+    )
+    _scoped(monkeypatch, (LAPSED,))
+    assert _groups(await _report(ch, [NS])) == [("kb://pub", 1, 1, 0, ["kb://pub/plain.md"])]
+    assert await store.holder_namespaces(ORG, NS, n=10, ch=ch) == []
+    _scoped(monkeypatch, ())
+    assert _groups(await _report(ch, [NS])) == [
+        ("kb://pub", 2, 2, 0, ["kb://pub/hidden.md", "kb://pub/plain.md"]),
+        ("kb://ops", 1, 1, 0, ["kb://ops/held.md"]),
+    ]
+    assert await store.holder_namespaces(ORG, NS, n=10, ch=ch) == ["ops"]
+
+
+async def test_a_target_held_only_by_rows_the_scope_hides_counts_unresolved(
+    tmp_path: Path,
+) -> None:
+    """A holder resolves a link only when no row holding the target carries an entry the
+    caller's scope hides; with the removals unread, only when none carries any."""
+    ch = kept(tmp_path)
+    await insert(
+        ch,
+        "loom.link_target_checks",
+        [
+            _held("kb://a.md", "kb://eng/held.md", "eng") | {"holder_removed": [LAPSED]},
+            _held("kb://b.md", "kb://eng/plain.md", "eng"),
+            _held("kb://c.md", "kb://eng/other.md", "eng") | {"holder_removed": ["y#2:public"]},
+        ],
+    )
+    readable = [NS, "eng"]
+    assert _groups(await _report(ch, readable)) == [("kb://eng", 3, 0, 0, [])]
+    hiding = await _report(ch, readable, hidden=[LAPSED])
+    assert _groups(hiding) == [("kb://eng", 3, 1, 0, ["kb://eng/held.md"])]
+    strict = await _report(ch, readable, strict=True)
+    assert _groups(strict) == [("kb://eng", 3, 2, 0, ["kb://eng/held.md", "kb://eng/other.md"])]
+
+
+async def test_a_documents_head_carries_its_rows_removals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = kept(tmp_path, ddl("documents"))
+    stored = {"org": ORG, "namespace": NS, "version": 3, "revision": 1, "user_id": "-"}
+    await insert(
+        ch,
+        "loom.documents",
+        [
+            stored | {"source_uri": "kb://pub/a.md", "reach_removed": [LAPSED]},
+            stored | {"source_uri": "kb://pub/b.md", "reach_removed": []},
+        ],
+    )
+    heads = await documents.document_heads(ORG, NS, ["kb://pub/a.md", "kb://pub/b.md"], ch=ch)
+    assert heads["kb://pub/a.md"].reach_removed == (LAPSED,)
+    assert heads["kb://pub/b.md"].reach_removed == ()

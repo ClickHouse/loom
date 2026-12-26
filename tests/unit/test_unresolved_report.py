@@ -11,7 +11,9 @@ no reach changes; a cached report served to a caller with other reach, or a reac
 skipped on a cache hit; a cached report served with a `complete` or check time its counts
 were read before; a list that reads no report priced as the `unresolved` shape; the
 holder read run again within its minute, or shared across namespaces; lists that miss the
-cache at once each running the read; a cache past its byte bound."""
+cache at once each running the read; a cache past its byte bound; a report or holder list
+kept or served under a label scope that hides something of it, or the entries a scope hides
+on a readable holder left out of the statement."""
 
 from __future__ import annotations
 
@@ -23,6 +25,8 @@ from typing import Any
 import pytest
 
 from server.auth import authz
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, KnowledgeSourceListInput
 from server.knowledge.app import link_checks, source_controls
 from server.knowledge.app import sources as app
@@ -80,6 +84,8 @@ class _Checks:
         sources: list[str],
         readable: list[str],
         *,
+        hidden: tuple[str, ...] = (),
+        strict: bool = False,
         samples: int,
         groups: int,
     ) -> list[dict[str, Any]]:
@@ -89,6 +95,8 @@ class _Checks:
                 "namespace": namespace,
                 "sources": list(sources),
                 "readable": list(readable),
+                "hidden": list(hidden),
+                "strict": strict,
                 "samples": samples,
                 "groups": groups,
             }
@@ -455,3 +463,74 @@ async def test_the_report_cache_drops_the_least_recent_past_its_byte_bound(
     checks.reach = {}
     await _fill([_source("tracker_a")])
     assert [r["readable"] for r in checks.reports] == [[ENG, "ops"], [ENG], [ENG, "ops"]]
+
+
+LAPSED, OTHER = "x#1:everyone", "y#2:public"
+
+
+def _scope(
+    monkeypatch: pytest.MonkeyPatch, unheld: dict[str, tuple[str, ...]], *, unread: bool = False
+) -> None:
+    """A caller whose label scope does not hold `unheld`, by the namespace whose rows carry
+    each entry, the removals unread when `unread`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        held = {t: e for t, e in unheld.items() if targets is None or t in targets}
+        return LabelScope(targets=targets, unheld=held, summary_unread=unread)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def test_the_entries_hidden_on_readable_holders_reach_the_statement(
+    checks: _Checks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`hidden` is the union of the unheld entries of the namespaces the caller reads, of
+    those it does not read none; `strict` is whether the removals were read."""
+    checks.holders = ["ops", "sales"]
+    checks.reach = {"sales": False}
+    _scope(monkeypatch, {"ops": (OTHER, LAPSED), "sales": ("z#3:public",)})
+    await _fill([_source("tracker_a")])
+    [asked] = checks.reports
+    assert asked["readable"] == [ENG, "ops"]
+    assert (asked["hidden"], asked["strict"]) == ([LAPSED, OTHER], False)
+    _scope(monkeypatch, {}, unread=True)
+    await _fill([_source("tracker_a")])
+    assert (checks.reports[-1]["hidden"], checks.reports[-1]["strict"]) == ([], True)
+
+
+@pytest.mark.parametrize(
+    ("unheld", "unread"),
+    [({ENG: (LAPSED,)}, False), ({}, True)],
+    ids=["unheld_on_the_namespace", "removals_unread"],
+)
+async def test_a_scope_that_hides_check_rows_reads_and_keeps_neither_cache(
+    checks: _Checks,
+    monkeypatch: pytest.MonkeyPatch,
+    unheld: dict[str, tuple[str, ...]],
+    unread: bool,
+) -> None:
+    checks.holders = ["ops"]
+    checks.rows = [_row("tracker_a", "issue://example/app")]
+    await _fill([_source("tracker_a")])  # a plain caller fills both caches
+    _scope(monkeypatch, unheld, unread=unread)
+    await _fill([_source("tracker_a")])
+    await _fill([_source("tracker_a")])
+    assert len(checks.holder_reads) == 3 and len(checks.reports) == 3
+    monkeypatch.setattr(label_scope, "_loader", None)
+    await _fill([_source("tracker_a")])  # nothing the hiding scope read was kept
+    assert len(checks.holder_reads) == 3 and len(checks.reports) == 3
+
+
+async def test_an_entry_hidden_on_a_holder_alone_reads_the_holders_but_no_cached_report(
+    checks: _Checks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks.holders = ["ops"]
+    checks.rows = [_row("tracker_a", "issue://example/app")]
+    _scope(monkeypatch, {"ops": (LAPSED,)})
+    await _fill([_source("tracker_a")])
+    await _fill([_source("tracker_a")])
+    assert len(checks.holder_reads) == 1 and len(checks.reports) == 2
+    monkeypatch.setattr(label_scope, "_loader", None)
+    await _fill([_source("tracker_a")])
+    await _fill([_source("tracker_a")])
+    assert len(checks.reports) == 3 and checks.reports[-1]["hidden"] == []

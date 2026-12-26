@@ -22,7 +22,10 @@ carries items. Below the release that records per-item reads
 purged document, and under the Postgres memory authority its erasures and retention sweep
 leave every item read, so the check warns while any exists; that build also refuses the
 tokens of a bot that keeps contexts apart, so the check names each such bot with the
-command that restores it. Every line reads with the deployment's credentials: ClickHouse,
+command that restores it. Below the release whose link target checks carry removals
+(`link_checks.LINK_CHECK_LABELS_MIGRATION`) a build rewrites a check row without them and
+its unresolved report counts links some admins may not see, so the check refuses while a
+check row carries a removal. Every line reads with the deployment's credentials: ClickHouse,
 and the registered bots, the working-memory blocks, the thread heads, the label sets and
 the item reads from Postgres under the Postgres authority, which holds them there. It
 needs no running server (docs/operations/upgrades.md).
@@ -50,6 +53,7 @@ from server.core.label_scope import (
     WRITE_LABELS_MIGRATION,
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION
 from server.memory.domain.trust import subject_of
 from server.settings import settings
 
@@ -187,6 +191,12 @@ SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL
 # their view, so each link is counted once, in `item_links`.
 _DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE}))
 
+# Whether a link target check carries a removal, its link's or its target holders': row
+# metadata alone.
+_CHECK_REMOVALS = """
+SELECT count() AS n FROM (SELECT 1 FROM loom.link_target_checks
+WHERE notEmpty(reach_removed) OR notEmpty(holder_removed) LIMIT 1)"""
+
 # The live working-memory blocks stored in a derived shadow, by identity alone, never their
 # content: each key's newest row under that name, unless a tombstone. `total` counts every
 # one past the limit.
@@ -297,8 +307,9 @@ def _target_line(target_schema: int) -> Line:
         f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}, "
         f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, derived rows carry "
         f"removals from {DERIVED_LABEL_MIGRATION}, a label's per-item entries are checked "
-        f"from {PER_ITEM_LABEL_MIGRATION}, and per-item reads are recorded from "
-        f"{PER_ITEM_MIGRATION}",
+        f"from {PER_ITEM_LABEL_MIGRATION}, per-item reads are recorded from "
+        f"{PER_ITEM_MIGRATION}, and link target checks carry removals from "
+        f"{LINK_CHECK_LABELS_MIGRATION}",
     )
 
 
@@ -472,6 +483,24 @@ def _derived_state_line(query: Query, heads: Callable[[], int] | None) -> Line:
     return ("rollback_derived_state", PASS, "no derived row carries removals")
 
 
+def _check_removals_line(query: Query) -> Line:
+    """FAIL while a link target check carries a removal: an older build rewrites the row
+    without it, and its unresolved report counts the link for every admin."""
+    try:
+        found = int(query(_CHECK_REMOVALS, {})[0]["n"])
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_link_check_labels", FAIL, f"could not read the link target checks: {e}")
+    if not found:
+        return ("rollback_link_check_labels", PASS, "no link target check carries removals")
+    return (
+        "rollback_link_check_labels",
+        FAIL,
+        "Link target checks carry removals. A build below migration "
+        f"{LINK_CHECK_LABELS_MIGRATION} rewrites them without, and its unresolved report "
+        "would count links some admins may not see. Roll forward instead.",
+    )
+
+
 def _pg_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """`sql` on the Postgres twin, where the label sets, the item reads and the bots live
     under its authority."""
@@ -615,15 +644,16 @@ def rollback_checks(
     statement is a decision read with sequential consistency; a line whose read fails FAILs
     (the registered bots', the per-item reads' and the context flag's WARNs say they could
     not read them, and list none), so the check never passes on an unread store. The bot
-    writers', the labelled state's and the derived rows' reads wait up to
-    `doctor_rollback_scan_timeout_s` seconds, as does the working-memory blocks' read on
-    ClickHouse, and the per-item rows' and reads'; the registry's reads wait 10 seconds.
+    writers', the labelled state's, the derived rows' and the link target checks' reads
+    wait up to `doctor_rollback_scan_timeout_s` seconds, as does the working-memory
+    blocks' read on ClickHouse, and the per-item rows' and reads'; the registry's reads
+    wait 10 seconds.
     `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals) and
     `pg_query` (the label sets, the item reads and the bots that keep contexts apart under
     the Postgres authority) stand in for ClickHouse, the bot registry and Postgres in
     tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= PER_ITEM_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= LINK_CHECK_LABELS_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -643,6 +673,8 @@ def rollback_checks(
             lines.append(_derived_state_line(scan, pg_heads))
         if target_schema < PER_ITEM_LABEL_MIGRATION:
             lines.append(_per_item_line(scan, pg_read))
-        lines.append(_item_reads_line(scan, pg_read))
-        lines.append(_isolating_line(registry, pg_read))
+        if target_schema < PER_ITEM_MIGRATION:
+            lines.append(_item_reads_line(scan, pg_read))
+            lines.append(_isolating_line(registry, pg_read))
+        lines.append(_check_removals_line(scan))
     return lines

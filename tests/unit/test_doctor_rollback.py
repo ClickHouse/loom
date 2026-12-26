@@ -1,8 +1,8 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
-removals or rows whose label carries items exist, warns while per-item reads an older build
-cannot erase are held or a bot keeps contexts apart, and never passes on a store it could
-not read. The registered bots and the blocks come from the store that holds them, and a
+removals, rows whose label carries items or link target checks that carry removals exist,
+warns while per-item reads an older build cannot erase are held or a bot keeps contexts
+apart, and never passes on a store it could not read. The registered bots and the blocks come from the store that holds them, and a
 writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from server.core.label_scope import (
     WRITE_LABELS_MIGRATION,
 )
 from server.identity.app import account_admin
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -56,6 +57,7 @@ class FakeCH:
         per_item: int = 0,
         item_sets: bool = False,
         item_reads: bool = False,
+        check_removals: int = 0,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -66,6 +68,7 @@ class FakeCH:
         # carries none, and 8 carries items no row names any more.
         self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
         self.item_reads = item_reads
+        self.check_removals = check_removals
         self.tables: list[str] = []
         self.derived_tables: list[str] = []
         self.sent: list[str] = []
@@ -96,6 +99,8 @@ class FakeCH:
         if "block_key" in sql:
             assert params["suffix"] == "~derived"
             return self.blocks
+        if "holder_removed" in sql:
+            return [{"n": min(self.check_removals, 1)}]
         if "shadow_rows" not in sql:
             self.derived_tables.append(sql.rsplit("FROM ", 1)[1].removesuffix("FINAL").strip())
             return [{"reach_removed_rows": self.derived if not self.derived_tables[1:] else 0}]
@@ -123,11 +128,38 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_that_records_item_reads_checks_nothing_more() -> None:
-    ch = FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True)
-    lines = _lines(PER_ITEM_MIGRATION, ch)
+def test_a_target_whose_checks_carry_removals_checks_nothing_more() -> None:
+    ch = FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True, check_removals=1)
+    lines = _lines(LINK_CHECK_LABELS_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
+    assert ch.sent == []
+
+
+def test_a_target_that_records_item_reads_checks_only_the_link_checks() -> None:
+    ch = FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True)
+    lines = _lines(PER_ITEM_MIGRATION, ch)
+    assert list(lines) == ["rollback_target", "rollback_link_check_labels"]
+    assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
+
+
+@pytest.mark.parametrize("target", [BELOW, PER_ITEM_MIGRATION, LINK_CHECK_LABELS_MIGRATION - 1])
+def test_below_the_link_check_release_a_check_that_carries_removals_fails(target: int) -> None:
+    """An older build rewrites a check row without its removals, and its report counts the
+    link for every admin."""
+    ch = FakeCH(check_removals=3)
+    grade, detail = _lines(target, ch)["rollback_link_check_labels"]
+    assert grade == FAIL and detail.startswith("Link target checks carry removals.")
+    assert f"below migration {LINK_CHECK_LABELS_MIGRATION}" in detail
+    assert "Roll forward instead." in detail
+    [sql] = [q for q in ch.sent if "holder_removed" in q]
+    assert "notEmpty(reach_removed) OR notEmpty(holder_removed)" in sql and "LIMIT 1" in sql
+
+
+def test_an_unread_link_check_store_fails() -> None:
+    ch = FakeCH(broken="holder_removed")
+    grade, detail = _lines(PER_ITEM_MIGRATION, ch)["rollback_link_check_labels"]
+    assert grade == FAIL and detail.startswith("could not read the link target checks")
 
 
 def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_rows() -> None:
@@ -139,6 +171,7 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
@@ -154,6 +187,7 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -253,7 +287,12 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
 
 def test_a_target_that_checks_items_checks_only_the_item_reads_and_the_context_flag() -> None:
     lines = _lines(PER_ITEM_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], derived=1, per_item=1))
-    assert list(lines) == ["rollback_target", "rollback_per_item_reads", "rollback_isolating_bots"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_per_item_reads",
+        "rollback_isolating_bots",
+        "rollback_link_check_labels",
+    ]
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
     assert lines["rollback_isolating_bots"] == (PASS, "no bot keeps contexts apart")
 
@@ -265,6 +304,7 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 

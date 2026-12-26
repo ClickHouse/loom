@@ -948,16 +948,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _BACKGROUND,
     ),
-    **dict.fromkeys(
-        (
-            "server.knowledge.store.item_derive:pending_unsourced",
-            "server.knowledge.store.link_checks:backfill_sql",
-            "server.knowledge.store.link_checks:linked_keys",
-            "server.knowledge.store.link_checks:new_links",
-            "server.knowledge.store.link_checks:owner_sources",
-        ),
-        _UPKEEP,
-    ),
+    "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:newest_live_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,

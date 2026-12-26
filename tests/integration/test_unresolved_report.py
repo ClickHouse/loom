@@ -8,7 +8,9 @@ zeros and `complete: false`. A writer of `eng` gets no report, with the field na
 `applied`. tracker_a's link to the `ops` runbook resolves for an
 admin who reads `ops` and is unresolved for one who does not, and its link to a copy only a
 mirror holds is unresolved for both; no answer names a holder namespace or the held
-document's title.
+document's title. A link whose row carries a removal that lapsed gives a check row that
+carries it: an admin who does not read the removed namespace gets no count and no sample
+of it, and one who reads it gets both.
 
 A defect these fail on: a statement the server refuses, a report read without FINAL or
 outside the admin's reach, a holder namespace or title in the answer, a report for a
@@ -18,8 +20,10 @@ Skips without LOOM_BASE_URL or LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+import uuid
 from typing import Any
 
 import pytest
@@ -28,8 +32,10 @@ from server.knowledge.api.models_sources import KnowledgeSourceListOutput
 from server.knowledge.app import link_checks
 from tests.fixtures import linked_corpus as corpus
 from tests.integration._in_process import stores
+from tests.integration._older_notes import lapsed_removal
 from tests.integration._payloads import _post
 from tests.integration._resources import unique_org
+from tests.integration.test_label_lapse_reads import _ADOPTED_S as _REMOVALS_ADOPTED_S
 from tests.integration.test_link_target_checks import _declare, _scoped
 from tests.integration.test_link_target_checks import open_fleet as open_fleet  # the fixture
 
@@ -147,3 +153,54 @@ async def test_an_admin_reads_each_sources_unresolved_links_within_their_reach(
         ("unresolved", True, False, "admin_only")
     ]
     assert all("unresolved" not in e for e in json.loads(plain_raw)["sources"])
+
+
+async def test_a_lapsed_removal_hides_links_from_an_admin_without_it(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    open_fleet: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, org = control_plane_url, unique_org("unresolved-lapsed")
+    removed = f"x-{uuid.uuid4().hex[:6]}"
+    hidden = "issue://example/app/404"
+    _scoped(monkeypatch, org)
+    admin = mint_test_token(org=org, namespaces=[corpus.ENG], roles=["admin"], subject="ada")
+    holder = mint_test_token(
+        org=org, namespaces=[corpus.ENG, removed], roles=["admin"], subject="ivy"
+    )
+    async with stores():
+        c = await corpus.seed(org, ch_client, version=time.time_ns() - AN_HOUR_AGO_NS)
+        await _declare(org, ["legacy"])
+        entry = lapsed_removal(ch_client, org, corpus.ENG, removed)
+        removed_at = time.monotonic()
+        carried = corpus.link(
+            org, corpus.TRACKER_B_ITEMS[0], hidden, source=corpus.TRACKER_B, version=c.version
+        )
+        corpus.insert(ch_client, "loom.item_links", [carried | {"reach_removed": [entry]}])
+        await link_checks.run_pass()
+    [row] = ch_client.query(
+        "SELECT reach_removed, label_set_id FROM loom.link_target_checks FINAL "
+        "WHERE org = {org:String} AND to_address = {to:String}",
+        parameters={"org": org, "to": hidden},
+    ).result_rows
+    assert row == ([entry], 0)
+    # a list may reach any process, and each holds the org's removals for one cache life
+    await asyncio.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    out, raw = listed(base, admin, org)
+    b = reports(out)[corpus.TRACKER_B]
+    assert (b["links"], b["unresolved"], b["unresolvable"]) == (35, 5, 30)
+    assert groups(b)[("references", "issue://example/app")] == (5, 5, 0, [corpus.MISSING])
+    assert hidden not in raw and removed not in raw
+
+    inside, _ = listed(base, holder, org)
+    known = reports(inside)[corpus.TRACKER_B]
+    assert (known["links"], known["unresolved"], known["unresolvable"]) == (36, 6, 30)
+    assert groups(known)[("references", "issue://example/app")] == (
+        6,
+        6,
+        0,
+        [hidden, corpus.MISSING],
+    )

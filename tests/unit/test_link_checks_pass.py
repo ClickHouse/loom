@@ -7,8 +7,11 @@ rests after a lap, and its rewrites never outrank a later tombstone; a change of
 the stored rows in a walk resumed across turns, which a further change restarts over the
 rows it rewrote; the erasure fence withdraws what an erasure removed from any step's page,
 and the next turn finishes a fence a failure cut after its insert; a page writes its fence
-once, and a pass counts each row it wrote once; and a turn keeps to its page budget, a
-read's lookup batches included."""
+once, and a pass counts each row it wrote once; a turn keeps to its page budget, a
+read's lookup batches included; every row carries its link's removals and a lookup its
+target holders', a link row that may derive nothing gets no row, and nothing is written
+until every replica runs the label columns' migration; and a cursor an older build wrote
+last walks the namespace again, then replays the tail from where that build left it."""
 
 from __future__ import annotations
 
@@ -44,6 +47,9 @@ OLD = int((NOW - 3_600) * 10**9)  # a link version past the settle delay
 _PERSONAL = ("agent:", "person:")
 
 
+LAPSED = "x#1:everyone"
+
+
 def _link(
     owner: str,
     to: str,
@@ -52,6 +58,8 @@ def _link(
     ns: str = NS,
     asserter: str = "field:refs",
     removed: bool = False,
+    label_set_id: int = 0,
+    reach_removed: tuple[str, ...] = (),
 ) -> LinkEnd:
     return LinkEnd(
         org=ORG,
@@ -69,7 +77,14 @@ def _link(
         session_id="-",
         actor="process:sync",
         source_class="derived",
+        label_set_id=label_set_id,
+        reach_removed=reach_removed,
     )
+
+
+def _stamped(state: dict[str, Any]) -> dict[str, Any]:
+    """`state` as this build's cursor write stores it."""
+    return state | {"labels": lc._stamp(state)}
 
 
 @dataclass
@@ -567,7 +582,7 @@ async def test_a_row_checked_less_than_recheck_after_ago_waits(world: World) -> 
     _seed(world)
     await lc.run_pass()
     state = world.cursors[CURSOR]
-    state["lap_at"] = 0  # a lap is due, but no row is old enough
+    world.cursors[CURSOR] = _stamped(state | {"lap_at": 0})  # a lap is due, no row is old enough
     _later(world, 60)
     out = await lc.run_pass()
     assert ("check_page", NS) in world.reads
@@ -666,10 +681,9 @@ async def test_a_pass_keeps_to_its_pages_and_resumes_at_the_next_namespace(
     monkeypatch.setattr(lc, "PASS_PAGES", 3)
     world.namespaces = [f"ns{i}" for i in range(5)]
     for ns in world.namespaces:  # each visited before, its rotation resting
-        world.cursors[domain.cursor_key(ORG, ns)] = {
-            "after": [0, "", "", "", 0, 0],
-            "lap_at": int(NOW),
-        }
+        world.cursors[domain.cursor_key(ORG, ns)] = _stamped(
+            {"after": [0, "", "", "", 0, 0], "lap_at": int(NOW)}
+        )
     await lc.run_pass()
     assert world.reads == [("tail", "ns0"), ("tail", "ns1"), ("tail", "ns2")]
     assert world.behind and json.loads(world.pass_cursor) == [ORG, "ns2"]
@@ -757,9 +771,9 @@ async def test_the_rotation_keeps_a_quarter_of_a_turn_during_a_backfill(
             e, source_name="tracker", state="unresolved", holders=(), mirrored=False, at=at
         )
         world.checks.append(row)
-    world.cursors[CURSOR] = {
-        "backfill": {"to": int(NOW * 10**9), "key": list(domain.LINK_KEY_ZERO)}
-    }
+    world.cursors[CURSOR] = _stamped(
+        {"backfill": {"to": int(NOW * 10**9), "key": list(domain.LINK_KEY_ZERO)}}
+    )
     await lc.run_pass()
     share = lc.PASS_PAGES // lc.RECHECK_SHARE
     assert world.reads.count(("check_page", NS)) == share
@@ -1022,7 +1036,7 @@ async def test_a_read_looks_up_only_the_batches_its_turn_has_pages_for(
             e, source_name="tracker", state="unresolved", holders=(), mirrored=False, at=at
         )
         world.checks.append(row)
-    world.cursors[CURSOR] = {"after": [int(NOW * 10**9), "", "", "", 0, 0]}
+    world.cursors[CURSOR] = _stamped({"after": [int(NOW * 10**9), "", "", "", 0, 0]})
     await lc.run_pass()
     assert _outcome()["pages"] == lc.PASS_PAGES
     # the rotation's share, the tail, and the rotation again with the page left
@@ -1049,7 +1063,7 @@ async def test_a_page_writes_its_keys_to_the_fence_once_before_its_inserts(
             e, source_name="tracker", state="unresolved", holders=(), mirrored=False, at=at
         )
         world.checks.append(row)
-    world.cursors[CURSOR] = {"after": [int(NOW * 10**9), "", "", "", 0, 0]}
+    world.cursors[CURSOR] = _stamped({"after": [int(NOW * 10**9), "", "", "", 0, 0]})
     out = await lc.run_pass()
     # one rotation read rechecks five rows in three inserts behind one fence write
     assert out["rechecked"] == 5 and world.reads.count(("check_page", NS)) == 1
@@ -1064,7 +1078,7 @@ async def test_a_tail_page_starts_no_batch_past_the_turns_pages(
     monkeypatch.setattr(lc, "CHECK_PAGE", 2)
     monkeypatch.setattr(lc, "PASS_PAGES", 2)
     world.owners = {"kb://t/1": "tracker"}
-    world.cursors[CURSOR] = {"after": [0, "", "", "", 0, 0], "lap_at": int(NOW)}
+    world.cursors[CURSOR] = _stamped({"after": [0, "", "", "", 0, 0], "lap_at": int(NOW)})
     new = [_link("kb://t/1", f"kb://docs/{i}.md", version=OLD + i) for i in range(6)]
     world.links = new
     await lc.run_pass()
@@ -1074,3 +1088,201 @@ async def test_a_tail_page_starts_no_batch_past_the_turns_pages(
     _later(world, 60)
     await lc.run_pass()
     assert len(world.current()) == 6 and world.cursors[CURSOR]["after"] == list(new[5].cursor())
+
+
+async def test_nothing_is_written_until_every_replica_runs_the_label_columns(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older build rewrites a check row without its removals: the pass idles while one
+    runs, though every replica runs the check table's migration."""
+    asked: list[int] = []
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration < domain.LINK_CHECK_LABELS_MIGRATION
+
+    monkeypatch.setattr(lc.machines, "fleet_at", fleet_at)
+    _seed(world)
+    assert await lc.run_pass() == {}
+    assert world.reads == [] and world.checks == [] and world.writes == Counter()
+    assert asked == [domain.LINK_CHECK_LABELS_MIGRATION]
+
+
+async def test_every_row_carries_its_links_removals_and_a_lookup_its_holders(
+    world: World,
+) -> None:
+    """A backfill row, a tail row, a tombstone, a rotation's recheck and a reconcile
+    rewrite each carry the link row's removals; a lookup records the removals of the rows
+    that hold the target apart from them."""
+    world.owners = {"kb://t/1": "tracker"}
+    world.links = [
+        _link("kb://t/1", ISSUE, reach_removed=(LAPSED,)),
+        _link("kb://t/1", LEGACY, reach_removed=(LAPSED,)),
+        _link("kb://t/1", "kb://docs/plain.md"),
+    ]
+    await lc.run_pass()
+    assert world.row(ISSUE)["reach_removed"] == [LAPSED]
+    assert world.row("kb://docs/plain.md")["reach_removed"] == []
+    assert {c["label_set_id"] for c in world.current()} == {0}
+    _later(world, 600)
+    world.links += [
+        _link("kb://t/1", DOC, version=int((world.now - 400) * 10**9), reach_removed=(LAPSED,)),
+        _link(
+            "kb://t/1",
+            "kb://docs/plain.md",
+            version=int((world.now - 390) * 10**9),
+            removed=True,
+            reach_removed=(LAPSED,),
+        ),
+    ]
+    await lc.run_pass()
+    assert world.row(DOC)["reach_removed"] == [LAPSED]
+    gone = world.row("kb://docs/plain.md")
+    assert (gone["removed"], gone["reach_removed"], gone["holder_removed"]) == (1, [LAPSED], [])
+    # the rotation finds the issue held, by a row that carries a removal of its own
+    _later(world, lc.RECHECK_AFTER_S + 60)
+    world.holders[key(ORG, ISSUE)] = (Holder("ops", False, ("y#2:public",)),)
+    await lc.run_pass()
+    issue = world.row(ISSUE)
+    assert (issue["state"], issue["holders"]) == ("resolved", ["ops"])
+    assert (issue["reach_removed"], issue["holder_removed"]) == ([LAPSED], ["y#2:public"])
+    _later(world, 60)
+    world.schemes = {"tracker": ["legacy"]}
+    await lc.run_pass()
+    legacy = world.row(LEGACY)
+    assert (legacy["state"], legacy["reach_removed"], legacy["holder_removed"]) == (
+        "unresolvable",
+        [LAPSED],
+        [],
+    )
+
+
+async def test_a_link_row_that_may_derive_nothing_gets_no_row_and_is_counted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link row that carries a label set derives no check row: the backfill leaves it
+    out, the tail tombstones the row an earlier version derived, and each is counted in
+    `loom.labels.derivation_skipped`."""
+    skipped: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        lc.metrics, "count_labels_derivation_skipped", lambda w, n: skipped.append((w, n))
+    )
+    world.owners = {"kb://t/1": "tracker"}
+    world.links = [_link("kb://t/1", ISSUE), _link("kb://t/1", LEGACY, label_set_id=7)]
+    await lc.run_pass()
+    assert [c["to_address"] for c in world.current()] == [ISSUE]
+    assert skipped == [(lc.WORKER, 1)]
+    _later(world, 600)
+    world.links.append(_link("kb://t/1", ISSUE, version=int((world.now - 400) * 10**9)))
+    world.links[-1] = replace(world.links[-1], label_set_id=7)
+    out = await lc.run_pass()
+    assert world.row(ISSUE)["removed"] == 1 and out["retracted"] == 1
+    assert skipped == [(lc.WORKER, 1), (lc.WORKER, 1)]
+
+
+async def test_a_cursor_this_build_wrote_walks_no_more(world: World) -> None:
+    _seed(world)
+    await lc.run_pass()
+    state = world.cursors[CURSOR]
+    assert state["labels"] == lc._stamp(state)
+    _later(world, 60)
+    await lc.run_pass()
+    assert ("backfill", NS) not in world.reads and "resume_after" not in world.cursors[CURSOR]
+
+
+async def test_an_empty_cursor_walks_once_as_a_first_visit(world: World) -> None:
+    _seed(world)
+    await lc.run_pass()
+    state = world.cursors[CURSOR]
+    settled = int(NOW * 10**9) - lc.SETTLE_NS
+    assert state["after"] == [settled, "", "", "", 0, 0] and "resume_after" not in state
+    assert world.reads.count(("backfill", NS)) == 1
+
+
+async def _turn_of_no_pages() -> None:
+    """One namespace's turn with no page to read: it writes what it restarts, and the
+    rotation reads one page unless it rests."""
+    await lc._namespace_turn(ORG, NS, {"tracker": "id"}, 0, lc.Counts())
+
+
+async def test_a_cursor_an_older_build_wrote_restarts_the_walk_and_keeps_the_rest(
+    world: World,
+) -> None:
+    """The walk position alone is replaced: the declared sets, the rotation's key, its last
+    lap and the tail position to replay from are kept."""
+    old_after = [OLD + 10, "kb://t/1", "field:refs", "mentions", 1, 2]
+    kept = {"schemes": {"tracker": ["legacy"]}, "recheck": ["tracker", "", "", "", 0, 0]}
+    world.schemes = {"tracker": ["legacy"]}
+    world.cursors[CURSOR] = {"after": old_after, "lap_at": int(NOW), **kept}
+    await _turn_of_no_pages()
+    assert world.reads == []
+    state = world.cursors[CURSOR]
+    settled = int(NOW * 10**9) - lc.SETTLE_NS
+    assert state["backfill"] == {"to": settled, "key": list(domain.LINK_KEY_ZERO)}
+    assert state["resume_after"] == old_after and "after" not in state
+    assert state["lap_at"] == int(NOW) and {k: state[k] for k in kept} == kept
+    assert state["labels"] == lc._stamp(state)
+
+
+async def test_a_cursor_an_older_build_left_mid_backfill_replays_from_its_bound(
+    world: World,
+) -> None:
+    bound = OLD + 50
+    world.cursors[CURSOR] = {
+        "backfill": {"to": bound, "key": ["kb://t/1", "", "", 0, 0]},
+        "lap_at": int(NOW),
+    }
+    await _turn_of_no_pages()
+    state = world.cursors[CURSOR]
+    assert state["resume_after"] == [bound, "", "", "", 0, 0]
+    assert state["backfill"]["key"] == list(domain.LINK_KEY_ZERO)
+
+
+async def test_an_earlier_restarts_replay_point_is_kept(world: World) -> None:
+    """An older build ran again during a restarted walk and moved the cursor on: the replay
+    still starts where the first older build left it."""
+    first = [OLD + 10, "", "", "", 0, 0]
+    later = [OLD + 90, "", "", "", 0, 0]
+    world.cursors[CURSOR] = _stamped(
+        {
+            "backfill": {"to": OLD + 80, "key": list(domain.LINK_KEY_ZERO)},
+            "resume_after": first,
+            "lap_at": int(NOW),
+        }
+    )
+    # the older build ends the walk, keeping the key it does not know, and its stamp stays
+    moved = world.cursors[CURSOR] | {"after": later}
+    del moved["backfill"]
+    world.cursors[CURSOR] = moved
+    await _turn_of_no_pages()
+    state = world.cursors[CURSOR]
+    assert state["resume_after"] == first and "after" not in state and "backfill" in state
+
+
+async def test_a_restarted_walk_replays_the_tail_from_where_the_older_build_left_it(
+    world: World,
+) -> None:
+    """The backfill reads live links alone, so a link retracted after the older build's
+    last tail position is tombstoned only by the replay; the walk rewrites the rest with
+    their link's removals."""
+    world.owners = {"kb://t/1": "tracker"}
+    kept_link = _link("kb://t/1", DOC, reach_removed=(LAPSED,))
+    gone = _link("kb://t/1", ISSUE)
+    world.holders = {key(ORG, DOC): (Holder(NS, False),)}
+    at = lc._at(NOW - 60)
+    for e in (kept_link, gone):
+        row = domain.check_row(
+            e, source_name="tracker", state="resolved", holders=(NS,), mirrored=False, at=at
+        )
+        world.checks.append(row | {"reach_removed": []})  # as the older build wrote it
+    # the older build's tail stood here; the link is retracted after it
+    old_after = [OLD + 10, "", "", "", 0, 0]
+    world.links = [kept_link, gone, replace(gone, link_version=OLD + 20, removed=True)]
+    world.cursors[CURSOR] = {"after": old_after, "lap_at": int(NOW)}
+    await lc.run_pass()
+    assert world.reads[:2] == [("backfill", NS), ("tail", NS)]
+    assert world.row(DOC)["reach_removed"] == [LAPSED]
+    assert world.row(ISSUE)["removed"] == 1
+    state = world.cursors[CURSOR]
+    assert "backfill" not in state and "resume_after" not in state
+    assert state["after"] == list(world.links[-1].cursor())

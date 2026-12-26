@@ -173,6 +173,9 @@ DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
         "loom.item_link_ends": "carries_removals",
         "loom.document_facets": "carries_removals",
         "loom.item_derivations": "carries_removals",
+        # A link's target check: the link row's removals, and in `holder_removed` those of
+        # the rows that hold its target, which decide per reader whether it resolves.
+        "loom.link_target_checks": "carries_removals",
     }
 )
 # The derived tables that carry `label_set_id` and `reach_removed`.
@@ -1882,7 +1885,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
-                "loom.link_target_checks",
                 "loom.address_alias_owners",
                 "loom.document_facet_items",
             ),

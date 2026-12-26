@@ -2542,6 +2542,20 @@ caller. `holders` names at most 16 ordinary namespaces that hold the target, and
 `mirrored` says a mirror or another reserved namespace holds it, which a row never
 names.
 
+**Labels.** A check row is derived from its one link row, so it carries that row's
+removals in `reach_removed`, with `label_set_id` 0, and every read of the table takes its
+namespace condition from the label scope, as the other derived tables do
+([labels](labels.md)). The worker derives only from the link rows `labels.derivable`
+keeps: a link row in a shadow or carrying a label set derives no row, so the backfill
+leaves it out and the tail tombstones the row an earlier version of the link derived,
+each counted in `loom.labels.derivation_skipped`. The worker visits no reserved
+namespace, so it leaves none out today. A check row also records in `holder_removed` the
+removals of the rows that hold its target: a namespace where a plain row holds it adds
+none, one whose every holding row carries removals adds the union of theirs, and a mirror
+adds none. Those entries never join `reach_removed`, which hides the whole row: they only
+decide whether the link resolves for one admin ([coverage](#coverage-unresolved-references)).
+An entity record carries no removal, so a holder through one adds none.
+
 **Schemes.** A scheme is the address's lower-cased scheme, with or without `//`
 (`legacy` for `legacy://app/42` and `legacy:42`), `entity` for an entity address, and
 `https://<host>` for a web address, whichever of `http` and `https` it names, so a
@@ -2623,6 +2637,14 @@ within the turn that wrote them, or until the next turn finishes it.
 earlier build's erasure has no step for the table. A rollback to such a build leaves the
 rows unread and unerased, so the table and the worker's cursors are deleted around it
 ([upgrades](../operations/upgrades.md), [rolling upgrades](rolling-upgrades.md) rule 751).
+It also writes nothing until every live replica runs migration 457, which adds the label
+columns and `holder_removed`: an earlier build rewrites a check row without them. Each
+cursor write stores a digest of the state it writes. A cursor whose digest does not match
+was written last by an earlier build, so the namespace's links are walked once more,
+which rebuilds each row's removals, and the tail then replays from where that build left
+it, so a link it never saw retracted is tombstoned. `complete` is false until that walk
+ends. A rollback below migration 457 is refused while a check row carries a removal
+(`loom doctor --rollback-to`, rule 917).
 The worker reports `resolved`, `unresolved`, `unresolvable_skipped`, `rechecked`,
 `retracted`, `failed` and `namespaces` on its status row, with the namespaces an open
 erasure or an unreadable profile held back, the rows the fence withdrew and the pages
@@ -2653,6 +2675,17 @@ held only outside the admin's reach counts as unresolved, and so does one only a
 or another reserved namespace holds, since a check row never names those. The report
 names nothing of the holding item: no title, no namespace, no address but the link's own.
 
+**Labels.** The statements read through the admin's label scope. A check row whose own
+removals the admin does not hold is in no count, group or sample. A link resolves only
+through a holder the admin reads whose holding rows that scope does not hide: a row whose
+`holder_removed` names a lapsed removal the admin does not hold on a readable holder
+counts as unresolved, and while the removals cannot be read, so does any row whose
+`holder_removed` is not empty. A target held only by rows hidden from the admin therefore
+counts as unresolved, sampled by the address the admin's own link names, and the report
+never says a hidden row holds it. `holder_removed` is one union across the holder
+namespaces, so a target held by a plain row in one namespace and only by hidden rows in
+another can count as unresolved for an admin who reads both: the report fails closed.
+
 **Samples.** A group lists up to `knowledge_unresolved_samples_max` distinct target
 addresses of its unresolved links (20 by default, 0 to 200, 0 for none), sorted. Five
 links to one missing item count 5 and give one sample. Each sample is an address a link
@@ -2672,11 +2705,14 @@ no namespace holds and never to one held only outside the admin's reach, so the 
 reads no row's own. The worker's first turn of a namespace rotates before it walks, over
 no check row, so that lap ends at once: until the next lap ends, at least 15 minutes
 later, `checked_at` predates every check the counts hold. The holder namespaces are cached
-a minute per namespace for every caller. The report is cached a minute per namespace, set
-of sources, set of readable namespaces, sample count, `complete` and `checked_at`, each
-read before the report: two admins with different reach never share an answer, and counts
-read before the first walk or a lap ended are never served as complete or with that lap's
-time. Lists that miss the cache with the same key at once share one read.
+a minute per namespace for every caller whose label scope hides no check row of the
+namespace. The report is cached a minute per namespace, set of sources, set of readable
+namespaces, sample count, `complete` and `checked_at`, each read before the report, for a
+caller whose scope also hides nothing on its readable holders: two admins with different
+reach never share an answer, and counts read before the first walk or a lap ended are
+never served as complete or with that lap's time. While a removal on the namespace or a
+readable holder is lapsed and unheld, or the removals cannot be read, each list reads the
+report uncached. Lists that miss the cache with the same key at once share one read.
 
 **Who sees it.** A caller who is not a namespace admin gets the plain list, with no
 `unresolved` key on any entry, and the answer's `applied` names the field

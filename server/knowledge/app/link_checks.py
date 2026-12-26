@@ -30,27 +30,36 @@ read (`_rewrite`), which wins as the later insert of the tie. Each step's cursor
 written after its page's insert and fence, so a pass cut anywhere repeats a page and
 writes the same rows.
 
+A check row is derived from its link row alone: it carries the link's removals, and only a
+link row `labels.derivable` keeps derives one. Each cursor write is stamped (`_stamp`); a
+cursor a build without the check rows' label columns wrote last walks its namespace's
+links once more and then replays the tail from where that build left it
+(`_rewalk`), so every row it wrote is rebuilt with its removals.
+
 `fill_unresolved` reads the rows back for `knowledge.source.list`: a namespace admin's
 report of each source's links whose target no namespace the admin reads holds
-(docs/architecture/links.md#coverage-unresolved-references).
+(docs/architecture/links.md#coverage-unresolved-references). A check row the admin's label
+scope hides is in no count, and a link resolves only through holding rows that scope does
+not hide.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Any, Final
 
 from server.auth import authz, machines
 from server.code.app.anchor_reads import Cursor
-from server.core import governance_journal, org_registry
+from server.core import governance_journal, label_scope, org_registry
 from server.core.ch import get_client, quorum_writes, sequential_reads, set_query_tag
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
@@ -68,8 +77,8 @@ from server.knowledge.app.item_links_read import TargetEnd
 from server.knowledge.domain.link_checks import (
     CHECK_KEY_ZERO,
     CURSOR_NS,
+    LINK_CHECK_LABELS_MIGRATION,
     LINK_CHECK_OUTCOMES,
-    LINK_CHECKS_MIGRATION,
     LINK_KEY_ZERO,
     REPORT_CACHE_S,
     REPORT_GROUPS,
@@ -95,6 +104,7 @@ from server.knowledge.domain.source_profile import ProfileUnreadable
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import link_checks as store
 from server.knowledge.store import sources as source_store
+from server.memory.domain import labels
 from server.observability import metrics
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -229,14 +239,46 @@ class _Turn:
         """Whether a check row's source declares its scheme unresolvable."""
         return row["scheme"] in self.declared.get(row["source_name"], ())
 
+    async def save(self) -> None:
+        """Write the cursor state, stamped (`_stamp`)."""
+        self.state["labels"] = _stamp(self.state)
+        await self.cur.write(self.state)
+
+
+def _stamp(state: Mapping[str, Any]) -> str:
+    """The digest this build's cursor write stores beside the state (`labels`). A build
+    without the check rows' label columns rewrites the state and keeps the old digest, so
+    the next turn here sees it stale (`_rewalk`)."""
+    body = json.dumps({k: v for k, v in state.items() if k != "labels"}, sort_keys=True)
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+
+def _rewalk(state: dict[str, Any], settled: int) -> bool:
+    """Restart the walk of a namespace's links when a build without the check rows' label
+    columns wrote its cursor last (a stale stamp), since the rows it wrote lack their
+    link's removals: the backfill again from the zero key below `settled`, then the tail
+    from where that build left it (`resume_after`: its tail position, or its unfinished
+    backfill's bound), not from the backfill's bound, since the backfill reads live links
+    alone and a link retracted since must still be tombstoned. An earlier re-walk's resume
+    point is older and is kept, as are the rotation's and the reconcile walk's. An empty
+    cursor is a first visit, which walks anyway. True when it restarted the walk."""
+    if state.get("labels") == _stamp(state) or not (state.get("after") or state.get("backfill")):
+        return False
+    old = state.pop("after", None) or [int(state["backfill"]["to"]), "", "", "", 0, 0]
+    state.setdefault("resume_after", old)
+    state["backfill"] = {"to": settled, "key": list(LINK_KEY_ZERO)}
+    return True
+
 
 async def run_pass() -> dict[str, int]:
-    """One pass: idle until every live replica runs the check table's migration (an
-    older build's erasure has no step for it) and the link writers; then each namespace
-    from where the last pass stopped, until PASS_PAGES pages or the pass's time."""
+    """One pass: idle until every live replica runs the migration of the check rows' label
+    columns, which follows the check table's (an older build's erasure has no step for the
+    table, and its rewrite of a check row drops the label columns), and the link writers;
+    then each namespace from where the last pass stopped, until PASS_PAGES pages or the
+    pass's time."""
     set_query_tag(f"worker.{WORKER}")
     with record_pass(WORKER) as rec:
-        if not await machines.fleet_at(get_client(), LINK_CHECKS_MIGRATION):
+        if not await machines.fleet_at(get_client(), LINK_CHECK_LABELS_MIGRATION):
             pass_context.mark_idle()
             return {}
         if not await item_links_write.links_open():
@@ -304,9 +346,9 @@ async def _namespace_turn(
     org: str, ns: str, sources: Mapping[str, str], pages_left: int, counts: Counts
 ) -> None:
     """One namespace's turn, the steps of the module docstring in their order, once the
-    fence a cut turn left is finished (`_finish_fence`). Reads and writes nothing more
-    while an erasure that reaches the namespace is open, or while a source's profile does
-    not decode."""
+    fence a cut turn left is finished (`_finish_fence`) and a cursor an older build wrote
+    last restarts the walk (`_rewalk`). Reads and writes nothing more while an erasure that
+    reaches the namespace is open, or while a source's profile does not decode."""
     fence: Cursor[list[list[Any]]] = Cursor(fence_key(org, ns), [], namespace=CURSOR_NS)
     await _finish_fence(org, ns, fence, counts)
     now_s = _now_s()
@@ -324,6 +366,8 @@ async def _namespace_turn(
     with sequential_reads():  # a retry right after a cursor write reads that write
         state = await cur.read()
     t = _Turn(org, ns, cur, fence, state, declared, pages_left, counts, now_s)
+    if _rewalk(t.state, int(now_s * 10**9) - SETTLE_NS):
+        await t.save()
     resting = now_s - float(t.state.get("lap_at", 0)) < RECHECK_AFTER_S
     try:
         lapped = resting or await _rotate(t, until=max(1, pages_left // RECHECK_SHARE))
@@ -387,7 +431,7 @@ async def _reconcile(t: _Turn) -> None:
         changed = {n for n in applied.keys() | target.keys() if applied.get(n) != target.get(n)}
         sources, key = sorted(changed.union(rec["sources"] if rec else ())), CHECK_KEY_ZERO
         t.state["reconcile"] = {"sets": target, "sources": sources, "key": list(key)}
-        await t.cur.write(t.state)
+        await t.save()
     at = _at(t.now_s)
     while t.room(t.pages_left):
         started = int(_now_s())
@@ -396,7 +440,9 @@ async def _reconcile(t: _Turn) -> None:
         t.page()
         live = [c for c in page if not c["removed"]]
         into = [
-            _rewrite(c, state="unresolvable", holders=[], mirrored=0, checked_at=at)
+            _rewrite(
+                c, state="unresolvable", holders=[], mirrored=0, holder_removed=[], checked_at=at
+            )
             for c in live
             if c["state"] != "unresolvable" and t.declares(c)
         ]
@@ -414,17 +460,19 @@ async def _reconcile(t: _Turn) -> None:
         if len(page) < RECHECK_PAGE:
             t.state["schemes"] = target
             t.state.pop("reconcile", None)
-            await t.cur.write(t.state)
+            await t.save()
             return
         key = check_key(page[-1])
         t.state["reconcile"] = {"sets": target, "sources": sources, "key": list(key)}
-        await t.cur.write(t.state)
+        await t.save()
 
 
 async def _new_links(t: _Turn) -> None:
     """Check the links written since the last turn: a key-order backfill of the live
-    links on the namespace's first visit, then the version tail from the backfill's
-    bound."""
+    links on the namespace's first visit, then the version tail from the backfill's bound
+    (or from where a re-walk's older build left it, `_rewalk`). Each batch derives from
+    the link rows `labels.derivable` keeps, each carrying its row's removals
+    (`_derivable`)."""
     settled = int(t.now_s * 10**9) - SETTLE_NS
     if not t.state.get("after") and not t.state.get("backfill"):
         t.state["backfill"] = {"to": settled, "key": list(LINK_KEY_ZERO)}
@@ -452,14 +500,17 @@ async def _new_links(t: _Turn) -> None:
                 )
         t.page()
         if bf is not None:  # a backfill page is one batch
-            rows = await _checked(t, links)
+            rows = await _checked(t, _derivable(links, tail=False))
             await _commit(t, rows, started)
-            if len(links) < CHECK_PAGE:  # the walk is done: the tail starts at its bound
+            if len(links) < CHECK_PAGE:
+                # the walk is done: the tail starts at its bound, or a re-walk's tail where
+                # the older build left it
                 t.state.pop("backfill")
-                t.state["after"] = [int(bf["to"]), "", "", "", 0, 0]
+                resume = t.state.pop("resume_after", None)
+                t.state["after"] = resume or [int(bf["to"]), "", "", "", 0, 0]
             else:
                 bf["key"] = list(links[-1].link_key())
-            await t.cur.write(t.state)
+            await t.save()
             t.counts.checked(rows)
             continue
         for i, batch in enumerate(batched(links, CHECK_PAGE)):
@@ -467,13 +518,37 @@ async def _new_links(t: _Turn) -> None:
                 if not t.room(t.pages_left):
                     return  # the tail's cursor stands after the last batch written
                 t.page()
-            rows = await _checked(t, batch)
+            rows = await _checked(t, _derivable(batch, tail=True))
             await _commit(t, rows, started)
             t.state["after"] = list(batch[-1].cursor())
-            await t.cur.write(t.state)
+            await t.save()
             t.counts.checked(rows)
         if len(links) < TAIL_PAGE:
             return
+
+
+def _derivable(links: Sequence[LinkEnd], *, tail: bool) -> list[LinkEnd]:
+    """The links of a batch a check row may derive from (`labels.derivable`), each carrying
+    its row's removals (`labels.removals_of`). A link row in a shadow or carrying a label
+    set derives none, and is counted in `loom.labels.derivation_skipped`: the tail handles
+    it as a retracted link, whose tombstone withdraws a row an earlier version derived, and
+    the backfill leaves it out. The pass visits no shadow, so none is left out today."""
+    rows = [
+        {"namespace": e.namespace, "label_set_id": e.label_set_id, "reach_removed": e.reach_removed}
+        for e in links
+    ]
+    kept, skipped = labels.derivable(rows, gated=True)
+    if skipped:
+        metrics.count_labels_derivation_skipped(WORKER, skipped)
+    held = {id(r) for r in kept}
+    out: list[LinkEnd] = []
+    for e, r in zip(links, rows, strict=True):
+        carried = replace(e, reach_removed=labels.removals_of([r]))
+        if id(r) in held:
+            out.append(carried)
+        elif tail:
+            out.append(replace(carried, removed=True))
+    return out
 
 
 async def _checked(t: _Turn, batch: Sequence[LinkEnd]) -> list[dict[str, Any]]:
@@ -507,10 +582,16 @@ async def _checked(t: _Turn, batch: Sequence[LinkEnd]) -> list[dict[str, Any]]:
             t.org, [TargetEnd(t.ns, e.to_address, e.to_key) for e, _ in ask]
         )
         for e, src in ask:
-            state, holders, mirrored = settle(found.get(e.to_key, ()))
+            state, holders, mirrored, removed = settle(found.get(e.to_key, ()))
             rows.append(
                 check_row(
-                    e, source_name=src, state=state, holders=holders, mirrored=mirrored, at=at
+                    e,
+                    source_name=src,
+                    state=state,
+                    holders=holders,
+                    mirrored=mirrored,
+                    holder_removed=removed,
+                    at=at,
                 )
             )
     return rows
@@ -546,7 +627,7 @@ async def _rotate(t: _Turn, *, until: int) -> bool:
         t.state["recheck"] = list(rotation)
         if rotation == CHECK_KEY_ZERO:
             t.state["lap_at"] = int(_now_s())
-        await t.cur.write(t.state)
+        await t.save()
         if rotation == CHECK_KEY_ZERO:
             return True  # one lap a turn at most
     return False
@@ -569,10 +650,15 @@ async def _resolved(
             t.org, [TargetEnd(t.ns, c["to_address"], c["to_key"]) for c in batch]
         )
         for c in batch:
-            state, holders, mirrored = settle(found.get(c["to_key"], ()))
+            state, holders, mirrored, removed = settle(found.get(c["to_key"], ()))
             out.append(
                 _rewrite(
-                    c, state=state, holders=list(holders), mirrored=int(mirrored), checked_at=at
+                    c,
+                    state=state,
+                    holders=list(holders),
+                    mirrored=int(mirrored),
+                    holder_removed=list(removed),
+                    checked_at=at,
                 )
             )
     return out, True
@@ -628,8 +714,9 @@ async def _withdraw(org: str, ns: str, keys: Sequence[CheckKey], counts: Counts)
     )
 
 
-# (org, namespace) -> the holder namespaces its check rows name: the same for every caller,
-# so one read a minute serves them all; reach is judged from it on every call.
+# (org, namespace) -> the holder namespaces its check rows name: the same for every caller
+# whose label scope hides no check row of the namespace, so one read a minute serves them
+# all; reach is judged from it on every call.
 _HOLDERS: TtlCache[tuple[str, str], list[str]] = TtlCache(
     REPORT_CACHE_S, name="knowledge.unresolved_holders", maxsize=256
 )
@@ -640,7 +727,8 @@ _HOLDER_READS: SingleFlight[tuple[str, str], list[str]] = SingleFlight()
 class _ReportKey:
     """A report's cache key. Reach and the worker's cursor are read before the report, so
     callers with different reach never share an answer and no report states a cursor newer
-    than its counts."""
+    than its counts. Only a report read under a label scope that hides nothing of the
+    namespace or its readable holders is kept, since the key holds no scope."""
 
     org: str
     namespace: str
@@ -679,7 +767,13 @@ async def fill_unresolved(
     `applied` entry that names the field. A link counts unresolved when its target is in
     no namespace the caller reads (a holder whose grant cannot be verified counts as
     unread), and a mirror never counts as a holder; a mirrored source has no check rows
-    and keeps no report. A list that reads a report is priced as the `unresolved` shape."""
+    and keeps no report. A check row the caller's label scope hides is in no count, and a
+    holder resolves a link only when the rows holding its target carry no removal that
+    scope hides on a readable holder (`store.report`'s `hidden` and `strict`): the caller
+    never learns that a row hidden from it holds a target. The holder candidates are
+    cached only under a scope that hides no check row of the namespace, and the report
+    only under one that also hides nothing of its readable holders. A list that reads a
+    report is priced as the `unresolved` shape."""
     from server.knowledge.app import source_controls  # it imports sources, which imports this
 
     if not await source_controls.is_admin(org, namespace):
@@ -688,9 +782,14 @@ async def fill_unresolved(
     if not names:
         return None
     note_budget_shape("unresolved")
+    # Hides no check row of the namespace, so its holder candidates are every caller's.
+    plain = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
     # Uncached, so `complete` turns true on the first list after the first walk ends.
     cur: Cursor[dict[str, Any]] = Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS)
-    readable, state = await asyncio.gather(_readable(org, namespace), cur.read())
+    readable, state = await asyncio.gather(_readable(org, namespace, shared=plain), cur.read())
+    held = await label_scope.scope(org, readable)
+    hidden = tuple(sorted({e for h in readable for e in held.unheld.get(h, ())}))
+    strict = held.summary_unread
     samples = int(settings.knowledge_unresolved_samples_max)
     key = _ReportKey(
         org=org,
@@ -701,16 +800,20 @@ async def fill_unresolved(
         complete=walked(state),
         lap=lapped_at(state),
     )
-    reports = await _reports(key)
+    if plain and not hidden and not strict:
+        reports = await _reports(key)
+    else:
+        reports = (await _read_reports(key, hidden=hidden, strict=strict))[1]
     for s, entry in zip(found, entries, strict=True):
         if s.access == NAMESPACE_ACCESS:
             entry.unresolved = reports[s.name]
     return None
 
 
-async def _readable(org: str, namespace: str) -> list[str]:
-    """The namespace and those of its holders the caller reads, sorted."""
-    holders = await _holders(org, namespace)
+async def _readable(org: str, namespace: str, *, shared: bool) -> list[str]:
+    """The namespace and those of its holders the caller reads, sorted; the holders from
+    the cache only when `shared` (`_holders`)."""
+    holders = await _holders(org, namespace) if shared else await _read_holders(org, namespace)
     return await authz.readable_among(
         org, {*holders, namespace}, unverified="unresolved_reach_unverified"
     )
@@ -721,14 +824,22 @@ async def _holders(org: str, namespace: str) -> list[str]:
     while the read runs (`_read_holders`)."""
     held = _HOLDERS.get((org, namespace))
     if held is None:
-        held = await _HOLDER_READS.run((org, namespace), lambda: _read_holders(org, namespace))
+        held = await _HOLDER_READS.run((org, namespace), lambda: _kept_holders(org, namespace))
+    return held
+
+
+async def _kept_holders(org: str, namespace: str) -> list[str]:
+    """`_read_holders`, kept for the minute."""
+    started = time.monotonic()
+    held = await _read_holders(org, namespace)
+    _HOLDERS.put((org, namespace), held, started=started)
     return held
 
 
 async def _read_holders(org: str, namespace: str) -> list[str]:
-    """The namespace's holder namespaces, HOLDER_SCAN_MAX at most: past it the rest are
-    dropped, so a target held only there counts unresolved, and a warning says so."""
-    started = time.monotonic()
+    """The namespace's holder namespaces, of the check rows the caller's label scope
+    admits, HOLDER_SCAN_MAX at most: past it the rest are dropped, so a target held only
+    there counts unresolved, and a warning says so."""
     held = await store.holder_namespaces(org, namespace, n=store.HOLDER_SCAN_MAX + 1)
     if len(held) > store.HOLDER_SCAN_MAX:
         log.warning(
@@ -739,7 +850,6 @@ async def _read_holders(org: str, namespace: str) -> list[str]:
             store.HOLDER_SCAN_MAX,
         )
         held = held[: store.HOLDER_SCAN_MAX]
-    _HOLDERS.put((org, namespace), held, started=started)
     return held
 
 
@@ -748,19 +858,31 @@ async def _reports(key: _ReportKey) -> _Reports:
     read runs (`_read_reports`)."""
     held = _REPORTS.get(key)
     if held is None:
-        held = await _REPORT_READS.run(key, lambda: _read_reports(key))
+        held = await _REPORT_READS.run(key, lambda: _kept_reports(key))
     return held[1]
 
 
-async def _read_reports(key: _ReportKey) -> tuple[int, _Reports]:
-    """Each source's report of `key` from one `store.report`, kept with about the bytes it
-    holds; zeros for a source with no check rows."""
+async def _kept_reports(key: _ReportKey) -> tuple[int, _Reports]:
+    """`_read_reports` of `key`, kept for the minute with about the bytes it holds."""
     started = time.monotonic()
+    held = await _read_reports(key)
+    _REPORTS.put(key, held, started=started)
+    return held
+
+
+async def _read_reports(
+    key: _ReportKey, *, hidden: Sequence[str] = (), strict: bool = False
+) -> tuple[int, _Reports]:
+    """Each source's report of `key` from one `store.report` under the caller's label
+    scope, with `hidden` and `strict` judging the holders' removals, and about the bytes
+    it holds; zeros for a source with no check rows."""
     rows = await store.report(
         key.org,
         key.namespace,
         key.sources,
         key.readable,
+        hidden=hidden,
+        strict=strict,
         samples=key.samples,
         groups=REPORT_GROUPS,
     )
@@ -775,7 +897,6 @@ async def _read_reports(key: _ReportKey) -> tuple[int, _Reports]:
         for r in reports.values()
         for g in r.groups
     )
-    _REPORTS.put(key, (weight, reports), started=started)
     return weight, reports
 
 
