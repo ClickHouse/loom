@@ -179,6 +179,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "conversation_threads": ("gap", "memory"),
     "decision_proposals": ("builder", "test_repository_column_sets_match_schema.py"),
     "decision_sources": ("builder", "test_decision_sources_store.py"),
+    "decision_strata": ("builder", "test_repository_column_sets_match_schema.py"),
     "documents": ("builder", "test_document_row_builder.py"),
     "document_anchors": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_links": ("builder", "test_repository_column_sets_match_schema.py"),

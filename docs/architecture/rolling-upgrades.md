@@ -21629,6 +21629,14 @@ in ClickHouse as before.
      this rule: it runs every build with its background workers off until its last step,
      where one process of the newest build holds the workers lease, so no build pass of
      N-1 runs beside N and none leaves a row in the middle of a build for N to restart.
+     The same gate holds the upgrade's pass (`vector_index_upgrade`): only once no live
+     process runs below migration 444 does the index worker write each document
+     namespace with a chunk older than that migration's first ledger row, and no
+     `method` row, a `codes_first` row whose detail names the upgrade, then the org's
+     `upgrade/documents` row. A build that knows no such detail reads the row as a set
+     scan, which it serves the same, and a namespace any build created after the cutoff
+     follows the class default. `tests/unit/test_vector_index_upgrade.py` checks that
+     nothing is written before the gate.
 
 887. **A person erasure judges decisions version by version only once every process
      does** (`445_person_decision_versions_gate.sql`;
@@ -22010,6 +22018,79 @@ in ClickHouse as before.
      not check this rule: it runs every build with its workers off, so no build of N-1
      walks an index beside N's writes, and N-1's build could see a key row only from N's
      write path or N's build, whose gates those unit tests check.
+
+904. **A namespace's decision sample** (`loom.decision_strata`, migration
+     `451_decision_strata.sql`; `DECISION_STRATA_MIGRATION`): N-1's erasure saga and
+     privacy purge have no step for the table. So `knowledge.suites.decision_sample`
+     answers `draw` and `close` with 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30), before any statement and writing nothing, until
+     `machines.fleet_at` says every live process runs migration 451; `get` only reads and
+     answers throughout. N-1 serves no such op and answers `UNKNOWN_OP`. A row expires by
+     its TTL 180 days after its task's draw. Before a rollback, delete the table's rows,
+     then delete again once every N process has exited and the send bound
+     (`rmt_carry.send_bound_s`) has passed since the last one exited
+     ([decision strata](../features/memory/decision-strata.md)).
+     `tests/unit/test_decision_strata_draw.py` checks the gate; the mixed-version gate
+     does not.
+
+905. **A procedure read names the class its text is read by** (no migration; one response
+     field added to six ops). N names `source_class` on each match of `procedure.match`,
+     the class of the memory row its body was read from; on each row of `procedure.list`,
+     the class of the row its name, situation and tags were read from, the listed row
+     itself for a procedure whose body the list does not read and the strictest class of
+     the two rows when the body holds no tags; on the answers of `procedure.locate`,
+     `procedure.evolve` and `procedure.revise`, the class of the row they read; and on
+     the answer of `procedure.fork`, the class of its source's row. It is the class the
+     row stores, and `imported` for a row that stores none or a class N does not know
+     (`provenance.fenced_class`). N-1 serves no such field, which a client reads as its
+     default `""`, and an N-1 client ignores the one N serves. So over MCP N fences a
+     copied or unclassed procedure's `name`, `situation`, `steps`, `fail_prone_steps`,
+     `tags` and `metadata` on its match, with every string value of its `graph`,
+     `quarantined` and `rejected_revisions`; its `name`, `situation` and `tags` on its
+     listed row; the `name` and `rendered` text of `procedure.locate`, the text of its
+     `active` node, each transition's next node text, condition, guidance and pitfalls
+     in `hops` and the note of each of its `failure_notes`; the `dead_end_steps`,
+     `fail_prone_steps` and `fail_prone_transitions` of `procedure.evolve`; the `steps`
+     of `procedure.revise`; and the `name` and `steps` of `procedure.fork`. N-1 serves
+     them as written. Each process fences its own answers, so while both builds serve,
+     the same call reads that text fenced from N and as written from N-1. Over HTTP both
+     serve the text as stored. On every transport N serves the objects of a match in its
+     own shape: `graph` through the graph's model, and no graph for one the model
+     refuses; `quarantined` and each of `rejected_revisions` as the fields Loom writes
+     there; and `run_stats_by_agent` as the counts under each key that names an agent,
+     or, on a match of a copied or unclassed procedure, as the calling agent's entry
+     alone, under the name the call sent. N-1 serves `graph` and `quarantined` as the row
+     stores them, each of `rejected_revisions` as the `revision`, `digest`, `reason`,
+     `before`, `after` and `steps` the row stores, null for one it does not hold, and
+     `run_stats_by_agent` as the two counts under every key whose value is an object,
+     each converted to an integer, on a procedure of any class. N reads a row's run
+     counts the same way on every answer, as `total` and `ok`, each the integer the row
+     holds and 0 for anything else: `run_stats`, `for_agent`, the counts of
+     `run_stats_by_agent` and the `run_stats` of a fork's `forked_from`, and the `status`
+     of a match and of `procedure.locate` follows the `total` they serve. N-1 converts
+     what the row holds, answers every key the row holds in `for_agent` on
+     `procedure.locate` and in a fork's `forked_from`, and fails a read of a row whose
+     `run_stats` it cannot convert; a fork N writes stores the two counts in its lineage,
+     which no procedure op of either build reads. A count the row holds as a digit string
+     or a float is read as 0 by N, so N's `procedure.evolve` folds its runs into that
+     count from 0, where N-1 folded them into the count it converted, or failed on one it
+     could not convert. On the version `procedure.evolve` and `procedure.revise` write,
+     and on the copy `procedure.fork` writes, N declares the class the row it read is
+     read by where a request may declare one (`derived`, `external` or `imported`), so
+     the version is read by the class the row was. N-1 declares none: a version it writes
+     stores the class of its own write, both builds read the procedure by that class
+     until a write stores another, and N repairs no such row. Over an `asserted`,
+     `extracted` or `observed` row neither build declares a class, so the version stores
+     the class of the write itself on both: `asserted` unless its `source_trace` implies
+     another. For a row whose `run_stats` holds integers and whose graph its model
+     accepts, as every row a procedure op wrote does, the order of the matches, the use
+     guidance a match carries and what `context.pack` and `memory.stack` print of a
+     procedure are the same on both builds. N reads the `source_class` both builds'
+     statements already select, and N-1 reads a version N wrote as it reads any other
+     row, so a rollback needs no step.
+     `tests/unit/test_procedure_reads_name_their_class.py` and
+     `tests/unit/test_procedure_fork.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

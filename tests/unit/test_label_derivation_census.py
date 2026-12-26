@@ -314,6 +314,10 @@ NOT_STORING: dict[str, str] = {
     "knowledge.source.worker_resources": _READS,
     "knowledge.source.worker_unlink": _WORKER_SETUP,
     "knowledge.suites.add_draft": _SUITE,
+    "knowledge.suites.decision_sample": (
+        "stores a decision sample's rule and item references in loom.decision_strata, which "
+        "the table census lists unlabelled"
+    ),
     "knowledge.suites.dismiss_drafts": _SUITE,
     "knowledge.suites.get": _READS,
     "knowledge.suites.publish": "stores a regression suite, an unlabelled table",

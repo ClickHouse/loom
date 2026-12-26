@@ -49,7 +49,10 @@ loaded is in phase `warming`; a host name is deployment data, so only a platform
 reads it, and anyone else the replica's place in host-name order. A graph or clusters
 that follow the class default are no build's, and say so: the class's scan serving,
 phase `queued`, reason `default_not_built`, and no build time, verification, recall or
-clusters. The class also carries its coded copy (`vector_copy`).
+clusters. A whole-namespace scope the upgrade kept on its scan (source `upgrade`,
+`vector_index_upgrade`) that holds the graph minimum's chunks warns `kept_by_upgrade`
+while its class default is a graph or clusters. The class also carries its coded copy
+(`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
@@ -92,6 +95,7 @@ from server.knowledge.api.models_vector_search import (
     OrgBudget,
     ReplicaWarmth,
     ScopeStatus,
+    ScopeWarning,
     VectorCopyStatus,
     VectorIvfStatus,
     VectorSearchSetInput,
@@ -546,8 +550,23 @@ async def _scope(
         source=state.source,
         detail=detail,
         refused=refused,
+        warnings=_kept(state, docs),
         **fields,
     )
+
+
+def _kept(state: methods.MethodState, docs: _Documents | None) -> list[ScopeWarning]:
+    """The `kept_by_upgrade` warning of the documents whole-namespace scope (`docs`
+    given) that the upgrade kept on its scan although it holds the graph minimum's
+    chunks and its class default is a graph or clusters; none otherwise. A set of the
+    class default, or of any method, replaces the upgrade's row, and the warning leaves."""
+    default = methods.class_default(state.cls)
+    if docs is None or state.source != "upgrade" or default not in _INDEXED:
+        return []
+    if docs.rows < settings.knowledge_vector_index_min_chunks:
+        return []
+    text = rules.detail(rules.KEPT_BY_UPGRADE, configured=state.configured, default=default)
+    return [ScopeWarning(code=rules.KEPT_BY_UPGRADE, text=text)]
 
 
 def _exact_tables(cls: VectorClass, default: Method) -> list[str]:
