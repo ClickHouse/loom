@@ -231,7 +231,7 @@ class ToolingIssuesTests(unittest.TestCase):
 
     def test_a_skipped_shared_job_does_not_hide_its_last_result(self) -> None:
         runs = [run(2), run(3, conclusion="success")]
-        name = "typescript sdk (generated types)"
+        name = "typescript sdk (generated types in sync, lint, tsc, vitest, dist)"
         outcomes = {
             2: [{"name": name, "conclusion": "failure"}],
             3: [{"name": name, "conclusion": "skipped"}],
