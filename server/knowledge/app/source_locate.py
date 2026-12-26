@@ -413,7 +413,7 @@ async def _mirror_links(
     entry already names, is skipped unchecked, and the stream closes once every pool is
     full. A platform admin's pool takes every row. A check that fails, or a row the stream
     cut or garbled, answers 503 at once. The stream reads each `(link, address)` once
-    (`link_copies`)."""
+    (`link_copies`), and for a call about one source only that source's copies."""
     plan = view.plan
     if not (view.mirror and links) or (plan is not None and not plan.sources):
         return {}  # no copy in the mirror, or none the caller may read
@@ -433,14 +433,12 @@ async def _mirror_links(
     # The stream tags its own statement: the call's tag is back for every read after it.
     with private_work(), query_tag(current_query_tag()):
         try:
-            async with documents_store.link_copies(view.org, view.mirror, links) as stream:
+            async with documents_store.link_copies(
+                view.org, view.mirror, links, suffix=only
+            ) as stream:
                 async for row in stream:
                     link, uri = str(row["source_link"]), str(row["source_uri"])
-                    if (
-                        len(pools.get(link, ())) > MATCHES_MAX
-                        or uri in named.get(link, ())
-                        or not uri.endswith(only)
-                    ):
+                    if len(pools.get(link, ())) > MATCHES_MAX or uri in named.get(link, ()):
                         continue
                     batch.append(row)
                     if len(batch) == CHECK_BATCH:

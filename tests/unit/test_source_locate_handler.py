@@ -298,14 +298,16 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         return [p for link in links for p in [f for f in found if f[1] == link][:per_link]]
 
     @asynccontextmanager
-    async def link_copies(org: str, mirror: str, links: Any) -> AsyncIterator[Any]:
+    async def link_copies(
+        org: str, mirror: str, links: Any, *, suffix: str = ""
+    ) -> AsyncIterator[Any]:
         read("link_copies")
         set_query_tag("knowledge.mirror.candidates")  # as the real stream tags its statement
 
         async def rows() -> AsyncIterator[dict[str, Any]]:
             ordered = sorted(s.mirror_rows, key=lambda r: (r["source_link"], r["source_uri"]))
             for row in ordered:
-                if row["source_link"] in links:
+                if row["source_link"] in links and row["source_uri"].endswith(suffix):
                     if s.cut:
                         raise ValueError("invalid candidate row")
                     s.streamed += 1
@@ -727,6 +729,28 @@ def test_a_call_about_one_source_reads_only_its_documents_by_link(stores: Stores
     [entry] = locate(LINK, source="wiki")
     assert states(entry) == [("indexed", "wiki", "notion:b", "")]
     assert entry["more"] is False
+
+
+def test_a_call_about_one_source_streams_only_its_mirror_copies(stores: Stores) -> None:
+    """The stream holds to the source's copy suffix: another source's copies of the link,
+    however many, are not sent, so they take none of the statement's time bound."""
+    box_id = "66666666-6666-4666-8666-666666666666"
+    box = KnowledgeSource(
+        org=ORG, namespace=NS, name="box", kind="gdrive", source_id=box_id, access="mirrored"
+    )
+    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE, box], MIRROR, False
+    ours, theirs = copy("ours"), copy("theirs", box_id)
+    stores.mirror_rows = [
+        {"namespace": MIRROR, "source_uri": u, "source_link": LINK} for u in (ours, theirs)
+    ]
+    stores.heads = {
+        (MIRROR, ours): head(link=LINK, tags=(f"source-id:{DRIVE_ID}",)),
+        (MIRROR, theirs): head(link=LINK, tags=(f"source-id:{box_id}",)),
+    }
+    stores.plan = Plan(admits={(MIRROR, ours), (MIRROR, theirs)}, sources=(DRIVE_ID, box_id))
+    [entry] = locate(LINK, source="drive")
+    assert states(entry) == [("indexed", "drive", ours, "")]
+    assert stores.streamed == 1
 
 
 def test_a_call_about_one_source_that_finds_nothing_speaks_of_that_source_alone(

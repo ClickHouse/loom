@@ -1,7 +1,8 @@
 """The stored-link reads of a link check (`source_documents.uris_by_link`, `link_copies`)
 bind their links a part that fits one value at a time, a statement each, so twenty of the
 longest multi-byte links the op takes never pass a field's limit. The stream's rows keep
-their order across the parts, and a stream left early opens no later part. The namespace's
+their order across the parts, a stream left early opens no later part, and a stream given
+a source's suffix sends only that source's copies. The namespace's
 read takes the request's label condition over the namespace's own rows: a row whose
 removal lapsed for the caller is not read and takes no row of a link's bound, and no row
 of the derived shadow is read."""
@@ -107,6 +108,45 @@ def test_uris_by_link_reads_only_the_rows_the_callers_label_condition_keeps(
     monkeypatch.setattr(source_documents, "get_client", lambda: local)
     found = asyncio.run(source_documents.uris_by_link("acme", "docs", [link], per_link=1))
     assert found == [("notion:c-open", link)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_link_copies_sends_only_the_copies_under_the_suffix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two sources' copies store the link: a stream given one source's suffix sends that
+    source's copy alone, and one given none sends both."""
+    link = "https://example.com/page/1"
+    rows = ", ".join(
+        f"('acme', 'mirror', '{uri}', '', '{{\"source_link\": \"{link}\"}}', 1)"
+        for uri in ("gdrive:a#s1", "gdrive:b#s2")
+    )
+    local = LocalCH(
+        "USE loom",
+        ddl("documents"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, metadata, version) "
+        "VALUES " + rows,
+    )
+
+    @asynccontextmanager
+    async def candidates(sql: str, params: dict[str, Any]) -> AsyncIterator[Any]:
+        # The stream names its format; clickhouse-local appends its own.
+        found = await local.query_all(sql.removesuffix(" FORMAT JSONEachRow"), params)
+
+        async def stream() -> AsyncIterator[dict[str, Any]]:
+            for row in found:
+                yield row
+
+        yield stream()
+
+    monkeypatch.setattr(source_documents, "candidates", candidates)
+
+    async def sent(suffix: str) -> list[str]:
+        async with source_documents.link_copies("acme", "mirror", [link], suffix=suffix) as rows:
+            return [str(r["source_uri"]) async for r in rows]
+
+    assert asyncio.run(sent("#s1")) == ["gdrive:a#s1"]
+    assert asyncio.run(sent("")) == ["gdrive:a#s1", "gdrive:b#s2"]
 
 
 def _fake_stream(
