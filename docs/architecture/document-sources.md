@@ -3410,11 +3410,13 @@ the public fallback. No reranking provider receives the provisional pools.
     variable, piped or redirected output does not declare, whatever standard error and
     standard input are. `ingest-transcript` and `import-recall` send no declaration: a
     transcript on a disk can be of a session that was flagged, which automatic capture
-    leaves out. `reextract`, which replays stored turns, and `import-brain`, whose ops
-    carry no session content, send none either. `import` follows the rule: the session
-    digests and conversation chunks a bundle can hold were in a Loom's store, where such
-    capture had stopped at the flag. So do `memory-search`, which prints its answer and
-    ends, and `export`, which writes files.
+    leaves out. `reextract`, which replays stored turns, sends none either and is refused
+    wherever mirrored sources are on; `import-brain` sends none, and its ops carry no
+    session content. `import` follows the rule: it sends the bundle its caller named, and
+    nothing of what it read from the server. A bundle from a Loom that took such a
+    transcript can hold its text, which is its exporter's choice to pass on. So do
+    `memory-search`, which prints its answer and ends, and `export`, whose reads serve no
+    mirrored text.
   - The dashboard declares on every request. A browser profile that has shown a flagged
     answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
     data is cleared.

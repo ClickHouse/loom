@@ -228,13 +228,13 @@ async def test_import_export_and_memory_search_declare_as_the_shared_client_does
 
 
 @pytest.mark.parametrize("declared", [True, False])
-def test_memory_search_declares_and_says_how_when_it_is_refused(
+def test_a_refused_memory_search_says_how_a_call_declares(
     monkeypatch: pytest.MonkeyPatch, declared: bool
 ) -> None:
+    """Fails when an undeclared search refused for it does not say so, or when another
+    refusal, or one of a call that declared, does."""
     _, err = _streams(monkeypatch, out=declared)
-    code, sent = _memory_search(monkeypatch, httpx.Response(409, json=_REFUSED))
-    assert code == 1
-    assert [h.get("X-Loom-Session-Protection") for h in sent] == ["v1" if declared else None]
+    assert _memory_search(monkeypatch, httpx.Response(409, json=_REFUSED))[0] == 1
     assert (HINT in err.getvalue().splitlines()) is not declared
     _, err = _streams(monkeypatch, out=declared)
     assert _memory_search(monkeypatch, httpx.Response(409, json={"detail": "x"}))[0] == 1

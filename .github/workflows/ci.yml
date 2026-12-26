@@ -2053,7 +2053,7 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
-      # `loom import` declares no session protection, and the latch case checks the server
+      # The `loom import` cases run undeclared, and the latch case checks the server
       # under test while its latch is absent: both need a deployment before its first
       # mirror, which a storage file makes and which sets the latch. Part 1 runs them before
       # its storage files (tests/integration/_session_protection.py), then makes the first

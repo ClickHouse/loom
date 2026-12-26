@@ -81,8 +81,8 @@ spec:
                   value: http://loom.loom.svc:7777
                 - name: PUBLIC_URL
                   value: https://loom.example.com
-                # Uncomment when the public Loom has or had mirrored sources: it refuses the
-                # import's writes without this declaration.
+                # Uncomment when the public Loom has or had mirrored sources: without this
+                # declaration it refuses the import's writes, though not its prune's deletes.
                 # - name: LOOM_SESSION_PROTECTION
                 #   value: v1
                 - name: HOME

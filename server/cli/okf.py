@@ -70,6 +70,7 @@ from server.cli._client import (
     jwt_claims,
     not_signed_in,
     printed_command,
+    refusal_code,
     refused_for_agent,
     renewed,
     run_notes,
@@ -243,11 +244,10 @@ class _Client:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
             if r.status_code == 401 and self._signed_out:
                 line += f"; {self._signed_out}"
-            refused = _OpRefused(line, r.content)
-            if not self._hinted and (hint := undeclared_hint(refused.code)):
+            if not self._hinted and (hint := undeclared_hint(refusal_code(r.content))):
                 self._hinted = True
-                refused = _OpRefused(f"{line}; {hint}", r.content)
-            raise refused
+                line += f"; {hint}"
+            raise _OpRefused(line, r.content)
         try:
             data = r.json()
         except ValueError as e:
