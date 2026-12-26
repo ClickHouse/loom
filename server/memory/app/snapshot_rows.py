@@ -30,7 +30,7 @@ from server.core import label_scope, naming, pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
-from server.core.nesting import MAX_NESTING, nests_past
+from server.core.nesting import MAX_NESTING, nests_past, repeats_a_path
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import labels, suite_holds
@@ -452,7 +452,8 @@ def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     than a write accepts or a read parses (`refuse_unreadable_value`): checked before the
     restore writes anything. Under Postgres, text and floats the authority cannot store are
     refused too (`pg_memory.encode_row`); a duplicate_of that is not an id stays as
-    ClickHouse keeps it.
+    ClickHouse keeps it. The JSON column of an object it cannot hold becomes `{}`
+    (`_json_object`).
     """
     out = []
     for row in rows:
@@ -530,10 +531,19 @@ def _nested_too_deep(memory_id: str, memory_key: str, column: str) -> Validation
 def _json_object(column: Any, *, value: str, memory_id: str, memory_key: str) -> str:
     """The text the JSON column stores for `column`. It holds an object, the value's own
     text for an object value, so it nests no deeper than a value, and one that does is
-    refused naming its memory; NaN and Infinity are not JSON to it. An object the column
-    cannot hold (`json_column`) is stored in `value` alone, which has to hold one."""
+    refused naming its memory; NaN and Infinity are not JSON to it. A row whose object gives
+    one path two values, or a value and members, is served from `value` (`json_column`): in
+    the column of a row an earlier build stored, such an object has one name twice."""
+    named_twice = False
+
+    def members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal named_twice
+        named = dict(pairs)
+        named_twice = named_twice or len(named) < len(pairs)
+        return named
+
     try:
-        parsed = json.loads(column, parse_constant=_not_json)
+        parsed = json.loads(column, parse_constant=_not_json, object_pairs_hook=members)
     except RecursionError:
         raise _nested_too_deep(memory_id, memory_key, "value_json") from None
     except ValueError:
@@ -542,10 +552,15 @@ def _json_object(column: Any, *, value: str, memory_id: str, memory_key: str) ->
         raise ValidationError("value_json is not a JSON object")
     if nests_past(parsed, MAX_NESTING):
         raise _nested_too_deep(memory_id, memory_key, "value_json")
-    stored = json_column(parsed, column)
-    if stored != column and not isinstance(parse_memory_value(value), dict):
-        raise ValidationError("value_json gives one path two values, and value holds no object")
-    return stored
+    held = parse_memory_value(value)
+    if isinstance(held, dict):
+        return "{}" if named_twice or repeats_a_path(held) else json_column(parsed, column)
+    if named_twice or repeats_a_path(parsed):
+        raise ValidationError(
+            f"memory {memory_id} ({memory_key!r}): its value_json gives one path two values, "
+            "and its value holds no object to serve"
+        )
+    return str(column)
 
 
 def _not_json(token: str) -> Any:

@@ -219,6 +219,11 @@ def test_an_object_that_gives_one_path_two_values_stays_out_of_the_json_column(
     assert json_column(value, text) == ("{}" if repeats else text)
 
 
+def test_an_object_of_nulls_counts_as_members() -> None:
+    assert repeats_a_path({"a": 1, "a.b": {"c": None}})
+    assert not repeats_a_path({"a": {"b": {"c": None}}, "a.b": {"d": 1}})
+
+
 def test_a_value_that_is_no_object_has_an_empty_json_column() -> None:
     for value in ("text", 1, None, [{"a": 1}]):
         assert json_column(value, json.dumps(value)) == "{}"

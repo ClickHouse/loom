@@ -1,10 +1,11 @@
-"""How deep a JSON value nests, and a copy of one cut at a level.
+"""How deep a JSON value nests, a copy of one cut at a level, and whether its keys, read as
+paths, give one path two values.
 
 An array or an object is one level, what it holds is one level deeper, and a scalar is
 level 0. Each dot in an object's key is one more level for what the key holds: the JSON
-column holds a dotted key as a path, one object per part. Both walks keep their own
-stack, so they read a value of any depth without recursion. They descend a `dict`, a
-`list` and a wire model (its instance dict): nothing else holds a parsed value.
+column holds a dotted key as a path, one object per part. Each walk keeps its own stack, so
+it reads a value of any depth without recursion. The first two descend a `dict`, a `list`
+and a wire model (its instance dict): nothing else holds a parsed value.
 """
 
 from __future__ import annotations
@@ -66,7 +67,8 @@ def repeats_a_path(value: dict[str, Any]) -> bool:
     key read as the path its dots spell: `{"a.b": 1, "a": {"b": 2}}`, `{"a": 1, "a.b": 2}`.
     The JSON column refuses the first, and with it the whole insert, and the text it
     renders of the second loses the value. A null member and an empty object take no path
-    there, an array is a value, and each object in an array has paths of its own."""
+    there, an array is a value, and each object in an array has paths of its own. An object
+    that holds only such members still counts as members: kept out, it is served whole."""
     at_one_path: list[list[dict[str, Any]]] = [[value]]
     while at_one_path:
         named: dict[str, list[Any]] = {}

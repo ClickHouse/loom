@@ -381,14 +381,30 @@ _TOO_DEEP = {
 }
 
 
-def test_a_restored_object_that_repeats_a_path_is_stored_in_its_text() -> None:
+@pytest.mark.parametrize(
+    ("value", "column"),
+    [
+        ('{"a.b": 1, "a": {"b": 2}}', '{"a.b": 1, "a": {"b": 2}}'),
+        # As ClickHouse renders the object, and as its client parses that text.
+        ('{"a": 1, "a.b": 2}', '{"a":1,"a":{"b":2}}'),
+        ('{"a": 1, "a.b": 2}', '{"a":{"b":2}}'),
+        ('{"a": 2}', '{"a": 1, "a": 2}'),
+    ],
+)
+def test_a_restored_object_that_repeats_a_path_is_served_from_its_text(
+    value: str, column: str
+) -> None:
     """Fails when a restore gives the JSON column an object it refuses, which fails the
-    insert after earlier batches were written, or drops one the row's text does not hold."""
-    text = '{"a.b": 1, "a": {"b": 2}}'
-    (row,) = snapshot_rows.checked_rows([_restored(value=text, value_json=text)])
-    assert (row["value"], row["value_json"]) == (text, "{}")
-    with pytest.raises(ValidationError, match="one path two values"):
-        snapshot_rows.checked_rows([_restored(value="plain text", value_json=text)])
+    insert after earlier batches were written, or one it serves with a value missing."""
+    (row,) = snapshot_rows.checked_rows([_restored(value=value, value_json=column)])
+    assert (row["value"], row["value_json"]) == (value, "{}")
+
+
+@pytest.mark.parametrize("column", ['{"a.b": 1, "a": {"b": 2}}', '{"a": 1, "a": 2}'])
+def test_a_restored_column_that_repeats_a_path_beside_a_text_is_refused(column: str) -> None:
+    """Fails when the restore drops an object that the row's text does not hold."""
+    with pytest.raises(ValidationError, match=r"memory .* \('k'\): .* one path two values"):
+        snapshot_rows.checked_rows([_restored(value="plain text", value_json=column)])
 
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])

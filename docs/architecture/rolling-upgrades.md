@@ -22386,11 +22386,11 @@ in ClickHouse as before.
      is gated. N-1 serves such a row from its text, as it does an object whose only member
      is null. On N-1 a write of the first form still answers 500, and one of the second
      stores a column whose text both builds serve a value short on ClickHouse, until N
-     writes the key's value again. Under Postgres a row of the first form N-1 commits keeps
-     the column text ClickHouse refuses, so its delivery fails on both builds until then
-     too. A rollback needs no step. `tests/unit/test_nesting.py` and
-     `tests/integration/test_structured_value_strings.py` check N; the mixed-version gate
-     does not check this rule.
+     writes the key's value again or restores the row. Under Postgres a row of the first
+     form N-1 commits keeps the column text ClickHouse refuses, so its delivery fails on
+     both builds until N writes the key's value again. A rollback needs no step.
+     `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
+     check N; the mixed-version gate does not check this rule.
 
 ## What checks them
 
