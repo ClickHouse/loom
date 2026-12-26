@@ -126,15 +126,15 @@ export interface AssistantCitation {
   reason?: string;
   ref?: string;
   anchor?: string;
-  /** The cited item's title. */
+  /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
   title?: string;
-  /** The item's https link at its source. */
+  /** The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens. */
   link?: string;
-  /** The date to show, ISO UTC: the modified date, else the created one. */
+  /** The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one. */
   date?: string;
-  /** Which date `date` is: created, modified, or '' for none. */
+  /** Which date `date` is: created, modified (for a decision, its said time), or '' for none. */
   date_kind?: "created" | "modified" | "";
-  /** When the item last changed at its source, ISO UTC. */
+  /** When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`. */
   modified_at?: string;
   /** When the item was created at its source, ISO UTC. */
   created_at?: string;
@@ -176,6 +176,8 @@ export interface AssistantCitation {
   fetched_at?: string | null;
   /** For live: how many rows the call's reply carried. */
   row_count?: number | null;
+  /** For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other. */
+  decision?: CitationDecision | null;
 }
 
 export interface CitationDocSet {
@@ -216,6 +218,37 @@ export interface DocSetWindow {
   until?: string;
   /** The date compared: modified or created. */
   date?: "modified" | "created";
+}
+
+export interface CitationDecision {
+  /** Where the decision came from: meeting, chat, document or recorded. */
+  origin: "meeting" | "chat" | "document" | "recorded";
+  /** The title of the source the decision's quote is from, on one line. */
+  source_title?: string;
+  /** Who said the decision's quote, as the source labels them. */
+  speaker?: string;
+  /** When the quote was said, else when the decision was made, ISO UTC. */
+  said_at?: string;
+  /** Milliseconds into the recording where the quote starts; null for none. */
+  offset_ms?: number | null;
+  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote. */
+  recording_file?: number;
+  /** Who made the decision, as its row names them. */
+  decision_maker?: string;
+  /** How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker. */
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not. */
+  decision_maker_resolved?: boolean;
+  /** Who carries the decision out, as its row names them. */
+  owner?: string;
+  /** How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner. */
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the owner resolved to a person the reader can read; the line quotes a name that did not. */
+  owner_resolved?: boolean;
+  /** The memory version the citation names, as a decimal string. */
+  version?: string;
+  /** The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters. */
+  line?: string;
 }
 
 export interface Coverage {

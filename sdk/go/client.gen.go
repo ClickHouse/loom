@@ -548,6 +548,9 @@ type Citation = wire.Citation
 // CitationAnswer is a model used by Loom operations.
 type CitationAnswer = wire.CitationAnswer
 
+// CitationDecision is a model used by Loom operations.
+type CitationDecision = wire.CitationDecision
+
 // CitationDocSet is a model used by Loom operations.
 type CitationDocSet = wire.CitationDocSet
 
