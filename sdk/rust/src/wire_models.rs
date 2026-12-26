@@ -34077,6 +34077,8 @@ pub enum CodeSearchInputBodies {
     Auto,
     #[serde(rename = "none")]
     None,
+    #[serde(rename = "preview")]
+    Preview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -101,6 +101,7 @@ async def search(
     # namespace) — a disjoint ORDER BY range, so neither arm reads the other's granules.
     model = embedding_model or _model_name(embedder)
     result = CodeSearchResult(
+        path_prefix=path_prefix,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
     # A request-named second vector model. Its embedder is resolved here (allow-listed
@@ -161,7 +162,9 @@ async def search(
     )
     fused, fusion_kind = _fuse(st)
     if not fused and st.history_units:
-        _serve_history_anchors(st, top_k=top_k, token_budget=token_budget, bodies=bodies)
+        await _serve_history_anchors(
+            repo, org, ns, st, top_k=top_k, token_budget=token_budget, bodies=bodies
+        )
         return result
     if not fused:
         await _abstain_no_hits(
@@ -174,6 +177,9 @@ async def search(
             track_path=track_path,
             embedder=embedder,
         )
+        if bodies == "preview":
+            result.history = {}
+            result.tokens_returned = 0
         return result
 
     legs_agree = _calibrate(

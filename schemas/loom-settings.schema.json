@@ -1829,8 +1829,9 @@
         },
         "code_ingest_max_pass_seconds": {
           "default": 900,
+          "minimum": 60,
           "type": "integer",
-          "description": "The ingest pass's own deadline (seconds), kept at the supervisor's cap; `code_ingest_pass_budget_fraction` keeps a pass under it."
+          "description": "The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap; `code_ingest_pass_budget_fraction` keeps a pass under it."
         },
         "code_ingest_pass_budget_fraction": {
           "default": 0.75,
