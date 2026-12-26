@@ -442,12 +442,12 @@ async def test_the_classifier_can_block_and_never_passes_a_block(
 
 
 class _TracedClassifier(_Classifier):
-    """A classifier whose call opens its span and records its text as a provider's does."""
+    """A classifier whose call opens its spans and records its text as a provider's does."""
 
     async def complete(self, **kwargs: Any) -> _Reply:
-        with genai.generation_span(provider="fake", model="judge-1") as gen:
-            reply = await super().complete(**kwargs)
-            gen.record_content(system=kwargs["system"], user=kwargs["user"], output=reply.text)
+        with genai.provider_call(provider="fake", model="judge-1") as call:
+            reply = await call.send(super().complete(**kwargs))
+            call.record_content(system=kwargs["system"], user=kwargs["user"], output=reply.text)
         return reply
 
 
@@ -465,14 +465,17 @@ async def test_the_classifier_call_records_no_text_on_its_span(
     _classify(monkeypatch, classifier)
     out = await outbound_screen.screen("acme", ["Project Falcon ships to ada@example.com."])
     assert out.verdict == "redact" and classifier.calls == 1
-    (span,) = exporter.get_finished_spans()
-    assert span.attributes is not None
-    assert span.attributes["loom.llm.stage"] == "outbound_screen_classify"
-    assert "langfuse.observation.input" not in span.attributes
-    assert "langfuse.observation.output" not in span.attributes
+    # The call's span and its one request's span, which holds the text when any does.
+    spans = [dict(span.attributes or {}) for span in exporter.get_finished_spans()]
+    assert len(spans) == 2
+    assert {a["loom.llm.stage"] for a in spans} == {"outbound_screen_classify"}
+    assert not any("langfuse.observation.input" in a for a in spans)
+    assert not any("langfuse.observation.output" in a for a in spans)
     # The capture level allows text: the same call outside the screen records it.
+    exporter.clear()
     await classifier.complete(system="s", user="u")
-    assert "langfuse.observation.input" in (exporter.get_finished_spans()[-1].attributes or {})
+    spans = [dict(span.attributes or {}) for span in exporter.get_finished_spans()]
+    assert any("langfuse.observation.input" in a for a in spans)
 
 
 async def test_a_set_through_another_replica_applies_to_the_next_screen(
