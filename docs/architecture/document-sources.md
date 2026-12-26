@@ -508,9 +508,11 @@ read as empty would answer `excluded` as `not_seen`. So does a set of addresses 
 more than `erasure_keep_out_max_entries` active entries. Any other failure is a fault of
 the build and answers 500.
 
-The stored-link lookup reads `loom.documents` by `source_link`, which the
-`source_link_bloom` skip index (migration 440) narrows; a part written before the
-migration is read whole until a merge rewrites it, and each read stops after 10 seconds.
+The stored-link lookup reads `loom.documents` by `source_link`, within the namespace's
+granules of the sort key's `(org, namespace)` prefix, which the `source_link_bloom` skip
+index (migration 440) narrows; the index does not prune a part written before the
+migration, whose granules of the namespace are all read until a merge rewrites it, and
+each read stops after 10 seconds.
 When many of a link's mirror copies are hidden from a caller below platform admin, the
 stream checks each of them before the caller's own copies fill the pool, so it can reach
 its 10 second bound; the call then answers 503 rather than a partial answer.
