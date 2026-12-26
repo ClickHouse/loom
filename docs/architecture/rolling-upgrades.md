@@ -22340,7 +22340,7 @@ in ClickHouse as before.
      both builds. A rollback needs no step. `tests/unit/test_knowledge_get_turns.py`
      checks N's side; the mixed-version gate does not check this rule.
 
-915. **A cited ad hoc statement is kept as a proven query only once every live process
+916. **A cited ad hoc statement is kept as a proven query only once every live process
      erases one** (`456_memory_actor_subject_index.sql`, Postgres migrations
      `177_learning_candidates_private_kinds.sql` and
      `178_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
