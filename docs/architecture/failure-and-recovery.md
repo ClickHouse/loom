@@ -303,7 +303,7 @@ idempotency answer fails open too, since its call has already applied
 
 **Why a `memory.set` that waits for its verdict fails instead of storing a stub:** a stub is
 invisible to every search leg until embedded, so a caller told "stored" would not find its
-own write. Failing lets it retry with its idempotency key. A new key answered `pending` says
+own write. Failing lets it retry with its idempotency key. A write answered `pending` says
 by that value that search may not find it yet
 ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 

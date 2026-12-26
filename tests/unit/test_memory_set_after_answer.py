@@ -1259,7 +1259,6 @@ def _write(**input: Any) -> Any:
         _write(dry_run=True),
         _write(if_match_sha256="0" * 64),
         _write(wait_for_verdict=True),
-        NS(input=_write().input, head=_existing_row(), stored_apart=False),
         NS(input=_write().input, head=None, stored_apart=True),
         _write(value="Releases ship on Tuesdays. " * 200),
     ],
@@ -1270,13 +1269,14 @@ def _write(**input: Any) -> Any:
         "dry_run",
         "if_match",
         "wait",
-        "existing_key",
         "stored_in_a_shadow",
         "chunked_value",
     ],
 )
-def test_only_an_ordinary_new_key_answers_before_its_verdict(write: Any) -> None:
+def test_only_an_ordinary_write_answers_before_its_verdict(write: Any) -> None:
+    over_a_live_key = NS(input=_write().input, head=_existing_row(), stored_apart=False)
     assert set_after_answer.answers_before_verdict(_write())
+    assert set_after_answer.answers_before_verdict(over_a_live_key)
     assert not set_after_answer.answers_before_verdict(write)
 
 
@@ -1299,6 +1299,125 @@ async def test_a_write_to_a_deleted_key_answers_before_its_verdict(monkeypatch) 
     assert out.version > above and _tables(ch) == ["loom.memory"]
     await _steps_ran()
     assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
+
+
+def _live_head(monkeypatch, **update: Any) -> MemoryRow:
+    """The live row that holds `_new()`'s key, as the write's read of its key finds it."""
+    head = _existing_row().model_copy(update={"memory_key": "release_day", **update})
+
+    async def by_key(*_: Any, **__: Any) -> MemoryRow:
+        return head
+
+    pair_read_from(monkeypatch, by_key)
+    return head
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_answers_pending_over_a_stub_of_its_document(monkeypatch) -> None:
+    """Fails when a write over a live key waits for its verdict, when the replaced value's
+    document stays the key's newest until the step (a search would serve the replaced text),
+    when the insert retires the replaced value's vectors (a tombstone at the row's version
+    would hide the stub from the embedding worker), when the step skips the restate probe of
+    the replaced value, or when the check dates the write by its key's first write, which
+    would leave out every row written since."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    outcomes = _counted(monkeypatch)
+    probed: list[tuple[str, str]] = []
+
+    async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
+        probed.append((w.existing.value, result.verdict))
+
+    retired: list[Any] = []
+
+    async def tombstone_vectors_of(previous: Any, **_: Any) -> int:
+        retired.append(previous)
+        return 0
+
+    monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
+    monkeypatch.setattr(memory_repo, "tombstone_vectors_of", tombstone_vectors_of)
+    head = _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    assert (out.conflict_verdict, out.memory_id, out.peers) == ("pending", head.memory_id, [])
+    assert out.version > head.version and calls.check == [] and outcomes == []
+    assert retired == []
+    [(_, [row]), (table, [stub])] = ch.inserts
+    assert table == "loom.memory_embeddings"
+    assert (stub["memory_key"], stub["version"], stub["embedding_dim"]) == (
+        "release_day",
+        out.version - 1,
+        0,
+    )
+    assert stub["content_sha256"] == out.content_sha256
+    await _steps_ran()
+    assert outcomes == ["updated"] and probed == [(head.value, "clear")]
+    [_, _, (_, [document])] = ch.inserts
+    assert (document["version"], document["embedding_dim"]) == (out.version, 4)
+    assert stub["content_excerpt"] == document["content_excerpt"]
+    [check] = calls.check
+    assert row["created_at"] == head.created_at.replace(tzinfo=None)
+    written_s = calendar.timegm(row["updated_at"].utctimetuple())
+    assert check["inserted"] == (written_s, out.version)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", ["by_a_restatement", "with_no_document"])
+async def test_a_keys_next_value_leaves_a_document_with_nothing_to_replace(
+    monkeypatch, replaced: str
+) -> None:
+    """Fails when a write stores a stub over a document that holds its own text and columns
+    (a restatement that only reinforces its row), or over a value that had no document."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    if replaced == "by_a_restatement":
+        new = _new()
+        _live_head(
+            monkeypatch,
+            value=new.value,
+            content_sha256=sha256_value(new.value),
+            confidence=new.confidence,
+            valid_at=None,
+            source_class="asserted",
+        )
+    else:
+        _live_head(monkeypatch, sensitivity="high")
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending" and _tables(ch) == ["loom.memory"]
+    await _steps_ran()
+    assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_projects_its_graph_beside_the_answer(monkeypatch) -> None:
+    """Fails when a write over a live key waits for its entity projection, which closes the
+    edges of the value it replaced, projects it as a first write's, or answers before the
+    projection is in flight for a graph walk on any process."""
+    from server.memory.app import graph_write_marks, set_commit
+
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _live_head(monkeypatch)
+    release = asyncio.Event()
+    projected: list[bool] = []
+    tracked: list[asyncio.Task[Any]] = []
+
+    def project(_input: Any, *, revised: bool, **_: Any) -> list[Any]:
+        async def projection() -> None:
+            await release.wait()
+            projected.append(revised)
+
+        return [projection()]
+
+    async def track(_org: str, _ns: str, task: asyncio.Task[Any]) -> None:
+        tracked.append(task)
+
+    monkeypatch.setattr(set_commit, "_entity_projection_tail", project)
+    monkeypatch.setattr(set_after_answer, "_entity_projection_tail", project)
+    monkeypatch.setattr(graph_write_marks, "track", track)
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending" and projected == []
+    [task] = tracked
+    assert not task.done()
+    release.set()
+    await _steps_ran()
+    assert projected == [True] and task.done()
 
 
 @pytest.mark.asyncio

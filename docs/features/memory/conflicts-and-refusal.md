@@ -226,7 +226,7 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 | `conflict`  | Close to a peer but different.                                                                                                                                                                                                                                 | Yes; both rows `conflicted` and cross-linked.                      |
 | `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later, its source stands above the new row's, or each key [names its own value](#members-of-a-set-under-newest_wins).                                           | Yes; the replaced peer is superseded.                              |
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis`, `experiment` or `proven_query`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
-| `pending`   | A new memory under ClickHouse alone, judged after the answer ([below](#a-verdict-reached-after-the-answer)).                                                                                                                                                   | Yes, `active`; the verdict lands on the row after.                 |
+| `pending`   | A write under ClickHouse alone, judged after the answer ([below](#a-verdict-reached-after-the-answer)).                                                                                                                                                        | Yes, `active`; the verdict lands on the row after.                 |
 
 - Every verdict but `pending` is deterministic and settled in the response.
 - `dry_run=true` runs the whole check and writes nothing. A text the
@@ -246,13 +246,16 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 
 ### A verdict reached after the answer
 
-Under ClickHouse alone, `memory.set` of a new key (no live row under it) of a searchable
-type and not `high`, with no `relations`, not stored in a derived shadow by its label
+Under ClickHouse alone, `memory.set` of a searchable type and not `high`, with no
+`relations`, not stored in a derived shadow by its label
 ([labels](../../architecture/labels.md#storing-a-labelled-write)), not pinned, not a
 proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
 chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verdict` is
 `pending`, `peers` and `next` are empty, and the row has no search document yet.
-`memory.get` by key reads it at once. The blacklist, the erased-content, review-rule,
+`memory.get` by key reads it at once. A write over a key's live value also stores a stub of
+its document with no vector, so until its document is stored a search serves neither value
+of the key rather than the replaced one; a restatement that changes nothing a search reads
+leaves the replaced document serving. The blacklist, the erased-content, review-rule,
 protection and required-suite refusals and a pinned key still answer on the request.
 
 Who waits:
@@ -272,12 +275,12 @@ Who waits:
 - The saves that tell a person what Loom did with the text send it too: **Add memory** in
   the dashboard, and in the coding plugins `loom: save "<sentence>"` and a memory rewritten
   in "review Loom memories", which stays waiting when its new text is refused.
-- A revision, a write with `relations`, a write stored in a shadow, a pinned or proposed
-  write (one a namespace's review rule makes a proposal included), a precondition, a dry
-  run, `memory.bulk_set` and every write under the Postgres authority always answer the
-  verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
-  the verdict, such as `memory.move`, `loom import` and the promotion of a reviewed
-  learning, ask for it.
+- A write with `relations`, a write stored in a shadow, a pinned or proposed write (one a
+  namespace's review rule makes a proposal included), a precondition, a dry run,
+  `memory.bulk_set` and every write under the Postgres authority always answer the verdict.
+  A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on the
+  verdict, such as `memory.move`, `loom import` and the promotion of a reviewed learning,
+  ask for it.
 - A write that arrives while its process already holds `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
   (64) writes that answer this way waits too, which slows a writer faster than the checks.
   Each counts from before its insert until its check ends, so writes sent at once cannot
@@ -298,10 +301,13 @@ a refinement retired;
 lists it, and `memory.restore` brings it back. When the canonical row was itself marked a
 duplicate since the check, the row it duplicates takes its place. A canonical row deleted or
 ended since the check, or an idea nobody decided that the row restates as decided, leaves
-the row as it is. A conflict, a close pinned row or a duplicate the step lands leaves a
-hash-only `memory.set.verdict` audit row, and a refinement leaves `memory.auto_supersede`
-for the rows it retires and `memory.auto_supersede_refused` for a peer of higher standing it
-leaves live ([audit](../observability/audit.md)).
+the row as it is. A write over a key's live value then judges the value it replaced ([a
+replaced value's restatements](#a-replaced-values-restatements)), and its entity projection,
+which ends the edges the replaced value gave the graph, runs beside the answer; a walk of
+the graph on any process waits for it. A conflict, a close pinned row or a duplicate the
+step lands leaves a hash-only `memory.set.verdict` audit row, and a refinement leaves
+`memory.auto_supersede` for the rows it retires and `memory.auto_supersede_refused` for a
+peer of higher standing it leaves live ([audit](../observability/audit.md)).
 
 The search document follows the row as it is when the document is stored: an attestation, an
 amended field, a lock or a status that another call wrote meanwhile is on it. A row that
@@ -322,13 +328,15 @@ it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
 writes that both answer before their verdict, on any Loom process, the later is judged
 against the earlier once the earlier's search document is stored, which its write does right
-after its embed, and the earlier is never judged against the later. When the earlier's embed
-ends after the later's check, neither flags the other, as with two writes sent at once, and
-`memory.consolidate` finds the pair as it finds other near-duplicates
-([duplicates](#duplicates)). A write that waits for its verdict is judged against the search
-documents stored when its check runs, those of later writes that answered first included. A
-write never retires the row that retired its own since its check, so two writes that each
-refine the other leave one of them served.
+after its embed. When the earlier's embed ends after the later's check, neither flags the
+other, as with two writes sent at once, and `memory.consolidate` finds the pair as it finds
+other near-duplicates ([duplicates](#duplicates)). A row counts as stored when its key was
+first written, so when the later write revises a key, the earlier is judged against it too.
+A write that waits for its verdict is judged against the search documents stored when its
+check runs, those of later writes that answered first included. A write never retires the
+row that retired its own since its check, nor is marked a duplicate of a row marked a
+duplicate of it, so two writes that each refine or duplicate the other leave one of them
+served.
 
 ### Namespace conflict policy
 
@@ -364,17 +372,17 @@ pinned. A pin is a write-time rule, not a ranking hint:
   `PINNED_CONFLICT` (a `decision`, `definition`, `requirement`, `hypothesis`, `experiment`
   or `proven_query` excepted, see above, and a peer the write would merge into or
   duplicate but for its `repo:` tags);
-  `pinned_blocker_id` names the row. A new key's write answered `pending` is stored and
-  flagged `conflicted` with the pinned row instead
-  ([above](#a-verdict-reached-after-the-answer)). The check finds a close pinned peer
-  however many nearer rows are retired, of another type or kept for another scope. An
-  override kept for one session or branch beside a pinned rule that applies everywhere is
-  stored; `memory.apply_everywhere` on it is then checked against the rows that apply
-  everywhere and answers 409 `PINNED_CONFLICT`. Under a namespace-wide token, a write that
-  names its user and restates another user's or a shared pinned value, or says the same fact
-  as such a pin of another repository in nearly the same words, contradicts nothing and is
-  written as that user's row; under a token bounded to one user it is refused like any close
-  write, so the answer does not tell which value another user pinned.
+  `pinned_blocker_id` names the row. A write answered `pending` is stored and flagged
+  `conflicted` with the pinned row instead ([above](#a-verdict-reached-after-the-answer)).
+  The check finds a close pinned peer however many nearer rows are retired, of another type
+  or kept for another scope. An override kept for one session or branch beside a pinned rule
+  that applies everywhere is stored; `memory.apply_everywhere` on it is then checked against
+  the rows that apply everywhere and answers 409 `PINNED_CONFLICT`. Under a namespace-wide
+  token, a write that names its user and restates another user's or a shared pinned value,
+  or says the same fact as such a pin of another repository in nearly the same words,
+  contradicts nothing and is written as that user's row; under a token bounded to one user
+  it is refused like any close write, so the answer does not tell which value another user
+  pinned.
 - A pinned row guards its key in its scope, whatever agent or session writes: a
   `memory.set` that does not pin, an update of another row of the key, a restore, a
   `memory.copy_to` and a `memory.cross_promote` that would put another text there answer

@@ -258,9 +258,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
-    Under ClickHouse alone an ordinary new key whose call does not wait (a call over MCP
-    does) runs this phase after its answer, once its search document is stored, against the
-    rows stored before it and pinned rows, and lands the verdict on its stored row
+    Under ClickHouse alone an ordinary write whose call does not wait (a call over MCP does)
+    runs this phase after its answer, once its search document is stored, against the rows
+    stored before it and pinned rows, and lands the verdict on its stored row
     (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
     answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
@@ -379,7 +379,7 @@ store it with its search document, so a search finds a copy once the call answer
 copy and an `episodic` or `profile` one get no search document, as from `memory.set`. Writers
 that store a memory without its vector (`memory.promote` on an embed failure,
 `namespace.rollback`, a copy rule's run, `namespace.restore`) write a stub in the same call:
-`embedding_dim = 0` and a zero vector. A new key answered `pending` whose step after the
+`embedding_dim = 0` and a zero vector. A write answered `pending` whose step after the
 answer fails or is cancelled before its search document is stored queues the row the same way
 (`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch its request
 did not publish is queued by the delivery worker when it publishes the batch. The orphan scan

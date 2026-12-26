@@ -115,10 +115,9 @@ flowchart LR
 1. **Write.** `memory.set` runs its checks ([below](#how-a-write-is-judged)), embeds the
    value inline, and inserts the memory row, its embedding row, verbatim chunks for long
    values and a hash-only audit row. If the inline embed fails, the call fails and nothing
-   is written. A new key's write that answers `pending` stores its row first and is
-   embedded and judged after the answer.
-   `memory.set_from_messages` has the LLM pick the durable facts in a transcript and
-   writes through the same bulk path.
+   is written. A write that answers `pending` stores its row first and is embedded and
+   judged after the answer. `memory.set_from_messages` has the LLM pick the durable facts in
+   a transcript and writes through the same bulk path.
 2. **Derive.** Workers add what is too slow for the write path: entity tags
    (`entity_extractor`), deferred extraction (`extraction_queue`), consolidated facts,
    gate recalibration, and usage folded into ranking signals (`usage_fold`). Derived rows
@@ -510,11 +509,11 @@ A searchable `memory.set` runs these checks in order:
 6. **Insert** into `loom.memory` and `loom.memory_embeddings`, supersession, entity
    projection and one hash-only row in `loom.audit_log`.
 
-Under ClickHouse alone, a new key's write that does not wait answers `pending` once its
-row is stored, and is judged after the answer: a text close to a pinned peer is then
-stored and flagged `conflicted`, not refused. A write that sends
-`wait_for_verdict: true`, or comes over MCP, runs step 5 before step 6
-([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+Under ClickHouse alone, a write that does not wait answers `pending` once its row is stored,
+and is judged after the answer: a text close to a pinned peer is then stored and flagged
+`conflicted`, not refused. A write that sends `wait_for_verdict: true`, or comes over MCP,
+runs step 5 before step 6 ([a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A non-searchable type or a `high`-sensitivity row skips the peer search: it has no
 embedding to compare. `dry_run=true` runs every check and writes nothing, which answers

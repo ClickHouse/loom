@@ -814,7 +814,7 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput, PerIte
     wait_for_verdict: bool = Field(
         default=False,
         description="Wait for the conflict verdict, `peers` and `older`; default false: an "
-        "unpinned new key may answer `pending`. A call over MCP waits unless it sends false.",
+        "unpinned write may answer `pending`. A call over MCP waits unless it sends false.",
         json_schema_extra=MCP_HIDDEN,
     )
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
@@ -959,8 +959,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied):
     retyped_from: str = ""
     # What the write-time conflict check decided about THIS write — clear | merge |
     # duplicate | conflict | refines | rejected (the last only on a dry run; a real write
-    # answers 409). "pending" for a new memory that answered once stored: the check runs
-    # after the answer, and a duplicate or conflict it finds shows on the row's `status`
+    # answers 409). "pending" for a write that answered once stored: the check runs after
+    # the answer, and a duplicate or conflict it finds shows on the row's `status`
     # (`memory.get`, `conflicts.list`). Empty when no check ran (a non-searchable type, a
     # 'high' sensitivity row).
     conflict_verdict: str = ""

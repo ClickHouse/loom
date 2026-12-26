@@ -23061,6 +23061,21 @@ in ClickHouse as before.
      sites it had, and N-1 answers callers and impact over it as complete, until a roll
      forward goes on with the lap from where it was.
      `tests/unit/test_code_ingest_dependents.py` checks N's side; the mixed-version gate
+
+943. **Under ClickHouse alone, a `memory.set` over a key's live value answers before its
+     verdict** (no migration; no wire change). N stores the row of such a write, with
+     `conflict_verdict` `pending`, beside a stub of its search document with no vector one
+     version below it, and answers; the step after the answer embeds the row, stores its
+     document at the row's version, judges it and runs the restate probe of the value it
+     replaced, and the revision's graph work runs beside the answer. N-1 embeds and judges
+     the write before its insert and answers its verdict. While both serve, a near duplicate
+     or a close write against a pinned row is stored and flagged when it reaches N, and
+     answered or refused when it reaches N-1. Either build's search ranks no document
+     without a vector, so until the step's document is in neither serves the key, the
+     replaced value included. Either build's embedding worker fills the stub of a write
+     whose step had not run when N stopped, from the stub's own text, with no verdict. No
+     stored row changes shape, so a rollback needs no step.
+     `tests/unit/test_memory_set_after_answer.py` checks N's side; the mixed-version gate
      does not check this rule.
 
 943. **An org's vocabulary is the rows under the namespace `_org`**

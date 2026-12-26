@@ -700,8 +700,10 @@ def _graph_beside_answer(w: _SetWrite) -> bool:
 
 
 async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
-    """A revision that answered at its commit: its projection, relations and follow in a
-    task beside the answer, recorded in flight first unless it only reinforces its row."""
+    """A revision that answers before its graph work, under Postgres at its commit and under
+    ClickHouse alone before its verdict (`set_after_answer`): its projection, relations and
+    follow in a task beside the answer, recorded in flight first unless it only reinforces
+    its row."""
     from server.memory.app import graph_write_marks
 
     input = w.input
@@ -879,7 +881,12 @@ def _read_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
     return heads
 
 
-async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool, verdict: str = "") -> int:
+async def _land_plain_clickhouse(
+    w: _SetWrite, ch: Any, *, high: bool, verdict: str = "", document_follows: bool = False
+) -> int:
+    """`_land_plain_row` on ClickHouse, which also retires the vectors of the version the
+    row replaces, unless the writer inserts the row's own search document after the answer
+    (`document_follows`, `set_after_answer`)."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -900,7 +907,8 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool, verdict: 
             version = await _lift_after_insert(w, ch)
         finally:
             await _announce_set(w)
-        await memory_repo.tombstone_vectors_of(w.existing, version=memory_row["version"], ch=ch)
+        if not document_follows:
+            await memory_repo.tombstone_vectors_of(w.existing, version=memory_row["version"], ch=ch)
 
     try:
         try:
