@@ -12,8 +12,9 @@ import pytest
 from server.auth import authz, field_access, gateway, reach, sharing
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, principals
+from server.core import grant_cache
 from server.core.field_classes import EVERY, Held
+from server.core.principals import bot_of
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.audience_forms import FORMS, gate_reach
@@ -319,7 +320,7 @@ async def test_a_read_a_trusted_caller_carries_shows_only_what_the_caller_reads_
     the caller and the subject it acts for are a person, a bot or an agent of a bot."""
     both = ("contact", "customer_id")
     world.grant(subject, *both)
-    for bot in {principals.bot_of(subject), principals.bot_of(caller)} - {""}:
+    for bot in {bot_of(subject), bot_of(caller)} - {""}:
         world.grant(f"sa:{bot}", *both)
     world.grant(caller, "contact")
     auth = _carried(subject, caller)
