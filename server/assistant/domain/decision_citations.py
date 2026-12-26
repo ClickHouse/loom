@@ -11,7 +11,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
-from server.assistant.domain.read_values import as_iso, as_mapping, as_text
+from server.assistant.domain.read_values import as_count, as_iso, as_mapping, as_text
 from server.core.evidence import clean_datetime
 from server.core.invisible_chars import INVISIBLE
 from server.knowledge.domain.discussion import clock_text
@@ -167,7 +167,7 @@ def _recording_file(quote: Mapping[str, Any]) -> int:
     recorded in several files; 0 for one file or none, and for the first file of a quote
     that names no file count, as a `search.query` hit's does: file 1 alone does not say
     the meeting had several."""
-    file, files = _count(quote.get("recording_file")), _count(quote.get("recording_files"))
+    file, files = as_count(quote.get("recording_file")), as_count(quote.get("recording_files"))
     return file if file >= 2 or (file and files >= 2) else 0
 
 
@@ -278,10 +278,6 @@ def _version(row: Mapping[str, Any]) -> str:
 
 def _ms(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
-
-
-def _count(value: object) -> int:
-    return value if type(value) is int and value > 0 else 0
 
 
 __all__ = [

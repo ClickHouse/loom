@@ -323,16 +323,18 @@ reasons. A complete count does not make a shorter top list exhaustive.
 ### Citation fields
 
 A verified citation carries the display and evidence fields of the item its read
-returned, copied from that receipt alone and never from the citation's text. A field the
-item lacks is `""`, empty or false, and an unverified or help citation carries none. The
+returned, copied from the receipt it matched, or for a decision from every receipt that
+holds its version ([decision citations](#decision-citations)), and never from the
+citation's text. A field the item lacks is `""`, empty or false, and an unverified or help
+citation carries none. The
 stream's `loom.citations` event, the whole chat response and `assistant.ask` carry the
 same fields.
 
 | Field                       | What it holds                                                                                |
 | --------------------------- | -------------------------------------------------------------------------------------------- |
-| `title`, `link`             | The item's title, and its https link (`""` for none).                                        |
+| `title`, `link`             | Its title and https link (`""` for none); for a decision, its quote's source title and link. |
 | `modified_at`, `created_at` | When it last changed (for a decision, its `said_at`) and was created at its source, ISO UTC. |
-| `date`, `date_kind`         | The modified date, else the created one, and which one it is.                                |
+| `date`, `date_kind`         | The modified date (for a decision, its `said_at`), else the created one, and which it is.    |
 | `synced_at`                 | When its source last confirmed the copy current.                                             |
 | `source`, `source_kind`     | The source that wrote the copy, and its kind.                                                |
 | `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.                                 |

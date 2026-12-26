@@ -104,11 +104,10 @@ def _cited_version(citation: Citation) -> str:
 
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
-# The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's version.
+# The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's
+# version; it reads a `search.query` section's hit and a `memory.history` row directly, and
+# no other op's result.
 _MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
-# Those and the reads it finds the version in directly: a `search.query` section's hit and
-# a `memory.history` row.
-_MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history"}
 
 
 def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -> bool:
@@ -175,8 +174,10 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             ),
             None,
         )
+    if citation.kind == "memory" and op not in _MEMORY_WALKED:
+        return None
     for node in result_nodes(result):
-        if citation.kind == "memory" and op in _MEMORY_WALKED:
+        if citation.kind == "memory":
             key = None
             if op == "memory.get" and node is result and result.get("found"):
                 key = result.get("canonical_key") or receipt.arguments.get("memory_key")
@@ -269,7 +270,7 @@ def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any
     matches = [
         (receipt, node)
         for receipt in receipts
-        if receipt.op in _MEMORY_READS and (node := _matching_node(citation, receipt)) is not None
+        if (node := _matching_node(citation, receipt)) is not None
     ]
     if not matches:
         return None, _UNREAD

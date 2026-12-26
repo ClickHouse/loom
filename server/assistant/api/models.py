@@ -359,9 +359,10 @@ class AssistantCitation(BaseModel):
     # For a verified help citation, the section's anchor on its rendered page; '' for the
     # whole page and for every other kind.
     anchor: str = ""
-    # The fields below are copied from the item of the read a verified citation matched;
-    # each is '', empty or false on an unverified or help citation, and where that read
-    # carried none.
+    # The fields below are copied from the item of the read a verified citation matched,
+    # and a decision's `decision`, `title`, `link` and `modified_at`, and so its `date`,
+    # from every read that holds its version; each is '', empty or false on an unverified
+    # or help citation, and where those reads carried none.
     title: str = Field(
         default="",
         description=(
