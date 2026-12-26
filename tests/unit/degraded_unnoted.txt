@@ -858,6 +858,8 @@ server/memory/app/set_commit.py::count_attribute_tags::1                        
 server/memory/app/set_commit.py::count_write::1                                        telemetry
 server/memory/app/standing.py::as_successor::1                                         write
 server/memory/app/standing.py::behind.one::1                                           write
+server/memory/app/stored_advice.py::_compute_and_store::1                              write
+server/memory/app/stored_advice.py::get::1                                             full_answer_fallback  # a compute under the lease that raised: the stored advice, whole and younger than twice its TTL, serves
 server/memory/app/trajectory_notes.py::distill_events::1                               logged_only_nonanswer
 server/memory/app/trajectory_notes.py::distill_events::2                               logged_only_nonanswer
 server/memory/app/trajectory_notes.py::distill_notes::1                                logged_only_nonanswer
