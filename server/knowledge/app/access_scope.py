@@ -4,13 +4,11 @@ check over the copy's list (docs/architecture/content-shards.md#access-groups).
 
 A request carries principals, never groups: a reader of a namespace of per-file shares may
 read tens of millions of groups, and the statement joins `access_members` on its candidates'
-groups instead. A person's principals (`groups_domain.principals`) are their verified
-addresses, the owner keys of their handle and of each address, and the upstream groups whose
-current membership row names one of the addresses, every one, uncapped. They are kept per
+groups instead. A person's principals (`groups_domain.principals`) include every upstream
+group whose current membership row names one of their addresses, uncapped. They are kept per
 reader for the narrowing only, under the grant fence (`grant_cache.fresh`, an org's grant
-and group marks), so a lagging copy only costs that reader recall until it is read again.
-A bot reads as the principals its sources map it to, and a caller with no person as
-`anyone`.
+and group marks), so a lagging copy only costs that reader recall until it is read again. A
+bot reads as the principals its sources map it to, and a caller with no person as `anyone`.
 
 Main judges a mirrored copy's list: the process runs `ReadPlan.admits` over the copy's
 list, its group's list with the time the head keeps, with the plan's group evidence read on
