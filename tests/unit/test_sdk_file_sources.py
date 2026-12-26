@@ -200,6 +200,7 @@ def test_one_source_must_support_each_part_of_a_list():
         "Where does checkout record invoice currency and round fractional charges?",
         "Where does checkout record invoice currency as well as round fractional charges?",
         "Where does checkout record invoice currency, process an order, and round fractional charges?",
+        "Where does checkout record invoice currency before it rounds fractional charges?",
     ):
         assert local.shortlist(one, expected_commit=_COMMIT) == ("src/jobs.py",)
     for split in (
@@ -444,6 +445,10 @@ def test_context_cannot_supply_a_missing_declaration(question):
             "record_invoice_currency",
             "Where is record_invoice_currency defined for fractional charges?",
         ),
+        (
+            "refund",
+            "Where is refund defined for recording invoice currency before rounding fractional charges?",
+        ),
     ],
 )
 def test_matching_declarations_can_still_support_definition_questions(name, question):
@@ -468,3 +473,54 @@ def test_source_questions_use_the_catalog_whitespace_rules(padding):
     assert local is not None
     assert local.shortlist(padding + _CHARGE + padding, expected_commit=_COMMIT) == ("src/jobs.py",)
     assert not local.shortlist(_CHARGE.replace("invoice ", "invoice\n"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "before it resumes delivery",
+        "after the queue resumes delivery",
+        "before delivery resumes",
+        "when the queue resumes delivery",
+        "once it resumes delivery",
+        "until delivery resumes",
+        "if delivery resumes",
+        "after delivery",
+        "during delivery",
+        "as it resumes delivery",
+        "to resume delivery",
+    ],
+)
+def test_a_second_action_needs_its_own_source_support(condition):
+    question = f"Where does checkout record invoice currency {condition}?"
+    catalog = _catalog(_SOURCES)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is refund defined for Checkout invoice currency?",
+        "Where is refund implemented for Checkout invoice currency?",
+        "Which file declares refund for Checkout invoice currency?",
+        "Show the definition of refund for Checkout invoice currency",
+        "Where does Checkout implement refund for invoice currency?",
+        "Where is refund in Checkout defined for invoice currency?",
+        "Where is the refund method on Checkout for invoice currency?",
+    ],
+)
+@pytest.mark.parametrize("other", ["def refund(): pass\n", ""])
+def test_the_contextual_name_cannot_stand_in_for_the_requested_declaration(question, other):
+    sources = {
+        **_SOURCES,
+        "src/jobs.py": _SOURCES["src/jobs.py"].replace("process_order", "Checkout"),
+        "src/other.py": other,
+    }
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(question, expected_commit=_COMMIT)

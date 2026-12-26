@@ -59,14 +59,23 @@ _SKIP = (
 )
 _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|why)\b", re.I)
 _DEFINITION = re.compile(
-    r"\b(?:defin(?:e[ds]?|ing|itions?)|declar(?:e[ds]?|ing|ations?)|implement(?:s|ed|ing|ations?)?)\b",
+    r"\b(?:defin(?:e[ds]?|ing|itions?)|declar(?:e[ds]?|ing|ations?)|implement(?:s|ed|ing|ations?)?"
+    r"|(?:where\s+is|show|find|locate)\s+(?:the\s+)?(?:\w+\s+)?(?:function|method|class))\b",
+    re.I,
+)
+_DEFINITION_TARGET = re.compile(
+    r"(?:where\s+is\s+([a-z_]\w*)\s+(?:defined|declared|implemented)"
+    r"|(?:(?:which|what)\s+file\s+(?:defines|declares|implements)"
+    r"|(?:show|find|locate|where\s+is)\s+(?:the\s+)?(?:definition|declaration|implementation)\s+of)"
+    r"\s+([a-z_]\w*))(?=\s+(?:for|in|with|when)\b|[.?]?$)",
     re.I,
 )
 _SEPARATOR = re.compile(
-    r"(?:,\s*)?\b(?:and|or|plus|while|(?:before|after)(?=\s+[a-z]+ing\b)"
-    r"|as\s+well\s+as|alongside|(?:along|together)\s+with|in\s+addition\s+to)\b|,",
+    r"(?:,\s*)?\b(?:and|or|plus|while|when|whenever|once|until|if|since|because|as\s+soon\s+as"
+    r"|as\s+well\s+as|as|alongside|(?:along|together)\s+with|in\s+addition\s+to)\b|,",
     re.I,
 )
+_TEMPORAL = re.compile(r"\b(?:before|after|during)\b", re.I)
 _MULTIPLE = re.compile(
     r"(?:^|[.!]\s+|\b(?:please|you)\s+)trace\b"
     r"|\bboth\b.*\band\b"
@@ -108,6 +117,24 @@ def _question(query: str) -> bool:
         and len(_REQUEST.findall(query)) <= 1
         and _SKIP.isdisjoint(re.findall("[a-z]+", query.lower()))
     )
+
+
+def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
+    parts = []
+    modifiers: set[bytes] = set()
+    for item in _SEPARATOR.split(query):
+        head, *tail = _TEMPORAL.split(item)
+        parts.append(tuple(_terms(head)))
+        for text in tail:
+            words = tuple(_terms(text))
+            # A single event like "after rollback" qualifies the preceding action.
+            # It must occur in the source but need not distinguish the file alone.
+            if len(text.split()) == len(words) == 1:
+                modifiers.update(words)
+                parts[-1] += words
+            else:
+                parts.append(words)
+    return parts, modifiers
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -328,9 +355,13 @@ class SourceCatalog:
                 return False
             if name.lower() not in _COMMON and len(name) > 1:
                 names.add(name)
-        definition = _DEFINITION.search(query)
-        if definition and not names:
-            return False
+        definition = _DEFINITION.findall(query)
+        if definition:
+            # A declaration mentioned as context cannot stand in for the requested name.
+            target = _DEFINITION_TARGET.match(query)
+            if len(definition) != 1 or target is None:
+                return False
+            names.add(target[1] or target[2])
         for name in names:
             rows = self.catalog._matches(name)
             if (definition and not rows) or any(d.path != winner.path for d in rows):
@@ -380,7 +411,7 @@ class SourceCatalog:
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths or len(query) > 256 or not query.isprintable() or not _question(query):
             return paths
-        parts = [tuple(_terms(part)) for part in _SEPARATOR.split(query)]
+        parts, modifiers = _parts(query)
         terms = sorted({term for part in parts for term in part})
         anchors = _ordered_anchors(query)
         if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
@@ -396,7 +427,13 @@ class SourceCatalog:
             best.document <= r.document or best.score <= r.score for r in rivals
         ):
             return ()
-        if not best.supported or not self._supports_names(query, terms, anchor, best.doc):
+        if not best.supported or not modifiers.issubset(best.doc.positions):
+            return ()
+        # Even without a separator, two adjacent words found only elsewhere are a conflict.
+        missing = {w for w in terms if w in self._weights and w not in best.doc.positions}
+        if any(a in missing and b in missing for a, b in adjacent):
+            return ()
+        if not self._supports_names(query, terms, anchor, best.doc):
             return ()
         if len(parts) > 1 and any(not self._supports_part(part, best.doc) for part in parts):
             return ()
