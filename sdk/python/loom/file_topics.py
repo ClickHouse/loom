@@ -10,6 +10,12 @@ from pathlib import PurePosixPath
 
 from loom.file_selection import _parts, _root, _spelling
 
+_QUALIFIER = re.compile(
+    r"\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|unless|"
+    r"without|but|rather\s+than|instead\s+of|(?:and|or)\s+(?:how|why|what|which|where|who))\b",
+    re.I,
+)
+
 
 def _terms(words: Iterable[str]) -> tuple[str, ...]:
     return tuple(w for w in words if len(w) >= 4 and w not in ("from", "with", "into"))
@@ -195,6 +201,10 @@ def _rival(
 
 def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     """Check competing filenames and directories before suggesting a declaration."""
+    # A module can name the subject without implementing the condition on it.
+    # Leave those questions to source passages or the live index.
+    if _QUALIFIER.search(query):
+        return ()
     words = re.findall(r"[a-zA-Z]{3,}", query.lower())
     roots = {_root(word) for word in words}
     adjacent = list(zip(words, words[1:], strict=False))
