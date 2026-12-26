@@ -34,6 +34,7 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.schema import preflight
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
 from server.core.vectors.index import budget, methods, warm
@@ -308,8 +309,6 @@ async def test_a_scope_the_class_does_not_take_is_invalid(
 async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
     world: World, version: str
 ) -> None:
-    from server.core.schema import preflight
-
     world.version = version
     refused = await _refused(world, PreconditionFailedError, "not_eligible")
     assert refused.message == preflight.floor_refusal(version)
@@ -319,7 +318,6 @@ async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
     ("change", "method", "sentence"),
     [
         ({"version": RuntimeError("down")}, "hnsw", rules.VERSION_UNREAD),
-        ({"namespace_retention_days": 30}, "hnsw", rules.RETENTION),
         ({"weight": RuntimeError("down")}, "hnsw", rules.BUDGET_UNREAD),
         ({"weight": RuntimeError("down")}, "ivf", rules.BUDGET_UNREAD),
     ],
@@ -417,7 +415,6 @@ async def test_a_scan_is_never_refused_by_a_deployment_state(
 ) -> None:
     world.indexed(vi.READY)
     world.version, world.weight = RuntimeError("down"), RuntimeError("down")
-    world.namespace_retention_days = 30
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
 
     answer = await _set("codes_first")
@@ -488,13 +485,26 @@ async def test_a_build_past_the_budget_is_no_refused_entry_of_the_status(world: 
 
 
 async def test_refused_holds_the_deployment_states_of_each_method(world: World) -> None:
-    world.namespace_retention_days = 30
-    assert _scope(await _status()).refused == {"hnsw": rules.RETENTION}
+    world.version = RuntimeError("down")
+    assert _scope(await _status()).refused == {"hnsw": rules.VERSION_UNREAD}
     world.weight = RuntimeError("down")
     assert _scope(await _status()).refused == {
-        "hnsw": rules.RETENTION,
+        "hnsw": rules.VERSION_UNREAD,
         "ivf": rules.BUDGET_UNREAD,
     }
+
+
+async def test_a_namespace_whose_chunks_expire_takes_hnsw(world: World) -> None:
+    """Index rows expire with their chunks: a chunk retention refuses nothing, and the
+    status counts the chunks not past their expiry, the ones an index holds."""
+    world.ttl_days, world.chunks = 30, 250_000
+    world.row.update(method="codes_first", build=vi.OFF, build_detail="{}")
+
+    assert _scope(await _status()).refused == {}
+    answer = await _set()
+
+    assert answer.changed and world.wrote()[-1] == (NS, vi.METHOD, vi.HNSW)
+    assert _scope(answer).rows == 250_000
 
 
 def test_the_methods_and_scopes_are_closed() -> None:
@@ -570,10 +580,10 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     class's presence. The deployment states are read only for a graph or clusters, or an
     answer that holds the documents class's refusals."""
     calls: list[str] = []
-    weigh, present, retention = (
+    weigh, present, version = (
         budget.weigh,
         methods.classes_present,
-        option.namespace_retention_days,
+        preflight.oldest_replica_version,
     )
 
     def counted(name: str, read: Any) -> Any:
@@ -585,20 +595,20 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
 
     monkeypatch.setattr(budget, "weigh", counted("weigh", weigh))
     monkeypatch.setattr(methods, "classes_present", counted("present", present))
-    monkeypatch.setattr(option, "namespace_retention_days", counted("retention", retention))
+    monkeypatch.setattr(preflight, "oldest_replica_version", counted("version", version))
     world.row["method"] = "codes_first"
 
     await _set(dry_run=True)
-    assert calls == ["weigh", "retention"]
+    assert calls == ["weigh", "version"]
     calls.clear()
     await _set()
-    assert calls == ["weigh", "retention", "present"]
+    assert calls == ["weigh", "version", "present"]
     calls.clear()
     await _set("exact", vector_class="memory", dry_run=True)
     assert calls == ["weigh"]
     calls.clear()
     await _set("exact", vector_class="memory")
-    assert calls == ["weigh", "present", "retention"]
+    assert calls == ["weigh", "present", "version"]
 
 
 async def test_a_write_that_fails_part_way_drops_the_cached_state(
@@ -1313,7 +1323,6 @@ _TEMPLATES = [
     rules.ORG_SHARE_EXCEEDED,
     rules.VERSION_UNREAD,
     rules.RESERVED,
-    rules.RETENTION,
     rules.BUDGET_UNREAD,
     rules.GRAPH_IN_PLACE,
     rules.INDEX_STATE_UNREAD,

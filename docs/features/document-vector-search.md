@@ -159,7 +159,6 @@ A set is refused, and writes nothing, with one sentence:
 | -------------------------------------------------------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------- |
 | 409 `not_eligible`: a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread       | `hnsw`          | ClickHouse is upgraded                                                                        |
 | 409 `not_eligible`: the namespace is an access mirror or a code store                                                                  | `hnsw`, `ivf`   | never: Loom keeps those for its own rows                                                      |
-| 409 `not_eligible`: chunks expire by a retention on the deployment or the namespace                                                    | `hnsw`          | the retention is removed                                                                      |
 | 409 `not_eligible`: the budget cannot be read: ClickHouse reports no vector index cache size                                           | `hnsw`, `ivf`   | it does                                                                                       |
 | 409 `not_eligible`: the namespace may still hold a graph, which nothing drops once the method is `ivf`                                 | `ivf`           | a scan is set and the index build has dropped the graph, a few minutes later                  |
 | 422 `budget_exceeded` or `org_share_exceeded`: the graph or router would pass the vector index memory budget, or the org's share of it | `hnsw`, `ivf`   | another namespace is set to a scan, or a platform admin raises the setting the sentence names |
@@ -237,6 +236,29 @@ replica has not loaded, and every one under `replica="unread"` when the build co
 read the replica list.
 [`LoomVectorIndexCold`](../operations/alerts.md#loomvectorindexcold) fires when one
 stays above zero for 15 minutes.
+
+## Retention
+
+A namespace whose chunks expire, by `LOOM_RETENTION_CHUNKS_DAYS` or its own
+`retention_days`, takes the index like any other. Each index row carries its chunk's
+`created_at`, and the index table takes the TTL of `chunks` without its warm tier, so a
+row expires at the same instant as its chunk and leaves at the table's next TTL merge.
+ClickHouse picks one per partition at most every `merge_with_ttl_timeout` (4 hours by
+default), and on the index table the merge builds the merged part's graph, which can
+take as long again. A search never returns a chunk its TTL removed: every row a search
+returns is read from `chunks`. An expired chunk is returned, by the scan as through the
+index, until the TTL merge of `chunks` removes it. A build copies no chunk past its
+expiry, and the hourly audit builds the index again when it finds rows more than twice
+`merge_with_ttl_timeout` past their expiry; the index serves until the new one moves in.
+Rows that expired while a build ran wait for the TTL merge of the parts it moved in: the
+audit builds again for them no sooner than twice that period and an hour after the build
+ends. Under the Postgres authority a namespace's `retention_days` leaves its chunks and
+their index rows alone, as it leaves the documents; `LOOM_RETENTION_CHUNKS_DAYS` still
+applies to both.
+
+A build that began while a server that writes index rows without their chunk's time was
+live is built again once none is, in a namespace whose chunks expire: until then its
+rows may hold the time of their copy.
 
 ## The vector index memory budget
 

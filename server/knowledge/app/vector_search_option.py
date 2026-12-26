@@ -80,7 +80,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, Method, VectorClass
 from server.embedding import get_embedder
-from server.identity.app.registration import namespace_retention_days
+from server.identity.app import retention_stamp
 from server.knowledge.api.models_vector_search import (
     ClassStatus,
     DryRun,
@@ -174,15 +174,11 @@ async def _weigh(org: str, namespace: str, cls: VectorClass) -> budget.Weight | 
 
 async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
     """The deployment states that decide whether a graph or clusters may be set."""
-    retention = settings.retention_chunks_days > 0 or (
-        await namespace_retention_days(org, namespace) > 0
-    )
     version = await _read("ClickHouse version", preflight.oldest_replica_version(get_client()))
     return rules.Facts(
         namespace_is_reserved=is_reserved_name(namespace),
         clickhouse_version=version,
         clickhouse_refusal="" if version is None else preflight.floor_refusal(version),
-        retention=retention,
         budget_read=budget_read,
     )
 
@@ -191,7 +187,7 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 class _Documents:
     """What the documents class reads beyond its state rows: the namespace's state, the
     serving model and its query width, the width the graph table declares, and the live
-    chunk rows."""
+    chunk rows, not past their expiry under a retention."""
 
     index: vi.IndexState
     model: str
@@ -204,7 +200,11 @@ async def _documents(org: str, namespace: str) -> _Documents:
     embedder = get_embedder()
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
-    rows = await repo.live_chunks(org, namespace, model=model)
+    # A build copies no chunk past its expiry: an index holds the live chunks not past
+    # it (`server/knowledge/store/vector_index.py`).
+    scope = (org, namespace)
+    days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
+    rows = await repo.live_chunks(org, namespace, model=model, days=days)
     with own_write_reads():
         index = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
     return _Documents(index, model, embedder.dim, dims, rows)

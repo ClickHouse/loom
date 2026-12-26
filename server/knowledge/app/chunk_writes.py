@@ -38,6 +38,9 @@ A chunk write to a namespace with no method row costs one cached state lookup, i
 statement and its chunk statement. A tag rewrite copies many documents' chunks in one
 statement (`copy_revisions`), and their copy and index rows in one more each. Retiring
 and deleting chunks write nothing to the index table.
+
+An index row carries its chunk's `created_at` and retention stamps, so the two expire
+together: a copy gives both statements one time and the target's stamps.
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from server.auth import machines
 from server.core import governance_journal
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
@@ -59,6 +63,7 @@ from server.core.vectors.index import ivf
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.identity.app import retention_stamp
 from server.knowledge.app import ivf_routers
 from server.knowledge.domain import vector_copy, vector_index
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -196,7 +201,7 @@ async def copy_revision(
     rows first, then its index rows when that namespace's method is `hnsw`, then the
     chunks, without their vectors once the fleet stores none (`vectors_dropped`). Whether
     every chunk landed."""
-    stamp = await _target_stamp(org, to_namespace)
+    stamp, created_at = await _copy_stamp(org, to_namespace)
     if vector_copy.holds(to_namespace):
         async with _copy_write([to_namespace]):
             await vector_copy_repo.copy_revision_rows(
@@ -229,6 +234,8 @@ async def copy_revision(
                 to_version=to_version,
                 model=get_embedder().model_name,
                 dim=width,
+                stamp=stamp,
+                created_at=created_at,
                 shown=shown,
             )
     return await chunks_repo.copy_revision(
@@ -241,6 +248,7 @@ async def copy_revision(
         to_version=to_version,
         to_revision=to_revision,
         stamp=stamp,
+        created_at=created_at,
         flags=flags,
         labels=labels,
         drop_vector=await _drops(to_namespace),
@@ -256,7 +264,7 @@ async def copy_revisions(
     stores none (`vectors_dropped`). Whether every chunk landed."""
     if not moves:
         return True
-    stamp = await _target_stamp(org, namespace)
+    stamp, created_at = await _copy_stamp(org, namespace)
     if vector_copy.holds(namespace):
         async with _copy_write([namespace]):
             await vector_copy_repo.copy_revisions_rows(org, namespace, moves, stamp=stamp)
@@ -264,10 +272,21 @@ async def copy_revisions(
     if width:
         async with _index_write(namespace):
             await vector_index_repo.copy_revisions_rows(
-                org, namespace, moves, model=get_embedder().model_name, dim=width
+                org,
+                namespace,
+                moves,
+                model=get_embedder().model_name,
+                dim=width,
+                stamp=stamp,
+                created_at=created_at,
             )
     return await chunks_repo.copy_revisions(
-        org, namespace, moves, stamp=stamp, drop_vector=await _drops(namespace)
+        org,
+        namespace,
+        moves,
+        stamp=stamp,
+        created_at=created_at,
+        drop_vector=await _drops(namespace),
     )
 
 
@@ -281,24 +300,34 @@ async def unretire(
     org: str, namespace: str, source_uri: str, versions: Sequence[int], at: datetime
 ) -> None:
     """A restore's un-retirement of a document's ingestions (`restore.unretire`), their
-    index rows filled first when the namespace's method is `hnsw`. Their copy rows were
-    kept when they were retired."""
+    index rows filled first when the namespace's method is `hnsw`: of the chunks not
+    past their expiry, as a build fills them. Their copy rows were kept when they were
+    retired."""
     width = await _width_of_index(org, namespace)
     if width:
+        scope = (org, namespace)
+        days = await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope})
         async with _index_write(namespace):
             await vector_index_repo.fill_versions(
-                org, namespace, source_uri, versions, model=get_embedder().model_name, dim=width
+                org,
+                namespace,
+                source_uri,
+                versions,
+                model=get_embedder().model_name,
+                dim=width,
+                days=days[scope],
             )
     await restore_repo.unretire(org, namespace, source_uri, versions, at)
 
 
-async def _target_stamp(org: str, namespace: str) -> tuple[int, int, int]:
-    """The retention stamps (`retention_days`, `org_retention_days`, `warm_days`) of the
-    rows a copy writes into the namespace: its copy rows' and its chunks'."""
-    from server.identity.app import retention_stamp
-
-    stamped = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
-    return stamped.retention_days, stamped.org_retention_days, stamped.warm_days
+async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], datetime]:
+    """What a copy into `namespace` gives the rows it writes: the namespace's retention
+    stamps (`retention_days`, `org_retention_days`, `warm_days`), which its copy rows,
+    index rows and chunks take, and one time, to the second, which the chunks and their
+    index rows take, so the two cross their expiry together."""
+    found = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
+    stamp = (found.retention_days, found.org_retention_days, found.warm_days)
+    return stamp, naive_utc_now_seconds()
 
 
 async def _width_of_index(org: str, namespace: str) -> int:
