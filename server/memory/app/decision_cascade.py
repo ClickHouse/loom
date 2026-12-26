@@ -61,6 +61,9 @@ from server.memory.app.decision_cascade_acts import (
     Batch,
     act,
     act_deletes,
+    act_versions,
+    by_version,
+    frozen_of,
     retire_for_privacy,
     verdict_of,
 )
@@ -119,6 +122,8 @@ PUBLIC: Final = frozenset(
         "backfilled",
         "namespaces",
         "review_records_backfilled",
+        "versions_purged",
+        "versions_retired",
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
@@ -682,17 +687,27 @@ async def _decide_batch(
     res: SweepResult,
 ) -> None:
     """Decide each key and act; the deletes run their phase 1 together, then their purge
-    unless the mutation tables are behind. The keys whose act changed what their lineage
-    keeps send their lineage link sets together once every act is done (`_relink`)."""
+    unless the mutation tables are behind. Once every live server keeps one record per
+    mined decision, a served decision some of whose documents a removal took is judged
+    version by version first (`act_versions`), and the whole decision's verdict runs only
+    when no version stays. The keys whose act changed what their lineage keeps send their
+    lineage link sets together once every act is done (`_relink`)."""
     now = utc_now()
     deletes = []
     relink: list[str] = []
+    versions_ready: bool | None = None
     for row in rows:
         if not batch.edges.get(row.memory_key):
             continue  # every edge deleted since the candidate read
         verdict = verdict_of(batch, row.memory_key, authors, others, now)
+        if verdict is not None and by_version(batch, row.memory_key):
+            if versions_ready is None:
+                versions_ready = await decision_gates.versions_ready()
+            if versions_ready:
+                frozen = frozen_of(batch, row.memory_key, authors) or ""
+                verdict = await act_versions(batch, row.memory_key, verdict, frozen, now)
         if verdict is None:
-            res.leave([row])  # a served row whose author was not read
+            res.leave([row])  # an author not read, or a version act left for the next pass
         elif verdict.action == "delete":
             deletes.append((row, verdict))
         elif verdict.action not in RELINKED:

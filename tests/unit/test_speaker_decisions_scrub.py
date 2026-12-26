@@ -175,6 +175,34 @@ async def test_the_people_tags_are_cleared_over_heads_read_again_after_a_content
     assert written == [[{"over": 5, "tags": ["decision", "decision:owner:pk-ben"]}]]
 
 
+async def test_a_clear_of_the_own_row_leaves_another_writer_s_row_at_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the people tags a removal of a decision's source takes off the
+    extractor's row are taken off another writer's row at the same key too."""
+    own, other = ("acme", *KEY), ("acme", KEY[0], "agent-b", "-", "-", KEY[4])
+    tags = ["decision", f"decision:owner:{KEYS[0]}"]
+    read: list[Any] = []
+
+    async def tagged_heads(*_a: Any, **_kw: Any) -> list[Any]:
+        return [other, own]
+
+    async def rows_by_identity(idents: Any, **_kw: Any) -> dict[Any, Any]:
+        read.extend(idents)
+        return {i: SimpleNamespace(tags=tags, version=3) for i in idents}
+
+    async def insert(rows: Any, heads: Any) -> None:
+        return None
+
+    monkeypatch.setattr(sd.purge_store, "tagged_heads", tagged_heads)
+    monkeypatch.setattr(sd, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(sd, "build_memory_version_row", lambda head, **kw: kw)
+    monkeypatch.setattr(sd, "version_over", lambda head, version: version)
+    monkeypatch.setattr(sd, "insert_versions_over_heads", insert)
+    assert await sd.clear_people("acme", KEY, KEYS, own_row=True) == 1
+    assert read == [own]
+
+
 async def test_a_scrub_stamps_the_edges_reports_those_left_and_redacts_each_memory_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -206,8 +234,8 @@ async def test_a_scrub_stamps_the_edges_reports_those_left_and_redacts_each_memo
     monkeypatch.setattr(sd.store, "stamp_versions", stamp)
     monkeypatch.setattr(sd.store, "unstamped", unstamped)
     monkeypatch.setattr(sd.purge_store, "version_ids", version_ids)
-    monkeypatch.setattr(sd, "find_history_target", target)
-    monkeypatch.setattr(sd.curation, "redact_version", redact)
+    monkeypatch.setattr(sd.decision_purge, "find_history_target", target)
+    monkeypatch.setattr(sd.decision_purge.curation, "redact_version", redact)
     assert await sd.scrub_versions("acme", KEY, {R1: (3, 2)}, redacted_by="erasure") == 1
     assert stamped == [([R1], R2)]
     assert [(v, m) for v, m, _ in redacted] == [(2, "m-1"), (3, "m-1")]
@@ -239,8 +267,8 @@ async def test_a_memory_version_that_is_the_live_head_again_is_reported_left(
     monkeypatch.setattr(sd.store, "stamp_versions", none_left)
     monkeypatch.setattr(sd.store, "unstamped", none_left)
     monkeypatch.setattr(sd.purge_store, "version_ids", version_ids)
-    monkeypatch.setattr(sd, "find_history_target", target)
-    monkeypatch.setattr(sd.curation, "redact_version", redact)
+    monkeypatch.setattr(sd.decision_purge, "find_history_target", target)
+    monkeypatch.setattr(sd.decision_purge.curation, "redact_version", redact)
     assert await sd.scrub_versions("acme", KEY, {R1: (2, 3)}, redacted_by="erasure") == 1
 
 
