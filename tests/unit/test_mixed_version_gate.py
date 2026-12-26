@@ -1382,6 +1382,9 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
     assert len(scenario.failures) == failures, scenario.failures
     if fault == "refuses-the-grant":
         assert steps == []
+        assert scenario.failures == [
+            "N grants gate-labeller@example.com a read of the gate's namespace"
+        ]
         return
     # Every ask, and every label on an asked run, comes from the one granted viewer.
     (asker,) = set(askers.values())
