@@ -202,7 +202,6 @@ class Plan:
     async def check(self, candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
         # A live check asks a source about each copy past its recheck age: locate asks none.
         assert live is False, "locate asks no source"
-        set_query_tag("knowledge.mirror.check")  # as the real check tags its reads
         if self.failed:
             return []
         pairs = [(c["namespace"], c["source_uri"]) for c in candidates]

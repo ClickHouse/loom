@@ -462,9 +462,7 @@ async def _admitted(plan: source_access.ReadPlan, rows: Sequence[Mapping[str, An
     out: set[Pair] = set()
     for part in ch_params.chunks(pairs):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]
-        # The check tags its own reads: the call's tag is back for every read after it.
-        with query_tag(current_query_tag()):
-            checked = await plan.check(candidates, live=False)
+        checked = await plan.check(candidates, live=False)
         if plan.failed:
             raise BackendUnavailableError(_UNREAD)
         out.update(
