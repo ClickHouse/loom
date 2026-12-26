@@ -282,9 +282,14 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
 
 
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
-    """Separate location questions need separate evidence. One topic can hide another."""
-    # A call like Query.where() is a name within the question.
-    questions = re.finditer(r"(?<!\.)(?<!::)\bwhere\b(?!\(|(?:\.|::)\w)", query, re.IGNORECASE)
+    """Hold back a short list when the query asks for more locations."""
+    # Count question phrases so a SQL keyword or Query.where cannot add a question.
+    questions = re.finditer(
+        r"(?<!\.)(?<!::)\bwhere\s+(?:is|are|was|were|do|does|did|can|could|should|would|will|"
+        r"may|might|has|have|to)\b",
+        query,
+        re.IGNORECASE,
+    )
     for count, _ in enumerate(questions, start=1):
         if count > len(paths):
             return ()

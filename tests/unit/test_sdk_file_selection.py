@@ -692,3 +692,13 @@ async def test_a_member_named_where_is_not_a_second_request(name: str) -> None:
             f"Where is {name} defined?", namespace="code-lib"
         )
         assert result.shortlist == expected
+
+
+async def test_a_sql_keyword_does_not_request_a_second_file() -> None:
+    preview = _python_preview(
+        ("pkg/filters.py", "pkg.filters::compile_filter", "def compile_filter(sequence):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Where is the `WHERE` clause assembled in compile_filter?", namespace="code-lib"
+    )
+    assert result.shortlist == ("pkg/filters.py",)

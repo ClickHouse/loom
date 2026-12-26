@@ -535,3 +535,11 @@ def test_each_location_question_needs_its_own_candidate():
     linked = "Where does read_frame run and where does send_frame enqueue it?"
     assert catalog.shortlist(linked, expected_commit=_HEAD) == ("lib/parse.py", "lib/send.py")
     assert not catalog.shortlist(linked + "\nWhere does the queue drain?", expected_commit=_HEAD)
+
+
+def test_a_sql_keyword_is_not_an_extra_location_question():
+    catalog = _catalog(
+        _file("lib/filters.py", _symbol("Filters", "lib.filters::Filters", kind="class"))
+    )
+    query = "Where do filters build the SQL WHERE clause?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib/filters.py",)
