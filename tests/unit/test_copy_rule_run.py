@@ -637,7 +637,6 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
         "writer_rule": "person",
         "writer_kind": "person",
         "label_checked": True,
-        "label_unchecked_reason": "",
         "declaration": "",
         "derived_from_run": "",
     }

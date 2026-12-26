@@ -575,6 +575,8 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
             assert r.status_code == 200, r.text
     s.entity = f"Project {_canary()}"
     s.nonces.append(s.entity.split()[-1])
+    # Each memory the seed writes declares `labels: []`, content from outside Loom: tenant
+    # A's bot writes it having read nothing, or namespace A alone.
     for i in range(3):
         n = _canary()
         s.nonces.append(n)
@@ -595,6 +597,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
                 "memory_type": "semantic",
                 "entities": [s.entity],
                 "tags": ["canary"],
+                "labels": [],
             },
         )
         assert r.status_code == 200, r.text
@@ -616,6 +619,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
                     "memory_type": "semantic",
                     "relations": [[s.entity, "works_at", s.nonces[1]]],
                     "entities": [s.entity, s.nonces[1]],
+                    "labels": [],
                 }
             ],
         },
@@ -795,7 +799,10 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     s.nonces.append(n_rv)
     s.review_key = f"review_{n_rv}"
     for op, fields in (
-        ("memory.set", {"memory_key": s.review_key, "value": "The quarterly checklist."}),
+        (
+            "memory.set",
+            {"memory_key": s.review_key, "value": "The quarterly checklist.", "labels": []},
+        ),
         (
             "stewardship.assign",
             {
@@ -844,6 +851,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
                     **definition,
                     "memory_key": f"definition/{n_dn}-{days}",
                     "value": {"term": f"Metric {n_dn}", "body": f"Counted over {days} days."},
+                    "labels": [],
                 },
             )
             for days in (30, 90)
@@ -1066,7 +1074,8 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     s.nonces.append(n_read)
     s.read_key = f"canary_read_{n_read}"
     body = {"org": org, "namespace": s.ns_a, "agent": "a", "memory_key": s.read_key}
-    r = _post(control_plane_url, tok_a, "memory.set", {**body, "value": "read by the canary run"})
+    wrote = {**body, "value": "read by the canary run", "labels": []}
+    r = _post(control_plane_url, tok_a, "memory.set", wrote)
     assert r.status_code == 200, r.text
     r = httpx.post(
         f"{control_plane_url}/v1/memory.get",
@@ -1087,6 +1096,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
             "agent": "a",
             "block_key": "scratchpad",
             "content": f"scratch: the vault code is {n_wm}",
+            "labels": [],
         },
     )
     assert r.status_code == 200, r.text
@@ -1181,6 +1191,7 @@ def _seed_cited_proposal(base: str, tok_a: str, s: _Seed) -> None:
             "agent": "a",
             "memory_key": s.cited_key,
             "value": "The handbook keeps its canaries locked away",
+            "labels": [],
             "proposed": True,
             "citations": [{"ref": {"key": s.cited_uri, "version": 1}, "quote": _CITED_QUOTE}],
         },
@@ -1223,6 +1234,7 @@ def _seed_stale_citing_fact(base: str, tok_a: str, s: _Seed, mint_test_token: An
             "agent": "a",
             "memory_key": key,
             "value": "The handbook archives its retired canaries for a year",
+            "labels": [],
             "proposed": True,
             "citations": cited,
         },
@@ -1505,6 +1517,7 @@ def _seed_report_canaries(base: str, tok_a: str, s: _Seed) -> None:
             "memory_key": s.hash_key,
             "value": "Deploys wait for the release owner.",
             "memory_type": "semantic",
+            "labels": [],
         },
     )
     assert wrote.status_code == 200, wrote.text
@@ -1527,6 +1540,7 @@ def _seed_report_canaries(base: str, tok_a: str, s: _Seed) -> None:
                     "value": f"{end} depends on {s.path_mid}",
                     "memory_type": "semantic",
                     "entities": [end, s.path_mid],
+                    "labels": [],
                 }
                 for side, end in zip("ab", s.path_ends, strict=True)
             ],
@@ -2566,7 +2580,8 @@ def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     tokens = {user: pinned(user) for user in ("u-a", "u-b")}
     value = f"The {nonce} ledger closes on the third weekday of each month"
     row = {**ident, "user_id": "u-b", "memory_key": key, "memory_type": "semantic"}
-    written = _post(control_plane_url, tokens["u-b"], "memory.set", {**row, "value": value})
+    wrote = {**row, "value": value, "labels": []}  # read nothing first: declared outside Loom
+    written = _post(control_plane_url, tokens["u-b"], "memory.set", wrote)
     assert written.status_code == 200, written.text
 
     def hits(user: str) -> list[dict[str, Any]]:
@@ -3073,7 +3088,14 @@ def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> No
         control_plane_url,
         tokens["a_writer"],
         "memory.set",
-        {"org": "-", "namespace": seed.ns_a, "agent": "a", "memory_key": key, "value": nonce},
+        {
+            "org": "-",
+            "namespace": seed.ns_a,
+            "agent": "a",
+            "memory_key": key,
+            "value": nonce,
+            "labels": [],
+        },
     )
     assert r.status_code == 200, r.text
     memory_id = r.json()["memory_id"]
@@ -3162,10 +3184,10 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
     r = _post(control_plane_url, member, "memory.set", {**write, "value": nonce})
     assert r.status_code == 403, r.text[:200]
     assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
-    # Under a fresh token of the same claims: the read of A above would label the write,
-    # and no labelled write is stored.
+    # Under a fresh token of the same claims: the read of A above would refuse a write that
+    # declares content from outside Loom (`labels: []`), which this one does.
     fresh = mint_test_token(roles=["platform_admin"], **claims)
-    r = _post(control_plane_url, fresh, "memory.set", {**write, "value": nonce})
+    r = _post(control_plane_url, fresh, "memory.set", {**write, "value": nonce, "labels": []})
     assert r.status_code == 200, r.text[:200]
     memory_id = r.json()["memory_id"]
     r = _post(control_plane_url, admin, "memory.get", write)
@@ -3453,7 +3475,9 @@ def test_a_set_aside_reaches_only_team_rows_and_the_callers_own(
     key, unknown = f"hyp:canary-{tag}", f"hyp:never-{tag}"
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
     row = {**ident, "user_id": "u-a", "memory_key": key, "memory_type": "hypothesis"}
-    written = _post(control_plane_url, admin, "memory.set", {**row, "value": "a claim"})
+    written = _post(
+        control_plane_url, admin, "memory.set", {**row, "value": "a claim", "labels": []}
+    )
     assert written.status_code == 200, written.text
 
     def pinned(user: str) -> str:
@@ -3515,7 +3539,7 @@ def test_a_chain_through_another_users_row_counts_it_and_names_nothing(
         (theirs, "u-a", f"{canary} what u-a keeps"),
         (past, "u-b", "the step past it"),
     ):
-        body = {**ident, "user_id": user, "memory_key": key, "value": value}
+        body = {**ident, "user_id": user, "memory_key": key, "value": value, "labels": []}
         wrote = _post(control_plane_url, admin, "memory.set", body)
         assert wrote.status_code == 200, wrote.text
     for a, b in ((seed, theirs), (theirs, past)):
@@ -3592,7 +3616,14 @@ def test_a_tombstone_counts_other_authors_of_its_own_namespace_only(
         control_plane_url,
         bo,
         "memory.set",
-        {"org": org, "namespace": n2, "agent": "a", "memory_key": f"held:{tag}", "value": "x"},
+        {
+            "org": org,
+            "namespace": n2,
+            "agent": "a",
+            "memory_key": f"held:{tag}",
+            "value": "x",
+            "labels": [],
+        },
     )
     assert wrote.status_code == 200, wrote.text
     held, absent = f"held:{tag}", f"never:{tag}"
@@ -4719,6 +4750,7 @@ def test_apply_everywhere_other_org_reads_not_found(control_plane_url, seed, tok
         tokens["a_writer"],
         "memory.set",
         {
+            "labels": [],
             "org": seed.org,
             "namespace": seed.ns_a,
             "agent": "a",
@@ -5227,7 +5259,9 @@ def _conflicted_pair(base: str, owner: str, subject: str, org: str, ns: str) -> 
     )
     assert r.status_code == 200, r.text
     first = "Always use 2-space indentation"
-    r = _post(base, owner, "memory.set", {**ident, "memory_key": "style", "value": first})
+    r = _post(
+        base, owner, "memory.set", {"labels": [], **ident, "memory_key": "style", "value": first}
+    )
     assert r.status_code == 200, r.text
     wait_until(
         lambda: "style" in _post(base, owner, "memory.search", {**ident, "query": first}).text,
@@ -5238,7 +5272,12 @@ def _conflicted_pair(base: str, owner: str, subject: str, org: str, ns: str) -> 
         base,
         owner,
         "memory.set",
-        {**ident, "memory_key": "style_v2", "value": first + " throughout the project"},
+        {
+            "labels": [],
+            **ident,
+            "memory_key": "style_v2",
+            "value": first + " throughout the project",
+        },
     )
     assert r.status_code == 200, r.text
     rows = wait_until(
@@ -5339,8 +5378,9 @@ def test_older_lists_no_memory_of_another_user_namespace_or_label(
     ann = minted("ann", ns, other)
 
     def saved(token: str, key: str, value: str, **more: Any) -> httpx.Response:
+        # `labels: []`: each token here read nothing outside the namespace it writes.
         body = {"org": org, "namespace": ns, "agent": "a", "user_id": "u-a", **more}
-        body |= {"memory_key": key, "value": value, "memory_type": "semantic"}
+        body |= {"memory_key": key, "value": value, "memory_type": "semantic", "labels": []}
         r = _post(control_plane_url, token, "memory.set", body | {"wait_for_verdict": True})
         assert r.status_code == 200, r.text[:300]
         assert (r.json()["status"], r.json()["conflict_verdict"]) == ("active", "clear"), r.text
@@ -5491,6 +5531,7 @@ def test_mine_lists_and_counts_no_other_namespaces_captures(
         "proposed": True,
         "session_id": "s1",
         "source_trace": "conversation:t1",
+        "labels": [],
     }
     wrote = _post(control_plane_url, victim, "memory.set", body)
     assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text[:300]
@@ -5532,6 +5573,7 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
         owner,
         "memory.set",
         {
+            "labels": [],
             "org": org,
             "namespace": ns_v,
             "agent": "a",
@@ -5639,6 +5681,7 @@ def test_a_proposals_cursor_reads_back_only_in_its_own_scope(
             token,
             "memory.set",
             {
+                "labels": [],
                 "org": org,
                 "namespace": namespace,
                 "agent": "a",
@@ -5729,6 +5772,7 @@ def _suggested_across_users(
             tokens[user],
             "memory.set",
             {
+                "labels": [],
                 "org": org,
                 "namespace": ns,
                 "agent": "a",
@@ -6399,6 +6443,7 @@ def test_a_pending_join_request_reads_nothing(
         owner,
         "memory.set",
         {
+            "labels": [],
             "org": seed.org,
             "namespace": ns_p,
             "agent": "a",
@@ -6531,7 +6576,11 @@ def test_a_taken_up_search_serves_no_other_principals_namespace(
         return r
 
     ok(ann, "namespace.register", {**scope, "owner_email": "ann"})
-    ok(ann, "memory.set", {**scope, "agent": "a", "memory_key": "rules/code", "value": text})
+    ok(
+        ann,
+        "memory.set",
+        {"labels": [], **scope, "agent": "a", "memory_key": "rules/code", "value": text},
+    )
     # cat and dan hold a grant ann made, and only dan took the namespace up; bob holds none.
     for who in ("cat", "dan"):
         ok(ann, "grants.create", {**scope, "subject": f"{who}-{tag}", "role": "viewer"})
@@ -7530,7 +7579,7 @@ def test_curator_status_names_no_reader_for_any_role(
         control_plane_url,
         tokens["writer"],
         "memory.set",
-        {**body, "value": "The handover is written before five."},
+        {"labels": [], **body, "value": "The handover is written before five."},
     )
     assert r.status_code == 200, r.text[:300]
     # Four readers, each under names nothing else in the namespace holds.
@@ -8235,11 +8284,17 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
         {
             **at,
             "entries": [
-                {"source_uri": f"doc://bulk-r-{tag}", "content": _ANCHORED, "tags": tagged},
+                {
+                    "source_uri": f"doc://bulk-r-{tag}",
+                    "content": _ANCHORED,
+                    "tags": tagged,
+                    "labels": [],
+                },
                 {
                     "source_uri": f"doc://bulk-u-{tag}",
                     "content": _ANCHORED,
                     "tags": [f"repo:{_NO_REPO}"],
+                    "labels": [],
                 },
             ],
         },
@@ -9210,6 +9265,7 @@ def file_row(control_plane_url: str, mint_test_token) -> typing.Iterator[_FileRo
         row.owner,
         "memory.set",
         {
+            "labels": [],
             "org": org,
             "namespace": row.records,
             "agent": "pat",
@@ -10799,7 +10855,7 @@ def _cited_skill(base: str, mint_test_token: Any, label: str) -> dict[str, Any]:
         return r.json()
 
     memory = {"agent": "a", "memory_key": "k", "memory_type": "semantic", "value": f"gate {nonce}"}
-    memory_id = ok(author, "memory.set", cited, **memory)["memory_id"]
+    memory_id = ok(author, "memory.set", cited, **memory, labels=[])["memory_id"]
     run_id = ok(author, "run.begin", cited, agent="a", goal=f"answer {nonce}")["run_id"]
     text = f"---\nname: {name}\ndescription: Deploys.\n---\n\nRoll back with the last tag.\n"
     live = ok(author, "skill.save", home, files=[{"path": "SKILL.md", "text": text}])
@@ -11318,7 +11374,7 @@ def _held_then(
         is_service_account=True,
     )
     fields = ("org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type")
-    body = {name: row[name] for name in fields} | {"value": row["value"]}
+    body = {name: row[name] for name in fields} | {"value": row["value"], "labels": []}
     with granted(subject) if granted else contextlib.nullcontext():
         written = _post(base, writer, "memory.set", body)
     assert written.status_code == 200, written.text
@@ -11858,7 +11914,7 @@ def test_the_clean_up_report_of_another_user(control_plane_url, mint_test_token,
     ids = {}
     for user, key in keys.items():
         body = {**scope, "agent": "a", "user_id": user, "memory_key": key, "value": key}
-        wrote = _post(control_plane_url, whole, "memory.set", body)
+        wrote = _post(control_plane_url, whole, "memory.set", {**body, "labels": []})
         assert wrote.status_code == 200, wrote.text
         ids[key] = wrote.json()["memory_id"]
     # Under the Postgres authority the rows reach ClickHouse after the write.
@@ -12455,6 +12511,7 @@ def test_a_narrowed_token_refused_by_a_suite_reads_no_state_and_no_other_namespa
         "user_id": "u-1",
         "memory_key": key,
         "value": text,
+        "labels": [],
     }
     whole = _post(control_plane_url, token(ns, "writer"), "memory.set", body)
     assert whole.status_code == 409, whole.text
@@ -12873,7 +12930,9 @@ def test_a_narrowed_token_refused_by_a_suite_on_a_promotion_reads_no_state(
     )
     assert published.status_code == 200, published.text
     row = {**scope, "agent": "a", "user_id": "u-1", "memory_key": source}
-    wrote = _post(control_plane_url, token("writer"), "memory.set", {**row, "value": text})
+    wrote = _post(
+        control_plane_url, token("writer"), "memory.set", {"labels": [], **row, "value": text}
+    )
     assert wrote.status_code == 200, wrote.text
     promotion = {**row, "target_key": target}
 
@@ -13431,7 +13490,7 @@ def test_a_glossary_namespace_answers_no_other_principal(
     owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
     row = {**at, "agent": "-", "memory_key": f"definition/{nonce}"}
     value = {"term": nonce, "aliases": [f"{nonce}x"], "body": f"{nonce} vault ledger"}
-    definition = {**row, "value": value, "memory_type": "definition"}
+    definition = {**row, "value": value, "memory_type": "definition", "labels": []}
     wrote = _post(control_plane_url, owner, "memory.set", definition)
     assert wrote.status_code == 200, wrote.text[:300]
     got = _post(control_plane_url, owner, "memory.get", row)
@@ -13667,7 +13726,7 @@ def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
         return r.json()
 
     memory = {"agent": "a", "memory_key": "k", "memory_type": "semantic", "value": _canary()}
-    memory_id = ok(ann, "memory.set", {"namespace": theirs, **memory})["memory_id"]
+    memory_id = ok(ann, "memory.set", {"labels": [], "namespace": theirs, **memory})["memory_id"]
     run_id = ok(ann, "run.begin", {"namespace": theirs, "agent": "a", "goal": "answer"})["run_id"]
 
     def cited(token: str, namespace: str, kind: str, where: str, id: str) -> dict[str, Any]:
@@ -15672,6 +15731,7 @@ def test_a_narrowed_token_is_served_no_source_ref_outside_its_scope(
             writer,
             "memory.set",
             {
+                "labels": [],
                 "agent": "a",
                 "user_id": "u-1",
                 "memory_key": key,
@@ -15741,7 +15801,14 @@ def test_a_narrowed_token_is_named_no_same_text_key_outside_its_scope(
     for user, key in (("u-1", "refund_window"), ("u-2", theirs)):
         wrote = ok(
             writer,
-            {"agent": "a", "user_id": user, "memory_key": key, "value": text, "proposed": True},
+            {
+                "agent": "a",
+                "user_id": user,
+                "memory_key": key,
+                "value": text,
+                "proposed": True,
+                "labels": [],
+            },
             "memory.set",
         )
         assert wrote["status"] == "proposed", wrote
@@ -15892,7 +15959,7 @@ def test_tune_apply_from_another_principal_is_refused_and_writes_nothing(
     canary = _canary()
     for n in range(6):
         row = {"agent": "a", "memory_key": f"billing/row-{n}", "tags": ["billing"]}
-        ok(writer, "memory.set", **row, value=f"Invoice {n} for {canary}.")
+        ok(writer, "memory.set", **row, value=f"Invoice {n} for {canary}.", labels=[])
     drafts = {p["target"]: p for p in ok(writer, "namespace.tune", sample_limit=1)["proposals"]}
     category, guide = (
         {"target": d["target"], "id": d["id"], "current_revision": d["current_revision"]}
@@ -16327,6 +16394,7 @@ def test_a_viewer_a_writer_and_an_admin_of_another_namespace_get_no_plan(
         admin,
         "memory.set",
         {
+            "labels": [],
             "org": org,
             "namespace": ns,
             "agent": "a",
@@ -17137,7 +17205,7 @@ def test_upstream_scope(control_plane_url) -> None:
 
     def put(key: str, value: str, *, user: str = "u-1", agent: str = "a") -> dict[str, Any]:
         row = {"agent": agent, "user_id": user, "session_id": "s-1", "memory_key": key}
-        return call(writer, "memory.set", **row, value=value)
+        return call(writer, "memory.set", **row, value=value, labels=[])
 
     decision = "decisions/ledger"
     hidden, retired, shared = "assumption/hidden", "assumption/retired", "assumption/shared"
@@ -17787,7 +17855,7 @@ def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(
     # its namespace, which would label a later write into the other one.
     for ns, key in ((ns_a, f"key-{nonce}"), (ns_b, "key")):
         row, writer = {"namespace": ns, "agent": "a", "memory_key": key}, owner_token()
-        ok("memory.set", {**row, "value": "v", "memory_type": "semantic"}, writer)
+        ok("memory.set", {"labels": [], **row, "value": "v", "memory_type": "semantic"}, writer)
         ok("memory.delete", row, writer)
     ok("grants.create", {"namespace": ns_a, "subject": bot, "role": "viewer"})
 
@@ -18842,6 +18910,7 @@ def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summa
         "memory_type": "semantic",
         "entities": ["alice", "acme"],
         "relations": [["alice", "works_at", "acme"]],
+        "labels": [],
     }
     read(writer, "http", "memory.bulk_set", entries=[entry], **who)
     wait_until(
@@ -19815,11 +19884,13 @@ def test_an_answer_tokens_loom_search_reads_its_own_namespace_alone(
     org, tag = unique_org("leak-answer-search"), uuid.uuid4().hex[:6]
     ns_a, ns_b = f"ans-a-{tag}", f"ans-b-{tag}"
     mine, theirs = _canary(), _canary()
-    writer = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["writer"], subject="writer")
     for ns, nonce in ((ns_a, mine), (ns_b, theirs)):
+        # A token per namespace: a write is a read of its namespace, which would refuse a
+        # write into the other one that declares content from outside Loom.
+        writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer")
         body = {"org": org, "namespace": ns, "agent": "writer", "memory_key": "deploy/window"}
         value = f"deploy window held by {nonce}"
-        r = _post(control_plane_url, writer, "memory.set", {**body, "value": value})
+        r = _post(control_plane_url, writer, "memory.set", {**body, "value": value, "labels": []})
         assert r.status_code == 200, r.text
     answer = _answer_token(org, ns_a, f"asker-{tag}@example.com")
 
@@ -21556,7 +21627,12 @@ def test_a_continuation_replayed_by_another_tenant_answers_only_its_own_call(
             control_plane_url,
             tokens["a_writer"],
             "memory.set",
-            {**scope, "memory_key": key, "value": f"Rota {n} for {nonce}: " + "gate shift " * 40},
+            {
+                "labels": [],
+                **scope,
+                "memory_key": key,
+                "value": f"Rota {n} for {nonce}: " + "gate shift " * 40,
+            },
         )
         assert wrote.status_code == 200, wrote.text[:300]
     history = {**scope, "memory_key": key}
@@ -23206,7 +23282,7 @@ async def test_a_replaced_decision_is_named_to_no_reader_outside_its_namespace(
             waits = {"wait_for_verdict": True}
             await team.note(memory_key="note/redis", value=note["value"], **waits)
             there = {"namespace": elsewhere, "memory_key": "redis"}
-            await team.ok("bot", "memory.set", **there, **note, **waits)
+            await team.ok("bot", "memory.set", **there, **note, **waits, labels=[])
     for namespace in (TEAM, HOME, elsewhere):
         await team.landed(namespace)
         await pg_validation.admit(team.org, [namespace])
@@ -23931,7 +24007,7 @@ class _Guarded:
             "person": mint(org=self.org, roles=["admin"], **person),
         }
         protect_from_agents(ch, self.org, self.ns)
-        self.labels: list[str] = []  # what a bot's pin says its text is from
+        self.labels: list[str] = []  # what a bot's set or pin says its text is from
 
     def body(self, **more: Any) -> dict[str, Any]:
         return {"org": self.org, "namespace": self.ns, "agent": "a", **more}
@@ -23986,7 +24062,8 @@ class _Row(typing.NamedTuple):
 
 
 def _fact(holder: str, **more: Any) -> tuple[str, dict[str, Any]]:
-    fact = {"memory_key": holder, "value": _HELD[holder], "memory_type": "semantic"}
+    # `labels: []`: an agent's write that read nothing declares its content from outside Loom.
+    fact = {"memory_key": holder, "value": _HELD[holder], "memory_type": "semantic", "labels": []}
     return "memory.set", {**fact, "entities": [holder], **more}
 
 
@@ -24212,7 +24289,11 @@ def _clusters(row: _Row) -> list[dict[str, Any]]:
 
 _CHANGES = (
     # another text
-    _by_key("memory.set", value=_REWORDED),
+    _Change(
+        "memory.set",
+        "refused",
+        lambda row: {"memory_key": row.key, "value": _REWORDED, "labels": row.space.labels},
+    ),
     _Change(
         "memory.pin",
         "refused",
@@ -24262,7 +24343,7 @@ _CHANGES = (
     _Change(
         "memory.bulk_set",
         "skipped",
-        lambda row: {"entries": [{"memory_key": row.key, "value": _REWORDED}]},
+        lambda row: {"entries": [{"memory_key": row.key, "value": _REWORDED, "labels": []}]},
     ),
     _Change("namespace.rollback", "skipped", _rolled_back),
     _Change("namespace.restore", "skipped", _restored),
@@ -24528,14 +24609,15 @@ def test_a_labelled_write_over_a_protected_memory_is_the_persons_own(
     before = row.held()
     assert (before["value"], bool(before["verified_by"])) == (_REWORDED, True)
     for value in (_REWORDED, _HELD["verified"]):  # the memory's own text is refused alike
-        r = space.send("confined", "memory.set", {"memory_key": row.key, "value": value})
+        # `labels: []`: the confined bot read nothing.
+        body = {"memory_key": row.key, "value": value, "labels": []}
+        r = space.send("confined", "memory.set", body)
         said = r.json()["detail"]
         assert (r.status_code, said["reason"]) == (423, "memory_protected"), r.text[:400]
         assert (said["memory_id"], said["version"]) == ("", 0), said
         assert said["refused_action"] == "text" and "next" not in said, said
         assert mine["memory_id"] not in r.text and "elsewhere" not in r.text
-        entry = {"memory_key": row.key, "value": value}
-        r = space.send("confined", "memory.bulk_set", {"entries": [entry]})
+        r = space.send("confined", "memory.bulk_set", {"entries": [body]})
         assert r.status_code == 200 and r.json()["skipped_protected"] == [row.key], r.text[:400]
         assert mine["memory_id"] not in r.text and "elsewhere" not in r.text
     r = space.send("confined", "memory.delete", {"memory_key": row.key})

@@ -85,7 +85,13 @@ class _World:
         self.ok(
             x,
             "memory.set",
-            {"namespace": self.r1, "agent": "x", "memory_key": "incident", "value": VALUE},
+            {
+                "namespace": self.r1,
+                "agent": "x",
+                "memory_key": "incident",
+                "value": VALUE,
+                "labels": [],
+            },
         )
         run = self.run = f"run-{uuid.uuid4().hex[:10]}"
         begin = {"namespace": self.c, "agent": "x", "run_id": run, "goal": "summarise"}
@@ -128,7 +134,7 @@ def test_the_audit_rows_of_a_labelled_write_go_only_to_its_readers(
     w = _World(control_plane_url, mint_test_token)
     x = w.token(w.r1, w.c)
     stored = w.labelled(x, "summary", uris=(URI,), blocks=(BLOCK,))
-    own = {"namespace": w.c, "agent": "x", "memory_key": "board", "value": OWN_VALUE}
+    own = {"namespace": w.c, "agent": "x", "memory_key": "board", "value": OWN_VALUE, "labels": []}
     w.ok(w.token(w.c), "memory.set", own)
     # A keyed labelled write, sent again: the replay runs no handler, and its ledger row
     # keeps no argument, as the first call's row keeps none.
@@ -286,7 +292,7 @@ def test_a_write_or_delete_over_a_hidden_version_is_listed_to_the_targets_reader
     w.labelled(x, "plan", "draft", uris=(hidden_uri,))
     p = w.token(w.c)
     key = {"namespace": w.c, "agent": "x"}
-    w.ok(p, "memory.set", {**key, "memory_key": "plan", "value": OWN_VALUE})
+    w.ok(p, "memory.set", {**key, "memory_key": "plan", "value": OWN_VALUE, "labels": []})
     assert w.ok(p, "memory.delete", {**key, "memory_key": "plan"})["tombstoned"] is True
     assert w.ok(p, "memory.delete", {**key, "memory_key": "draft"})["tombstoned"] is False
     w.ok(p, "knowledge.delete", {"namespace": w.c, "source_uri": hidden_uri})
@@ -332,7 +338,7 @@ def test_a_stewardship_assign_of_a_memory_moved_to_the_shadow_goes_only_to_its_r
     w = _World(control_plane_url, mint_test_token)
     x = w.token(w.r1, w.c)
     key = {"namespace": w.c, "agent": "x", "memory_key": "summary"}
-    w.ok(x, "memory.set", {**key, "value": OWN_VALUE})
+    w.ok(x, "memory.set", {**key, "value": OWN_VALUE, "labels": []})
     target = {"namespace": w.c, "target_kind": "memory", "target_key": "summary", "agent": "x"}
     w.ok(w.token(w.c, role="admin"), "stewardship.assign", {**target, "review_every_days": 90})
     w.labelled(x, "summary")

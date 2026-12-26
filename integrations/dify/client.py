@@ -4,7 +4,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from gevent import get_hub
-from loom import SyncAgent
+from loom import SyncAgent, ValidationError
 
 
 def request(
@@ -47,6 +47,22 @@ def request(
     if isinstance(result, Exception):
         raise result
     return result
+
+
+def write(
+    credentials: dict[str, Any], op: str, body: dict[str, Any], **identity: Any
+) -> dict[str, Any]:
+    """`request` for a write of text the workflow hands in. One refused because its token
+    read nothing in Loom and it declares nothing (422 `derivation_required` naming no
+    namespace and no setting) goes once more declaring `labels: []`, content from outside
+    Loom; a server that never refuses it is never sent the field."""
+    try:
+        return request(credentials, op, body, **identity)
+    except ValidationError as error:
+        d = error.detail
+        if d.get("reason") != "derivation_required" or d.get("namespaces") or d.get("setting"):
+            raise
+    return request(credentials, op, {**body, "labels": []}, **identity)
 
 
 def user(parameters: dict[str, Any]) -> str:

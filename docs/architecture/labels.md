@@ -1011,20 +1011,17 @@ The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason
 | `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1) |
 | `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`)                              |
 
-A bot's write that declares nothing and read nothing is stored without a label instead
-on a stable op (`memory.set`), and on every op until every live replica records runs'
-reads (`run_reads.gate`): until then no read is recorded, so an empty record proves
-nothing. A refusal that names a `setting` is never stored this way. Such a write answers
-`label_checked: false` with `label_unchecked_reason: "derivation_required"`, and once
-stored is counted (`loom.write.derivation_missing`). Every stable op that labels what it
-stores is pinned at contract 1, and the deprecation table announces that contract 2 refuses
-such a write on those ops once every live replica records runs' reads, and drops
-`label_unchecked_reason` ([stable contracts](../reference/operations.md#stable-contracts)).
-`labels: []` after a recorded read stays refused on every op. A record, label state, grant
-or item that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
-`derivation_pending`, retryable after 5 seconds. A person's run that lost reads refuses it
-with the same reason, but only a new run passes it: it sends no `Retry-After` and is
-classed `configuration`, so no SDK resends it.
+A bot's write that declares nothing and read nothing is refused on every op, stable or
+not, and stores nothing; every stored write a label was computed for answers
+`label_checked: true`. Each such refusal of a write is counted
+(`loom.write.derivation_missing{op, outcome}`, outcome `refused`); a dry run's is not, as
+it would store nothing. The call's ledger row names the writer rule and kind that refused
+it. Every stable op that labels what it stores is at contract 2, the contract
+that refuses such a write ([stable contracts](../reference/operations.md#stable-contracts)).
+A record, label state, grant or item that cannot be read refuses the write 503
+`BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable after 5 seconds. A
+person's run that lost reads refuses it with the same reason, but only a new run passes
+it: it sends no `Retry-After` and is classed `configuration`, so no SDK resends it.
 
 For a bot, the label reads one statement for each level of its run's chain and one for its
 token run, without the run's begin row or incomplete markers. A person's write into a
@@ -1127,10 +1124,10 @@ declaration: each entry sends its own.
   `memory.bulk_set`'s one row for the batch (`memory.import`'s batch is written through
   it) names the call's writer rule and kind and a public client's bot, the token run's
   `token_run_excluded` once when every stored entry has the same, and, by key, the other
-  label fields of each stored entry whose label it declared, was stored unchecked or
-  cites a run or items (`labels.bulk_audit_fields`). `knowledge.bulk_add`'s batch leaves
-  one row too, with the addresses and revisions of the documents it stored or held as
-  drafts and the same label fields by address.
+  label fields of each stored entry whose label it declared or that cites a run or items
+  (`labels.bulk_audit_fields`). `knowledge.bulk_add`'s batch leaves one row too, with
+  the addresses and revisions of the documents it stored or held as drafts and the same
+  label fields by address.
 - **Coalesced sets.** The Python SDK sends a burst of `memory.set` calls as one
   `memory.bulk_set`. A coalesced set whose entry wrote nothing under a verdict the SDK
   neither raises nor answers from the row (a refusal for its label, `write_refused`,
@@ -1139,9 +1136,9 @@ declaration: each entry sends its own.
   write that changed nothing, with no error, so a bot whose sets may be refused for their
   label or by their write alone needs this release's SDK, or `coalesce_sets=False`, to
   see those refusals.
-- **Unchecked.** On the stable ops, `memory.bulk_set` and `knowledge.bulk_add`, a bot's
-  entry that declares nothing after its runs read nothing is stored with
-  `label_checked: false`, as a `memory.set` is; `memory.import` refuses it.
+- **Undeclared.** A bot's entry that declares nothing after its runs read nothing is
+  refused `derivation_required` on its own result, as a `memory.set` is: `memory.bulk_set`
+  answers it in `conflict_verdict`, `knowledge.bulk_add` as outcome `refused`.
 
 An import's re-run compares each key with the version the writer is served under the
 target and its shadow, so an entry an earlier run stored apart is left as it is, and no
@@ -1731,9 +1728,9 @@ does.
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
 `derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves
 out `labels` on `memory.set` and `working_memory.set` too, and a call that sends it is
-still served. There both store a bot's undeclared write that read nothing unchecked, and
-the one refusal that names `labels` answers a call that sent it. Over MCP the
-`derivation_required` refusal names only `labels`.
+still served: the refusal of a bot's undeclared write that read nothing names `labels`,
+which the next call sends unlisted. Over MCP the `derivation_required` refusal names only
+`labels`.
 
 ## Per-item entries
 
@@ -2453,6 +2450,13 @@ this one runs finds only the plain person entry, so it leaves a label set that h
 user's entry in a bot's form, which a write of this build stored, and its census does not
 count it: run a user erasure that ran during the rollout again once every replica runs
 this build.
+
+The build before this one stores a bot's write that declares nothing after reading
+nothing, on a stable op, unlabelled in its target, answers `label_checked: false` with
+`label_unchecked_reason`, and counts it in `loom.write.derivation_missing` with no
+`outcome`; this build refuses it. The row the older build stores has the shape of any
+unlabelled write, which this build reads as it reads the others, and the counter's sum
+covers both.
 
 A working-memory write whose label names a namespace also waits until every live build
 reads a block under both names (`label_scope.LABELLED_BLOCKS_MIGRATION`, a marker

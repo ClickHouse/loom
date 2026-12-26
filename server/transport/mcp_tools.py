@@ -361,14 +361,13 @@ _ENTITY_TYPE_OPTION: dict[str, Any] = {
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
 # out loom_search's tag, section, shaping and facet options, its live deadline and its
 # linked items, and the coding tier its date window, its entity type and the `labels` of
-# memory.set and working_memory.set too: there a bot's write that declares nothing after
-# reading nothing is stored unchecked, and the one refusal that names `labels` answers a
-# call that sent it. The coding tier leaves out decision.record's `owner`, `due` and
-# `evidence` too: a coding session records its own choice, and a client with an owner, a
-# date or a turn to name still sends them. The atomic tier leaves out the entity type
-# alone. `context` alone lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps
-# `include_superseded` off each listing that joins `context` to another tier, since
-# `core+context` has no room for it.
+# memory.set and working_memory.set too: the refusal of a bot's write that declares nothing
+# after reading nothing names `labels`, which the next call sends unlisted. The coding tier
+# leaves out decision.record's `owner`, `due` and `evidence` too: a coding session records
+# its own choice, and a client with an owner, a date or a turn to name still sends them. The
+# atomic tier leaves out the entity type alone. `context` alone lists its fixed set
+# (`CONTEXT_FIXED_SETS`). Its entry here also keeps `include_superseded` off each listing
+# that joins `context` to another tier, since `core+context` has no room for it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
