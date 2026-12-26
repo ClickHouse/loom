@@ -585,6 +585,21 @@ READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
 # read it: the answer row's `namespaces_read` and `citations` name that namespace and its
 # items, and every label row copies `namespaces_read`.
 FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
+# A decision stratum row that names the user: their claim, label or adjudication
+# (`labeller`, the folded person), a row written under their user (`user_id`), or one they
+# wrote (`actor`). Compared as FEEDBACK_PERSON compares them.
+STRATA_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(labeller))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('actor')})"
+)
+# What a census counts of them: the rows stamped up to the second the erasure was recorded
+# in, as for `FEEDBACK_PERSON_UP_TO`: a person who is still labelling keeps adding rows.
+STRATA_PERSON_UP_TO = f"({STRATA_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+# A decision stratum row belongs to an erased namespace when its task is the namespace's
+# or its item is stored there (a mirror's item of a collection's task). A namespace list
+# rewrites both columns (`ns_list_predicate`).
+STRATA_NS_EQ = f"({NS_EQ} OR item_{NS_EQ})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"

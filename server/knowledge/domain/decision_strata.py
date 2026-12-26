@@ -1,5 +1,5 @@
-"""Decision strata: gold decisions, their free checks, the quote-position matcher and the
-quality figures with their intervals.
+"""Decision strata: gold decisions, their free checks, the quote-position matcher, the
+quality figures with their intervals, and the stated rule a deployment stratum is drawn by.
 
 A mined decision matches a gold decision when one of its quotes lies in one of the gold
 decision's support spans, counted in the item's own turns; no model grades. Gold holds
@@ -28,13 +28,15 @@ so a set's coverage counts every gold decision.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime, time
 from itertools import combinations
 from typing import Any, Final, Literal, NamedTuple
 
@@ -715,3 +717,101 @@ def same_person(a: str, b: str) -> bool:
         local_x, local_y = x.partition("@")[0], y.partition("@")[0]
         return bool(local_x) and local_x == local_y
     return False
+
+
+# --- a deployment stratum's draw ------------------------------------------------------------
+
+# not a setting: a measurement task's lifetime; the owner draws a new task after it
+TASK_DAYS: Final = 180
+# not a setting: the documents linked to one sampled document that join its set
+LINKED_MAX: Final = 3
+# not a setting: the widest item-time window a rule takes, and the one it takes by default
+WINDOW_DAYS_MAX: Final = 366
+WINDOW_DAYS_DEFAULT: Final = 90
+# The largest seed: a JSON client that reads every number as a double still holds it
+# exactly, so a seed read back from a task draws the same items again.
+SEED_MAX: Final = 2**53 - 1
+# The metadata keys a document's origin is read from (`lineage.origin_of`): the draw selects
+# these values alone and maps them to an origin, and a unit test checks every metadata case
+# reads the same origin cut to them.
+ORIGIN_KEYS: Final = ("ingested_format", "source_kind", "source_item_type")
+# schemas/migrations/451_decision_strata.sql: nothing writes loom.decision_strata until every
+# live process runs it, since an older process's erasure and privacy purge have no step for
+# the table.
+DECISION_STRATA_MIGRATION: Final = 451
+
+
+@dataclass(frozen=True, slots=True)
+class SampleRule:
+    """The stated rule of one draw, recorded with its task before anything is drawn."""
+
+    origins: tuple[Origin, ...]  # in the order of STRATUM_ORIGINS
+    precision_per_origin: int  # mined decisions drawn per origin
+    documents_per_origin: int  # documents drawn per origin
+    linked: bool  # each sampled document's set takes up to LINKED_MAX linked documents
+    since: datetime  # item time, UTC, inclusive at both ends
+    until: datetime
+    sources: tuple[str, ...]  # source names; () is every source a draw takes
+    seed: int  # 0..SEED_MAX: the hash order of the draw
+
+
+def _when(at: datetime) -> str:
+    return at.strftime("%Y-%m-%d" if at.time() == time() else "%Y-%m-%d %H:%M:%S UTC")
+
+
+def rule_text(rule: SampleRule) -> str:
+    """The stated rule as one sentence a person can check."""
+    sources = (
+        f"the sources {', '.join(rule.sources)} that are not rolling and either mine"
+        " decisions or are mirrored"
+        if rule.sources
+        else "every source that is not rolling and either mines decisions or is mirrored"
+    )
+    text = (
+        f"Per origin ({', '.join(rule.origins)}), the first {rule.precision_per_origin} mined"
+        f" decisions and the first {rule.documents_per_origin} documents of {sources}, with"
+        f" item time from {_when(rule.since)} to {_when(rule.until)}, in the order of a hash of"
+        f" seed {rule.seed} and each decision's key or document's address"
+    )
+    if rule.linked:
+        text += f"; each sampled document's set adds up to {LINKED_MAX} documents linked to it"
+    return text + "."
+
+
+def rule_to_json(rule: SampleRule) -> str:
+    """The task row's body: numbers, origins, times, source names and the seed."""
+    return json.dumps(
+        {
+            "origins": list(rule.origins),
+            "precision_per_origin": rule.precision_per_origin,
+            "documents_per_origin": rule.documents_per_origin,
+            "linked": rule.linked,
+            "since": rule.since.isoformat(),
+            "until": rule.until.isoformat(),
+            "sources": list(rule.sources),
+            "seed": rule.seed,
+        },
+        separators=(",", ":"),
+    )
+
+
+def rule_from_json(body: str) -> SampleRule:
+    """A task row's body as `rule_to_json` wrote it."""
+    raw = json.loads(body)
+    return SampleRule(
+        origins=tuple(raw["origins"]),
+        precision_per_origin=int(raw["precision_per_origin"]),
+        documents_per_origin=int(raw["documents_per_origin"]),
+        linked=bool(raw["linked"]),
+        since=datetime.fromisoformat(raw["since"]),
+        until=datetime.fromisoformat(raw["until"]),
+        sources=tuple(raw["sources"]),
+        seed=int(raw["seed"]),
+    )
+
+
+def sampled_id(task_id: str, kind: str, namespace: str, key: str) -> str:
+    """A sampled item's id: the same item of one task always reads the same id, and no
+    two items of a task share one."""
+    digest = hashlib.sha256("\0".join((task_id, kind, namespace, key)).encode()).hexdigest()
+    return digest[:32]
