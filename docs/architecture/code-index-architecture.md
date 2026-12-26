@@ -670,14 +670,14 @@ drain with an empty queue stores one page of paths before advancing its cursor, 
 path at a time with the queue limit at zero. Within an entry's share, the leg drains again
 while a drain empties the queue and lookups remain, so a pass can take several pages, and a
 page with no paths that ends its lookup costs a read, not a pass. The leg stops once as many
-of its drains as lookups remain gave no path and left every lookup saved, as a target past
-the read limit does, so such a target costs one refused read per pass. A restart can repeat
-a page. The drain reads
-the page outside the queue's claim and stores it only if the queue is still empty and the
-same lookup is still first. The drain puts failed paths behind outstanding lookups so a
-broken file cannot block other callers. Files the deadline left unstarted stay at the front
-of the path queue. Before the first index publishes `git_head`, each slice can drain two
-pages under a shared `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget with a minimum of one path.
+of its drains as lookups remain moved nothing on, re-extracting or skipping no path and
+leaving no fewer lookups, as a target past the read limit or a retry that fails again does,
+so such a lookup costs one try per pass. A restart can repeat a page. The drain reads the
+page outside the queue's claim and stores it only if the queue is still empty and the same
+lookup is still first. The drain puts failed paths behind outstanding lookups so a broken
+file cannot block other callers. Files the deadline left unstarted stay at the front of the
+path queue. Before the first index publishes `git_head`, each slice can drain two pages
+under a shared `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget with a minimum of one path.
 
 The cursor record has a 2 MiB limit including room for paths and retries. When only part of
 a commit fits, Loom saves the batches that fit and keeps the step owed. When not even the

@@ -655,12 +655,8 @@ def test_the_drain_reads_a_saved_lookup_past_the_ceiling_in_halves() -> None:
     assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "0"
 
 
-def test_a_staged_drain_reads_a_lookup_past_the_ceiling_once() -> None:
-    """A target whose own edges pass the ceiling gives a page with no paths and stays saved:
-    the leg reads it once rather than refusing the same read until its budget is spent."""
-    repo = _CeilingRepo(4, edges_to={"hot": [_edge(f"hot{i}.cpp", "hot") for i in range(5)]})
-    _saved_scan(repo, "retired", ["hot"])
-    _, show_file, ingest_file = _fakes()
+def _staged(repo: _Repo, ingest_file: Any) -> int:
+    _, show_file, _ = _fakes()
     drained = d.drain_staged(
         repo,
         "o",
@@ -672,8 +668,55 @@ def test_a_staged_drain_reads_a_lookup_past_the_ceiling_once() -> None:
         ingest_file=ingest_file,
         embedding_model="m",
     )
-    assert asyncio.run(drained) == 0
+    return asyncio.run(drained)
+
+
+def test_a_staged_drain_reads_a_lookup_past_the_ceiling_once() -> None:
+    """A target whose own edges pass the ceiling gives a page with no paths and stays saved:
+    the leg reads it once rather than refusing the same read until its budget is spent."""
+    repo = _CeilingRepo(4, edges_to={"hot": [_edge(f"hot{i}.cpp", "hot") for i in range(5)]})
+    _saved_scan(repo, "retired", ["hot"])
+    _, _, ingest_file = _fakes()
+    assert _staged(repo, ingest_file) == 0
     assert repo.reads == [1], "one refused read"
+    assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "1"
+
+
+def test_a_staged_drain_tries_each_failing_retry_once() -> None:
+    """Two retry lookups whose files fail again each go back behind the other: the leg tries
+    each once rather than until its budget is spent."""
+    tried: list[str] = []
+
+    async def failing(repo, org, ns, *, path, **kw):
+        tried.append(path)
+        raise ValueError("parse")
+
+    repo = _Repo()
+    scans = [["retry", ["src/f.cpp"], ""], ["retry", ["src/g.cpp"], ""]]
+    detail = {"since": 1, "scans": scans, "resume": None}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "2", "detail": json.dumps(detail)}
+    assert _staged(repo, failing) == 0
+    assert tried == ["src/f.cpp", "src/g.cpp"]
+    assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "2"
+
+
+def test_a_staged_drain_reads_past_a_held_lookup_to_the_next_then_stops() -> None:
+    """A lookup past the ceiling goes behind the next one, which is read and repaired; the
+    leg then stops at the held lookup instead of reading it again."""
+    repo = _CeilingRepo(
+        4,
+        edges_to={
+            "hot": [_edge(f"hot{i}.cpp", "hot") for i in range(5)],
+            "cold": [_edge("a.cpp", "cold")],
+        },
+    )
+    scans = [["retired", ["hot"], ""], ["retired", ["cold"], ""]]
+    detail = {"since": 1, "scans": scans, "resume": None}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "2", "detail": json.dumps(detail)}
+    seen, _, ingest_file = _fakes()
+    assert _staged(repo, ingest_file) == 1
+    assert [p for p, _ in seen] == ["a.cpp"]
+    assert repo.reads == [1, 1], "the held lookup is read once"
     assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "1"
 
 

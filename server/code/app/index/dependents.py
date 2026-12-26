@@ -806,8 +806,8 @@ class DrainResult:
     errors: int = 0
     remaining: int = 0
     scans: int = 0
-    # the staged page gave no path and every lookup stays saved, as when a target's own
-    # edges pass the read ceiling
+    # the drain moved nothing on: it re-extracted or skipped no path and left no fewer
+    # lookups than it found, as a target past the read ceiling or a failing retry does
     held: bool = False
 
 
@@ -865,10 +865,10 @@ async def drain_pending(
     `drain_staged` drains again while lookups remain."""
     paths, detail = await read_pending(repo, org, ns)
     out = DrainResult(remaining=len(paths), scans=len(detail["scans"]))
+    before = out.scans
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
         return out
     if not paths and out.scans:
-        before = out.scans
         paths, detail = await _stage_scan(repo, org, ns, head, detail)
         out.scans = len(detail["scans"])
         out.held = not paths and out.scans >= before
@@ -917,6 +917,7 @@ async def drain_pending(
             dropped_total=int(detail.get("dropped_total") or 0),
         )
     out.remaining = len(rest)
+    out.held = not (out.files or out.skipped) and out.scans >= before
     return out
 
 
@@ -937,8 +938,8 @@ async def drain_staged(
 ) -> int:
     """`drain_pending` until `budget` paths are spent, `stop_after` passes or `rounds`
     drains ran, again only while a drain emptied the path queue and lookups remain, and
-    until as many drains as lookups remain were held (a page with no path, every lookup
-    still saved), so a target past the read ceiling costs one read, not the budget. Every
+    until as many drains as lookups remain were held (`DrainResult.held`), so a target past
+    the read ceiling or a retry that fails again costs one try, not the budget. Every
     path a drain tried spends the budget, skipped or failed too, and a drain that tried
     none, such as one whose page held no paths, spends one. Returns the paths
     re-extracted."""
