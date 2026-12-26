@@ -10501,7 +10501,7 @@
           "maximum": 60000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage)."
+          "description": "Milliseconds of server time at which one statement of a document search's vector or literal leg names the leg's read cold (`tier: cold` in coverage)."
         },
         "vector_filter_fetch_multiplier": {
           "default": 10.0,

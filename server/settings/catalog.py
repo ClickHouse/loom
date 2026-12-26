@@ -1457,8 +1457,8 @@ class ClickHouseSettings(BaseModel):
     vector_scan_concurrent_read_min_rows: Annotated[int, LIVE] = Field(
         default=1024, ge=0, le=10_000_000
     )
-    # Milliseconds of server time at which one statement of a document search's vector leg
-    # names the leg's read cold (`tier: cold` in coverage).
+    # Milliseconds of server time at which one statement of a document search's vector or
+    # literal leg names the leg's read cold (`tier: cold` in coverage).
     vector_cold_read_ms: Annotated[int, LIVE] = Field(default=150, ge=1, le=60_000)
     # Seconds between re-reads of which vector columns are coded and which
     # coded tables carry patch parts. A write that embeds reads again on its own

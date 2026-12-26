@@ -21370,7 +21370,7 @@ class ExtractionPolicySetBody(TypedDict, total=False):
 
 
 class FactsExpireByAdapterInput(TypedDict, total=False):
-    "Tombstone graph-level triples emitted by a specific extractor"
+    "Delete for good one extractor adapter's triples, leaving the memories they came from."
 
     org: Required[str]
     namespace: Required[str]
@@ -21379,7 +21379,7 @@ class FactsExpireByAdapterInput(TypedDict, total=False):
 
 
 class FactsExpireByAdapterBody(TypedDict, total=False):
-    "Tombstone graph-level triples emitted by a specific extractor"
+    "Delete for good one extractor adapter's triples, leaving the memories they came from."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

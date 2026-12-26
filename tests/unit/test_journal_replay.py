@@ -1394,7 +1394,6 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
         cleared.append(kw)
         return counts
 
-    _live_head_at(monkeypatch, 9)
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
     monkeypatch.setattr(repo_registry, "read_registry", read_registry)
     monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", bulk_tombstone_scope)
@@ -1482,18 +1481,21 @@ def test_a_redaction_of_the_restored_live_head_is_listed_with_no_postgres_author
     """With no Postgres authority the restored store holds the key's only head: a version
     the restore made the head again (the write that replaced it was lost) is one a
     redaction refuses and no other store holds redacted. A dry run and an apply list it,
-    run no redaction, and leave the recovery target not met."""
-    from server.memory.app import restore_reconcile
+    scrub nothing and leave the recovery target not met, each reading the head once: a
+    dry run itself, an apply through the redaction replay, which refuses it."""
+    from server.code.app.index import repo_registry
+    from server.memory.app import curation
 
     looked_up = _live_head_at(monkeypatch, 3)
-    replay_redaction = AsyncMock(return_value="covered")
-    monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    scrub = AsyncMock(side_effect=AssertionError("a refused head is scrubbed"))
+    monkeypatch.setattr(curation, "_scrub_version", scrub)
     redact = outbox_row(AT, body={"ids": ["m-1"], "version": 3}, kind="memory.redact")
     run = _run(_journal(ring, [redact]), apply=apply)
     assert _replayed(run, apply=apply) == [("memory.redact", "re-issue")]
     assert run.report.restrictive[0].detail == journal_replay.REDACTED_HEAD
     assert looked_up == [("acme", "m-1", 3)]
-    replay_redaction.assert_not_called()
+    assert run.counts()["redactions"] == 0
     assert run.exit_code(0) == 3
 
 

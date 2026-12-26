@@ -2214,7 +2214,7 @@ module ClickHouse
       # The `facts.*` operations.
       class FactsOps < OpGroup
         # `facts.expire_by_adapter` (admin, experimental).
-        # Tombstone graph-level triples emitted by a specific extractor
+        # Delete for good one extractor adapter's triples, leaving the memories they came from.
         # Required: org, namespace, adapter_name.
         def expire_by_adapter(body = nil, request_options: nil, **fields)
           call_op("facts.expire_by_adapter", body, fields, request_options)
