@@ -4,11 +4,12 @@ A read reports how long it ran: each leg of its coverage block, in milliseconds 
 for a vector read, as `tier` (`cold` once one of its statements took
 `vector_cold_read_ms`), a memory search's fallback cascade (`fallback_elapsed_ms`), the
 work ledger of a memory or code search (`retrieval_work`: the wall time of each stage and,
-for a memory search, an event-loop lag sample) and each document set a statement read
-(`resolve_ms`). Those values say why a read was slow and change from one call to the next,
-more so under load. No answer is written from them, so the tool message leaves them out,
-the ledger whole (why: docs/architecture/assistant.md#read-times). The receipt keeps the
-whole result, whose leg times the answer's coverage reports."""
+for a memory search, an event-loop lag sample), each document set a statement read
+(`resolve_ms`) and each call of a live request (`stats.elapsed_ms`). Those values say why
+a read was slow and change from one call to the next, more so under load. No answer is
+written from them, so the tool message leaves them out, the ledger whole (why:
+docs/architecture/assistant.md#read-times). The receipt keeps the whole result, whose leg
+times the answer's coverage reports."""
 
 from __future__ import annotations
 
@@ -25,12 +26,15 @@ _TIMED: Final = frozenset({"fallback_elapsed_ms", "retrieval_work"})
 _LEG_TIMES: Final = frozenset({"ms", "tier"})
 # What each document set a statement read says of the time it took.
 _DOC_SET_TIMES: Final = frozenset({"resolve_ms"})
+# What the `stats` of each call of a live request say of the time it took.
+_LIVE_CALL_TIMES: Final = frozenset({"elapsed_ms"})
 
 
 def untimed(value: Any) -> Any:
     """`value`, a tool result or a part of one, without the time its read took, at any
-    depth: `_TIMED`, `_LEG_TIMES` of each leg of a coverage block and `_DOC_SET_TIMES` of
-    each document set. Every other value is kept, a key of the same name elsewhere too,
+    depth: `_TIMED`, `_LEG_TIMES` of each leg of a coverage block, `_DOC_SET_TIMES` of
+    each document set and `_LIVE_CALL_TIMES` of the `stats` of each call of a live
+    request. Every other value is kept, a key of the same name elsewhere too,
     such as a live row's `ms` column; JSON a writer shaped (a memory's value, a document's
     metadata and properties: `prompt_fence.UNTRUSTED_KEYED_FIELDS`), whose keys name
     nothing Loom serves, is kept whole. Pure: `value` is not changed."""
@@ -49,8 +53,17 @@ def untimed(value: Any) -> Any:
             inner = {**inner, "legs": _each_without(inner["legs"], _LEG_TIMES)}
         elif key == "doc_sets":
             inner = _each_without(inner, _DOC_SET_TIMES)
+        elif key == "calls" and isinstance(inner, list):
+            inner = [_call_untimed(call) for call in inner]
         out[key] = untimed(inner)
     return out
+
+
+def _call_untimed(call: Any) -> Any:
+    """A live call without `_LIVE_CALL_TIMES` in its `stats`; anything else as it is."""
+    if not isinstance(call, Mapping) or not isinstance(stats := call.get("stats"), Mapping):
+        return call
+    return {**call, "stats": {k: v for k, v in stats.items() if k not in _LIVE_CALL_TIMES}}
 
 
 def _each_without(items: Any, keys: frozenset[str]) -> Any:

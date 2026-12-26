@@ -170,6 +170,11 @@ EXEMPT: dict[str, str] = {
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,
     "loom.code_answers": "an answer cache kept with its index's retired registry row; the memory rows it quotes are read",
+    "loom.answer_feedback": (
+        "an assistant answer's hash, the namespaces it read and its labels, counted by its "
+        "own predicate (the namespace asked in or any namespace read); no read serves its "
+        "rows, and the namespace erasure deletes them"
+    ),
     "loom.query_nodes": "beside its memory's rows, which the check reads, and erased with them",
     "loom.procedure_runs": "beside its memory's rows, which the check reads, and erased with them",
     "loom.qa_item_embeddings": _TRACKER,

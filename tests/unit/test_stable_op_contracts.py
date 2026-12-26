@@ -11,13 +11,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
+from server.auth.route_models import WhoamiAnswer
 from server.core.read_envelope import Envelope
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
 from server.operations.deprecations import DEPRECATIONS, Deprecation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
-from server.operations.route_contracts import RouteContract
+from server.operations.route_contracts import ROUTE_CONTRACTS, RouteContract
 from server.operations.stable_contracts import (
     ContractChange,
     check_bumps,
@@ -68,13 +69,26 @@ def test_the_pinned_ops_and_their_contracts() -> None:
     # at 2 announces the shared block, which a later rise makes it once a release carries
     # the row.
     assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == {
+        "delegation.consent_link": 1,
+        "delegation.list": 1,
+        "identity.members_in": 1,
         "insights.catalog": 1,
         "insights.query": 1,
+        "knowledge.bulk_add": 1,
         "knowledge.get": 1,
         "knowledge.query": 1,
+        "memory.bulk_set": 1,
+        "memory.set": 1,
         "search.query": 1,
         "stewardship.get": 1,
+        "working_memory.set": 1,
     }
+    routes = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["routes"]
+    assert {key: entry["contract"] for key, entry in routes.items()} == {
+        "/oauth/token": 1,
+        "/v1/whoami": 1,
+    }
+    assert set(routes["/oauth/token"]) == {"contract", "maturity", "response", "error"}
     assert (
         Deprecation(
             "knowledge.get",
@@ -108,6 +122,30 @@ class _Reworded(BaseModel):
     """Another wording, another model name for the items."""
 
     parts: list[_Piece] = Field(default_factory=list, title="Parts")
+
+
+def test_whoami_fields_are_pinned() -> None:
+    """Dropping a field `/v1/whoami` answers is a breaking change to the pinned route."""
+    fields = {
+        name: (info.annotation, info)
+        for name, info in WhoamiAnswer.model_fields.items()
+        if name != "holds_own_grant"
+    }
+    lesser = create_model("WhoamiAnswer", __base__=BaseModel, **fields)  # type: ignore[call-overload]
+    whoami = next(r for r in ROUTE_CONTRACTS if r.key == "/v1/whoami")
+    pinned = snapshot()
+    current = {
+        **pinned,
+        "routes": {
+            **pinned["routes"],
+            "/v1/whoami": route_entry(dataclasses.replace(whoami, response=lesser)),
+        },
+    }
+    changes = diff_contract(pinned, current)
+    assert ContractChange("route:/v1/whoami", "response", "holds_own_grant", "removed", True) in (
+        changes
+    )
+    assert check_bumps(pinned, current, DEPRECATIONS) != []
 
 
 def test_flatten_ignores_wording_and_def_names() -> None:

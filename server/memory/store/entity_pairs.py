@@ -273,16 +273,15 @@ _FORMS_WHERE: Final = (
 
 
 def _forms_sql(where: str) -> str:
-    """Each of the addresses `{forms}` an open suggestion matching `where` names -> the
-    namespaces of those suggestions."""
+    """Each of the addresses `{forms}` an open suggestion matching `where` names."""
     return (
-        "SELECT a, groupUniqArray(100)(namespace) AS nss FROM ("
-        f"SELECT namespace, left_address AS a FROM {TABLE} FINAL WHERE {_FORMS_WHERE}{where} "
+        "SELECT DISTINCT a FROM ("
+        f"SELECT left_address AS a FROM {TABLE} FINAL WHERE {_FORMS_WHERE}{where} "
         "AND left_address IN {forms:Array(String)} "
         "UNION ALL "
-        f"SELECT namespace, right_address AS a FROM {TABLE} FINAL WHERE {_FORMS_WHERE}{where} "
+        f"SELECT right_address AS a FROM {TABLE} FINAL WHERE {_FORMS_WHERE}{where} "
         "AND right_address IN {forms:Array(String)}"
-        f") GROUP BY a LIMIT {FORMS_READ_MAX}"
+        f") LIMIT {FORMS_READ_MAX}"
     )
 
 
@@ -827,13 +826,13 @@ async def open_suggestion_forms(
     *,
     skip: Sequence[tuple[str, str, str, str]] = (),
     ch: _CHClient | None = None,
-) -> dict[str, list[str]]:
-    """Each of the addresses `forms` that an open suggestion names in one of `namespaces`
-    -> those namespaces, leaving out the suggestion rows of the pairs `skip` (namespace,
-    kind, left, right): one read per FORMS_READ_MAX forms, or fewer where they outgrow a
-    form field, so no form is cut."""
+) -> set[str]:
+    """Those of the addresses `forms` that an open suggestion names in one of
+    `namespaces`, leaving out the suggestion rows of the pairs `skip` (namespace, kind,
+    left, right): one read per FORMS_READ_MAX forms, or fewer where they outgrow a form
+    field, so no form is cut."""
     if not namespaces or not kinds:
-        return {}
+        return set()
     client = ch or _default_client()
     scope: dict[str, Any] = {
         "org": org,
@@ -843,11 +842,11 @@ async def open_suggestion_forms(
     if skip:
         scope["skip"] = sorted(set(skip))
     statement = OPEN_SUGGESTION_FORMS_BUT if skip else OPEN_SUGGESTION_FORMS
-    out: dict[str, list[str]] = {}
+    out: set[str] = set()
     for batch in batched(sorted(set(forms)), FORMS_READ_MAX):
         for part in ch_params.chunks(batch):
             rows = await client.query_all(statement, params={**scope, "forms": part})
-            out |= {str(r["a"]): sorted(map(str, r["nss"])) for r in rows}
+            out.update(str(r["a"]) for r in rows)
     return out
 
 

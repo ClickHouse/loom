@@ -62,6 +62,7 @@ from server.memory.app.query import memory_tally
 from server.memory.app.records import record_tally
 from server.memory.app.search import pg_validation
 from server.observability import audit
+from server.operations.base import Role
 
 # Why a confirm without its caller's dry run is refused `preview_required`.
 _PREVIEW_NEEDED = (
@@ -77,9 +78,18 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     again."""
     org, ns = input.org, input.namespace
     enforce_principal_target(ns, PUBLIC, public_grant=True)
+    auth = current_auth()
+    if auth is not None:
+        # The gate admits an org admin on every shared collection, as it administers
+        # access (`Operation.administers_access`), but the dry run counts what the
+        # collection holds: the caller's admin role there is asked of the gate without
+        # that flag, and a caller without one is answered as for a missing collection.
+        try:
+            await authz.check_authorized(auth, Role.ADMIN, org, ns)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
     if await namespace_classification.is_restricted(org, ns):
         raise _restricted()
-    auth = current_auth()
     if auth is not None and not authz.org_wide_admin(auth, org):
         raise AuthInsufficientError(
             "granting a collection to public needs its admin who is also an org admin",

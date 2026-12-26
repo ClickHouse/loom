@@ -5,6 +5,10 @@
 #   visibility  thread | private | dm | owner
 #   template    one node per item: text (plain, never parsed), markdown or context (small print);
 #               an adapter shows no node whose text is empty
+#   buttons     optional, after the nodes: each names its text, the action a click asks for,
+#               the value the click carries and optionally its style (danger); a button
+#               whose value fills in empty is left out
+#   words       optional fixed texts a var takes, by name
 #   example     a value for each {var} the template names, and no other key
 # {help} is inventory.help_text(ui.help_pointer) where the note names it, else "".
 - id: answer
@@ -90,6 +94,11 @@
   visibility: private
   template:
     - text: "Your message is over 20,000 characters; send the relevant part."
+- id: question_empty
+  trigger: The question has no text once the app's mention is removed
+  visibility: private
+  template:
+    - text: "Write your question in the same message as the mention."
 - id: busy
   trigger: The question waited for an answer slot longer than limits.queue_wait_s
   visibility: private
@@ -129,3 +138,68 @@
   template:
     - text: "Loom refused an answer as misconfigured ({reason}). Request {request_id}. Check the app's Loom token and its grants; you get this again only after an answer succeeds."
   example: { reason: "no_read", request_id: "chat-0123456789abcdef01234567" }
+- id: progress
+  trigger: A turn passed its checks, and each newer step of its answer; deleted when the turn ends
+  visibility: thread
+  template:
+    - text: "{label}"
+  buttons:
+    - { text: "Stop", action: stop, value: "{stop}", style: danger }
+  words:
+    searching: "Searching…"
+    reading: "Reading…"
+    querying: "Running a query…"
+    counting: "Counting…"
+    charting: "Drawing a chart…"
+    answering: "Writing the answer…"
+    wrapping_up: "Wrapping up…"
+    queued: "Queued; I'll start as soon as I can."
+    working: "Working on your question…"
+  example:
+    label: "Searching Issues, Wiki"
+    stop: "4f1c0d2e9a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d"
+- id: stopped
+  trigger: The asker stopped the answer
+  visibility: thread
+  template:
+    - text: "Stopped."
+- id: stop_refused
+  trigger: Someone other than the asker clicked an answer's Stop button
+  visibility: private
+  template:
+    - text: "Only the person who asked can stop this answer."
+- id: queued_note
+  trigger: A question while the asker's earlier answer in the thread still runs; it is answered after that one, privately to the asker under delivery to the asker
+  visibility: thread
+  template:
+    - text: "I'll answer this after the current question."
+- id: dm_cap
+  trigger: A message in a thread of a direct conversation past threads.dm_message_cap human messages, in place of an answer
+  visibility: thread
+  template:
+    - text: "This chat is long; start a new chat to ask more."
+- id: dm_header
+  trigger: An answer delivered to the asker's direct conversation starts with the question it answers and a link to it
+  visibility: dm
+  template:
+    - text: "> {question}"
+    - markdown: "[Original message]({link})"
+  example:
+    question: "When are deploys frozen?"
+    link: "https://chat.example.com/archives/C0123456789/p1714813200000100"
+- id: late_reply
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when 2 to 100 messages were posted since its question
+  visibility: thread
+  template:
+    - context: "{n} messages were posted since you asked."
+  example: { n: "3" }
+- id: late_reply_one
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when one message was posted since its question
+  visibility: thread
+  template:
+    - context: "1 message was posted since you asked."
+- id: late_reply_many
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when more than 100 messages were posted since its question
+  visibility: thread
+  template:
+    - context: "More than 100 messages were posted since you asked."

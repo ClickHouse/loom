@@ -1,7 +1,8 @@
 # Answer sets
 
-An assistant answer reads its home namespace and the namespaces its request names, each
-only where the asker may read it, and under an audience only where that audience may
+An assistant answer reads its home namespace and the namespaces its request names, or
+the home namespace's default answer set when it names none, each only where the asker
+may read it, and under an audience only where that audience may
 read it too. This page explains how an answer's set is chosen, what its token holds,
 how its tools read the set, and what the answer says back about it.
 
@@ -32,10 +33,54 @@ named and the `limit`, before any spend. A list of more than 100 entries, the se
 ceiling, is refused with the same reason before it is read. The set is never cut to fit:
 a cut would answer from namespaces the asker did not choose to drop.
 
+## The default set
+
+A namespace or a collection holds `assistant_default_namespaces`: the namespaces an
+answer on it reads besides itself when its request names none. An admin of the
+namespace sets it through `namespace.register` or `collection.settings_set`:
+
+```bash
+loom namespace set docs assistant_default_namespaces=docs-public \
+  assistant_default_namespaces=docs-restricted --apply
+loom namespace set docs assistant_default_namespaces:='[]' --apply
+```
+
+A list sent replaces the stored one, `[]` clears it, and an omitted or null field keeps
+it. Each name is stripped, and a name of spaces only, a repeat and the namespace itself
+are dropped; an empty string fails the op's input model, 422. More than
+`assistant_max_namespaces` counted with the namespace is refused 422
+`VALIDATION_FAILED`, reason `namespaces_over_limit`. The list is stored as written and
+never checked against the writer's reach: each answer applies its asker's checks to
+every member (see "Choosing the set" below). The dashboard sets it on the Answers tab of
+a namespace's or a collection's settings, and Ask AI's **Reads** chip starts from it within
+the asker's namespace list and the collections they read, and sends the asker's choice as
+`namespaces` ([dashboard](../features/dashboard.md)).
+
+The request decides which list an answer reads:
+
+| Request `namespaces` | The answer reads                                         |
+| -------------------- | -------------------------------------------------------- |
+| omitted or null      | the home namespace, then its default set                 |
+| `[]`                 | the home namespace only                                  |
+| a list               | the home namespace, then the list; the default is unread |
+
+`@me` in a stored list names no one's personal collection: it is a namespace name like
+any other. A default stored before the limit was lowered refuses the answer 422
+`VALIDATION_FAILED`, reason `default_namespaces_over_limit`, with `count` and `limit`,
+whose next step tells the asker an admin must shorten it. A default that cannot be read
+refuses the answer 503 `BACKEND_UNAVAILABLE`; an answer never falls back to fewer
+namespaces than its admin chose.
+
+`namespace.get` and each `collection.list` entry serve the list. A caller who does not
+administer the namespace is served only the members it reaches, and so is an admin under
+an audience that narrows the request, so the setting never names a namespace its reader,
+or the audience, cannot read. `namespace.get` also serves the deployment's
+`assistant_max_namespaces`, so a client bounds a choice before it sends one.
+
 ## Choosing the set
 
-The set is the home namespace first, then each named namespace in request order that
-passes two checks:
+The set is the home namespace first, then each named namespace (or member of the
+default set) in order that passes two checks:
 
 1. the asker's own read check admits it under the request's bound reach, which carries
    its audience (`server.knowledge.app.readable.readable_subset`); with auth off, the
@@ -101,6 +146,7 @@ one user's rows under an audience, so such a call naming it is refused before it
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `knowledge.get`, `insights.query`  | Any namespace of the set, named by `namespace` (offered as an enum when the set has more than one), the home one when omitted |
 | `knowledge.search`, `search.query` | The whole set in one call, sent as `namespaces`, home first, whatever the call sent                                           |
+| `live.query`                       | The approved operations of any namespace of the set, each call naming its own as the first part of its `op`                   |
 | Every other op                     | The home namespace                                                                                                            |
 
 `knowledge.search` and `search.query` are the assistant connection's searches that read
@@ -116,7 +162,8 @@ names each source's namespace when they span more than one. The process keeps a 
 audience included, so two sets or two audiences never share one
 (`server.assistant.app.catalogue.read`).
 
-A call naming a namespace outside what its op reads is refused before it is sent,
+A call naming a namespace outside what its op reads, or a `live.query` call whose
+operation belongs to a namespace outside the set, is refused before it is sent,
 `ASSISTANT_UPSTREAM_FAILED`, reason `namespace_not_in_set`; the message names only the
 namespaces the tool may read. A tool of an answer over its home namespace alone takes
 no `namespace` input. Each model turn is judged against every namespace
@@ -128,11 +175,11 @@ only within the set.
 
 ## What an answer says back
 
-| Surface                  | Fields                                                                                                |
-| ------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `assistant.ask`          | `namespaces_read` (the home namespace first), `namespaces_unread_count`, `audience` when one was sent |
-| Chat route, whole answer | The same fields on the response                                                                       |
-| Chat route, stream       | The same fields on the `loom.citations` event                                                         |
+| Surface                  | Fields                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `assistant.ask`          | `namespaces_read` (the home namespace first), `namespaces_unread_count`, `audience` when one was sent, `live` when one was sent |
+| Chat route, whole answer | The same fields on the response                                                                                                 |
+| Chat route, stream       | The same fields on the `loom.citations` event                                                                                   |
 
 The answer's ledger row, on either surface, records `out_namespaces_read`, the size of
 the set, `out_namespaces_skipped`, the count left out, and `out_audience`, the kind of
@@ -144,27 +191,41 @@ An answer of `assistant.ask` records its whole set as its run's reads
 own, and its text may hold an item of any namespace of the set, so a write made from it
 is labelled from every one of them.
 
-A build that does not read `namespaces` or an audience answers without these fields;
+A build that does not read `namespaces`, an audience or `live` answers without these fields;
 both SDKs then raise `NotAppliedError` in place of the answer
 ([unknown fields](../reference/http-api.md#unknown-and-removed-fields)).
 
 ## Rolling upgrades
 
-No schema changes. A replica of the previous build ignores `namespaces`, naming it in
+The default set is a column of the namespace registry, `assistant_default_namespaces`.
+Under the ClickHouse authority a replica of the previous build writes the registry row
+without it, which resets a stored set; under the Postgres authority its upsert keeps a
+column it does not name. Either way it answers a request with no `namespaces` from the
+home namespace alone, so `namespace.register` and `collection.settings_set` refuse a
+change of the set 503 `OVERLOADED`, reason `rollout_incomplete`, with `retry_after_s` 30,
+until every live replica has applied the migration
+(`server.auth.machines.require_fleet`). The previous build names the field in
+`ignored_args`, so an SDK caller gets `NotAppliedError`, but answers 422
+`VALIDATION_FAILED` to a `collection.settings_set` that sends no other setting.
+
+A replica of the previous build ignores `namespaces`, naming it in
 `ignored_args` on `assistant.ask`, and `loom.namespaces` and `loom.audience` on the chat
 route; its answers read the home namespace and carry no `namespaces_read`, so an SDK
 caller that named namespaces gets `NotAppliedError`. It refuses an audience sent in the
 `X-Loom-Audience` header or a token claim before the answer starts, which is why the
 SDKs send the audience in the header too: such a replica writes no text for the caller
-alone to a host that asked for an audience. Rule 879 of
-[rolling upgrades](rolling-upgrades.md) records what each build answers.
+alone to a host that asked for an audience. Rules 879 and 883 of
+[rolling upgrades](rolling-upgrades.md) record what each build answers.
 
 ## Source entry points
 
 - `server/assistant/domain/answer_set.py` (`candidates`, `assemble`): the set, pure.
 - `server/assistant/app/answer_set.py` (`candidates`, `admit_audience`): the request's
-  candidates and the audience's fleet gate; `server/knowledge/app/readable.py`
-  (`readable_subset`): the asker's gate.
+  candidates or the default set's read, and the audience's fleet gate;
+  `server/knowledge/app/readable.py` (`readable_subset`): the asker's gate.
+- `server/identity/domain/answer_defaults.py` (`normalized`) and
+  `server/identity/app/answer_defaults.py` (`admit`, `served`, `stored`): the default
+  set's bound, fleet gate and reach-filtered reads.
 - `server/assistant/app/runtime.py` (`open_answer`, `answer_token`, `read_echo`).
 - `server/assistant/app/tools.py` (`Tools`, `Tools.allowed`, `Tools.forced`) and
   `server/operations/toolsets.py` (`ASSISTANT_SET_MEMBER_OPS`, `ASSISTANT_SET_SEARCH_OPS`).
@@ -181,6 +242,8 @@ alone to a host that asked for an audience. Rule 879 of
 - A namespace left out is never named: not in the answer, a refusal or a tool error.
 - The asker's reach, audience included, bounds every namespace of the set.
 - A request over the limit is refused whole, never cut.
+- A setting never names, to a reader who does not administer the namespace, a namespace
+  that reader cannot read, nor, under a narrowed audience, one the audience cannot read.
 
 ## Related
 

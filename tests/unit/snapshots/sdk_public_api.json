@@ -191,10 +191,17 @@
           "effort",
           "namespaces",
           "audience",
+          "live",
+          "charts",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
           "extra_headers"
+        ],
+        "feedback": [
+          "run_id",
+          "label",
+          "note"
         ],
         "stream": [
           "question",
@@ -206,6 +213,8 @@
           "effort",
           "namespaces",
           "audience",
+          "live",
+          "charts",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -354,6 +363,14 @@
           "class": "AssistantOps",
           "methods": {
             "ask": [
+              "body",
+              "options"
+            ],
+            "feedback_list": [
+              "body",
+              "options"
+            ],
+            "feedback_submit": [
               "body",
               "options"
             ]
@@ -4968,7 +4985,8 @@
           "link_suggestions",
           "coverage_sweep",
           "document_review",
-          "facet_person_grouping"
+          "facet_person_grouping",
+          "assistant_default_namespaces"
         ],
         "register_category": [
           "name",
@@ -5691,6 +5709,7 @@
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
+    "AssistantChart",
     "AssistantCitation",
     "AssistantCompletion",
     "AssistantHistoryUsed",
@@ -5705,6 +5724,7 @@
     "BackendUnavailable",
     "CallResult",
     "Capabilities",
+    "ChartDropped",
     "DEFAULT_RETRY_POLICY",
     "Datapack",
     "DelegatedToken",
@@ -5715,6 +5735,7 @@
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
+    "LabelRefused",
     "Locked",
     "LoomError",
     "MemoryGrantStore",

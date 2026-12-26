@@ -16,6 +16,7 @@ import httpx
 import pytest
 from loom import (
     AssistantAnswer,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
@@ -25,6 +26,7 @@ from loom import (
     AssistantText,
     AssistantTextRetry,
     AssistantUsage,
+    ChartDropped,
 )
 from loom.agent import Agent
 from loom.assistant import _read, _Reading
@@ -584,8 +586,39 @@ def test_a_citation_from_a_server_without_display_fields_reads_them_as_empty() -
 
 
 def test_display_fields_of_the_wrong_shape_read_as_empty() -> None:
-    (cited,) = _cited({**SHOWN, "origin": "page 3", "tags": "deploys", "complete": "yes"})
-    assert (cited.origin, cited.tags, cited.complete) == (None, (), False)
+    odd = {"origin": "page 3", "tags": "deploys", "complete": "yes", "row_count": "3"}
+    (cited,) = _cited({**SHOWN, **odd})
+    assert (cited.origin, cited.tags, cited.complete, cited.row_count) == (None, (), False, None)
+
+
+def test_a_live_citation_carries_what_its_call_answered() -> None:
+    live = {
+        "kind": "live",
+        "text": "[live:0123456789ab]",
+        "verified": True,
+        "ref": "handbook/tickets/status",
+        "namespace": "handbook",
+        "source": "tickets",
+        "operation": "handbook/tickets/status",
+        "operation_title": "Ticket status",
+        "parameter_digest": "9f2c",
+        "fetched_at": "2026-03-02T09:30:00Z",
+        "row_count": 3,
+    }
+    (cited,) = _cited(live)
+    assert cited == AssistantCitation(
+        "live",
+        live["text"],
+        True,
+        ref="handbook/tickets/status",
+        namespace="handbook",
+        source="tickets",
+        operation="handbook/tickets/status",
+        operation_title="Ticket status",
+        parameter_digest="9f2c",
+        fetched_at="2026-03-02T09:30:00Z",
+        row_count=3,
+    )
 
 
 def test_a_citation_with_a_locator_stays_hashable() -> None:
@@ -1034,12 +1067,25 @@ def test_an_audience_no_header_can_carry_is_refused_unsent() -> None:
     assert "audience must be printable ASCII" in str(refused.value) and sent == []
 
 
+def test_live_false_rides_the_loom_object_and_its_echo_comes_back() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=_over_set(live=False))
+
+    answer = _collect(_agent(handler), live=False)[-1]
+    assert json.loads(sent[0].content)["loom"] == {"live": False}
+    assert answer.live is False
+
+
 @pytest.mark.parametrize(
     ("kw", "echo", "unapplied"),
     [
         ({"namespaces": ["docs"]}, {}, ("namespaces",)),
         ({"audience": "public"}, {"namespaces_read": ["handbook"]}, ("audience",)),
         ({"namespaces": ["docs"], "audience": "public"}, {}, ("namespaces", "audience")),
+        ({"live": False}, {"namespaces_read": ["handbook"]}, ("live",)),
     ],
 )
 def test_a_server_that_did_not_apply_what_was_named_raises_in_place_of_the_answer(
@@ -1056,3 +1102,97 @@ def test_a_server_that_did_not_apply_what_was_named_raises_in_place_of_the_answe
         asyncio.run(run())
     assert refused.value.fields == unapplied and not refused.value.stored
     assert seen == [AssistantText("Seven.")]
+
+
+@pytest.mark.parametrize(
+    ("fields", "recorded", "chars"),
+    [
+        ({}, None, 0),  # a server that predates answer feedback says nothing
+        ({"feedback_recorded": False, "feedback_note_chars": 0}, False, 0),
+        ({"feedback_recorded": True, "feedback_note_chars": 2000}, True, 2000),
+        ({"feedback_recorded": "yes", "feedback_note_chars": "many"}, None, 0),
+    ],
+)
+def test_the_completion_says_whether_the_run_takes_a_label(
+    fields: dict[str, Any], recorded: bool | None, chars: int
+) -> None:
+    reading = _Reading()
+    _read({**DONE, "completion": {**COMPLETION, **fields}}, reading)
+    completion = reading.answer().completion
+    assert completion is not None
+    assert (completion.feedback_recorded, completion.feedback_note_chars) == (recorded, chars)
+
+
+def test_feedback_posts_the_label_for_the_agents_org() -> None:
+    sent: list[httpx.Request] = []
+    stored = {
+        "run_id": "assistant-" + "a" * 32,
+        "label": "wrong",
+        "labeler_kind": "person",
+        "recorded_at": "2026-03-01T12:00:00",
+    }
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, json=stored)
+
+    a = _agent(handler)
+    run_id = stored["run_id"]
+    assert asyncio.run(a.assistant.feedback(run_id, "wrong", note="Off by a week.")) == stored
+    asyncio.run(a.assistant.feedback(run_id, "correct"))
+    assert [r.url.path for r in sent] == ["/v1/assistant.feedback.submit"] * 2
+    assert [json.loads(r.content) for r in sent] == [
+        {"org": "acme", "run_id": run_id, "label": "wrong", "note": "Off by a week."},
+        {"org": "acme", "run_id": run_id, "label": "correct"},
+    ]
+
+
+CHART = {
+    "title": "Documents per month",
+    "mark": "bar",
+    "x": "month",
+    "y": "n",
+    "color": None,
+    "receipt": "sha256:" + "ab" * 32 + "/40",
+    "points": 2,
+    "lower_bound": False,
+    "spec": {"mark": {"type": "bar"}, "data": {"values": [{"x": "2026-01", "y": 4}]}},
+}
+
+
+def test_chart_events_fold_into_the_answer_and_its_dropped_charts_are_read() -> None:
+    dropped = {"title": "Per author", "reason": "missing_column"}
+    stream = _sse(
+        _chunk("Seven."),
+        {"object": "loom.text_done", "id": "chatcmpl-1", "choices": []},
+        {"object": "loom.chart", "id": "chatcmpl-1", "choices": [], "chart": CHART},
+        # A malformed chart is skipped.
+        {"object": "loom.chart", "id": "chatcmpl-1", "choices": [], "chart": {"title": 3}},
+        {"object": "loom.citations", "id": "chatcmpl-1", "charts_dropped": [dropped]},
+    )
+    events = _collect(_agent(lambda r: httpx.Response(200, content=stream)))
+    assert events[:-1] == [AssistantText("Seven.")]
+    answer = events[-1]
+    assert answer.text == "Seven."
+    assert answer.charts == (AssistantChart(**CHART),)
+    assert answer.charts_dropped == (ChartDropped("Per author", "missing_column"),)
+    # Hashable, as the answer's other fields are, whatever its spec holds.
+    assert hash(answer.charts[0]) == hash(AssistantChart(**CHART))
+
+
+def test_an_older_servers_answer_has_no_charts() -> None:
+    (_, answer) = _collect(_agent(lambda r: httpx.Response(200, content=ANSWER)))[-2:]
+    assert (answer.charts, answer.charts_dropped) == ((), ())
+
+
+def test_charts_false_rides_the_loom_object_and_true_is_the_default_left_unsent() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    _collect(_agent(handler), charts=False)
+    _collect(_agent(handler), charts=True)
+    assert json.loads(sent[0].content)["loom"] == {"charts": False}
+    assert "loom" not in json.loads(sent[1].content)

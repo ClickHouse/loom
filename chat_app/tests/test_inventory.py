@@ -26,6 +26,16 @@ ENTRY = """
     - text: "Hello {name}."
   example: {name: "Ada"}
 """
+BUTTON = """
+- id: working
+  trigger: a test
+  visibility: thread
+  template:
+    - text: "{label}"
+  buttons:
+    - {text: "Stop", action: stop, value: "{stop}", style: danger}
+  example: {label: "Reading", stop: "turn-1"}
+"""
 
 
 @dataclass
@@ -97,6 +107,11 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
         (ENTRY.replace("id: greeting", "id: Greeting"), "0.id"),
         (ENTRY.replace("trigger: a test", "trigger: a test\n  colour: red"), "0.colour"),
         ("greeting: {}", "messages refused at the top"),
+        (BUTTON.replace("style: danger", "style: loud"), "0.buttons.0.style"),
+        (BUTTON.replace("action: stop", "action: Stop it"), "0.buttons.0.action"),
+        (BUTTON.replace('value: "{stop}"', 'value: "{stop}", colour: red'), "0.buttons.0.colour"),
+        (BUTTON.replace('value: "{stop}"', 'value: "x"'), "exactly the template's vars"),
+        (BUTTON + '  words: {queued: "Queued {label}"}\n', "words fill no var"),
         ("- [", "not valid YAML"),
     ],
 )
@@ -104,6 +119,24 @@ def test_a_faulty_messages_file_is_refused(text: str, fault: str) -> None:
     with pytest.raises(InventoryError, match="^messages refused") as refused:
         inventory.parse(text)
     assert fault in str(refused.value)
+
+
+def test_a_button_follows_the_nodes_and_an_empty_value_leaves_it_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = inventory.parse(BUTTON)
+    monkeypatch.setattr(inventory, "load", lambda: entries)
+    shown = inventory.document("working", {"label": "Reading", "stop": "turn-1"})
+    assert shown.nodes == (ir.Text("Reading"), ir.Button("stop", "Stop", "turn-1", "danger"))
+    plain = inventory.document("working", {"label": "Reading", "stop": ""})
+    assert plain.nodes == (ir.Text("Reading"),)
+    assert inventory.render(MemoryPlatform(), "working", plain.vars).body == {"text": "Reading"}
+
+
+def test_the_progress_words_cover_every_phase_a_step_names() -> None:
+    words = inventory.words("progress")
+    phases = {"searching", "reading", "querying", "counting", "charting", "answering"}
+    assert phases | {"wrapping_up", "queued", "working"} == words.keys()
 
 
 def test_an_unknown_entry_or_a_missing_var_is_refused() -> None:
@@ -179,3 +212,35 @@ async def test_a_post_of_an_entry_the_inventory_lacks_is_refused(
     metadata = {"type": "loom_answer", "run_id": "", "turn_id": "turn-1", "part": "note"}
     with pytest.raises(TypeError):
         await platform.post(Target("channel-1", ""), payload, metadata=metadata)
+
+
+@pytest.mark.parametrize(
+    ("entry", "vars", "text"),
+    [
+        ("question_empty", {}, "Write your question in the same message as the mention."),
+        ("queued_note", {}, "I'll answer this after the current question."),
+        ("dm_cap", {}, "This chat is long; start a new chat to ask more."),
+        ("late_reply", {"n": "3"}, "3 messages were posted since you asked."),
+        ("late_reply_one", {}, "1 message was posted since you asked."),
+        ("late_reply_many", {}, "More than 100 messages were posted since you asked."),
+        (
+            "dm_header",
+            {"question": "When?", "link": "https://chat.example.com/m1"},
+            "> When?\n[Original message](https://chat.example.com/m1)",
+        ),
+    ],
+)
+def test_the_lines_a_question_and_its_thread_add_read_as_written(
+    entry: str, vars: dict[str, str], text: str
+) -> None:
+    assert inventory.render(MemoryPlatform(), entry, vars).text == text
+
+
+def test_a_header_goes_before_the_entry_s_nodes_and_is_sealed_with_it() -> None:
+    header = (ir.Text("> When?"), ir.Context("3 messages were posted since you asked."))
+    rendered = inventory.render(MemoryPlatform(), "answer", ANSWER, header=header)
+    assert rendered.header == header
+    assert rendered.text.startswith(
+        "> When?\n3 messages were posted since you asked.\nDeploys freeze on Fridays [1]."
+    )
+    assert inventory.preview("testing", "answer", ANSWER, header=header) == dict(rendered.body)

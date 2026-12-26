@@ -2642,4 +2642,22 @@ describe("StructureTab derived rules", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Add rule" }));
     expect(await screen.findByRole("dialog", { name: "Add derived rule" })).toBeInTheDocument();
   });
+
+  // Fails if a relation accepted in the vocabulary is missing from the Add rule dialog until
+  // the page reloads.
+  it("reads the relations a step may follow again after a vocabulary change", async () => {
+    vi.mocked(api.listDerivedRules)
+      .mockResolvedValueOnce({ rules: [], relations: ["fixes"], maxPath: 3 })
+      .mockResolvedValue({ rules: [], relations: ["fixes", "works_at"], maxPath: 3 });
+    vi.mocked(api.listOntology).mockResolvedValue(vocabulary(term("relation_verb", "works_at", { status: "pending" })));
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept works_at" }));
+    await waitFor(() => expect(api.listDerivedRules).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: "Add rule" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add derived rule" });
+    await userEvent.click(within(dialog).getByLabelText("Step 1 relation"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(await within(options).findByText("works_at")).toBeInTheDocument();
+  });
 });

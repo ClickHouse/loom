@@ -800,7 +800,14 @@ resolves the head to its end. Each waits for it up to the `code_ingest` deadline
 a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
 exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
 mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
-loses the lease stops; run it again to resume.
+loses the lease before its last write stops with exit 1; run it again to resume. A backfill
+that loses it while its `--workers` processes retire, as they drain their last writes, waits
+for them: it keeps its exit and says so, unless one of them exits non-zero for a reason
+other than a Ctrl-C or SIGTERM: that fails the run. Under ClickHouse alone a `code.refresh`
+sent while one of these runs holds the lease answers `already_running` and runs no pass; in
+Postgres mode it waits for the lease, and runs none when the run outlasts that wait. With
+the poller off, send the trigger again once the run ends: a push that landed during it stays
+unindexed until the next trigger.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 

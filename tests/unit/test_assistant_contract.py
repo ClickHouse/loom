@@ -19,6 +19,7 @@ event without breaking an older client."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 from collections.abc import Callable
@@ -63,6 +64,7 @@ EVENT_ORDER = [
         "chat.completion.chunk",
     ],
     ["loom.text_done"],
+    ["loom.chart"],
     ["loom.citations"],
     ["loom.done"],
     ["[DONE]"],
@@ -123,6 +125,21 @@ def _refused_tool(_name: str, _arguments: dict[str, Any]) -> Response:
 QUESTION = "When do deploys freeze?"
 FOUND = LegCoverage(leg="knowledge", state="searched", hits=1)
 OUTCOMES = ("ok", "ok_partial", "no_answer", "too_broad", "timeout", "error")
+# The streams played offline: one per outcome, and a supported answer with a chart.
+STREAMS = (*OUTCOMES, "chart")
+FREEZES = "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+FREEZES_RESULT = {
+    "columns": [{"name": "weekday", "type": "String"}, {"name": "n", "type": "UInt64"}],
+    "rows": [["Friday", 3], ["Monday", 1]],
+    "row_count": 2,
+    "sql_digest": "sha256:" + "5e" * 32 + f"/{len(FREEZES)}",
+    "statement": FREEZES,
+    "doc_sets": [],
+}
+
+
+def _counted(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+    return FREEZES_RESULT if name == "loom_insights_query" else {"results": []}
 
 
 def _outcome(name: str) -> dict[str, Any]:
@@ -182,6 +199,28 @@ def _outcome(name: str) -> dict[str, Any]:
             "clock": ManualClock(t=1000.0),
         },
         "error": {"turns": ["ok"], "tools_answer": _refused_tool},
+        # A supported answer that counts with SQL, cites the statement and charts its rows.
+        "chart": {
+            "turns": [
+                Turn(calls=[("loom_insights_query", {"sql": FREEZES})]),
+                Turn(
+                    calls=[
+                        (
+                            "loom_chart",
+                            {
+                                "receipt": FREEZES_RESULT["sql_digest"],
+                                "mark": "bar",
+                                "x": "weekday",
+                                "y": "n",
+                                "title": "Freezes per weekday",
+                            },
+                        )
+                    ]
+                ),
+                f"Most freezes fall on a Friday.\n\n```sql\n{FREEZES}\n```",
+            ],
+            "tools_answer": _counted,
+        },
     }[name]
 
 
@@ -204,7 +243,7 @@ def _masked(value: Any, key: str = "") -> Any:
 
 def _stream(name: str) -> list[Any]:
     with pytest.MonkeyPatch.context() as mp:
-        _, events = run_answer(mp, QUESTION, live=True, **_outcome(name))
+        _, events = run_answer(mp, QUESTION, progress=True, **_outcome(name))
     return [_masked(e) for e in events]
 
 
@@ -309,7 +348,7 @@ def _contract() -> dict[str, Any]:
         },
         "outcomes": _outcome_rows(),
         "streams": {
-            **{name: _stream(name) for name in OUTCOMES},
+            **{name: _stream(name) for name in STREAMS},
             "misconfigured": _misconfigured(),
             "duplicate": _duplicate(),
         },
@@ -395,7 +434,7 @@ def test_event_order_holds_in_every_stream() -> None:
         name: i for i, names in enumerate(_snapshot()["chat"]["event_order"]) for name in names
     }
     streams = _snapshot()["streams"]
-    for name in OUTCOMES:
+    for name in STREAMS:
         kinds = [_kind(e) for e in streams[name]]
         failed = kinds[-1] == "error"
         assert ("error" in kinds) is failed and kinds.count("error") <= 1, name
@@ -422,6 +461,27 @@ def test_sdk_readers_skip_unknown_events() -> None:
     assert plain[0].searched and plain[0].coverage
     for at in range(len(events) + 1):
         assert answer([*events[:at], future, *events[at:]]) == plain, at
+
+
+def test_a_chart_event_anywhere_adds_its_chart_and_leaves_the_rest_as_it_was() -> None:
+    """The `chart` stream's `loom.chart` event put in at each place of the `ok` stream
+    adds its chart to the answer the Python SDK reads, and changes nothing else: a reader
+    that predates charts skips it as any `loom.*` event it does not know."""
+    events = [e for e in _snapshot()["streams"]["ok"] if e != "[DONE]"]
+    streams = _snapshot()["streams"]
+    (chart,) = [e for e in streams["chart"] if isinstance(e, dict) and _kind(e) == "loom.chart"]
+
+    def answer(stream: list[Any]) -> Any:
+        reading = _Reading()
+        text = [_read(event, reading) for event in stream]
+        return reading.answer(), "".join(text)
+
+    plain, text = answer(events)
+    for at in range(len(events) + 1):
+        read, read_text = answer([*events[:at], chart, *events[at:]])
+        assert read_text == text, at
+        assert [c.receipt for c in read.charts] == [chart["chart"]["receipt"]], at
+        assert dataclasses.replace(read, charts=()) == plain, at
 
 
 def test_an_answer_from_an_older_server_reads_no_searches_and_no_coverage() -> None:

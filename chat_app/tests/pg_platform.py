@@ -1,30 +1,38 @@
 """A platform held in Postgres tables, so replicas in separate processes share it.
 
 `fake_messages` holds the questions, `fake_posts` every post with its metadata's part,
-and `fake_holds` the turns whose post never returns: the post is committed, then the
-call blocks, as a replica killed between posting and recording would leave it. Every
-conversation is a direct one. It delivers no events; the test writes the turns.
+deleted ones kept and flagged, `fake_marks` the marks on the questions, and `fake_holds`
+the turns whose post never returns: the post is committed, then the call blocks, as a
+replica killed between posting and recording would leave it. Every conversation is a
+direct one, which shows no session status. It delivers no events; the test writes the
+turns.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import ClassVar
 
 import asyncpg
 from loom_chat_app.adapters.base import (
     ConversationInfo,
+    ConversationKind,
     ConversationRef,
     FoundPost,
     MessageRef,
     Person,
+    PlatformError,
     PlatformEvent,
     Posted,
+    SessionState,
     Target,
     ThreadMessage,
+    ThreadRef,
 )
-from loom_chat_app.adapters.testing import DIRECT, member, render
+from loom_chat_app.adapters.testing import DIRECT, member, message, render
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -38,7 +46,13 @@ CREATE TABLE IF NOT EXISTS fake_posts (
     thread_key text NOT NULL,
     message_key text NOT NULL,
     part text NOT NULL,
-    text text NOT NULL
+    text text NOT NULL,
+    deleted boolean NOT NULL DEFAULT false
+);
+CREATE TABLE IF NOT EXISTS fake_marks (
+    message_key text NOT NULL,
+    mark text NOT NULL,
+    PRIMARY KEY (message_key, mark)
 );
 CREATE TABLE IF NOT EXISTS fake_holds (turn_id text PRIMARY KEY);
 """
@@ -46,6 +60,8 @@ CREATE TABLE IF NOT EXISTS fake_holds (turn_id text PRIMARY KEY);
 
 class PgPlatform:
     name = NAME
+    SETTLED: ClassVar[frozenset[str]] = frozenset({"no_post", "no_mark"})
+    GONE: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
@@ -78,7 +94,18 @@ class PgPlatform:
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         pool = await self._conn()
         text = await pool.fetchval("SELECT text FROM fake_messages WHERE message_key = $1", ref.key)
-        return None if text is None else ThreadMessage(ref, "", text, False)
+        return None if text is None else message(ref, "", text, datetime.now(UTC))
+
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
+        return []  # questions are at the top of their conversation
+
+    async def count_since(
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
+    ) -> tuple[int, bool]:
+        return 0, False
+
+    async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
+        return f"https://chat.example.com/{ref.conversation}/{ref.key}"
 
     async def person(self, user_id: str) -> Person:
         return member(user_id)
@@ -90,7 +117,45 @@ class PgPlatform:
         raise NotImplementedError("a direct conversation takes no private post")
 
     async def mark(self, ref: MessageRef, mark: str) -> None:
-        return None
+        pool = await self._conn()
+        await pool.execute(
+            "INSERT INTO fake_marks (message_key, mark) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            ref.key,
+            mark,
+        )
+
+    async def unmark(self, ref: MessageRef, mark: str) -> None:
+        pool = await self._conn()
+        done = await pool.execute(
+            "DELETE FROM fake_marks WHERE message_key = $1 AND mark = $2", ref.key, mark
+        )
+        if done == "DELETE 0":
+            raise PlatformError("no_mark", retryable=False)
+
+    async def update(self, posted: Posted, payload: ir.Rendered) -> None:
+        pool = await self._conn()
+        await pool.execute(
+            "UPDATE fake_posts SET text = $2 WHERE message_key = $1 AND NOT deleted",
+            posted.key,
+            payload.text,
+        )
+
+    async def delete(self, posted: Posted) -> None:
+        pool = await self._conn()
+        done = await pool.execute(
+            "UPDATE fake_posts SET deleted = true WHERE message_key = $1 AND NOT deleted",
+            posted.key,
+        )
+        if done == "UPDATE 0":
+            raise PlatformError("no_post", retryable=False)
+
+    def status_in(self, kind: ConversationKind) -> bool:
+        return False
+
+    async def set_status(
+        self, ref: ThreadRef, state: SessionState, *, title: str = "", initiator: str = ""
+    ) -> None:
+        raise NotImplementedError("a direct conversation here shows no session status")
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
@@ -119,7 +184,7 @@ class PgPlatform:
         pool = await self._conn()
         rows = await pool.fetch(
             "SELECT message_key FROM fake_posts WHERE turn_id = $1 AND conversation = $2 "
-            "AND part = 'answer' ORDER BY id",
+            "AND part = 'answer' AND NOT deleted ORDER BY id",
             turn_id,
             target.conversation,
         )

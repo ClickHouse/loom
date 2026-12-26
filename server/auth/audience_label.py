@@ -18,7 +18,7 @@ first:
 
 Read with no audience, the label is the namespace's, never the reader's: two readers of
 one namespace in its org see the same label, and namespaces a reader cannot see never
-change it. A lookup that fails labels every namespace of the call `unknown`, never a
+change it. A lookup that fails labels every namespace it looks up `unknown`, never a
 wider audience, and the read is served. Every input is read from a cache (the directory's
 restricted set and repository snapshot, the grant maps, the collection tree, the org's
 label settings), so a label makes no statement of its own; a cache that lapsed is renewed
@@ -57,7 +57,7 @@ from collections.abc import Collection, Iterable
 from typing import Final, NamedTuple
 
 from server.auth import namespace_labels, reach, sharing
-from server.auth.directory import directory
+from server.auth.directory import code_entries_once, directory
 from server.core import naming, request_work
 from server.core.error_summary import error_summary
 from server.core.ifc import (
@@ -194,21 +194,23 @@ async def _labels(org: str, namespaces: Collection[str]) -> _Lookup:
         log.warning("audience labels in %s not read: %s", log_value(org), error_summary(e))
         return _Lookup(dict.fromkeys(namespaces, UNKNOWN), error_summary(e))
     labels: dict[str, str] = {}
-    for ns in namespaces:
-        if naming.is_shadow(ns) or ns in held:
-            labels[ns] = LABELLED
-        elif naming.is_mirror_name(ns):
-            labels[ns] = ITEM_ACCESS
-        elif ns in restricted or places.config_classification(org, ns) == "restricted":
-            labels[ns] = RESTRICTED_PREFIX + ns
-        elif sharing.is_personal(ns):
-            labels[ns] = PERSONAL
-        elif ns in public:
-            labels[ns] = PUBLIC
-        elif ns in everyone:
-            labels[ns] = INTERNAL
-        else:
-            labels[ns] = DEFAULT_LABEL
+    # Each namespace's classification reads the configured code entries: derive them once.
+    with code_entries_once():
+        for ns in namespaces:
+            if naming.is_shadow(ns) or ns in held:
+                labels[ns] = LABELLED
+            elif naming.is_mirror_name(ns):
+                labels[ns] = ITEM_ACCESS
+            elif ns in restricted or places.config_classification(org, ns) == "restricted":
+                labels[ns] = RESTRICTED_PREFIX + ns
+            elif sharing.is_personal(ns):
+                labels[ns] = PERSONAL
+            elif ns in public:
+                labels[ns] = PUBLIC
+            elif ns in everyone:
+                labels[ns] = INTERNAL
+            else:
+                labels[ns] = DEFAULT_LABEL
     return _Lookup(labels)
 
 

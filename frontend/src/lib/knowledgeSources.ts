@@ -176,9 +176,9 @@ export interface KnowledgeSourceSync {
    *  `store_deleted_held` counts are not removed yet. Null or absent for every other source
    *  and from an older server. */
   store_deleted?: number | null;
-  /** A recording source that follows Zoom: copies Zoom deleted that Loom holds because
-   *  they are more than it removes at once; none was removed. Null or absent when none is
-   *  held, and from an older server. */
+  /** A recording source that follows Zoom: copies (transcripts and summaries) of meetings
+   *  Zoom deleted or trashed that Loom holds because they are more than it removes at once;
+   *  none was removed. Null or absent when none is held, and from an older server. */
   store_deleted_held?: number | null;
   documents_seen: number;
   changed: number;
@@ -438,7 +438,7 @@ export interface KnowledgeSourceRepositoryState {
 
 /** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
 export const STUCK_HINT =
-  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size.";
+  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size, which your operator can also lower.";
 
 const REPOSITORY_STATUS_WORDS: Record<string, string> = {
   ok: "Read",
@@ -1742,7 +1742,7 @@ export function pullsOffLine(repository: string, n: number): string {
 /** How the reading of a repository's pull requests stands, under its switch and its line
  *  in the source's details; "" when every one is read or none is asked for. */
 export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
-  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  const since = state?.backfill_stamp ? ` (listed up to ${state.backfill_stamp.slice(0, 10)} so far)` : "";
   switch (state?.pulls_status) {
     case "missing_permission":
       return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
@@ -2588,13 +2588,14 @@ export const STORE_WORDS = {
   heldAction: `Open ${PRIVACY_AND_RETENTION}`,
 } as const;
 
-/** Copies Zoom deleted that Loom holds, more than it removes at once, as two lines: the
- *  count, then the three steps out of the hold. [] when none is held. */
+/** The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+ *  holds, more than it removes at once, as two lines: the count, then the three steps out of
+ *  the hold. [] when none is held. */
 export function storeHeldLines(held: number | null | undefined): string[] {
   if (!held) return [];
   const copies = held === 1 ? "1 copy" : `${count(held)} copies`;
   return [
-    `Zoom deleted ${copies} at once, more than Loom removes on its own: none was removed.`,
+    `Loom holds ${copies} of meetings Zoom deleted or trashed, more than it removes on its own: none was removed.`,
     STORE_WORDS.heldSteps,
   ];
 }
@@ -3211,14 +3212,14 @@ export const DEPENDENCY_WORDS: Record<string, string> = {
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
  *  its own remedy keeps its badge. A source blocked for its environment tier has its
- *  `tierCheck`'s line as the tip, which names both tiers. */
+ *  `tierCheck`'s line as the tip, which names both tiers. `now` is the time a pause or a
+ *  deletion is compared against. */
 export function syncBadge(
   sync: KnowledgeSourceSync,
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
-  now: number = Date.now(),
-  tierCheck: TierCheck | null = null,
+  { now = Date.now(), tierCheck = null }: { now?: number; tierCheck?: TierCheck | null } = {},
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -4519,7 +4520,7 @@ export const ATTENDEES_ONLY_TEXT =
 export const MAX_RECORDING_PEOPLE = 500;
 export const MAX_AUDIENCE_GROUPS = 20;
 
-/** Who reads a source only attendees read, where the review says who reads the copies. */
+/** Who reads a source only attendees read: in the review, and under the destination select. */
 export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
 /** Why a group on an attendees-only source's lists admits nobody. */
 export const AUDIENCE_GROUPS_HELP =
@@ -5206,6 +5207,9 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.repositories,
     f.githubAppId,
     f.githubInstallationId,
+    f.ignoreLabels,
+    f.ignoreIssueAuthors,
+    f.ignoreCommentAuthors,
     f.credential,
     f.clientId,
     f.clientSecret,

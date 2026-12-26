@@ -559,8 +559,12 @@ So a `commit_references` link from an issue to `github://acme/api/commit/<hash>`
 the pull request that holds that commit. A commit that several pull requests hold, as
 when a branch is opened again as a new pull request, resolves to the one that aliased it
 last; a derive that keeps an alias keeps the time it was first asserted. The commits
-past that bound are counted `commits_omitted` on the pull request's derivation. A read
-of the pull request's own links takes at most 64 of the addresses it is aliased by, its
+past that bound are counted `commits_omitted` on the pull request's derivation. A change
+of the bound derives no stored pull request again: each takes it at its next write. A
+commit the pull request is aliased by, such as its merge commit, gets no link from the
+pull request's own text, which would point at the pull request itself: it is counted
+`self_link`. A read of the pull request's own links takes at most 64 of the addresses it
+is aliased by, its
 own among them, in key order. With the bound raised past 63, a link from an issue that
 names one of its commits, the merge and head commits included, shows on the issue but
 may not on the pull request.

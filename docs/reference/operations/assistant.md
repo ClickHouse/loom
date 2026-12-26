@@ -25,7 +25,9 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `turn_key` | `str \| None` | `None` | A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default. |
 | `history_budget_chars` | `int \| None` | `None` | Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. |
 | `effort` | `Literal['', 'low', 'medium', 'high']` | `''` | How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. |
-| `namespaces` | `list[str] \| None` | `None` | Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only. |
+| `namespaces` | `list[str] \| None` | `None` | Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. |
+| `live` | `bool \| None` | `None` | Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither. |
+| `charts` | `bool` | `True` | Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -43,8 +45,57 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `wrapped_up` | `bool` | True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. |
 | `not_checked` | `list[AssistantNotChecked]` | The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. |
 | `history_used` | `AssistantHistoryUsed` | How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. |
+| `charts` | `list[AssistantChart]` | The charts the answer declared over its query results, in order. |
+| `charts_dropped` | `list[ChartDropped]` | The charts it declared and left out, each once, with why. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
-| `namespaces_unread_count` | `int \| None` | The requested namespaces left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
+| `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
+| `live` | `bool \| None` | The `live` option this answer applied; null when the request left it unset. |
+
+## `assistant.feedback.list`
+
+One page of the namespace's labelled answers, newest first.
+
+`POST /v1/assistant.feedback.list` · not served over MCP · role `admin` · idempotent, no replay · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `since` | `datetime \| None` | `None` | Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` is set. |
+| `until` | `datetime \| None` | `None` | Answers finished before this time; default now. |
+| `labels` | `list[Literal['correct', 'partly_correct', 'wrong', 'unsure']]` | *(computed)* | Effective labels to keep; empty keeps every labelled answer. |
+| `labeler_kind` | `Literal['person', 'automation', 'judge'] \| None` | `None` | Keep answers whose effective label is of this kind; default any. |
+| `run_id` | `str` | `''` | One answer's run; empty for every run. |
+| `include_notes` | `bool` | `False` | Return notes; a note shows only when you read every namespace the answer read, otherwise its label comes with note_withheld. |
+| `limit` | `int` | `50` | Answers per page, at most 200. |
+| `cursor` | `str` | `''` | next_cursor of the previous page; empty for the first. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `items` | `list[AnswerFeedbackItem]` | The labelled answers of this page, newest first. |
+| `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
+
+## `assistant.feedback.submit`
+
+Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label.
+
+`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `run_id` | `str` | required | The answer's run id: `run_id` on assistant.ask, `id` on the chat stream. |
+| `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` | required | correct, partly_correct, wrong, unsure, or retracted to withdraw your label. |
+| `note` | `str` | `''` | Your note on what the answer should have said, at most answer_feedback_note_chars characters (2,000 by default); empty by default. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `run_id` | `str` | The answer's run id, as sent. |
+| `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` | The label stored. |
+| `labeler_kind` | `Literal['person', 'automation']` | person or automation, from the credential. |
+| `recorded_at` | `datetime` | When the server stored the label. |
 
 <!-- prettier-ignore-end -->

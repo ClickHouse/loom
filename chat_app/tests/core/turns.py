@@ -9,13 +9,16 @@ from typing import Any
 from conftest import ask
 from loom_chat_app import intake
 from loom_chat_app.adapters.base import ConversationInfo, ConversationKind, Target
-from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.readiness import Readiness, State
 from loom_chat_app.store.base import Store, Turn, turn_id
 
 TTL = 30
 QUESTION = "When are deploys frozen?"
+# Where an answer to member-1 alone goes: their direct conversation, as the progress
+# message posted there first recorded it.
+DM = Target(dm_conversation("member-1"), "")
 
 
 async def put(store: Store, platform: MemoryPlatform, key: str = "m1", **event: Any) -> str:

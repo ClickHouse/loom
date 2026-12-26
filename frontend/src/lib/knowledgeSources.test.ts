@@ -116,11 +116,11 @@ import {
   cadenceRefusal,
   cadenceRefusalLine,
   hoursMinutes,
+  transcriptionLines,
   unshareBoundOf,
   unshareFields,
   unshareLine,
   unshareSeconds,
-  transcriptionLines,
   type KnowledgeSourceTranscription,
   windowDaysProblem,
   windowLine,
@@ -176,14 +176,14 @@ describe("syncBadge", () => {
       revoked_purge_at: "2026-12-23T10:00:00+00:00",
     });
     const before = Date.parse("2026-12-20T00:00:00Z");
-    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
+    expect(syncBadge(revoked, undefined, 0, "", { now: before })).toEqual({
       text: "Credential revoked",
       tone: "danger",
       tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
     });
     // Past the deletion time a rotation no longer saves the copies.
     const after = Date.parse("2026-12-23T10:00:00Z");
-    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+    expect(syncBadge(revoked, undefined, 0, "", { now: after }).tip).toBe(
       "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
     );
     // An older server answers the status without the times.
@@ -349,16 +349,16 @@ describe("syncBadge", () => {
     });
     // Any kind's budget pause is the time the next request goes out while it is ahead.
     const paused = sync({ status: "rate_limited", error: "rate_limited", paused_until: "2026-03-01T12:30:00+00:00" });
-    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T12:00:00Z")).tip).toBe(
+    expect(syncBadge(paused, "shared", 0, "", { now: Date.parse("2026-03-01T12:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
     );
-    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+    expect(syncBadge(paused, "shared", 0, "", { now: Date.parse("2026-03-01T13:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     // An older server's answer for a chat source names its back-off in next_due_at alone: a
     // past one is never shown as the time the source goes on.
     const older = sync({ status: "rate_limited", error: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
-    expect(syncBadge(older, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+    expect(syncBadge(older, "shared", 0, "", { now: Date.parse("2026-03-01T13:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     const limited = sync({
@@ -410,7 +410,7 @@ describe("syncBadge", () => {
   it("tips a source blocked for its tier with the line that names both tiers", () => {
     const held = sync({ status: "blocked", reason: "tier_mismatch" });
     const check = { state: "mismatch", tier: "staging", deployment_tier: "production" };
-    expect(syncBadge(held, "shared", 0, "", Date.now(), check)).toEqual({
+    expect(syncBadge(held, "shared", 0, "", { tierCheck: check })).toEqual({
       text: "Blocked",
       tone: "warn",
       tip: tierLine(check),
@@ -418,7 +418,7 @@ describe("syncBadge", () => {
     expect(tierLine(check)).toMatch(/^Sync stopped: tier staging does not match this production deployment\./);
     expect(syncBadge(held).tip).toBe(BLOCKED_LINE.tier_mismatch);
     expect(
-      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", Date.now(), check).tip,
+      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", { tierCheck: check }).tip,
     ).toBe(BLOCKED_LINE.holds_unreadable);
     expect(BLOCKED_ACTION.get("tier_mismatch")).toBe("tier");
   });

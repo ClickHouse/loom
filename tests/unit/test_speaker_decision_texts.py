@@ -18,7 +18,10 @@ from typing import Any
 import pytest
 
 from server.erasure.domain import speaker_match as sm
-from server.memory.app import speaker_decisions
+from server.memory.app import decision_versions_read, speaker_decisions
+from server.memory.app.decisions import parse_record_json
+from server.memory.domain.decision_people import People
+from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import LineageEdge, MemoryKey, Quote
 from server.memory.store import decision_sources, records
 from server.memory.store.records import DecisionRecord
@@ -101,6 +104,7 @@ class _Store:
         monkeypatch.setattr(decision_sources, "edges_of_documents", self.edges_of_documents)
         monkeypatch.setattr(decision_sources, "content_authors", self.content_authors)
         monkeypatch.setattr(records, "active_decision_records", self.active)
+        monkeypatch.setattr(decision_versions_read, "versions", self.versions)
 
     async def rows_of(self, keys: Any) -> dict[Any, Any]:
         return {k6: self.rows[k6[1:]] for k6 in keys if k6[1:] in self.rows}
@@ -118,6 +122,26 @@ class _Store:
 
     async def content_authors(self, org: str, ns: str, pairs: Any) -> dict[str, str]:
         return {}
+
+    async def versions(self, org: str, ns: str, keys: Any, **kw: Any) -> dict[MemoryKey, list[Any]]:
+        """Each active record as its writer's one version, which every untagged edge supports."""
+        return {
+            (ns, *r.identity, r.memory_key): [
+                VersionRead(
+                    version_id=r.record_id,
+                    said_at=None,
+                    ingested_at=r.created_at,
+                    status="active",
+                    current=True,
+                    texts={k: str(v) for k, v in parse_record_json(r.record_json).items()},
+                    people=People(),
+                    edges=(),
+                    memory_versions=(),
+                )
+            ]
+            for r in self.records.get(ns, [])
+            if r.memory_key in keys
+        }
 
     async def active(self, org: str, ns: str, keys: list[str]) -> list[DecisionRecord]:
         self.record_reads.append((ns, list(keys)))
@@ -181,7 +205,6 @@ async def test_a_found_decision_keeps_its_quotes_of_the_persons_turns(store: _St
         person_labels={DOC: frozenset({"ana ruiz"})},
         person_turn_ids={(DOC, 3): frozenset({2}), ("zoom://old", 3): frozenset({2})},
         needles=frozenset(),
-        include_naming=False,
     )
     assert found.quoting
     assert found.turn_quotes == ((DOC, "Agreed."), (DOC, "Ship it Friday."))
@@ -204,7 +227,6 @@ async def test_a_found_decision_keeps_the_runs_of_the_persons_words_its_texts_ho
         person_labels={},
         person_turn_ids={},
         needles=frozenset(),
-        include_naming=False,
     )
     assert (found.quoting, found.turn_quotes) == (True, ())
     assert found.runs == sm.quote_runs(["We will ship the export on Friday after the"])

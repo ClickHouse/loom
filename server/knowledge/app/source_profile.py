@@ -1507,11 +1507,12 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             reclassed = await check_classes(
                 src.org, src.namespace, src.name, p, before=before.profile
             )
-            # Only a change asks: a declaration an older build kept through a rollback
-            # does not hold back the source's other edits.
+            # Only a change asks: a declaration or rule stored before, or one an older
+            # build kept through a rollback, does not hold back the source's other edits.
             if p.unresolvable_schemes != before.profile.unresolvable_schemes:
                 await require_schemes_open(p)
-            await require_backports_open(p)
+            if p.backports != before.profile.backports:
+                await require_backports_open(p)
             version = before.version + 1
             actor = writer_actor()
             await audit.emit_strict(

@@ -182,6 +182,18 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
         # The same for the memory index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+        # And for the staging table of each, which a build fills before it moves the
+        # parts in, dropped first.
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "chunk_vectors_staging",
+            "DROP PARTITION",
+        ): 1,
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "memory_vectors_staging",
+            "DROP PARTITION",
+        ): 1,
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
@@ -919,12 +931,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,
-        # The records of the deployment move and instance absorb commands, in the database
-        # of the store their caller names: an abandoned move's rows of `deployment_moves`;
-        # an abandoned absorb's target row there, and its units, orgs record, abandon mark
-        # and claim in `move_partitions`, whose claim a first pass that refused after
-        # writing it deletes too. Neither table holds memory content or carries a
-        # projection.
+        # The deployment move and instance absorb commands' own records, in the database
+        # the store is configured with: rows of `deployment_moves` and `move_partitions`,
+        # neither of which carries a projection.
         ("server/cli/consolidate_ch.py", "forget_claim"): 1,
         ("server/cli/consolidate_ch.py", "forget_units"): 1,
         ("server/cli/consolidate_ch.py", "forget_absorb"): 1,
@@ -1430,8 +1439,8 @@ GOVERNANCE_PATHS = (
 
 def test_governance_adds_no_in_place_path() -> None:
     """Fails on a lightweight UPDATE or an ALTER mutation added on a governance path: the
-    retention restamp's stamp rewrite, the redaction's scrubs and the index partitions an
-    erasure drops are the only ones."""
+    retention restamp's stamp rewrite, the redaction's scrubs and the index and staging
+    partitions an erasure drops are the only ones."""
     paths = sorted(
         path
         for path in Path("server").rglob("*.py")
@@ -1463,8 +1472,18 @@ def test_governance_adds_no_in_place_path() -> None:
                 ),
                 1,
             ),
-            ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
-            ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+            **dict.fromkeys(
+                (
+                    ("server/erasure/store/steps_index_vectors.py", table, "DROP PARTITION")
+                    for table in (
+                        "chunk_vectors",
+                        "memory_vectors",
+                        "chunk_vectors_staging",
+                        "memory_vectors_staging",
+                    )
+                ),
+                1,
+            ),
         }
     )
 

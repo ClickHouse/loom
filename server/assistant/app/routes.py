@@ -581,7 +581,7 @@ async def chat_completions(request: Request) -> Any:
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
     if payload.get("stream"):
-        chunks = runtime.stream(ticket, messages, held.answer, live=True, options=options)
+        chunks = runtime.stream(ticket, messages, held.answer, progress=True, options=options)
         return _AnswerStream(_streamed(chunks, held), held)
     return await _whole(runtime.stream(ticket, messages, held.answer, options=options), held)
 
@@ -651,7 +651,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
                     "finish_reason": "stop",
                 }
             ],
-            "citations": [c.model_dump() for c in answer.citations],
+            "citations": [c.model_dump(mode="json") for c in answer.citations],
             "support": answer.support,
             "unknown_names": answer.unknown_names,
             **runtime.read_echo(answer),
@@ -660,6 +660,8 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "wrapped_up": answer.wrapped_up,
             "not_checked": [n.model_dump() for n in answer.not_checked],
             "history_used": answer.history_used.model_dump(),
+            "charts": [c.model_dump() for c in answer.charts],
+            "charts_dropped": [d.model_dump() for d in answer.charts_dropped],
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

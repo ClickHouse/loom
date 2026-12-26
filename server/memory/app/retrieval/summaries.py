@@ -235,16 +235,19 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
     Cached per (org, namespaces) for a short TTL — the summary plane changes
     only when the offline worker runs, so brief staleness is fine and the hot
     path pays at most one small DISTINCT scan per minute. A summary carries the
-    removals of the rows it was built from, so a request whose label scope leaves
-    rows of a namespace out reads past the cache, which holds what every reader of
-    the namespaces reads. Fail-open to the empty set (the leg simply falls back to
-    its @handle/enrichment seeds)."""
+    removals of the rows it was built from, so the cache is kept and served only under
+    the plain namespace filter (`LabelScope.plain`), the test for keeping one reader's
+    read for another: a request whose label scope leaves rows of a namespace out, or
+    reads a shadow's label sets, reads past it. No writer stores a summary under a
+    shadow, so the shadow term changes no answer; the cache follows `plain` whole all the
+    same. Fail-open to the empty set (the leg simply falls back to its
+    @handle/enrichment seeds)."""
     import time
 
     key = (org, tuple(sorted(set(namespaces))))
     scope = await label_scope.scope(org, key[1])
     now = time.monotonic()
-    cached = None if scope.narrows else _SUMMARY_ENTITY_CACHE.get(key)
+    cached = _SUMMARY_ENTITY_CACHE.get(key) if scope.plain else None
     if cached is not None and (now - cached[0]) < settings.memory_summary_entity_ttl_s:
         if cached[2]:  # each search served from a failed read names it
             degradations.partial("memory.search", "summary_entities_unread", cached[2])
@@ -269,7 +272,7 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
         degradations.partial("memory.search", "summary_entities_unread", e)
         log.warning("summary_entities_present failed (fail-open): %s", e)
         ents, failure = frozenset(), caller_text(e)
-    if not scope.narrows:
+    if scope.plain:
         _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
     return ents
 
