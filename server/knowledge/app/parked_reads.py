@@ -241,7 +241,9 @@ async def _compiled(input: KnowledgeSearchInput, searched: Sequence[Ref]) -> Kno
     """`input`, or for a page rebuilt from the call's arguments, which carries its filters
     uncompiled, a copy with them compiled over the scope it reads now, where a source gone
     since refuses none: `not_linked` over the documents of the page's own refs
-    `searched`, and the facet conditions without the fields the first page counted."""
+    `searched`, and the facet conditions without the fields the first page counted. A
+    facet field no source declares any longer still refuses (`unknown_facet`), and the
+    page's knowledge section then reads `unavailable`."""
     links = link_filtered(input) and input._links is None
     facets = bool(input.facets) and input._facets is None
     if not (links or facets):
