@@ -23,18 +23,17 @@ if TYPE_CHECKING:
 
 def finished_answer(ticket: Ticket, answer: Answer) -> FinishedAnswer:
     """What `answer`, run under `ticket`, leaves to record: its set's namespaces, home
-    first, its audience, and the citations its checks verified (`answer.citations`), so
-    it is built after them."""
+    first, its audience, and the citations its final text's check verified, read from the
+    items that verified them (`evidence.cited_items`), so it is built after that check."""
     text = "".join(answer.text)
-    receipts = answer.state.receipts if answer.state else []
-    verified = {c.text for c in answer.citations if c.verified}
+    checked = answer.state.checked if answer.state else None
     return FinishedAnswer(
         org=ticket.org,
         home=ticket.namespace,
         run_id=answer.run_id,
         answer_sha256=answer_digest(text),
         namespaces_read=ticket.members,
-        citations=evidence.cited_items(text, receipts, home=ticket.namespace, verified=verified),
+        citations=evidence.cited_items(checked, home=ticket.namespace) if checked else (),
         audience=ticket.answer_set.audience,
     )
 

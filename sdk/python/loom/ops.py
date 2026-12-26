@@ -9026,9 +9026,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "assistant.ask": {
         "live": "live",
         "namespaces": "namespaces_read",
+        "require_quotes": "",
         "audience": "audience",
         "answer_chars": "",
         "charts": "",
+        "citation_retry": "",
         "effort": "",
         "history": "",
         "history_budget_chars": "",
@@ -10663,6 +10665,8 @@ class AssistantAskInput(TypedDict, total=False):
     namespaces: NotRequired[Optional[list[str]]]
     live: NotRequired[Optional[bool]]
     charts: NotRequired[bool]
+    citation_retry: NotRequired[bool]
+    require_quotes: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10686,6 +10690,8 @@ class AssistantAskBody(TypedDict, total=False):
     namespaces: NotRequired[Optional[list[str]]]
     live: NotRequired[Optional[bool]]
     charts: NotRequired[bool]
+    citation_retry: NotRequired[bool]
+    require_quotes: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10719,6 +10725,7 @@ class AssistantCitation(TypedDict, total=False):
     text: Required[str]
     verified: NotRequired[bool]
     reason: NotRequired[str]
+    quote: NotRequired[str]
     ref: NotRequired[str]
     anchor: NotRequired[str]
     title: NotRequired[str]

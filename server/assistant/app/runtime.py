@@ -67,6 +67,7 @@ from server.assistant.domain.answer_set import (
     assemble,
     names_to_check,
 )
+from server.assistant.domain.citations import QUOTED_KINDS
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import LABEL_BY_OP, host_step, step_of, unnamed
@@ -903,6 +904,19 @@ async def _stream(
     options: AskOptions,
 ) -> AsyncGenerator[bytes]:
     state = _begin(ticket, messages, answer)
+
+    async def check(text: str) -> evidence.Checked:
+        """`text` checked against the reads the answer holds now (`evidence.check`)."""
+        receipts = tuple(state.receipts)
+        return evidence.check(
+            text,
+            receipts,
+            state.spans,
+            unknown_names=await citations.unknown_names(text, receipts),
+            require_quotes=options.require_quotes,
+            run_id=state.run_id,
+        )
+
     source = agent.run(
         ticket.org,
         ticket.namespace,
@@ -915,6 +929,7 @@ async def _stream(
         options=options,
         members=ticket.members,
         destination=_destination(ticket.answer_reach),
+        check=check,
     )
     # An answer for an audience wider than its asker is held whole for the outbound screen.
     held = (
@@ -952,11 +967,11 @@ async def _stream(
             if held is None:
                 if progress:
                     yield _event("loom.text_done", answer.run_id)
-                await _verify(ticket, answer)
+                await _verify(ticket, answer, require_quotes=options.require_quotes)
             else:
                 # The text goes once screened, its citations verified first: what a
                 # destination shows of them is screened with it.
-                await _verify(ticket, answer)
+                await _verify(ticket, answer, require_quotes=options.require_quotes)
                 for chunk in await _screened(ticket, answer, held):
                     yield chunk
                 if progress:
@@ -972,25 +987,20 @@ async def _stream(
             "the answer exceeded its total deadline", reason="deadline"
         ) from e
     except httpx.HTTPStatusError as e:
-        # The provider refused or failed the request: its status is what an operator acts on
-        # (the HTTP route logs the field refused, `agent_http._note_refusal`, and later
-        # requests leave out an effort whose field it refused). A 4xx but a timeout or a
-        # rate limit refuses the request itself (a parameter, a key, a model), which the same
-        # request meets again until the configuration changes.
-        status = e.response.status_code
-        refused = status < 500 and status not in (408, 429)
+        # The provider refused (`agent.provider_refused`) or failed the request: its status
+        # is what an operator acts on (the HTTP route logs the field refused,
+        # `agent_http._note_refusal`, and later requests leave out an effort whose field it
+        # refused).
         raise AssistantUpstreamError(
-            f"the model provider answered HTTP {status}",
-            reason="provider_refused" if refused else "model_failed",
+            f"the model provider answered HTTP {e.response.status_code}",
+            reason="provider_refused" if agent.provider_refused(e) else "model_failed",
         ) from e
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise AssistantUpstreamError(
             "the model provider could not be reached", reason="model_failed"
         ) from e
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
-        raise AssistantUpstreamError(
-            "the native assistant received an invalid provider response", reason="model_failed"
-        ) from e
+    except (httpx.HTTPError, *agent.INVALID_FRAME) as e:
+        raise agent.invalid_response() from e
     finally:
         ticket.release()
         ledger_facts.record(
@@ -1021,10 +1031,14 @@ def _relayed(
     (with `progress` only), then the frame, its text kept on `answer`. A repeat and a call
     after the wrap-up did no work, so they add no step; the wrap-up adds the host's own.
     Calls sent together keep their steps before any of their frames, so the first frame of
-    a call that did work sends them all. With `held`, a `chat.completion.chunk` frame is
-    kept there instead of sent, until the outbound screen ran (`_screened`)."""
+    a call that did work sends them all. `loom.text_retry` voids the text so far: the text
+    starts again, and the output bound counts it alone. With `held`, a
+    `chat.completion.chunk` frame is kept there instead of sent, until the outbound screen
+    ran (`_screened`) over the answer's text as it then stands."""
     kind = frame.get("object")
-    if kind in ("loom.context", "loom.tool"):
+    if kind == "loom.text_retry":
+        answer.text.clear()
+    elif kind in ("loom.context", "loom.tool"):
         grew = len(state.steps) > step_events.shown
         if progress and grew and frame.get("outcome") in ("ok", "recoverable"):
             yield step_events.event()
@@ -1329,25 +1343,34 @@ async def _ended(
     yield b"data: [DONE]\n\n"
 
 
-async def _verify(ticket: Ticket, answer: Answer) -> None:
-    """Verify request-owned receipts inside the answer's slot: its citations, support, the
-    names it wrote, whether it wrapped up, what it did not check (`not_checked`) and its
-    charts. The slot goes back once the turn key ended (`_ended`), or with the stream on a
-    failed check. A verified citation carries the display fields of the item it matched,
-    completed from its document's live row (`citation_rows.fill`). A citation whose source
-    this answer did not read, or whose provider span quotes text its result does not hold,
-    is marked with the reason, and leaves the answer unsupported unless another citation
-    verified; a name the build neither serves nor documents, and that no receipt's result
-    holds verbatim, is listed and makes it unsupported. Neither withholds its text. The
-    checks' outcome is the answer's quality trail (`_note_trail`)."""
+async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> None:
+    """Take the final text's checks (`agent.State.checked`) inside the answer's slot: its
+    citations, support, the names it wrote, whether it wrapped up, what it did not check
+    (`not_checked`) and its charts. The slot goes back once the turn key ended (`_ended`),
+    or with the stream on a failed check. A verified citation carries the display fields
+    of the item it matched, completed from its document's live row (`citation_rows.fill`).
+    A citation whose source this answer did not read, whose quote is not in what it read,
+    or whose provider span quotes text its result does not hold, is marked with the
+    reason, and leaves the answer unsupported unless another citation verified; a name the
+    build neither serves nor documents, and that no receipt's result holds verbatim, is
+    listed and makes it unsupported. Neither withholds its text, except under
+    `require_quotes`: a doc, memory or live citation still unverified then refuses the
+    answer, as does an answer whose checks never ran. The checks' outcome is the answer's
+    quality trail (`_note_trail`)."""
+    checked = answer.state.checked if answer.state else None
+    if checked is None:
+        raise AssistantUpstreamError(
+            "the answer ended without its checks", reason="unverified_citation"
+        )
+    if require_quotes and any(c.kind in QUOTED_KINDS and not c.verified for c in checked.citations):
+        raise AssistantUpstreamError(
+            "the answer holds a citation without a verified quote", reason="unverified_citation"
+        )
     text = "".join(answer.text)
-    receipts = answer.state.receipts if answer.state else []
-    spans = answer.state.spans if answer.state else []
-    answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
+    answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
     await citation_rows.fill(ticket.org, ticket.members, answer.citations)
-    answer.unknown_names = await citations.unknown_names(text, receipts)
     answer.support = evidence.support(
-        text, receipts, answer.citations, unknown_names=answer.unknown_names
+        text, checked.receipts, answer.citations, unknown_names=answer.unknown_names
     )
     _note_trail(text, answer)
     if answer.state is not None:
@@ -1468,12 +1491,13 @@ def _offer_to_judge(
     ticket: Ticket, asker: Labeler, answer: Answer, event: FinishedAnswer, answered_at: datetime
 ) -> None:
     """Queue a recorded answer of `asker` for the online judge when it samples the run.
-    The text is joined and the receipts walked only then: at the default rate 0 the answer
-    does no judge work. Never raises."""
+    The text is joined and the receipts its last check saw walked only then: at the
+    default rate 0 the answer does no judge work. Never raises."""
     if not answer_judge.wants(answer.run_id):
         return
     text = "".join(answer.text)
     state = answer.state
+    checked = state.checked if state else None
     answer_judge.offer(
         answer_judge.QueuedAnswer(
             org=ticket.org,
@@ -1486,7 +1510,7 @@ def _offer_to_judge(
             user_id=asker.user_id,
             question=answer.question,
             answer=text,
-            evidence=answer_judge.evidence_for(text, state.receipts if state else []),
+            evidence=answer_judge.evidence_for(checked) if checked else (),
         )
     )
 

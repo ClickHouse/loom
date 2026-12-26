@@ -11,6 +11,7 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
+from server.assistant.domain.citations import QUOTE_PARSE_CHARS
 from server.assistant.domain.feedback import (
     MAX_LIST_LIMIT,
     MAX_NOTE_CHARS,
@@ -170,6 +171,20 @@ class AskOptions(BaseModel):
         description=(
             "Charts in this answer: false offers no chart tool; true (the default) lets the "
             "answer declare charts over the rows of its own queries."
+        ),
+    )
+    citation_retry: bool = Field(
+        default=True,
+        description=(
+            "Give the answer one turn to fix a citation or name that fails its check; true "
+            "by default."
+        ),
+    )
+    require_quotes: bool = Field(
+        default=False,
+        description=(
+            "Refuse the answer when a doc, memory or live citation carries no verified "
+            "quote; false by default."
         ),
     )
 
@@ -353,6 +368,10 @@ class AssistantCitation(BaseModel):
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
+    # The quote it ends with (`| "<quote>"`), as written; '' for none. A verified
+    # citation's quote is in the text of the item it matched; one a provider citation
+    # span verified carries the read text the span cites.
+    quote: str = Field(default="", max_length=QUOTE_PARSE_CHARS)
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""
