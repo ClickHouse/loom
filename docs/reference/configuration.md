@@ -80,7 +80,7 @@ Native assistant admission, tool and model budgets.
 | --- | --- | --- | --- | --- |
 | `LOOM_ASSISTANT_ENABLED` | `bool` | `False` |  | Serve the assistant with its explicitly configured provider; false refuses chat. |
 | `LOOM_ASSISTANT_MAX_STEPS` | `int` | `8` |  | Model turns, including the final answer; tool calls share a separate total bound. |
-| `LOOM_ASSISTANT_MAX_TOOL_CALLS` | `int` | `16` |  | Total host-context and model-selected tool calls allowed in one answer. |
+| `LOOM_ASSISTANT_MAX_TOOL_CALLS` | `int` | `16` |  | Total host-context and model-selected tool calls allowed in one answer: each call of a live.query request counts as one, and so does a request refused before it is sent. |
 | `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` | `int` | `100000` |  | UTF-8 bytes of the complete context, tools and messages included. |
 | `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` | `int` | `20000` |  | Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit. |
 | `LOOM_ASSISTANT_MAX_OUTPUT_CHARS` | `int` | `20000` |  | Characters of provisional answer text allowed across all model turns. |
@@ -550,7 +550,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_INGEST_MAX_FILES_PER_COMMIT` | `int` | `500` |  | Changed files indexed per commit; past it the rest are skipped with a warning and heal on the next backfill. |
 | `LOOM_CODE_PARSE_TIMEOUT_S` | `float` | `3.0` | live | CPU seconds a tree-sitter parse may take, a tenth of them at a stretch between reads or after the last; a PR overlay waits up to this long past its window. |
 | `LOOM_CODE_PARSE_MEMORY_MB` | `int` | `256` | live | Address space (MB) one tree-sitter parse may take; one runs at a time per server process, which holds up to this plus about 170 MB for it. Past it the file is chunks without symbols. |
-| `LOOM_CODE_INGEST_MAX_PASS_SECONDS` | `int` | `900` |  | The ingest pass's own deadline (seconds), kept at the supervisor's cap; `code_ingest_pass_budget_fraction` keeps a pass under it. |
+| `LOOM_CODE_INGEST_MAX_PASS_SECONDS` | `int` | `900` |  | The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap; `code_ingest_pass_budget_fraction` keeps a pass under it. |
 | `LOOM_CODE_INGEST_SLICE_SHARE` | `float` | `0.5` |  | Share of the commit phase one oversized commit may take per pass while other entries wait (it is sliced across passes). |
 | `LOOM_CODE_INGEST_PASS_BUDGET_FRACTION` | `float` | `0.75` |  | Fraction of the deadline after which the pass stops STARTING units, finishes the in-flight round, saves cursors and returns `partial: true`. |
 | `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` | `float` | `0.3` |  | Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline) the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 = commits may take it all. |

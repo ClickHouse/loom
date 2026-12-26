@@ -71,7 +71,9 @@ class AssistantSettings(BaseModel):
     assistant_enabled: bool = False
     # Model turns, including the final answer; tool calls share a separate total bound.
     assistant_max_steps: int = Field(default=8, ge=1, le=32)
-    # Total host-context and model-selected tool calls allowed in one answer.
+    # Total host-context and model-selected tool calls allowed in one answer: each call
+    # of a live.query request counts as one, and so does a request refused before it is
+    # sent.
     assistant_max_tool_calls: int = Field(default=16, ge=1, le=64)
     # UTF-8 bytes of the complete context, tools and messages included.
     assistant_max_context_bytes: int = Field(default=100000, ge=4096, le=1000000)
@@ -1958,9 +1960,9 @@ class CodeSettings(BaseModel):
     # Address space (MB) one tree-sitter parse may take; one runs at a time per server process,
     # which holds up to this plus about 170 MB for it. Past it the file is chunks without symbols.
     code_parse_memory_mb: Annotated[int, LIVE] = Field(default=256, ge=128, le=65536)
-    # The ingest pass's own deadline (seconds), kept at the supervisor's cap;
+    # The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap;
     # `code_ingest_pass_budget_fraction` keeps a pass under it.
-    code_ingest_max_pass_seconds: int = 900
+    code_ingest_max_pass_seconds: int = Field(default=900, ge=60)
     # Share of the commit phase one oversized commit may take per pass while
     # other entries wait (it is sliced across passes).
     code_ingest_slice_share: float = Field(default=0.5, ge=0.05, le=1.0)

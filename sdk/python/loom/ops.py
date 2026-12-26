@@ -8858,7 +8858,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "assistant.ask": {"namespaces": "namespaces_read", "audience": "audience"},
+    "assistant.ask": {"live": "live", "namespaces": "namespaces_read", "audience": "audience"},
     "audit.list": {
         "document": "",
         "document_day": "",
@@ -8882,6 +8882,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     "collection.settings_set": {
+        "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "declassify_review": "",
@@ -8912,6 +8913,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",
@@ -10280,6 +10282,7 @@ class AssistantAskInput(TypedDict, total=False):
     history_budget_chars: NotRequired[Optional[int]]
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
+    live: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10301,6 +10304,7 @@ class AssistantAskBody(TypedDict, total=False):
     history_budget_chars: NotRequired[Optional[int]]
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
+    live: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10321,12 +10325,13 @@ class AssistantAskOutput(TypedDict, total=False):
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
+    live: NotRequired[Optional[bool]]
 
 
 class AssistantCitation(TypedDict, total=False):
     "One citation an answer wrote, as Loom checked it when the answer ended."
 
-    kind: Required[Literal["memory", "doc", "help", "code", "sql"]]
+    kind: Required[Literal["memory", "doc", "help", "code", "sql", "live"]]
     text: Required[str]
     verified: NotRequired[bool]
     reason: NotRequired[str]
@@ -10350,6 +10355,11 @@ class AssistantCitation(TypedDict, total=False):
     snippet: NotRequired[str]
     sql_digest: NotRequired[str]
     doc_sets: NotRequired[list["CitationDocSet"]]
+    operation: NotRequired[str]
+    operation_title: NotRequired[str]
+    parameter_digest: NotRequired[str]
+    fetched_at: NotRequired[Optional[str]]
+    row_count: NotRequired[Optional[int]]
 
 
 class CitationDocSet(TypedDict, total=False):
@@ -15411,7 +15421,7 @@ class CodeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
-    bodies: NotRequired[Optional[Literal["auto", "none"]]]
+    bodies: NotRequired[Optional[Literal["auto", "none", "preview"]]]
     kind_prior: NotRequired[
         Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
     ]
@@ -15470,7 +15480,7 @@ class CodeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
-    bodies: NotRequired[Optional[Literal["auto", "none"]]]
+    bodies: NotRequired[Optional[Literal["auto", "none", "preview"]]]
     kind_prior: NotRequired[
         Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
     ]
@@ -16445,6 +16455,7 @@ class CollectionEntry(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    assistant_default_namespaces: NotRequired[list[str]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
@@ -16499,6 +16510,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -16519,6 +16531,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -41439,6 +41452,8 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
+    assistant_max_namespaces: NotRequired[Optional[int]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
@@ -42154,6 +42169,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -42258,6 +42274,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]

@@ -3346,28 +3346,38 @@ def test_a_card_write_is_checked_as_the_base_build_holds_the_card_table(
         assert inserted == []
 
 
+_TIER_FIELDS = ["tier", "tier_override_reason"]
+
+
 @pytest.mark.parametrize(
-    ("carried", "answers", "shown", "failures"),
+    ("carried", "ignored", "answers", "shown", "failures"),
     [
         # Refused beside N-1, and once more until the fleet read drops N-1.
-        pytest.param((), [_ROLLOUT, _ROLLOUT, (200, {})], "production", 0, id="waits"),
-        pytest.param((), [(200, {})], "production", 1, id="stored-beside-n-1"),
-        pytest.param((), [_ROLLOUT, (200, {})], "", 1, id="not-stored-once-n-1-stops"),
-        pytest.param(("424_knowledge_source_tier.sql",), [], "", 0, id="base-stores-one"),
+        pytest.param(
+            (), _TIER_FIELDS, [_ROLLOUT, _ROLLOUT, (200, {})], "production", 0, id="waits"
+        ),
+        pytest.param((), ["tier"], [_ROLLOUT, (200, {})], "production", 1, id="n-1-names-one"),
+        pytest.param((), _TIER_FIELDS, [(200, {})], "production", 1, id="stored-beside-n-1"),
+        pytest.param(
+            (), _TIER_FIELDS, [_ROLLOUT, (200, {})], "", 1, id="not-stored-once-n-1-stops"
+        ),
+        pytest.param(("424_knowledge_source_tier.sql",), [], [], "", 0, id="base-stores-one"),
     ],
 )
 def test_n_stores_no_source_tier_until_every_process_runs_the_migration(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     carried: tuple[str, ...],
+    ignored: list[str],
     answers: list[tuple[int, dict[str, object]]],
     shown: str,
     failures: int,
 ) -> None:
-    """Fails when N stores a source's tier beside a replica of a base build whose rewrite
-    of the row drops it, when its refusal is not 503 `OVERLOADED` `rollout_incomplete`
-    with a 30-second retry, when it stores none once that replica stops, or when the
-    source the check wrote is left active."""
+    """Fails when N-1 stores a card write that sends `tier` and `tier_override_reason`
+    without naming both in `ignored_args`, when N stores a source's tier beside a replica
+    of a base build whose rewrite of the row drops it, when its refusal is not 503
+    `OVERLOADED` `rollout_incomplete` with a 30-second retry, when it stores none once
+    that replica stops, or when the source the check wrote is left active."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
     for name in carried:
@@ -3381,6 +3391,11 @@ def test_n_stores_no_source_tier_until_every_process_runs_the_migration(
         return queued.pop(0) if len(queued) > 1 else queued[0]
 
     def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "knowledge.source.update":
+            assert build == "N-1" and body["description"] and body["tier_override_reason"]
+            assert body["tier"] == "production"
+            steps.append("N-1")
+            return {"ignored_args": ignored}
         assert (build, op) == ("N", "knowledge.source.inspect")
         return {"tier": shown} if "stop" in steps and shown else {}
 
@@ -3404,7 +3419,7 @@ def test_n_stores_no_source_tier_until_every_process_runs_the_migration(
     if carried:
         assert steps == [] and inserted == []
         return
-    assert steps == ["stop", "start"]
+    assert steps == ["N-1", "stop", "start"]
     assert [row["active"] for row in inserted] == [True, False]
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
@@ -5807,3 +5822,59 @@ def test_n_stores_chunk_vectors_in_the_copy_alone_once_every_process_runs_the_mi
     assert steps[:2] == ["N", "stop"] and steps[-1] == "start"
     assert len(set(uris)) == len(uris)
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
+@pytest.mark.parametrize(
+    ("ignored", "refused", "served", "failures"),
+    [
+        pytest.param(["assistant_default_namespaces"], _ROLLOUT, [], 0, id="older"),
+        pytest.param([], _ROLLOUT, [], 1, id="silent"),
+        pytest.param(["assistant_default_namespaces"], (200, {}), ["mixed"], 2, id="written"),
+    ],
+)
+def test_a_default_answer_set_waits_for_the_fleet(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    ignored: list[str],
+    refused: tuple[int, dict[str, object]],
+    served: list[str],
+    failures: int,
+) -> None:
+    """Fails when N-1 drops the field silently, when N writes it beside N-1, or when N
+    serves a set N-1's write did not store; every call carries the scenario's own
+    namespace and token."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns: f"token:{org}:{ns}")
+    sent: list[tuple[str, str, str | None]] = []
+
+    def call(build: str, op: str, body: dict[str, object], token: str | None = None):
+        sent.append((build, op, token))
+        assert body["namespace"] == "mixed-answers"
+        if op == "namespace.register":
+            return {"ignored_args": ignored}
+        return {"found": True, "assistant_default_namespaces": served}
+
+    def answer(build: str, op: str, body: dict[str, object], **kwargs: object):
+        sent.append((build, op, kwargs.get("token")))  # type: ignore[arg-type]
+        assert body["assistant_default_namespaces"] == ["mixed"]
+        return refused
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.answer_defaults_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    token = "token:org:mixed-answers"
+    assert sent == [
+        ("N-1", "namespace.register", token),
+        ("N", "namespace.register", token),
+        ("N", "namespace.get", token),
+    ]
+    # A base build that carries the migration is at it: nothing is asked.
+    (migrations / "443_namespace_answer_defaults.sql").write_text("SELECT 1;\n")
+    sent.clear()
+    scenario.answer_defaults_across()
+    assert sent == []

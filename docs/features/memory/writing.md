@@ -921,8 +921,8 @@ it. `--agent` is required; `--user-id` defaults to `-`.
 Before anything is sent, the command checks every line:
 
 - A line that is not such an object, a key outside that list, a value past a bound, or a
-  `source_trace` the op refuses (one that starts with a marker Loom's own writes stamp)
-  stops the command with exit 2. So does a row with the same `value` as an earlier row but
+  `source_trace` the op refuses (one that starts with a marker Loom's own writes stamp,
+  or holds the marker of a moved row anywhere) stops the command with exit 2. So does a row with the same `value` as an earlier row but
   other fields, since the item's key comes from its text and the later row's fields would
   be lost. The command prints each line's number and what is wrong, never the row's text.
 - A row that repeats an earlier row counts as a duplicate and is not sent. A field given as
@@ -956,7 +956,11 @@ row without them. So when a row carries `valid_to` or a label field, a new impor
 sends the first batch that does as a dry run: a server that answers without applying it stops the command with exit 1 before
 anything is written. A batch that a replica a release behind writes later in the import,
 during a rolling upgrade, stops it the same way, and the checkpoint does not record that
-batch.
+batch. A `--resume` would send that batch again under its key and get the same answer
+back within the key window, so the command lists the lines of the batch's rows that sent
+such a field, which `memory.set` gives the field again once every server applies it, and
+says to delete the checkpoint and run the import again then: the rows already stored
+answer `skipped`.
 
 The checkpoint decides what a run may do. The same import is the same file, server, org,
 namespace, agent and user id, cut into the same batches:
@@ -2183,11 +2187,14 @@ loom call knowledge.links.confirm --namespace eng \
 
 The answer names the link with `basis: decided`, its `authority` (`strong`, or `lead` when
 the relation's authority class is `lead`), every `asserters` entry (the agent and the
-person) and `written: false` when the person had confirmed it already. Only a person
-confirms: an agent's token is refused 403 `person_only` over HTTP, the op is not served
-over MCP, and a token bounded to one user is refused 403 before the op runs. A finding
-outside the namespace, in a namespace whose rows the person's label scope may leave out,
-or whose schema or record is not active, answers 404 as a missing one.
+person) and `written: false` when the person's confirmation already carries the record as
+it stands. Once the record's user writes it again from another session, or through
+another agent, a repeat confirmation takes that record's identity tuple and answers
+`written: true`. Only a person confirms: an agent's token is refused 403 `person_only`
+over HTTP, the op is not served over MCP, and a token bounded to one user is refused 403
+before the op runs. A finding outside the namespace, in a namespace whose rows the
+person's label scope may leave out, or whose schema or record is not active, answers 404
+as a missing one.
 
 Writing the record again with another address moves the link and retracts every
 confirmation of the old one. Both rows carry the identity tuple of the record they were
@@ -2211,7 +2218,7 @@ declares a link; it writes the record against the stored schema.
 | `invalid_address`    | 422    | `memory.record.write`                                       | The address field holds no item address (`scheme:rest`), or the key makes an address over 2,048 characters. Nothing is stored.                            |
 | `not_a_finding`      | 422    | `knowledge.links.confirm`                                   | The record's schema declares no link. Nothing is confirmed.                                                                                               |
 | `finding_changed`    | 409    | `knowledge.links.confirm`                                   | Code `PRECONDITION_FAILED`, keyed on `detail.reason`: the record now names `current_address`. Read the links again.                                       |
-| `finding_busy`       | 503    | both                                                        | Another write of the finding holds it. After a record write the record is stored: write it again to link it. A confirmation confirmed nothing: try again. |
+| `finding_busy`       | 503    | `memory.record.write`, `knowledge.links.confirm`            | Another write of the finding holds it. After a record write the record is stored: write it again to link it. A confirmation confirmed nothing: try again. |
 | `finding_unlinked`   | 503    | `memory.record.write`                                       | The record is stored and its link is not: the link store failed or refused it. Write the record again to link it, or to read the refusal.                 |
 | `rollout_incomplete` | 503    | `memory_schema.register`, `.propose`, `memory.record.write` | A replica still runs a build that stores no link: retry once the upgrade is done.                                                                         |
 

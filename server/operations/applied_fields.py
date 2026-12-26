@@ -37,8 +37,8 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers over the home namespace alone, names `namespaces`
-    # in `ignored_args` and answers no `namespaces_read`.
-    "assistant.ask": {"namespaces": "namespaces_read"},
+    # and `live` in `ignored_args`, and answers neither `namespaces_read` nor `live`.
+    "assistant.ask": {"live": "live", "namespaces": "namespaces_read"},
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document or the term, and with `mirror_purges` the namespace's
     # rows alone, as though its mirrors held no purge; it names the fields in
@@ -73,14 +73,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     # A server a release behind names the attribution opt-out lists, `dry_run`,
-    # `facet_person_grouping` and the label settings in `ignored_args` and writes the
-    # call's other settings. `ignored_args` alone tells for the lists and for every label
-    # setting but `label_person_writes`, which a current server echoes: a current server
-    # answers no `attribution_preview` for empty lists, which change nothing, and no
-    # `label_settings` for a change back to the defaults. A call that sends only
-    # `facet_person_grouping` or label settings sends no setting that server knows, so it
-    # refuses it with a 422 (`supply at least one collection setting`) and stores nothing.
+    # `facet_person_grouping`, the label settings and a default answer set in `ignored_args`
+    # and writes the call's other settings. `ignored_args` alone tells for the lists, the
+    # default answer set and every label setting but `label_person_writes`, which a current
+    # server echoes: a current server answers no `attribution_preview` for empty lists,
+    # which change nothing, no `label_settings` for a change back to the defaults, and
+    # nothing that proves a default answer set. A call that sends only
+    # `facet_person_grouping`, a default answer set or label settings sends no setting that
+    # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
+    # and stores nothing.
     "collection.settings_set": {
+        "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "declassify_review": "",
@@ -138,10 +141,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that does not restrict names `classification` and stores nothing of it, and
     # one that does not keep the memory protection, the automatic clean-up or the person
     # grouping names it. A server that stores `label_person_writes` echoes it; one a release
-    # behind names the other label settings in `ignored_args`.
+    # behind names the other label settings in `ignored_args`, and a default answer set.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",

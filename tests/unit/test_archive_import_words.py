@@ -32,7 +32,7 @@ from server.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
 COPY = ROOT / "frontend/src/lib/archiveImportWords.json"
-STATES = ROOT / "frontend/src/lib/archiveImportStates.json"
+SETS = ROOT / "frontend/src/lib/archiveImportSets.json"
 APP = ROOT / "server/knowledge/app"
 LEG = APP / "archive_leg.py"
 READERS = (APP / "archive_parts.py", LEG)
@@ -164,7 +164,7 @@ def test_the_dashboard_copy_is_the_server_table() -> None:
         "undoing": UNDOING,
         "kinds": ARCHIVE_KINDS,
     }
-    assert json.loads(STATES.read_text(encoding="utf-8")) == {
+    assert json.loads(SETS.read_text(encoding="utf-8")) == {
         name: sorted(states) for name, states in sets.items()
     }
 
