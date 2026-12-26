@@ -76,6 +76,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
         "live.source.approve",
+        # A person approves a source worker profile by its digest: what a worker reads
+        # the upstream with, and the profile a source is then assigned.
+        "knowledge.source.worker_approve",
         # A person decides a deletion of stored documents; an agent reads the state with
         # knowledge.source.inspect.
         "knowledge.source.set_retention",
@@ -167,6 +170,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "org.scim.revoke",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
+        # An operator's read of the vector scopes past their method's threshold.
+        "knowledge.vector_search_report",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",

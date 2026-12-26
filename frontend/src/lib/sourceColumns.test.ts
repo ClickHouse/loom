@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { ContractView, RungView } from "../api/catalog";
+import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
-import { progressWords, sourceColumns } from "./sourceColumns";
+import { contractColumns, progressWords, sourceColumns } from "./sourceColumns";
+import { linkPatternLine } from "./sourceContract";
 
 const SOURCE: KnowledgeSource = {
   name: "design-docs",
@@ -24,6 +27,26 @@ const SOURCE: KnowledgeSource = {
     error: "",
   },
 };
+/** A contract whose `sets` data sets are each read at `rung`. */
+function contract(rung: string | RungView, sets = 1): ContractView {
+  const computed = typeof rung === "string" ? { name: rung, days: null, ttl_s: null } : rung;
+  const mode = { computed, capability_ceiling: computed, terms_ceiling: computed, admin_choice: null, missing: [] };
+  return {
+    version: 2,
+    engine: "native",
+    spec_digest: "",
+    words: {},
+    lag_bounds: { content_s: 900, permissions_s: 3600, discoverability_s: 3600, deletion_s: 86400 },
+    terms: { storage: "allowed", bounded_days: null, note: "" },
+    credential_mode: "service",
+    data_sets: Array.from({ length: sets }, (_, i) => ({ name: `set${i}`, mode })),
+    deletion_lag_action: "flag",
+    qualification: null,
+    qualify_requested_at: null,
+    link_pattern: null,
+    revision: null,
+  };
+}
 const text = (s: KnowledgeSource) => Object.fromEntries(sourceColumns(s).map((c) => [c.key, c.text]));
 
 describe("a source's list columns", () => {
@@ -57,7 +80,7 @@ describe("a source's list columns", () => {
   it("read the server's mode, progress and rule", () => {
     const columns = text({
       ...SOURCE,
-      mode: "Indexed",
+      contract: contract("index"),
       progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
       access_rule: {
         reader_policy: "source_permission_checked",
@@ -67,7 +90,7 @@ describe("a source's list columns", () => {
         limits: [],
       },
     });
-    expect(columns.mode).toBe("Indexed");
+    expect(columns.mode).toBe("index");
     expect(columns.progress).toBe("1,200 of ~3,000 documents so far");
     expect(columns.who_reads).toBe("Per provider permissions");
   });
@@ -100,6 +123,92 @@ describe("a source's list columns", () => {
     expect(progressWords({ engine: "native", scope: "admitted", documents_done: null })).toBe("—");
     // Nothing listed yet.
     expect(progressWords({ engine: "worker" })).toBe("—");
+  });
+
+  // Fails when a source with one data set does not show the rung it is read at, or one
+  // with several picks one of their rungs for the row.
+  it("word the contract's mode by its data sets", () => {
+    expect(text({ ...SOURCE, contract: contract({ name: "rolling", days: 28, ttl_s: null }) }).mode).toBe(
+      "rolling (28 days)",
+    );
+    const three = contract("index", 3);
+    expect(text({ ...SOURCE, contract: three }).mode).toBe("3 data sets");
+    expect(text({ ...SOURCE, contract: { ...three, data_sets: [] } }).mode).toBe("—");
+    expect(text({ ...SOURCE, contract: null }).mode).toBe("—");
+  });
+
+  // Fails when the row's words or link pattern read otherwise than the catalogue card and
+  // the Contract section print them, a contract that claims no word adds Words, or one
+  // that declares a pattern but claims no word drops Link pattern.
+  it("add the contract's words and link pattern after Mode, as the card words them", () => {
+    const at = "2026-12-01T09:30:00Z";
+    const words = {
+      listing: { declared: true, proven: true, proven_at: at, reason: "" },
+      list_changes: { declared: true, proven: false, proven_at: null, reason: "cursor_gap" },
+      search: { declared: false, proven: false, proven_at: null, reason: "" },
+    };
+    const link_pattern = {
+      pattern: "https://wiki.example.com/p/{id}",
+      proven: false,
+      proven_at: null,
+      reason: "link_pattern:no_match (fixture e0/page-2.json)",
+    };
+    const columns = sourceColumns({ ...SOURCE, contract: { ...contract("index"), words, link_pattern } });
+    expect(columns.map((c) => c.key)).toEqual([
+      "name",
+      "kind",
+      "state",
+      "mode",
+      "words",
+      "link_pattern",
+      "progress",
+      "who_reads",
+      "last_success",
+    ]);
+    expect(columns.find((c) => c.key === "words")).toMatchObject({
+      label: "Words",
+      text: "1 of 2 proven",
+      tip: wordLines(words).join("; "),
+    });
+    expect(columns.find((c) => c.key === "link_pattern")).toMatchObject({
+      label: "Link pattern",
+      text: linkPatternLine(link_pattern),
+    });
+    expect(sourceColumns({ ...SOURCE, contract: contract("index") }).map((c) => c.key)).not.toContain("words");
+    const patternOnly = contractColumns({ ...contract("index"), link_pattern });
+    expect(patternOnly.map((c) => c.key)).toEqual(["link_pattern"]);
+  });
+
+  // Fails when a running backfill of a source's profile shows no progress while the server
+  // sends none of the sync's, or hides the sync's own progress.
+  it("read a running backfill's counts while the server sends no progress", () => {
+    const derivation = { profile_version: 3, state: "backfill", done: 1200, total: 5000 };
+    expect(text({ ...SOURCE, derivation }).progress).toBe("Re-deriving 1,200 / 5,000");
+    expect(text({ ...SOURCE, derivation: { ...derivation, state: "catch_up" } }).progress).toBe(
+      "Re-deriving 1,200 / 5,000",
+    );
+    expect(
+      text({
+        ...SOURCE,
+        derivation,
+        progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
+      }).progress,
+    ).toBe("1,200 of ~3,000 documents so far");
+    expect(text({ ...SOURCE, derivation: { ...derivation, state: "current" } }).progress).toBe("—");
+    expect(text({ ...SOURCE, derivation: { ...derivation, state: "cancelled" } }).progress).toBe("—");
+    // A reader not shown the counts gets none.
+    expect(text({ ...SOURCE, derivation: { profile_version: 3, state: "backfill", done: 0, total: 0 } }).progress).toBe(
+      "—",
+    );
+    expect(sourceColumns({ ...SOURCE, derivation }).map((c) => c.key)).toEqual([
+      "name",
+      "kind",
+      "state",
+      "mode",
+      "progress",
+      "who_reads",
+      "last_success",
+    ]);
   });
 
   // Fails when a source worker's registration, whose row has no other place for it, does

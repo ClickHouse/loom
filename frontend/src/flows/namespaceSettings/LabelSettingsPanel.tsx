@@ -6,9 +6,8 @@ import type { LabelSettings } from "../../api";
 import { toast } from "../../components/Toast";
 import { Alert } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { fmtInt } from "../../lib/format";
+import { commaEntries, fmtInt } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
-import { preferredEntries } from "../../lib/sourceArchive";
 import { useStore } from "../../lib/state";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
 import type { FieldControlProps } from "./FieldControl";
@@ -93,8 +92,8 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
   // The server stores a list de-duplicated and sorted, so order and repeats change nothing.
   const asStored = (names: readonly string[]) => [...new Set(names)].sort().join("\n");
   const same = (a: readonly string[], b: readonly string[]) => asStored(a) === asStored(b);
-  const labelNames = preferredEntries(label);
-  const botNames = preferredEntries(workingFor);
+  const labelNames = commaEntries(label);
+  const botNames = commaEntries(workingFor);
   const previewed: SettingValues = {
     ...(!same(labelNames, stored.default_label) && { default_label: labelNames }),
     ...(!same(botNames, stored.working_for) && { working_for: botNames }),

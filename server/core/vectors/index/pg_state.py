@@ -50,10 +50,12 @@ from server.core.vectors.index.domain import (
     PURGE_DUE,
     READY,
     READY_AT,
+    REPORT_KINDS,
     RESET,
     SERVING,
     HeldBytes,
     IndexState,
+    ReportSlot,
     build_rows,
     fill_wait_ms,
     index_state,
@@ -78,6 +80,19 @@ _PENDING = f"'{json.dumps(PENDING_DETAIL, sort_keys=True)}'::jsonb"
 _UNLESS_PENDING = f" WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> {_PENDING}"
 
 WRITE_METHOD = _INSERT + f"VALUES ($1, $2, '{METHOD}', $3, '{{}}', $4, {_NOW}) " + _REPLACE
+# The threshold watch's rows (`REPORT_KINDS`), their slots its parameters: a row of any
+# other slot is left out, so it writes no index slot.
+WRITE_REPORT_SLOTS = (
+    "INSERT INTO loom.chunk_vector_state AS t "
+    "(org, namespace, vector_class, slot, value, detail, actor, written_at) "
+    + f"SELECT r.org, r.namespace, r.cls, r.slot, r.value, r.detail::jsonb, $7, {_NOW} "
+    + "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) "
+    + "AS r(org, namespace, cls, slot, value, detail) "
+    + "WHERE split_part(r.slot, '/', 1) = ANY($8::text[]) "
+    + "ON CONFLICT (org, namespace, slot) DO UPDATE SET vector_class = EXCLUDED.vector_class, "
+    + "value = EXCLUDED.value, detail = EXCLUDED.detail, actor = EXCLUDED.actor, "
+    + f"written_at = {_VERSION}"
+)
 WRITE_PURGE = _INSERT + f"VALUES ($1, $2, '{PURGE}', '', '{{}}', $3, {_NOW}) " + _REPLACE
 # The namespaces sorted in the key's byte order, whatever the database's collation.
 WRITE_RESET = (
@@ -386,6 +401,26 @@ async def write_method(org: str, namespace: str, value: str, *, actor: str) -> N
     if pg.unstorable(org) or pg.unstorable(namespace):
         return
     await pg.execute(WRITE_METHOD, org, namespace, value, _actor(actor))
+
+
+async def write_report_slots(rows: Sequence[ReportSlot], *, actor: str) -> None:
+    """The threshold watch's rows, but for a name Postgres cannot store."""
+    kept = [r for r in rows if not pg.unstorable_key([r.org, r.namespace, r.slot])]
+    if not kept:
+        return
+    orgs, namespaces, classes, slots, values, details = (list(c) for c in zip(*kept, strict=True))
+    encoded_details = [json.dumps(encoded(d)) for d in details]
+    await pg.execute(
+        WRITE_REPORT_SLOTS,
+        orgs,
+        namespaces,
+        classes,
+        slots,
+        values,
+        encoded_details,
+        _actor(actor),
+        list(REPORT_KINDS),
+    )
 
 
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:

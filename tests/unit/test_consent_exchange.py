@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import consent, fail_closed, machines, oauth, revocation, scim
 from server.auth.jwt import TokenError, verify_token
-from server.core import ch
+from server.core import ch, instances
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
@@ -128,7 +128,7 @@ def bed(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> Bed:
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(machines, "live_roles", live_roles)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(consent, "by_id", by_id)
     monkeypatch.setattr(consent, "creator_account_active", account_active)
     monkeypatch.setattr(consent.audit, "emit", emit)

@@ -257,18 +257,34 @@ class OpsIncident(BaseModel):
     # shown to every reader of its namespace with no complete listing within twice its
     # deletion bound, or `card_probe_failing`, one whose card's examples last found
     # nothing or rely on a field its last complete listing lacked; listed to a caller that
-    # reads the org whole).
-    kind: Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+    # reads the org whole), `vector_method_threshold` (a vector scope past its method's
+    # report share) or `vector_method_not_helping` (a vector scope whose graph is not
+    # helping its searches, its threshold clear), each listed to a caller that reads the
+    # org whole.
+    kind: Literal[
+        "readiness",
+        "provider",
+        "worker",
+        "requests",
+        "quota",
+        "source_contract",
+        "vector_method_threshold",
+        "vector_method_not_helping",
+    ]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
     # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,
-    # `code_repos`) or `<namespace>/<source>`.
+    # `code_repos`), `<namespace>/<source>` or a vector scope's
+    # `<namespace>/<class>/<scope>`.
     subject: str
     # `error` when calls fail or answer without the part that failed, or the org is at its
-    # limit; `warn` when answers are thinner or staler than normal, or the org nears it.
+    # limit, or a vector scope is past its method's threshold; `warn` when answers are
+    # thinner or staler than normal, the org nears its limit, or a vector scope nears its
+    # threshold or its graph is not helping.
     severity: Literal["warn", "error"]
     # What is failing, in one line: the readiness check's reason, the provider's error
     # kind, the worker's streak and its last error's kind, the class's failed and total
-    # calls, the share of the limit the org holds, or the source's reason and its bound;
+    # calls, the share of the limit the org holds, the source's reason and its bound, or
+    # what a vector scope's share is a share of with the methods recommended;
     # never a provider's or a worker's error text, nor the org's count.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.

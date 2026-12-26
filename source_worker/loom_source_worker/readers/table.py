@@ -1017,7 +1017,7 @@ class TableSource:
     ) -> None:
         upstream = profile.upstream
         if upstream is None or upstream.sends_credential:
-            raise ValueError("a table profile names an origin and no credential file")
+            raise ValueError("a table profile names an origin and no credential")
         refused = declared_refusal(profile.config)
         if refused is not None:
             raise refused

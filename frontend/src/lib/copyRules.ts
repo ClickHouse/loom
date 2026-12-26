@@ -190,6 +190,8 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     stopped_matching: "No longer selected. Its copy stays.",
   },
   refused: {
+    labelled: "Written from reads of other namespaces, or carries a removal",
+    labelled_copy_refused: "Written from reads of other namespaces, or carries a removal. Found when written.",
     collision: "The key is used here by another memory",
     removed: "Its copy was deleted here",
     rejected: "Its copy was rejected here",

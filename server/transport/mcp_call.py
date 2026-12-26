@@ -8,6 +8,7 @@ the handler. The outcome (telemetry, the result, a failure) is
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import uuid
 from collections.abc import Iterator
@@ -1389,16 +1390,21 @@ async def _authorize_call(
         # HTTP's 422, as a tool result in the batch.
         _emit_refused(op.name, arguments, error_code=wildcard.code, request_id=request_id)
         return _ok(req_id, refusal_result(wildcard))
-    return _person_field_refusal(req_id, op, input_obj, arguments, request_id) or target
+    return await _person_field_refusal(req_id, op, input_obj, arguments, request_id) or target
 
 
-def _person_field_refusal(
+async def _person_field_refusal(
     req_id: Any, op: Operation, input_obj: BaseModel, arguments: dict[str, Any], request_id: str
 ) -> dict[str, Any] | None:
     """OP_NOT_ON_MCP for a call that gives a field only a person may give
     (`Operation.person_fields`), naming the fields; None for any other call. Checked once
-    the caller is authorized, so an unauthorized one is told that first."""
-    if op.person_fields is None or not (fields := op.person_fields(input_obj)):
+    the caller is authorized, so an unauthorized one is told that first, and a check
+    that reads stored state reads it in the namespace the caller was authorized on."""
+    if op.person_fields is None:
+        return None
+    named = op.person_fields(input_obj)
+    fields = await named if inspect.isawaitable(named) else named
+    if not fields:
         return None
     body = person_field_refusal(op.name, fields)
     _emit_refused(op.name, arguments, error_code="OP_NOT_ON_MCP", request_id=request_id)

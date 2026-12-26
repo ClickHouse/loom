@@ -332,6 +332,7 @@ OpName = Literal[
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_report",
     "knowledge.vector_search_set",
     "knowledge.vector_search_status",
     "learnings.list",
@@ -909,6 +910,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_report",
     "knowledge.vector_search_set",
     "knowledge.vector_search_status",
     "learnings.list",
@@ -4606,6 +4608,19 @@ OPS: dict[str, OpSpec] = {
         165,
         False,
         False,
+    ),
+    "knowledge.vector_search_report": OpSpec(
+        "knowledge.vector_search_report",
+        "KnowledgeVectorSearchReportInput",
+        "KnowledgeVectorSearchReportBody",
+        "KnowledgeVectorSearchReportOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1500,
+        False,
+        False,
+        replays=False,
     ),
     "knowledge.vector_search_set": OpSpec(
         "knowledge.vector_search_set",
@@ -23514,6 +23529,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     paused_until: NotRequired[str]
     reader_stats: NotRequired[dict[str, int]]
     profile_changed: NotRequired[bool]
+    api_version_held: NotRequired[Optional["KnowledgeSourceApiVersionHeld"]]
     fields: NotRequired[Optional["KnowledgeSourceSyncFields"]]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
@@ -23543,6 +23559,14 @@ class KnowledgeSourceSync(TypedDict, total=False):
     flagged_pinned: NotRequired[int]
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
+
+
+class KnowledgeSourceApiVersionHeld(TypedDict, total=False):
+    "A source held because its upstream reports another API version than the one its"
+
+    approved: NotRequired[str]
+    reported: NotRequired[str]
+    at: NotRequired[str]
 
 
 class KnowledgeSourceSyncFields(TypedDict, total=False):
@@ -24502,6 +24526,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     done: NotRequired[bool]
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
+    observed_api_version: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
@@ -24611,6 +24636,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     done: NotRequired[bool]
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
+    observed_api_version: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
@@ -25013,6 +25039,25 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     access_stale: NotRequired[int]
     readers: NotRequired[int]
     preview_sha256: NotRequired[str]
+    spec: NotRequired[Optional["WorkerSpecSummary"]]
+
+
+class WorkerSpecSummary(TypedDict, total=False):
+    "What a worker profile's spec is proven to do, read from the newest qualification"
+
+    api_version: NotRequired[str]
+    transport: Required[Literal["http", "mcp"]]
+    ceiling: Required[str]
+    data_sets: Required[list["WorkerSpecDataSet"]]
+    qualified_at: NotRequired[Optional[str]]
+
+
+class WorkerSpecDataSet(TypedDict, total=False):
+    "One data set of a worker profile's spec, as its newest qualification report in the"
+
+    name: Required[str]
+    declared_words: Required[list[str]]
+    ceiling: Required[str]
 
 
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
@@ -25218,6 +25263,7 @@ class WorkerProfileChoice(TypedDict, total=False):
     approval_active: Required[bool]
     approval_generation: Required[str]
     fields: NotRequired[Optional["WorkerProfileFields"]]
+    spec: NotRequired[Optional["WorkerSpecSummary"]]
 
 
 class WorkerProfileFields(TypedDict, total=False):
@@ -25886,6 +25932,86 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     decision_warnings: NotRequired[list["DecisionWarningOut"]]
 
 
+class KnowledgeVectorSearchReportInput(TypedDict, total=False):
+    "List the vector scopes past their method's report share, or whose graph is not"
+
+    org: NotRequired[Optional[str]]
+    vector_class: NotRequired[
+        Optional[
+            Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+        ]
+    ]
+    cursor: NotRequired[Optional[str]]
+    page_size: NotRequired[int]
+
+
+class KnowledgeVectorSearchReportBody(TypedDict, total=False):
+    "List the vector scopes past their method's report share, or whose graph is not"
+
+    org: NotRequired[Optional[str]]
+    vector_class: NotRequired[
+        Optional[
+            Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+        ]
+    ]
+    cursor: NotRequired[Optional[str]]
+    page_size: NotRequired[int]
+
+
+class KnowledgeVectorSearchReportOutput(TypedDict, total=False):
+    entries: NotRequired[list["VectorSearchReportEntry"]]
+    next_cursor: NotRequired[Optional[str]]
+    last_pass_at: NotRequired[Optional[str]]
+    report_share: Required[float]
+
+
+class VectorSearchReportEntry(TypedDict, total=False):
+    "One scope past its report share, or whose graph is not helping."
+
+    org: Required[str]
+    namespace: Required[str]
+    label: NotRequired[str]
+    vector_class: Required[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    scope: Required[str]
+    scope_kind: Required[Literal["namespace", "memory", "derived", "mirror"]]
+    configured: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    serving: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    threshold_state: Required[Literal["clear", "report", "over"]]
+    not_helping: Required[bool]
+    share: Required[float]
+    binding: Required[
+        Literal[
+            "vector_rows",
+            "conflict_scan",
+            "graph_memory",
+            "graph_parts",
+            "graph_rebuild",
+            "filtered_share",
+            "below_minimum",
+        ]
+    ]
+    scan_cpu_share: Required[float]
+    scope_vectors: Required[int]
+    projected_p95_ms: Required[float]
+    cpu_ms_per_search: Required[float]
+    filtered_share: NotRequired[Optional[float]]
+    rate_source: Required[Literal["ledger", "default"]]
+    recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    cost: NotRequired[Optional["VectorSearchEstimate"]]
+    flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
+    evaluated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class VectorSearchEstimate(TypedDict, total=False):
+    "What an HNSW index of the namespace's live chunks takes."
+
+    storage_bytes: Required[int]
+    memory_bytes: Required[int]
+    build_seconds: Required[int]
+
+
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
     "Set a namespace's document vector search method. Setting the method the"
 
@@ -25943,15 +26069,32 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    threshold_state: NotRequired[Optional[Literal["clear", "report", "over"]]]
+    evaluated_method: NotRequired[Optional[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    share: NotRequired[Optional[float]]
+    binding: NotRequired[
+        Optional[
+            Literal[
+                "vector_rows",
+                "conflict_scan",
+                "graph_memory",
+                "graph_parts",
+                "graph_rebuild",
+                "filtered_share",
+                "below_minimum",
+            ]
+        ]
+    ]
+    recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    scope_vectors: NotRequired[Optional[int]]
+    projected_p95_ms: NotRequired[Optional[float]]
+    cpu_ms_per_search: NotRequired[Optional[float]]
+    filtered_share: NotRequired[Optional[float]]
+    scan_cpu_share: NotRequired[Optional[float]]
+    rate_source: NotRequired[Optional[Literal["ledger", "default"]]]
+    flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
+    evaluated_at: NotRequired[Optional[str]]
     changed: NotRequired[bool]
-
-
-class VectorSearchEstimate(TypedDict, total=False):
-    "What an HNSW index of the namespace's live chunks takes."
-
-    storage_bytes: Required[int]
-    memory_bytes: Required[int]
-    build_seconds: Required[int]
 
 
 class VectorSearchReference(TypedDict, total=False):
@@ -25966,7 +26109,7 @@ class VectorSearchReference(TypedDict, total=False):
 
 
 class VectorClassDefault(TypedDict, total=False):
-    "One vector class and its default method, a platform setting no search reads."
+    "One vector class and its default method, a platform setting."
 
     vector_class: Required[
         Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
@@ -26030,6 +26173,31 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    threshold_state: NotRequired[Optional[Literal["clear", "report", "over"]]]
+    evaluated_method: NotRequired[Optional[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    share: NotRequired[Optional[float]]
+    binding: NotRequired[
+        Optional[
+            Literal[
+                "vector_rows",
+                "conflict_scan",
+                "graph_memory",
+                "graph_parts",
+                "graph_rebuild",
+                "filtered_share",
+                "below_minimum",
+            ]
+        ]
+    ]
+    recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    scope_vectors: NotRequired[Optional[int]]
+    projected_p95_ms: NotRequired[Optional[float]]
+    cpu_ms_per_search: NotRequired[Optional[float]]
+    filtered_share: NotRequired[Optional[float]]
+    scan_cpu_share: NotRequired[Optional[float]]
+    rate_source: NotRequired[Optional[Literal["ledger", "default"]]]
+    flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
+    evaluated_at: NotRequired[Optional[str]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -35277,7 +35445,16 @@ class OpsIncidentsOutput(TypedDict, total=False):
 
 class OpsIncident(TypedDict, total=False):
     kind: Required[
-        Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+        Literal[
+            "readiness",
+            "provider",
+            "worker",
+            "requests",
+            "quota",
+            "source_contract",
+            "vector_method_threshold",
+            "vector_method_not_helping",
+        ]
     ]
     subject: Required[str]
     severity: Required[Literal["warn", "error"]]

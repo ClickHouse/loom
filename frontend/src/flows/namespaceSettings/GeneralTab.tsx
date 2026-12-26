@@ -4,7 +4,13 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { DocumentRulesOut, NamespaceInfo, NamespaceRegisterFields, RegisterResult } from "../../api";
+import type {
+  DocumentRulesOut,
+  MemoryProtection,
+  NamespaceInfo,
+  NamespaceRegisterFields,
+  RegisterResult,
+} from "../../api";
 import type { PrefixEdit } from "../../api/documentRules";
 import { Alert, Unavailable } from "../../components/ui";
 import { NamespaceAnchorSettings } from "../../components/docs/NamespaceAnchorSettings";
@@ -17,7 +23,12 @@ import { AgentDraftsControl, ProtectedPrefixesControl } from "../DocumentRulesCo
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "../NamespaceBudgetAlerts";
 import { NamespaceCuratorControl } from "../NamespaceCuratorControl";
 import { NamespaceExtractionRules } from "../NamespaceExtractionRules";
-import { NamespacePolicyControls, type PolicyControlsHandle, type ReviewPolicy } from "../NamespacePolicyControls";
+import {
+  NamespacePolicyControls,
+  type PolicyControlsHandle,
+  type RereadOr,
+  type ReviewPolicy,
+} from "../NamespacePolicyControls";
 import { SqlAccessLine } from "../SqlAccessLine";
 import type { Hold } from "./fields";
 import { NotServed } from "./NotServed";
@@ -72,12 +83,15 @@ export interface GeneralTabProps {
   save: (patch: Partial<NamespaceRegisterFields>) => Promise<string[]>;
   register: (patch: Partial<NamespaceRegisterFields>) => Promise<RegisterResult | null>;
   saveReviewPolicy: (value: ReviewPolicy) => Promise<string | null>;
+  saveMemoryProtection: (value: MemoryProtection) => Promise<string | null>;
   saveDocumentRules: (
     change: (held: DocumentRulesOut | null) => Partial<NamespaceRegisterFields> | null,
   ) => Promise<string | null>;
   editPrefixes: (edit: PrefixEdit) => Promise<string | null>;
   /** Reads the namespace again, after a save of its archive, and answers it. */
   reread: () => Promise<NamespaceInfo | null>;
+  /** The same after a turn-on of its protection, whose outcome is known if the read fails. */
+  rereadOr: RereadOr;
   /** Runs a save of its archive under the dialog's lock. */
   hold: Hold;
   onDelete: () => void;
@@ -85,8 +99,8 @@ export interface GeneralTabProps {
 
 /**
  * A namespace's own settings in this order: its description, how captured conflicts
- * settle, its visibility, cost cap and budget alerts, how people join, its consent and
- * review rules, the curator and extraction rules, its documents' rules, its archive, who
+ * settle, its visibility, cost cap and budget alerts, how people join, its consent, review
+ * and protection rules, the curator and extraction rules, its documents' rules, its archive, who
  * reads it through the SQL views, and its danger zone. A repository's shows its
  * description, how people join and its danger zone. A field the server did not return is
  * read-only and says why, in the nested controls too.
@@ -111,9 +125,11 @@ export function GeneralTab({
   save,
   register,
   saveReviewPolicy,
+  saveMemoryProtection,
   saveDocumentRules,
   editPrefixes,
   reread,
+  rereadOr,
   hold,
   onDelete,
 }: GeneralTabProps) {
@@ -349,11 +365,14 @@ export function GeneralTab({
           <NamespacePolicyControls
             ref={policyRef}
             key={`policy:${openKey}`}
+            org={org}
             namespace={ns}
             locked={locked}
             lockedReason={canManage ? null : lockedReason}
             save={save}
             saveReviewPolicy={saveReviewPolicy}
+            saveMemoryProtection={saveMemoryProtection}
+            rereadOr={rereadOr}
           />
 
           {/* The server takes a mode on a memory namespace only. */}

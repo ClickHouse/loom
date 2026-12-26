@@ -41,6 +41,13 @@ const SHELL_LONG_TASK_BUDGET_MS = 1200;
 // node budget is the count plus under one node per drawn row.
 const SPACES_LONGEST_TASK_BUDGET_MS = 500;
 const SPACES_NODE_BUDGET = 1481;
+// Tasks with its 80 open rows drawn (20 a lane). A row's time, assignee and More button each
+// carry a tooltip, and Radix's tooltip is drawn when its control is first reached, so the
+// rows draw no closed tooltip: the test checks that on a row's time, which is what trips when
+// a closed tooltip per control comes back. At 4x CPU in a Linux container the longest task
+// was about 750 ms with one per control and about 600 ms without; the budget is twice that
+// for CI's slower runners, and trips when the rows grow much heavier.
+const TASKS_LONGEST_TASK_BUDGET_MS = 1200;
 const CLS_BUDGET = 0.1;
 
 test("boot on /memories: LCP and layout shift within budget at 4x CPU, fonts preloaded, boot reads leave together", async ({
@@ -190,6 +197,22 @@ test("Namespaces in your org with 200 rows: 50 drawn, longest task and DOM nodes
     `longest task ${Math.round(m.longestTaskMs)} ms over the ${SPACES_LONGEST_TASK_BUDGET_MS} ms budget`,
   ).toBeLessThanOrEqual(SPACES_LONGEST_TASK_BUDGET_MS);
   expect(m.nodes, `${m.nodes} DOM nodes over the ${SPACES_NODE_BUDGET} budget`).toBeLessThanOrEqual(SPACES_NODE_BUDGET);
+});
+
+test("Tasks with 80 open tasks: no closed tooltip per row, longest task within budget at 4x CPU", async ({ page }) => {
+  await installApi(page, { taskRows: 80 });
+  const m = await renderBudget(page, "/tasks", "Tasks", /^Task \d+: lane \d exporter stalls$/, 80);
+  expect(m.shown, "twenty rows in each open lane").toBe(80);
+  // A row's time draws its tooltip when first reached, and then opens it as before.
+  const time = page.locator(".tq-row time").first();
+  await expect(time).not.toHaveAttribute("data-state");
+  await time.hover();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await expect(time).toHaveAttribute("data-state", /open/);
+  expect(
+    m.longestTaskMs,
+    `longest task ${Math.round(m.longestTaskMs)} ms over the ${TASKS_LONGEST_TASK_BUDGET_MS} ms budget`,
+  ).toBeLessThanOrEqual(TASKS_LONGEST_TASK_BUDGET_MS);
 });
 
 // Opening a memory card issues memory.get and nothing else until a section is opened.

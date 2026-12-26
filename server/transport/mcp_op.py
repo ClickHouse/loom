@@ -481,6 +481,11 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "knowledge.source.worker_approve": person_decision(
+        "a namespace admin approves a source worker profile by its digest, in the dashboard's "
+        "Library → Sources → Worker profiles",
+        "with `loom knowledge source worker-approve`",
+    ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
@@ -533,6 +538,10 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    "knowledge.vector_search_report": operator_read(
+        "on the Index methods tab of the dashboard's Health page",
+        "`loom knowledge vector-search report`",
+    ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),
@@ -617,6 +626,14 @@ _PERSON_FIELD_INSTEAD = {
         "privacy --dry-run`, then the same command with `--confirm <source> --preview-sha256 "
         "<hash>` (the SDK CLI). The same call without mode is served: it excludes the "
         f"document restorably. {_NO_WORKAROUND}"
+    ),
+    "profile_digest": (
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

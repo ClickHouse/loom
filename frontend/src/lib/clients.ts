@@ -77,6 +77,19 @@ export function withToolset(mcpUrl: string, toolset: string): string {
   return `${mcpUrl}${mcpUrl.includes("?") ? "&" : "?"}toolset=${toolset}`;
 }
 
+/** `mcpUrl` naming `toolset` in place of every toolset it names, where the first stood;
+ *  "" names none, which leaves the client's default. */
+export function setToolset(mcpUrl: string, toolset: string): string {
+  const at = mcpUrl.indexOf("?");
+  const path = at < 0 ? mcpUrl : mcpUrl.slice(0, at);
+  const query = at < 0 ? "" : mcpUrl.slice(at + 1);
+  const params = query.split("&").filter(Boolean);
+  const first = params.findIndex((p) => p.startsWith("toolset="));
+  const kept = params.filter((p) => !p.startsWith("toolset="));
+  if (toolset) kept.splice(first < 0 ? kept.length : first, 0, `toolset=${toolset}`);
+  return kept.length ? `${path}?${kept.join("&")}` : path;
+}
+
 /** The complete endpoint Claude Code's plugin takes as `server_url`: the MCP URL
  *  with the coding toolset and the plugin schema profile, keeping a `toolset` or
  *  `schema_profile` the URL already names. */

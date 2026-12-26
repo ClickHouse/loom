@@ -49,6 +49,7 @@ from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.settings import settings
 
 ORG, NS, MODEL, WIDTH = "acme", "docs", "m", 3072
@@ -75,6 +76,8 @@ class _World:
         self.refused: str | Exception = ""
         self.asked: list[budget.BuildRequest] = []
         self.parts = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
+        # The threshold watch's rows of the namespace's documents scope.
+        self.threshold: list[watch_store.SlotRow] | Exception = []
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -169,6 +172,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(option, "get_embedder", lambda: _Embedder())
     monkeypatch.setattr(option, "get_client", lambda: object())
     monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")
+
+    async def scope_slots(org: str, namespace: str, cls: str, scope: str) -> Any:
+        assert (org, namespace, cls, scope) == (ORG, NS, "documents", "")
+        return await value(w.threshold)
+
+    monkeypatch.setattr(option.watch_store, "scope_slots", scope_slots)
     vector_index_read.reset_skips()
     return w
 
@@ -830,3 +839,66 @@ async def test_brute_force_on_brute_force_writes_nothing(world: _World) -> None:
     world.row["method"] = vi.BRUTE_FORCE
     assert (await _set(vi.BRUTE_FORCE)).changed is False
     assert world.written == []
+
+
+_THRESHOLD_FIELDS = (
+    "threshold_state",
+    "evaluated_method",
+    "share",
+    "binding",
+    "recommended",
+    "scope_vectors",
+    "projected_p95_ms",
+    "cpu_ms_per_search",
+    "filtered_share",
+    "scan_cpu_share",
+    "rate_source",
+    "flags",
+    "evaluated_at",
+)
+
+
+@pytest.mark.parametrize("unread", [False, True])
+async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold_fields(
+    world: _World, unread: bool
+) -> None:
+    if unread:
+        world.threshold = RuntimeError("state down")
+    answer = await _status()
+    assert answer.recommended == [] and answer.flags == []
+    assert all(
+        getattr(answer, f) is None for f in _THRESHOLD_FIELDS if f not in ("recommended", "flags")
+    )
+
+
+async def test_the_status_carries_the_watchs_report_of_the_namespace(world: _World) -> None:
+    from datetime import UTC, datetime
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    detail = {
+        "vector_class": "documents",
+        "serving": "codes_first",
+        "share": 0.85,
+        "binding": "vector_rows",
+        "recommended": ["hnsw"],
+        "scope_vectors": 1_870_000,
+        "projected_p95_ms": 212.5,
+        "cpu_ms_per_search": 850.0,
+        "filtered_share": 0.1,
+        "scan_cpu_share": 0.4,
+        "rate_source": "ledger",
+        "evaluated_at": at.isoformat(),
+    }
+    world.threshold = [
+        watch_store.SlotRow(ORG, NS, "threshold/documents/", "report", detail, at),
+        watch_store.SlotRow(ORG, NS, "not_helping/documents/", "clear", detail, at),
+    ]
+    answer = await _status()
+    assert (answer.threshold_state, answer.evaluated_method, answer.binding) == (
+        "report",
+        "codes_first",
+        "vector_rows",
+    )
+    assert (answer.share, answer.scope_vectors, answer.recommended) == (0.85, 1_870_000, ["hnsw"])
+    assert (answer.filtered_share, answer.rate_source, answer.evaluated_at) == (0.1, "ledger", at)
+    assert answer.flags == ["method_threshold_passed"]

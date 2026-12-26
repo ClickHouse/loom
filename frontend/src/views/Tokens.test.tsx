@@ -9,6 +9,7 @@ import { invalidateShared } from "../lib/sharedReads";
 import { Setup } from "./Setup";
 import { QuickConnect } from "./Tokens";
 import { codexToolTables } from "../lib/clients";
+import { axeViolations } from "../test/axe";
 
 // One token form: what it reads (everything you belong to, or only the ticked
 // namespaces), where it saves, a name and an expiry; one result dialog for every tool.
@@ -99,6 +100,18 @@ const openOptions = async (label: RegExp) => {
 const pickOption = async (label: RegExp, option: RegExp) => {
   await userEvent.click(await within(await openOptions(label)).findByText(option, undefined, WAIT));
 };
+const TOOLSET_KEY = "loom_last_mcp_toolset_v1";
+const TOOLSETS = [
+  "Client default",
+  "Read only (context)",
+  "Memory and read (core+context)",
+  "Coding and read (coding+context)",
+];
+const pickToolset = (name: string) => userEvent.click(screen.getByRole("radio", { name }));
+/** The `claude mcp add` line of the created dialog's Claude Code setup. */
+const mcpAdd = () => screen.getByText(/^claude mcp add /).textContent;
+/** The `server_url` the Claude Code plugin step installs with. */
+const pluginUrl = () => /server_url=(\S+)"/.exec(screen.getByTestId("claude-code-recommended").textContent ?? "")?.[1];
 
 describe("the token form", () => {
   beforeEach(() => {
@@ -640,6 +653,121 @@ describe("the token form", () => {
     );
   });
 
+  it("the token form offers no toolset, and the token is made without one", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    expect(screen.queryByRole("radio", { name: "Client default" })).toBeNull();
+    expect(await create()).not.toHaveProperty("toolset");
+  });
+
+  it("the created dialog offers the toolsets under Connect for an MCP client, and none for a script", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    const dialog = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    const group = within(dialog).getByRole("radiogroup", { name: "Toolset" });
+    expect(
+      within(group)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual(TOOLSETS);
+    expect(within(group).getByRole("radio", { name: "Client default" })).toBeChecked();
+    const connect = within(dialog).getByLabelText(/^Connect/);
+    expect(connect.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(dialog)).toEqual([]);
+    await pickOption(/^Connect/, /^A script/);
+    expect(within(dialog).queryByRole("radiogroup", { name: "Toolset" })).toBeNull();
+  });
+
+  it("the chosen toolset rides the client's command, and Client default takes it off", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding"');
+    await pickToolset("Read only (context)");
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    // A chat client mounts it too.
+    await pickOption(/^Connect/, /^Claude Desktop$/);
+    expect(screen.getByText(/"mcp-remote"/).textContent).toContain('"http://loom.test/mcp?toolset=context"');
+    await pickOption(/^Connect/, /^Claude Code$/);
+    await pickToolset("Client default");
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding"');
+    expect(mcpAdd()).not.toContain("context");
+  });
+
+  it("the toolset picked is kept for the next token, and blocked storage starts from Client default", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    await pickToolset("Memory and read (core+context)");
+    expect(localStorage.getItem(TOOLSET_KEY)).toBe("core+context");
+    cleanup();
+    vi.mocked(createToken).mockClear();
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(screen.getByRole("radio", { name: "Memory and read (core+context)" })).toBeChecked();
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=core+context"');
+    cleanup();
+    vi.mocked(createToken).mockClear();
+    const getItem = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+      if (key === TOOLSET_KEY) throw new DOMException("blocked", "SecurityError");
+      return getItem.call(this, key);
+    });
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(screen.getByRole("radio", { name: "Client default" })).toBeChecked();
+  });
+
+  it("an answer whose MCP URL names a toolset shows the one chosen, not both", async () => {
+    vi.mocked(createToken).mockResolvedValueOnce(created({ mcp_url: "http://loom.test/mcp?toolset=core" }));
+    localStorage.setItem(TOOLSET_KEY, "context");
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    expect(mcpAdd()?.match(/toolset=/g)).toHaveLength(1);
+  });
+
+  it("a My coding agent token's setup carries Coding and read when chosen", async () => {
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true }));
+    render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    await screen.findByRole("region", { name: "New token" }, WAIT);
+    expect(await create()).toMatchObject({ personal: true });
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    await pickToolset("Coding and read (coding+context)");
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding+context"');
+    expect(pluginUrl()).toBe("http://loom.test/mcp?toolset=coding+context&schema_profile=plugin");
+    expect(screen.queryByTestId("plugin-keeps-coding-tools")).toBeNull();
+  });
+
+  it("the plugin step keeps the coding tools under a toolset without them, and says so", async () => {
+    localStorage.setItem(TOOLSET_KEY, "context");
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    const coding = "http://loom.test/mcp?toolset=coding&schema_profile=plugin";
+    expect(pluginUrl()).toBe(coding);
+    expect(screen.getByTestId("plugin-keeps-coding-tools")).toHaveTextContent(
+      "The plugin keeps its coding tools: it takes Client default or Coding and read. Your choice applies to the command below.",
+    );
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    await pickToolset("Memory and read (core+context)");
+    expect(pluginUrl()).toBe(coding);
+    expect(screen.getByTestId("plugin-keeps-coding-tools")).toBeInTheDocument();
+    await pickToolset("Client default");
+    expect(pluginUrl()).toBe(coding);
+    expect(screen.queryByTestId("plugin-keeps-coding-tools")).toBeNull();
+  });
+
   it("the result of a `*` token whose claim names a collection names it, and no other", async () => {
     const rows = [...ROWS, row("col-r", { role: "viewer", kind: "collection", title: "Research" })];
     vi.mocked(listMine).mockResolvedValue(rows);
@@ -815,7 +943,7 @@ describe("the token form", () => {
     render(<Setup />);
     expect(
       await screen.findByText(
-        "Every namespace and repository you are a member of, including ones you join later, at your role in each.",
+        "Every namespace and repository you are a member of, including ones you join later. It reads and writes where you do, and administers nothing unless you are an org or platform admin; to let it administer a namespace, pick that namespace with Admin under Only what you choose.",
         undefined,
         WAIT,
       ),
@@ -1160,9 +1288,57 @@ describe("the token form", () => {
     expect(screen.getByText(docsText("ui.review.tokens_hint"))).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
     expect(screen.queryByText("Pick what this token is for.")).toBeNull();
-    // A "My coding agent" token keeps both reach choices and sends no capture origin.
+    // A "My coding agent" token keeps both reach choices and sends no capture origin; it
+    // searches your connected accounts live unless you turn that off.
     expect(screen.getByRole("radio", { name: "Everything you belong to" })).toBeChecked();
-    expect(await create()).toEqual({ name: undefined, namespaces: ["ns-a", "*"], ttl_days: 90, personal: true });
+    expect(screen.getByRole("checkbox", { name: "Search my connected accounts live" })).toBeChecked();
+    expect(await create()).toEqual({
+      name: undefined,
+      namespaces: ["ns-a", "*"],
+      ttl_days: 90,
+      personal: true,
+      live_accounts: true,
+    });
+  });
+
+  it("a My coding agent token's live search of your accounts can be turned off", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    // Only a token that acts as you offers it.
+    await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
+    expect(screen.queryByRole("checkbox", { name: "Search my connected accounts live" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    const live = screen.getByRole("checkbox", { name: "Search my connected accounts live" });
+    expect(live).toHaveAccessibleDescription(
+      "It searches the accounts you connected and the live sources that read as a person, as you. Off, it reads neither.",
+    );
+    await userEvent.click(live);
+    expect(live).not.toBeChecked();
+    expect(await create()).toMatchObject({ personal: true, live_accounts: false });
+  });
+
+  it("a My coding agent token made by a server still being upgraded says it does not search your accounts live", async () => {
+    // The previous build's answer has no `live_accounts`: its token carries no claim.
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true }));
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    await create();
+    const dialog = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(
+      within(dialog).getByText(
+        "This token does not search your connected accounts live: the server that made it is still being upgraded. Make another one later to turn it on.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    vi.mocked(createToken).mockClear();
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true, live_accounts: true }));
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    await create();
+    const echoed = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(within(echoed).queryByText(/does not search your connected accounts live/)).toBeNull();
   });
 
   it("connect form preselects my coding agent for a signed-in person", async () => {
@@ -1202,7 +1378,9 @@ describe("the token form", () => {
     await screen.findByRole("region", { name: "New token" }, WAIT);
     const personal = screen.getByRole("radio", { name: "My coding agent (acts as you)" });
     expect(personal).toHaveAttribute("aria-disabled", "true");
-    expect(personal).toHaveAccessibleDescription("Sign in with your password or SSO to connect your own agent.");
+    expect(personal).toHaveAccessibleDescription(
+      "Sign in with single sign-on, or run `loom login`, to connect your own agent; a password sign-in to the dashboard or a token opened from a link cannot make one.",
+    );
     expect(screen.getByRole("radio", { name: "Standard token" })).toBeChecked();
     // A sign-in session of the dashboard carries both claims and makes one.
     cleanup();

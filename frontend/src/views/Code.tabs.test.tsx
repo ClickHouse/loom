@@ -10,6 +10,7 @@ import { useStore } from "../lib/state";
 import { report, reportRow, sessionRow, sessionsPage, timeline, timelineStep } from "../test/agentUse";
 import { codeRepoFixture, stubCodeFetch } from "../test/codeRepos";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { noReceipt } from "../test/session";
 import { CodeView } from "./Code";
 
 const MAIN = { ...codeRepoFixture, my_role: "viewer" as const };
@@ -28,6 +29,7 @@ describe("a repository's tabs", () => {
       "/v1/code.agent_use": report({ rows: [claude], totals: [claude] }),
       "/v1/code.agent_sessions": sessionsPage([sessionRow({ session_id: "s1", own: true })]),
       "/v1/code.session_timeline": timeline([timelineStep({ path: "src/cart.py" })]),
+      "/v1/session.receipt": noReceipt(),
     });
   });
   afterEach(() => {

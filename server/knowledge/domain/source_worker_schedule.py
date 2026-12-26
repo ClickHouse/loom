@@ -44,6 +44,9 @@ _ERRORS: dict[str, tuple[str, bool]] = {
     "tool_not_allowed": (BLOCKED, True),
     "server_off": (BLOCKED, True),
     "mapping_changed": (BLOCKED, True),
+    # The upstream reports another API version than the profile's mapping was reviewed
+    # against: a person assigns the source a profile whose mapping names it.
+    "api_version_changed": (BLOCKED, True),
     "rate_limited": (FAILED, True),
     "upstream_unavailable": (FAILED, True),
     "timeout": (FAILED, True),
@@ -85,6 +88,13 @@ _FIELD_COUNTS = {
     "redactions_drop": "drop",
 }
 EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list counts expiries in
+# What a turn that ended `api_version_changed` leaves in the sync state,
+# `{"digest", "approved", "reported", "at"}`: the profile digest it ran under, the version
+# that profile's stored report named ('' for none), the version the upstream reported and
+# when. A turn that ends otherwise drops it, and it is shown only while the source is
+# assigned that digest and its last turn's reason is still `api_version_changed`
+# (`api_version_held`).
+_API_VERSION_HELD = "api_version_held"
 
 
 def _text(value: Any) -> str:
@@ -534,6 +544,42 @@ def ended(
         if state.full_again:
             after.update(requested_at=now.isoformat(timespec="microseconds"), full=True)
     return after
+
+
+def api_version_noted(
+    detail: dict[str, Any], *, profile_digest: str, approved: str, reported: str, now: datetime
+) -> dict[str, Any]:
+    """The sync state of a turn whose last commit ended it `api_version_changed` under
+    `profile_digest`: the source held, `approved` against the version the upstream
+    `reported`."""
+    held = {
+        "digest": profile_digest,
+        "approved": approved,
+        "reported": reported,
+        "at": now.replace(microsecond=0).isoformat(),
+    }
+    return {**detail, _API_VERSION_HELD: held}
+
+
+def api_version_dropped(detail: dict[str, Any]) -> dict[str, Any]:
+    """The sync state of a turn whose last commit ended it otherwise: no hold."""
+    after = dict(detail)
+    after.pop(_API_VERSION_HELD, None)
+    return after
+
+
+def api_version_held(detail: dict[str, Any], profile_digest: str) -> dict[str, str] | None:
+    """The API version hold the sync block shows, `{approved, reported, at}`; None for
+    none, for one held under another profile digest than `profile_digest`, since
+    assigning the source another profile ends the hold, and for one beside another
+    reason, which a build that does not know the hold carried over with the rest of the
+    state when it ended a turn."""
+    held = detail.get(_API_VERSION_HELD)
+    if not isinstance(held, dict) or not profile_digest or held.get("digest") != profile_digest:
+        return None
+    if detail.get("reason") != "api_version_changed":
+        return None
+    return {key: _text(held.get(key)) for key in ("approved", "reported", "at")}
 
 
 def cut_reason_of(state: TurnState) -> str:

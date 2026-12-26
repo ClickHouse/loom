@@ -47,6 +47,7 @@ import {
   actorScope,
   ASSIGN_WORDS,
   burstMax,
+  heldAssignment,
   normalisedName,
   NOTHING_SAVED,
   OWNER_READERS,
@@ -58,7 +59,6 @@ import {
   rpsOf,
   sourceNameProblem,
   type AssignmentDraft,
-  type KnowledgeSourceDetail,
   type KnowledgeSourceRateBudget,
   type PlaceNoun,
 } from "../lib/knowledgeSources";
@@ -125,44 +125,6 @@ interface Shown {
   confirm: string;
   /** The deployment's limits on a mirrored source's bound; null when the answer has none. */
   bounds: { min: number; max: number; fallback: number } | null;
-}
-
-/** The assignment the server answered the subject that assigned the source; null when the
- *  answer lacks a field the assignment needs, names a selection this dialog has no field
- *  for, or carries a generation a browser would send back rounded. */
-function heldOf(detail: KnowledgeSourceDetail): SourceAssignment | null {
-  const a = detail.assignment;
-  const items = Array.isArray(detail.items) ? detail.items.map((item) => item.id) : [];
-  if (
-    !a ||
-    !detail.worker_subject ||
-    !detail.reader ||
-    !a.ref ||
-    !a.profile_digest ||
-    !Number.isSafeInteger(a.generation) ||
-    (a.selection !== "selected" && a.selection !== "listed") ||
-    typeof a.changed_since !== "boolean" ||
-    typeof detail.paused !== "boolean" ||
-    typeof detail.max_documents !== "number" ||
-    !Number.isSafeInteger(detail.max_documents) ||
-    items.length === 0 ||
-    (a.selection === "listed" && items.length !== 1) ||
-    !items.every((id): id is string => typeof id === "string" && id !== "")
-  )
-    return null;
-  return {
-    name: detail.name,
-    worker_subject: detail.worker_subject,
-    reader: detail.reader,
-    ref: a.ref,
-    generation: a.generation,
-    profile_digest: a.profile_digest,
-    selection: a.selection,
-    changed_since: a.changed_since,
-    items: items.map((id) => ({ id })),
-    max_documents: detail.max_documents,
-    paused: detail.paused,
-  };
 }
 
 /** The ids a field holds: split at line breaks only, a line that is blank once trimmed
@@ -311,7 +273,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
       try {
         const detail = await inspectKnowledgeSource({ org, namespace }, name, { signal });
         if (!live()) return;
-        const held = heldOf(detail);
+        const held = heldAssignment(detail);
         const stored = detail.rate_budget ?? null;
         if (held) {
           setText(held.items.map((item) => item.id).join("\n"));

@@ -10714,7 +10714,7 @@ in ClickHouse as before.
      to 200,000 of a repository's selected files documents
      (`repo_documents.MAX_DOCUMENTS`), and a repository of more than 50,000 selected
      files has the rest written and embedded once. A pass whose fleet cannot be read
-     (`machines.fleet_state` answers None) selects, writes and retires nothing and
+     (`instances.fleet_state` answers None) selects, writes and retires nothing and
      records no head, so the next pass compares again. N's reads of the stored copies
      change their statements only, on the same tables. Rolled back, N-1 reads a source N
      filled past 50,000 at its own paged read's cost and writes no new document to it,
@@ -11336,7 +11336,7 @@ in ClickHouse as before.
      `knowledge.catalog`; the `ops.incidents` kind `source_contract`): N writes a
      source's item, count and clocks rows from the governance pass and at the end of a
      mirrored source's sync turn, and writes nothing until every live replica runs
-     migration 301 (`machines.fleet_state(client, STATS_MIGRATION)`,
+     migration 301 (`instances.fleet_state(client, STATS_MIGRATION)`,
      `catalog_stats.require_stats_fleet`): N-1's namespace erasure has no statement for
      the table, so a row written beside it could outlive the namespace's erasure.
      Heartbeats that cannot be read write nothing too, and the pass notes them as a
@@ -13078,6 +13078,44 @@ in ClickHouse as before.
      `tests/unit/test_sdk_suppressions_remove.py` check N's side, and the mixed-version
      gate checks the refusal (`one_document_remove_on_the_base`).
 
+600. **A worker turn that met another upstream API version** (`api_version_hold` in the
+     `server_features` of every `knowledge.source.worker.claim` answer;
+     `observed_api_version` and the error `api_version_changed` on
+     `knowledge.source.worker.commit`; the hold in the sync detail; no migration). A
+     worker sends `api_version_changed` with the reported version only to a build whose
+     claim answer lists `api_version_hold`, and to any other `mapping_changed`, which
+     N-1 serves and which blocks the source too. The last commit of a turn N claimed
+     that an N-1 replica serves is refused there, since `api_version_changed` is no
+     error N-1 knows: the turn stops, and the source is claimed again once its claim
+     lapses. N-1 neither stores nor shows a hold: one N stored stays in the sync detail,
+     where N-1 does not read it and keeps it when it ends a turn, and N drops it at the
+     source's next turn that ends otherwise. Until then N shows it only beside the reason
+     `api_version_changed`, so a turn N-1 ended with another outcome shows no hold.
+     `tests/unit/test_api_version_hold.py` checks N's side,
+     `source_worker/tests/test_api_version.py` the worker's choice of error, and the
+     mixed-version gate N-1's answer to the commit a worker sends it.
+
+601. **A memory version's key row is written once every process runs the key leg's
+     migration** (`396_memory_vector_key_leg.sql`: the column `leg` of
+     `loom.memory_vectors` and `loom.memory_vectors_staging`;
+     `vector_index.KEY_LEG_MIGRATION`): N writes a second index row of a memory version,
+     its key vector, and its build's fill and recall check take both legs. N-1 knows no
+     `leg`: its recall check would take a key row for a neighbour of a value vector, and
+     its counts a key row for a second row of its key. So N writes no key row, at a write
+     or in a fill, until every live process runs migration 396, as one read of the
+     heartbeats kept 30 seconds says (`instances.fleet_at_cached`); an unread fleet
+     writes none. Once
+     N-1 is gone, each ready index's next audit copies the key rows the writes left out.
+     N's memory search reads a scope's graph where its `method` row says `hnsw` and N-1
+     scans it: both serve the scope's live heads under the same rank expression, the
+     graph within its recall. N's first index pass writes `brute_force`, which N-1 reads
+     as the scan, over each memory `method` row its worker wrote `hnsw` in its own name.
+     A rollback needs nothing beyond rule 595's: N-1's audit counts a key row as a row
+     held twice and builds that index again from an empty partition, with value rows
+     alone. `tests/unit/test_memory_vector_writes.py` checks the gate and
+     `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
+     column, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -13212,6 +13250,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   by put, none past the turn's deadline, and stores the batch's document by put; this
   build then stores the document's next revision in a batch (`put_batch_across`;
   skipped where the base build lists `put_batch` or serves no worker turn);
+- a worker turn the base build claimed, whose claim answer does not list
+  `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
+  build answers that last commit ok, and this build shows the source blocked as
+  `mapping_changed` with no hold (`api_version_hold_across`, rule 600; skipped where the
+  base build lists `api_version_hold` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a default method for every

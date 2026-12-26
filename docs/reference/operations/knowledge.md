@@ -2155,7 +2155,8 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `counts` | `KnowledgeSourceWorkerCounts` | *(computed)* | What the turn did so far, in documents. |
 | `done` | `bool` | `False` | End the turn with this commit. |
 | `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
-| `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
+| `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, api_version_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
+| `observed_api_version` | `str` | `''` | With the error `api_version_changed`: the API version the upstream reported, at most 64 visible ASCII characters, `unprintable` for one with any other character, '' for none. |
 | `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
 | `absence_cut` | `bool` | `False` | With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held; any other commit is refused. |
 | `absence_checked` | `bool` | `False` | With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing did not name was reported `absent`. |
@@ -2299,7 +2300,7 @@ List the worker profiles the collection approves, with the caller's own account.
 
 Set or revoke the collection's approval of one provisioned worker profile.
 
-`POST /v1/knowledge.source.worker_approve` · MCP `loom_knowledge_source_worker_approve` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_approve` · not served over MCP · role `admin` · write · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2398,6 +2399,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
 | `readers` | `int` | With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
 | `preview_sha256` | `str` | With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. |
+| `spec` | `WorkerSpecSummary \| None` | What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. |
 
 ## `knowledge.source.worker_capabilities`
 
@@ -2932,6 +2934,26 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
 | `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
 
+## `knowledge.vector_search_report`
+
+List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the deployment's scan CPU.
+
+`POST /v1/knowledge.vector_search_report` · not served over MCP · role `org_admin` · idempotent, no replay · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str \| None` | `None` | The org whose scopes are listed; null lists every org's, for a platform admin only. |
+| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other'] \| None` | `None` | Only this vector class's scopes; null lists every class. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before; null for the first page. |
+| `page_size` | `int` | `50` | Entries a page holds, 1 to 200. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `entries` | `list[VectorSearchReportEntry]` | In the order of their scan CPU share, highest first. |
+| `next_cursor` | `str \| None` | The cursor of the next page; null on the last. |
+| `last_pass_at` | `datetime \| None` | When the threshold watch last completed a pass; null before its first, or when it could not be read (`degraded` then names `watch_unread`). |
+| `report_share` | `float` | vector_method_report_share: the share past which a scope is listed. |
+
 ## `knowledge.vector_search_set`
 
 Set a namespace's document vector search method.
@@ -2970,6 +2992,19 @@ Set a namespace's document vector search method.
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
+| `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the watch has not listed it. |
+| `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
+| `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
+| `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
+| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would, or the scope is clear. |
+| `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
+| `projected_p95_ms` | `float \| None` | The p95 latency and the CPU time of one search, projected from `share`. |
+| `cpu_ms_per_search` | `float \| None` |  |
+| `filtered_share` | `float \| None` | The share of the scope's vector reads in the last hour that were filtered, key-range or version-resolved; null under 100 reads. |
+| `scan_cpu_share` | `float \| None` | The scope's share of the deployment's scan CPU. |
+| `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (one read a second) otherwise. |
+| `flags` | `list[Literal['method_threshold_passed', 'method_not_helping']]` | `method_threshold_passed` and `method_not_helping`, each when it holds. |
+| `evaluated_at` | `datetime \| None` | When the watch last evaluated the scope. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
 
 ## `knowledge.vector_search_status`
@@ -3009,5 +3044,18 @@ Read a namespace's document vector search method and the status of its index.
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
+| `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the watch has not listed it. |
+| `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
+| `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
+| `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
+| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would, or the scope is clear. |
+| `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
+| `projected_p95_ms` | `float \| None` | The p95 latency and the CPU time of one search, projected from `share`. |
+| `cpu_ms_per_search` | `float \| None` |  |
+| `filtered_share` | `float \| None` | The share of the scope's vector reads in the last hour that were filtered, key-range or version-resolved; null under 100 reads. |
+| `scan_cpu_share` | `float \| None` | The scope's share of the deployment's scan CPU. |
+| `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (one read a second) otherwise. |
+| `flags` | `list[Literal['method_threshold_passed', 'method_not_helping']]` | `method_threshold_passed` and `method_not_helping`, each when it holds. |
+| `evaluated_at` | `datetime \| None` | When the watch last evaluated the scope. |
 
 <!-- prettier-ignore-end -->

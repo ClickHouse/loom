@@ -35,6 +35,7 @@ from server.auth.authz import Role
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
+from server.core import instances
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.request_ids import bind_request, request_id_from
 from server.observability import metrics
@@ -130,7 +131,7 @@ async def _open(state: str, shown: str = "") -> consent.LinkState | Response:
         )
     if not settings.auth_delegation_enabled:
         return _turned_off(shown)
-    if not await machines.fleet_at_cached(consent.DELEGATION_CONSENTS_MIGRATION):
+    if not await instances.fleet_at_cached(consent.DELEGATION_CONSENTS_MIGRATION):
         return _not_yet(shown)
     return link
 

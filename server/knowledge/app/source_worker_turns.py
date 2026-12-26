@@ -82,11 +82,11 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
-from server.auth import agents, authz, machines
+from server.auth import agents, authz
 from server.auth.context import current_auth, current_caller
-from server.core import leases, naming, request_work, source_context
+from server.core import instances, leases, naming, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -401,7 +401,7 @@ async def handle_knowledge_source_worker_claim(
     answer = await _claim(input, lists_stored=lists_stored)
     # Every answer, `none` included: the list is how a worker learns that lists are stored.
     features = [ACCESS_LISTS_FEATURE] if lists_stored else []
-    if features and await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
+    if features and await instances.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
         features.append(DISCOVERABILITY_FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
@@ -959,14 +959,7 @@ async def _commit(
         recorded = _turn_progress(
             turn, after, state, input, full=full, same_turn=same_turn, held=absent.held, now=now
         )
-        if input.qualification is not None:
-            after, answer.qualification = conformance.recorded(
-                after,
-                input.qualification,
-                profile_digest=turn.config.profile_digest,
-                done=input.done,
-                now=now,
-            )
+        after, answer.qualification = _spec_reported(after, input, turn.config, now)
         await store.write_state(
             src.org,
             src.namespace,
@@ -1121,6 +1114,37 @@ def _ended_pass(
         ),
     )
     return passes.copy_records(record, mirrored=src.access == MIRRORED_ACCESS, mirror=home)
+
+
+def _spec_reported(
+    detail: dict[str, Any],
+    input: KnowledgeSourceWorkerCommitInput,
+    config: AssignedSourceConfig,
+    now: datetime,
+) -> tuple[dict[str, Any], conformance.Status | Literal[""]]:
+    """The sync state `detail` once the commit `input` reported on the assigned profile's
+    spec, and the answer's `qualification`: the report it carried
+    (`conformance.recorded`), and on the turn's last commit the upstream API version the
+    turn met: held against the version the stored report names when the turn ended
+    `api_version_changed` (`schedule.api_version_noted`), dropped otherwise."""
+    digest = config.profile_digest
+    status: conformance.Status | Literal[""] = ""
+    after = detail
+    if input.qualification is not None:
+        after, status = conformance.recorded(
+            after, input.qualification, profile_digest=digest, done=input.done, now=now
+        )
+    if input.done and input.error == "api_version_changed":
+        after = schedule.api_version_noted(
+            after,
+            profile_digest=digest,
+            approved=conformance.approved_api_version(after, digest),
+            reported=input.observed_api_version,
+            now=now,
+        )
+    elif input.done:
+        after = schedule.api_version_dropped(after)
+    return after, status
 
 
 def _profile_read(
@@ -1760,7 +1784,7 @@ async def upload_permissions(
     permissions = upload.access.to_domain(
         max_entries=int(settings.knowledge_source_acl_max_entries), now=now
     )
-    if permissions.discoverability and not await machines.fleet_at_cached(
+    if permissions.discoverability and not await instances.fleet_at_cached(
         access_list.DISCOVERABILITY_MIGRATION
     ):
         # A live older build reads a list with a key it does not know as unread, so the

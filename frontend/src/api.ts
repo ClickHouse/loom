@@ -11,6 +11,7 @@ export { ApiError } from "./lib/errors";
 // The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
+import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
@@ -67,9 +68,8 @@ export function isSingleUser(): boolean {
 }
 
 // Where a single-user server puts a call without a token that names no namespace, on
-// the ops whose transport fills one
-// (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
-// default for `npm run dev` against the static globals.
+// the ops whose transport fills one (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's
+// boot snippet). "local" is the default for `npm run dev` against the static globals.
 const _DEFAULT_NAMESPACE: string = window.__LOOM_DEFAULT_NAMESPACE || "local";
 
 export function defaultNamespace(): string {
@@ -236,6 +236,9 @@ export interface WhoAmI {
    *  grants: an org or platform admin's reach, or a `*` claim (`readsOrg`); absent from an
    *  older replica. */
   reads_org?: boolean;
+  /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
+   *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
+  private_notes?: { available: boolean; why: string; fix: string } | null;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -253,8 +256,8 @@ export async function whoami(asToken?: string | null): Promise<WhoAmI> {
   return readJson(r);
 }
 
-/** `undecided`: an idea put forward in a session and never decided, which session start
- *  leaves out. `decided` or "" for any other row. */
+/** `undecided`: an idea put forward in a session and never decided, which session start,
+ *  prompts and file edits leave out. `decided` or "" for any other row. */
 export type MemoryStage = "" | "decided" | "undecided";
 /** Where a memory applies: everywhere, or only in one session, on one branch or for one
  *  person (its `scope:` tag). */
@@ -284,8 +287,11 @@ export interface MemoryListEntry extends FactScopeFields {
   // Last write to this memory_key.
   updated_at?: string | null;
   expires_at: string | null;
-  // When set, this row is soft-deleted (in 14-day grace window).
+  // When set, the row is deleted: a restore brings it back within 14 days, unless its text
+  // is refused.
   tombstoned_at?: string | null;
+  /** Its expiry has passed and its deletion is not written yet: no read serves it. */
+  expired?: boolean;
   pinned: boolean;
   tags: string[];
   // Writer identity, so cross-agent list views can re-issue memory.get
@@ -294,14 +300,21 @@ export interface MemoryListEntry extends FactScopeFields {
   agent?: string;
   user_id?: string;
   session_id?: string;
-  // The namespace a ranked preview was read in, when it is not the page's.
+  // The namespace the row is in, when it is not the page's: a ranked preview's, a private
+  // note's.
   namespace?: string;
+  // The reader's own private note, and the namespace it is about.
+  private?: boolean;
+  private_to?: string;
   value?: unknown;
   // Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts.
   source_trace?: string;
   // Attestation: who verified this row and whether that still holds.
   verified_by?: string;
   verification?: VerificationState;
+  // Only a person may change the row: its namespace protects what a person pinned or
+  // verified. Absent otherwise.
+  protected?: boolean;
   value_truncated?: boolean;
   content_sha256?: string;
   char_limit?: number | null;
@@ -328,6 +341,9 @@ export interface MemoryListEntry extends FactScopeFields {
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none and from a server a release behind. */
   instruction_refs?: InstructionRef[];
+  /** The worst state of the code this memory is linked to; absent when it has none the
+   *  caller may read, when the links could not be read, and on a list of another time. */
+  code_state?: string;
 }
 
 /** One repository's instruction-file state of a memory: `present` while a line on its
@@ -397,6 +413,14 @@ export interface MemoryListResponse {
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.
   ignored_args?: string[];
+  // On a first page, `unchanged` ones included, for a reader who holds private notes about
+  // the namespace: their newest 50 and how many there are, which `entries` and `total` leave
+  // out, and the namespace that holds them.
+  private_entries?: MemoryListEntry[];
+  private_total?: number;
+  private_namespace?: string;
+  /** What the read left out, each `source: effect (kind)`. */
+  degraded?: string[];
   // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
   // the next page while more keys follow. An answer to such a list without `coverage` is
   // not an answer for the time asked.
@@ -463,11 +487,11 @@ export interface MemoryApplyExpire {
 /** The block of a label, a lock or a lowered confidence: the one its action names. A lock
  *  with no `ttl_seconds` lasts until it is unlocked; a lowering multiplies the confidence
  *  by `confidence_factor` or adds the negative `confidence_delta`, and leaves no memory
- *  below `floor`. */
+ *  below `floor`, the server's own when none is sent. */
 export interface MemoryApplyChange {
   lock?: { mode: "read_only" | "no_delete"; ttl_seconds?: number };
   label?: { tags: string[]; mode: "add" | "replace" | "remove" };
-  demote?: { confidence_factor: number; floor: number } | { confidence_delta: number; floor: number };
+  demote?: { confidence_factor: number; floor?: number } | { confidence_delta: number; floor?: number };
 }
 
 /** The preview of a bulk expire of one agent's memories filed under no user and no
@@ -553,6 +577,11 @@ const REQUEST_TIMEOUT_MS = 60_000;
 /** The bound for a call that runs a whole erasure, clear or consolidation inside it, or
  *  waits out publishers there: up to the shipped proxy's 600 s read timeout. */
 export const LONG_CALL_MS = 10 * 60_000;
+/** The long bound, which the caller's own signal can still cancel sooner. */
+export function longSignal(signal?: AbortSignal): AbortSignal {
+  const bound = AbortSignal.timeout(LONG_CALL_MS);
+  return signal ? AbortSignal.any([signal, bound]) : bound;
+}
 export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   if (signal) return signal;
   try {
@@ -873,6 +902,11 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   agent?: string;
   user_id?: string;
   session_id?: string;
+  /** The reader's own private note, and the namespace it is about. A read of that namespace
+   *  answers the note under a key it holds no row of, with the note's own `namespace`. */
+  private?: boolean;
+  private_to?: string;
+  namespace?: string;
   source_trace?: string;
   /** How the content entered memory: asserted | extracted | observed | derived |
    *  imported | external. */
@@ -886,7 +920,7 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** When the fact became true, and the closing bound of its validity; null when unset. */
   valid_at?: string | null;
   valid_to?: string | null;
-  /** Recall credits: reads from a reader that posts outcomes, the ranking signal. */
+  /** Recall credits: reads from a reader that posts outcomes. No ranking reads them. */
   recall_count?: number;
   last_recalled_at?: string | null;
   /** Agent reads that returned the key, credited or not (searches, context packs, asks);
@@ -912,6 +946,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   verified_by?: string;
   verified_at?: string | null;
   verification?: VerificationState;
+  /** Only a person may change the row, as on a list entry. */
+  protected?: boolean;
   /** The lock in force (memory.lock): `read_only` | `no_delete`; "" when unlocked or lapsed. */
   lock_mode?: string;
   lock_reason?: string;
@@ -927,10 +963,18 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** One sentence naming the code that its linked code calls or reads and that changed, names
+   *  in backticks; absent when none did and while linked code is itself marked. */
+  dependencies_note?: string;
   /** The upstreams this memory rests on that changed after it was written or last
    *  confirmed, newest first (at most 10); absent when none changed. */
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  /** What this memory names that a decision was about, when that decision was replaced or set
+   *  aside after the memory was written or last confirmed, newest first (at most 3), and how
+   *  many more there are; absent when there is none. */
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   /** What the read fell back on or left out, each `source: effect (kind)`. */
   degraded?: string[];
   /** The PRs and issues the memory's current text names, in repositories the caller may
@@ -1030,6 +1074,8 @@ export interface CodeLink {
   /** The path and symbol the memory was written against, when the code is now at another; "" otherwise. */
   was_path?: string;
   was_symbol?: string;
+  /** Somebody said the memory is still true after this state was recorded: it marks nothing. */
+  confirmed?: boolean;
 }
 
 /** One PR, issue or branch a memory names (`memory.get`'s `events`; the generated `EventRef`). */
@@ -1132,12 +1178,17 @@ export interface GrantEntry {
   granted_by: string;
   /** The person's other spellings whose rows folded onto this one. */
   also?: string[];
+  /** The field classes the person's grants let them read unmasked; an admin reads every
+   *  class. */
+  field_classes?: string[];
 }
 
 /** One page of a namespace's grants, newest first; `next_cursor` reads the next. */
 export interface GrantsPage {
   rows: GrantEntry[];
   next_cursor?: string | null;
+  /** Every field class the deployment defines, which a grant may list. */
+  defined_field_classes?: string[];
 }
 
 export async function listGrants(
@@ -1338,10 +1389,15 @@ export interface CompletableEntry {
   description: string;
 }
 
-/** list_mine's rows, with its `completes_registration` beside them on the array: one read
- *  answers both, and a caller that reads only the rows sees an array. Absent from a server
- *  a release behind. */
-export type MineRows = MyNamespaceEntry[] & { completes_registration?: CompletableEntry[] };
+/** list_mine's rows, with its `completes_registration` and `token_roles_read` beside them on
+ *  the array: one read answers all three, and a caller that reads only the rows sees an
+ *  array. `completes_registration` is absent from a server a release behind.
+ *  `token_roles_read` false: the token's own role on each row could not be read, so a null
+ *  `token_role` there is not "no role" (`tokenRolesUnread`). */
+export type MineRows = MyNamespaceEntry[] & {
+  completes_registration?: CompletableEntry[];
+  token_roles_read?: boolean;
+};
 
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
  *  list_mine stops calling it new and answers it as in the caller's sessions. */
@@ -1350,12 +1406,15 @@ export async function markNamespaceSeen(org: string, namespace: string): Promise
 }
 
 export async function listMine(org: string, opts: RequestOpts = {}): Promise<MineRows> {
-  const r = await post<{ rows: MyNamespaceEntry[]; completes_registration?: CompletableEntry[] }>(
-    "/v1/namespace.list_mine",
-    { org },
-    opts.signal,
-  );
-  return Object.assign(r.rows, { completes_registration: r.completes_registration });
+  const r = await post<{
+    rows: MyNamespaceEntry[];
+    completes_registration?: CompletableEntry[];
+    token_roles_read?: boolean;
+  }>("/v1/namespace.list_mine", { org }, opts.signal);
+  return Object.assign(r.rows, {
+    completes_registration: r.completes_registration,
+    token_roles_read: r.token_roles_read,
+  });
 }
 
 export interface MemoryProvenanceLink {
@@ -1370,6 +1429,13 @@ export interface MemoryProvenance {
   source_trace: string;
   source_kind: string; // conversation | learning | run | contrast | document | memory | extracted | observed | consolidated | app | manual | other
   source_label: string;
+  /** Who wrote the live version: `human:<subject>` or `process:<subject>`, the subject
+   *  `<erased>` once a user erasure reached them; `worker:<name>` for one of Loom's workers;
+   *  "" for a row that records no writer. */
+  actor: string;
+  /** How Loom came to hold the content: asserted | extracted | observed | derived | imported |
+   *  external; "" for a row that stores no class. */
+  source_class: string;
   thread_id: string;
   thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
   thread_title: string;
@@ -1491,6 +1557,10 @@ export interface TokenCreated {
   capture_origin?: "claude-code" | "codex" | null;
   /** Set by `createToken` for a "My coding agent" token; the server does not send it. */
   personal?: boolean;
+  /** Whether the token searches your connected accounts live as you. Absent: a personal
+   *  token asked on that the previous build minted without it (`createToken` reads that
+   *  answer as false when off was asked). */
+  live_accounts?: boolean;
 }
 
 export interface BrowseEntry {

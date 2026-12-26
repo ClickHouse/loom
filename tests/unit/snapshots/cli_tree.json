@@ -47181,7 +47181,7 @@
             "list": {
              "prog": "loom knowledge source list",
              "usage": null,
-             "description": null,
+             "description": "List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -49173,7 +49173,7 @@
             "sync-now": {
              "prog": "loom knowledge source sync-now",
              "usage": null,
-             "description": null,
+             "description": "Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). --qualify then waits for the qualification report (knowledge.source.inspect).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -49199,11 +49199,25 @@
                 "profile",
                 "name",
                 "full",
-                "accept_absent"
+                "accept_absent",
+                "qualify",
+                "retry",
+                "wait",
+                "profile_digest",
+                "json"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "accept_absent",
+                "qualify",
+                "retry"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -49340,6 +49354,81 @@
                "type": null,
                "required": false,
                "help": "Run a full sync pass that may retire every document the source no longer lists. Use after `loom knowledge source list` shows a held retirement you have checked.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--qualify"
+               ],
+               "dest": "qualify",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Ask the worker of a source assigned to a worker subject to qualify its spec at its next claim, wait for the report and print each declared word proven with its date or failed with its reason; a native kind's words are printed and nothing is asked",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--retry"
+               ],
+               "dest": "retry",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_sync:retry_classes",
+               "required": false,
+               "help": "Give the items given up with these failure classes one more try: item, dependency, or both separated by a comma; prints how many were re-queued",
+               "metavar": "CLASSES"
+              },
+              {
+               "option_strings": [
+                "--wait"
+               ],
+               "dest": "wait",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_sync:wait_seconds",
+               "required": false,
+               "help": "With --qualify: how long to wait for the report, 0 to 3600 (default 600); 0 returns once the request is recorded",
+               "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--profile-digest"
+               ],
+               "dest": "profile_digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_sync:digest_hex",
+               "required": false,
+               "help": "With --qualify: the SHA-256 of a revision of the spec mounted beside the assigned one; waits for the revision's report and prints whether it can be approved, which `loom knowledge source assign --profile-digest` does",
+               "metavar": "DIGEST"
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON; with --qualify, the last answer of each op under its name",
                "metavar": null
               }
              ]
@@ -49572,7 +49661,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The approved reader profile's SHA-256",
+               "help": "The approved reader profile's SHA-256. On an assigned source another digest approves that revision of its spec, refused until the revision qualifies (sync-now --qualify --profile-digest)",
                "metavar": null
               },
               {
@@ -53762,7 +53851,7 @@
            "choices_help": [
             {
              "dest": "list",
-             "help": "List the namespace's sources, items and sync state.",
+             "help": "List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list).",
              "metavar": "list"
             },
             {
@@ -53797,7 +53886,7 @@
             },
             {
              "dest": "sync-now",
-             "help": "Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now).",
+             "help": "Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). --qualify then waits for the qualification report (knowledge.source.inspect).",
              "metavar": "sync-now"
             },
             {
@@ -54267,11 +54356,234 @@
                "metavar": null
               }
              ]
+            },
+            "report": {
+             "prog": "loom knowledge vector-search report",
+             "usage": null,
+             "description": "List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the scan CPU (knowledge.vector_search_report).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_vector_search:_cmd_report"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "every_org",
+                "vector_class",
+                "page_size",
+                "cursor",
+                "all",
+                "json",
+                "server_url",
+                "token",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "org",
+                "every_org"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--every-org"
+               ],
+               "dest": "every_org",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Every org's scopes; a platform admin's read",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--class"
+               ],
+               "dest": "vector_class",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "documents",
+                "memory",
+                "code",
+                "conversations",
+                "entities",
+                "tracker",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Only this class's scopes",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--page-size"
+               ],
+               "dest": "page_size",
+               "action": "_StoreAction",
+               "default": 50,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "Scopes a page holds, 1 to 200 (default 50)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--cursor"
+               ],
+               "dest": "cursor",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The next_cursor of the page before",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--all"
+               ],
+               "dest": "all",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Read every page",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              }
+             ]
             }
            },
            "aliases_of": {
             "status": "loom knowledge vector-search status",
-            "set": "loom knowledge vector-search set"
+            "set": "loom knowledge vector-search set",
+            "report": "loom knowledge vector-search report"
            },
            "choices_help": [
             {
@@ -54283,6 +54595,11 @@
              "dest": "set",
              "help": "Set the namespace's method. Without --apply it is a dry run: it prints the trade and any refusal and changes nothing (knowledge.vector_search_set).",
              "metavar": "set"
+            },
+            {
+             "dest": "report",
+             "help": "List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the scan CPU (knowledge.vector_search_report).",
+             "metavar": "report"
             }
            ]
           }
@@ -65013,6 +65330,7 @@
         "rollback_to",
         "quiet_s",
         "writers_window_s",
+        "check",
         "capacity_org",
         "capacity_namespace",
         "token"
@@ -65185,6 +65503,21 @@
        "type": "server.cli.doctor:_bounded_int.<locals>.parse",
        "required": false,
        "help": "With --rollback-to: seconds of bot writers to list (600-2592000, default 86400).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--check"
+       ],
+       "dest": "check",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --capacity: fail when a vector scope is past its method's threshold, its row of knowledge.vector_search_report read from the stores, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
        "metavar": null
       },
       {

@@ -7595,6 +7595,90 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     assert after.status_code == 200 and after.json()["managed_by"] == f"host-{nonce}"
 
 
+def test_a_spec_summary_reads_only_the_reports_of_the_callers_namespace(
+    control_plane_url, seed, mint_test_token, worker_source_org
+) -> None:
+    """A worker profile's spec summary is built from the qualification reports stored on
+    the sources of the caller's namespace alone. Two agents' homes each hold a source
+    assigned the same profile digest, and only the first one's turn stores a report: its
+    namespace's assignment preview shows the spec, and the admin of the second home, who
+    previews an assignment of the same digest there, is shown none."""
+    # The seed's org is no `unique_org`, so the session purge never deletes its rows.
+    worker_source_org(seed.org)
+    tail = uuid.uuid4().hex[:6]
+    trust, digest = f"specfleet{tail}", uuid.uuid4().hex * 2
+    assigned: dict[str, tuple[dict[str, Any], str]] = {}
+    for agent in ("scout", "rover"):
+        home, worker = f"{trust}-{agent}", f"sa:{trust}:{agent}"
+        _register(
+            {
+                "org": seed.org,
+                "namespace": home,
+                "owner_email": worker,
+                "tags": [f"machine:{trust}"],
+            }
+        )
+        _grant(seed.org, home, worker, "admin", by=worker)
+        admin = mint_test_token(
+            org=seed.org, namespaces=[home], roles=["admin"], subject=f"host-{agent}-{tail}"
+        )
+        assign = {
+            "org": seed.org,
+            "namespace": home,
+            "name": f"notes{tail}",
+            "worker_subject": worker,
+            "reader": "pages",
+            "ref": "notes-1",
+            "generation": 1,
+            "profile_digest": digest,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+        }
+        made = _post(control_plane_url, admin, "knowledge.source.worker_assign", assign)
+        assert made.status_code == 200, made.text[:300]
+        assigned[agent] = (assign, admin)
+
+    # The scout's turn qualifies its spec: the last commit stores a report of the digest.
+    scout, scout_admin = assigned["scout"]
+    worker = mint_test_token(
+        org=seed.org,
+        namespaces=[scout["namespace"]],
+        roles=["writer"],
+        subject=scout["worker_subject"],
+    )
+    poll = {"org": seed.org, "readers": ["pages"], "profile_digests": [digest]}
+    turn = _post(control_plane_url, worker, "knowledge.source.worker.claim", poll)
+    assert turn.status_code == 200 and turn.json()["status"] == "claimed", turn.text[:300]
+    report = {
+        "spec_digest": digest,
+        "stage": "live",
+        "api_version": "2026-01",
+        "results": [{"word": "listing", "outcome": "proven"}],
+        "ran_at": datetime.now(UTC).isoformat(),
+    }
+    last = {
+        "org": seed.org,
+        "namespace": scout["namespace"],
+        "name": scout["name"],
+        "claim": turn.json()["claim"],
+        "seq": 1,
+        "done": True,
+        "listing": "complete",
+        "qualification": report,
+    }
+    ended = _post(control_plane_url, worker, "knowledge.source.worker.commit", last)
+    assert ended.status_code == 200 and ended.json()["qualification"] == "stored", ended.text
+
+    preview = "knowledge.source.worker_assign_preview"
+    shown = _post(control_plane_url, scout_admin, preview, scout)
+    assert shown.status_code == 200, shown.text[:300]
+    assert (shown.json()["spec"] or {}).get("api_version") == "2026-01", shown.text[:300]
+    rover, rover_admin = assigned["rover"]
+    other = _post(control_plane_url, rover_admin, preview, rover)
+    assert other.status_code == 200, other.text[:300]
+    assert other.json()["spec"] is None, other.text[:300]
+
+
 def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
     control_plane_url, seed, tokens, mint_test_token, worker_source_org
 ) -> None:
@@ -10859,6 +10943,73 @@ def test_an_indexed_namespace_answers_no_other_principal(
     crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
     assert crossed.status_code == 403, crossed.text[:300]
     assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text
+
+
+def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_token) -> None:
+    """Fails when a memory search through its scope's vector graph serves a row of
+    another user. The private scope's graph holds every user's memories of the
+    namespace, so the nearest key the graph proposes to u-a's query is u-b's; the fact
+    statement that ranks the proposed keys keeps the read's own terms, and u-a, under a
+    token pinned to it, gets its own row alone and no word of u-b's. Positive control:
+    u-b finds its row through the graph by the same query."""
+    from server.memory.app.vector_index_build import MEMORY
+    from server.memory.domain.vector_index import MEMORY_INDEX
+    from tests.integration import _vector_index
+
+    org, tag = unique_org("leak-mem-graph"), uuid.uuid4().hex[:6]
+    ns = f"mem-graph-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    nonce = _canary()
+    theirs = f"The {nonce} vault ledger closes on the third weekday of each month"
+    texts = {"u-a": "Minutes of the rowing club are kept in the boathouse", "u-b": theirs}
+    tokens = {
+        user: mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+        for user in texts
+    }
+    for user, value in texts.items():
+        row = {**ident, "user_id": user, "memory_key": f"ledger-{user}", "value": value}
+        written = _post(control_plane_url, tokens[user], "memory.set", row)
+        assert written.status_code == 200, written.text
+
+    def search(user: str, query: str = theirs) -> dict[str, Any]:
+        body = {**ident, "user_id": user, "query": query, "search_mode": "semantic"}
+        r = _post(control_plane_url, tokens[user], "memory.search", {**body, "coverage": "full"})
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    def methods(answer: dict[str, Any]) -> list[str]:
+        legs = answer["coverage"]["legs"]
+        return [v["method"] for leg in legs for v in leg.get("vector") or []]
+
+    def finds_its_own(user: str) -> dict[str, Any] | None:
+        answer = search(user, texts[user])
+        keys = [h["memory_key"] for h in answer["results"]]
+        return answer if keys[:1] == [f"ledger-{user}"] else None
+
+    # Both rows are in the rows a search ranks before the build copies them.
+    model = wait_until(lambda: finds_its_own("u-b"), max_wait=30, interval=0.5)["embedding_model"]
+    wait_until(lambda: finds_its_own("u-a"), max_wait=30, interval=0.5)
+    _in_process.run(lambda: _vector_index.set_method(org, ns, spec=MEMORY_INDEX))
+    _in_process.run(lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY))
+
+    def found_through_the_graph() -> bool:
+        answer = search("u-b")
+        keys = [h["memory_key"] for h in answer["results"]]
+        return methods(answer) == ["hnsw"] and keys[:1] == ["ledger-u-b"]
+
+    # The server reads the method row once its cached state of the org expires.
+    wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
+    mine = search("u-a")
+    assert methods(mine) == ["hnsw"], mine["coverage"]
+    assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
+    assert nonce not in json.dumps(mine).replace(theirs, "")
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(

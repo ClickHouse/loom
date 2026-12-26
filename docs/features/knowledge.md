@@ -1204,6 +1204,15 @@ no address, tool name or credential. An item id is the host's opaque id and is s
 every reader of the namespace, so never put a secret in one. The assignment writes no
 document and starts no sync.
 
+Binding a source to a profile is a person's act: over MCP, an assignment whose
+`profile_digest` is not the one the source is already assigned, a new source's included,
+is refused with `OP_NOT_ON_MCP` naming `profile_digest`. The digest is compared again
+under the source's lease, so the call is refused too when a person rebinds or removes the
+source while it waits. HTTP, an SDK and the CLI serve it, and the dashboard creates an
+assignment: **Add a source**, with **Account** set to **A worker subject's connection**.
+An agent may still change an assignment's other fields by sending the digest it holds.
+Approving a worker profile (`knowledge.source.worker_approve`) is not on MCP at all.
+
 ```bash
 loom knowledge source assign --namespace fleet-scout --name notes \
   --worker-subject sa:fleet:scout --reader pages --ref notes-1 --generation 1 \
@@ -1236,10 +1245,16 @@ Nothing was written.
 
 The preview makes every check the assignment makes and answers the same refusal.
 Otherwise it answers `created` and `changed` as the assignment would, the `access_rule`
-the source would then show, `stores_copy`, `includes_later_matches` and `item_count`.
-It holds nothing between the two calls, so the assignment checks again. Against a
-server that does not know the operation the command prints "This server cannot preview;
-nothing was written." and exits 2.
+the source would then show, `stores_copy`, `includes_later_matches` and `item_count`,
+and `spec`: what the profile's spec is proven to do, from the newest qualification
+report of that digest on a source of this namespace (its API version, its transport, its
+data sets with their declared words and their capability ceiling, and when it ran),
+null when no source here holds one. Its ceiling is judged for the source as the
+assignment would store it, its access included. `knowledge.source.worker_profiles`
+answers a `spec` for each profile from the same report, its ceiling judged for the
+source that stored it. The preview holds nothing between the two calls, so the
+assignment checks again. Against a server that does not know the operation the command
+prints "This server cannot preview; nothing was written." and exits 2.
 
 - An agent's source lives only in that agent's own namespace, and a source of any
   other worker subject only in a shared namespace; every reader of the namespace reads
@@ -1571,6 +1586,7 @@ An assigned source's `sync.status` says who acts next:
 | `needs_reconnect` |                                                                           | Reconnect the account where it was connected, then assign the source again or run `sync_now`.                                                                                                                                                                          |
 | `blocked`         | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
 | `blocked`         | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
+| `blocked`         | `api_version_changed`                                                     | The upstream reports another API version than the mapping was reviewed against (`sync.api_version_held`): review the mapping for that version, then assign the source its new profile digest.                                                                          |
 | `blocked`         | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
 | `blocked`         | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-documents-from-a-source).                                                                                                                |
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
@@ -2253,6 +2269,96 @@ not be read and the cards answer without a description or tags, and `hits` when 
 catalogue rows passed the bound one read returns and the sources it may have cut answer no
 item and no count.
 
+### The Contract section and Qualify
+
+A namespace admin reads a source's contract in the dashboard, in the Contract section of
+its row details under Library → Sources. The section shows:
+
+- each capability word the source claims, as `proven <time>` or `declared, not proven`
+  with the reason the qualification harness gave, and the words it does not claim under
+  **Not claimed (n)**;
+- the link pattern the spec declares, with its fixture check (`Proven <time>`,
+  `Failed: <rule and fixture>` or `Declared, not proven`);
+- the terms Loom keeps copies under and the credential mode;
+- each data set's mode, its capability ceiling, its terms ceiling and the admin's choice;
+- the deletion action and the last qualification.
+
+A word reads the same in the section, on the source's Library row (**Words**, each word in
+its tip, and **Link pattern**) and on its Catalogue card.
+
+- **Admin choice**: Use computed, or a rung up to the data set's capability ceiling, in
+  the ladder's order. `rolling` takes its days (1 to 3650) and `cache` its time to live
+  (60 to 86400 seconds, and at most the source's permission lag bound), and Save stays off
+  until the amount is a whole number in that range. Save sends `knowledge.source.update`
+  with `modes`. A rung the words do not prove is refused as `rung_unproven`, a rung above
+  what the terms allow as `terms_ceiling`, and a cache kept longer than the permission lag
+  bound as `cache_ttl_over_bound`; the section shows the server's words, and the choice
+  returns to the stored one. A source whose rolling window sets its mode offers no choice.
+- **Deletion action**: Flag or Withhold, beside the field's help, sent as
+  `deletion_lag_action`. While a source withholds, each search of its namespace scans
+  instead of reading the vector index, which costs more CPU for each search. A mirrored
+  source or a worker copy always withholds, so Flag is refused for it
+  (`deletion_always_withheld`).
+- **Qualify** sends `knowledge.source.sync_now` with `qualify`, which asks the worker of a
+  source assigned to a worker subject to qualify the source's spec at its next claim. The
+  section then reads the source every 10 seconds until the report lands and says how many
+  claimed words it proved. After 10 minutes it stops and offers **Read the report again**;
+  the request stays recorded. Any other source is refused with `qualify_not_applicable`,
+  shown under the button. A native kind has no Qualify: its release's conformance run
+  proves its words.
+
+A server that sends no contract shows "This server does not report a source contract
+yet.", and one that answers without applying `qualify` or `modes` shows the not-applied
+line and waits for nothing.
+
+### Qualifying and approving a spec revision
+
+For a source assigned to a worker subject, the Contract section's **Revision** panel shows
+a namespace admin the revision of the source's spec that waits for approval: the first 12
+hex digits of its digest with a copy of the whole digest, its words (none proven before
+its report), its link pattern check, its last qualification and whether it can be
+approved. The source keeps syncing under the approved spec until the revision is approved.
+
+- **Worker profiles…** opens the [Worker profiles](#approving-a-worker-spec) dialog for the
+  source. Every mounted profile with another digest offers **Qualify as a revision** of
+  the source, which records the first request (`sync_now` with `qualify` and
+  `profile_digest`). The panel then waits for that digest's report as Qualify does.
+- **Qualify the revision** asks again and waits for a newer report of that digest.
+- **Approve…** asks first, with the whole digest, then sends
+  `knowledge.source.worker_assign` with the source's assignment unchanged but for
+  `profile_digest`. It is offered only while the revision is approvable and to the account
+  that assigned the source, the only caller `knowledge.source.inspect` answers the
+  assignment to; otherwise it says why: `revision_unqualified`, `link_pattern_failed` or
+  `rung_unproven` in words, or who can approve, with the command that approves the
+  revision's digest. A refusal the server answers anyway shows the server's words, and the
+  section reads the source again. When the source was removed since the read, the
+  assignment adds it again under a new id, and the section says so.
+
+From a terminal, `loom knowledge source sync-now --qualify --profile-digest <sha256>`
+qualifies the revision and `loom knowledge source assign` with the source's assignment and
+`--profile-digest <sha256>` approves it ([syncing a source](#syncing-a-source)).
+
+### Approving a worker spec
+
+The Worker profiles dialog lists the worker profiles the operator provisions for the
+organization: each one's worker id and digest, whole, what the operator allows and
+states, what the namespace approves, and what its spec is proven to do. That last part is
+the computed ceiling, each data set's ceiling and declared words, the upstream API version
+and transport, and when the report ran, from the newest qualification report of its
+digest on a source of the namespace (`spec`). A server that sends no `spec` says the spec details are not
+reported. An approval holds for that digest only: a spec with another digest needs its own
+approval.
+
+Where to use it:
+
+- In the dashboard, Library → Sources → **Worker profiles**, for a namespace admin. Save
+  approval and Revoke approval each ask first and send
+  `knowledge.source.worker_approve` with the generation the list answered.
+- From a terminal, `loom knowledge source worker-profiles` and
+  `loom knowledge source worker-approve`.
+- Over MCP the approval is refused with `OP_NOT_ON_MCP`, naming the dashboard view and the
+  command. `knowledge.source.worker_profiles` stays reachable through `loom_op`.
+
 ### Archived sources
 
 A namespace admin marks a source archived from a date when another source replaces it, and
@@ -2754,6 +2860,78 @@ sync and stored worker copies are on). For a worker source it adds the sentence 
 answer's `copies`, and its dialog offers a registration no full listing, which the server
 ignores for one. A refresh of a source that was paused after the list was read is refused
 with `SOURCE_PAUSED` and reads "Paused: resume it first."
+
+**Qualifying a source's spec.** `--qualify` asks the worker of a source assigned to a
+worker subject to qualify the source's spec at its next claim
+([qualification](../architecture/source-contract.md#qualification)). The command then
+reads `knowledge.source.inspect` every 10 seconds, up to `--wait` seconds (600 by
+default, at most 3600), and once the report lands it prints each declared capability
+word as `proven <day>`, `failed: <rule>`, `not proven: <reason>` or
+`declared, not proven yet`, then the link pattern's fixture check:
+
+```bash
+loom knowledge source sync-now --namespace docs --name decks --qualify
+```
+
+```text
+source: decks
+sync enabled on the server: yes
+starts: at the sync worker's next pass (an assigned source: at its worker subject's next claim)
+waiting up to 10 min for the qualification report, checking every 10 s; Ctrl-C stops waiting and keeps the request
+qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)
+listing: proven 2026-12-01
+list_changes: failed: cursor_gap
+facets: declared, not proven yet
+```
+
+The `waiting` line goes to standard error. `--wait 0` returns once the request is
+recorded, and Ctrl-C stops the wait; either way the request stays recorded and
+`loom knowledge source inspect` shows the report when it lands. A report that fails a
+word is a result, not a refusal. A native kind's words are proven by the release's
+conformance run, so for one the command prints them from the first read and asks for
+nothing. With `--json` it prints the last answer of each op it called, under the op's
+name.
+
+To change a source's spec, mount the revision beside the assigned one and qualify it
+with `--qualify --profile-digest <sha256>`: the command waits for that revision's
+report and ends with `approvable: yes` or `approvable: no (<reason>)`. Then
+`loom knowledge source assign`, with the source's assignment and
+`--profile-digest <sha256>`, sent by the account that assigned the source, approves the
+revision. Until the revision qualifies, the server refuses that approval with 422
+`BAD_CONFIG` and one of three reasons, which the command prints before it exits 1:
+`revision_unqualified` (no report of the revision yet), `link_pattern_failed` (its link
+pattern failed its fixture check or was never checked) and `rung_unproven` (it does not
+prove the words of a rung chosen for one of its data sets). `--dry-run` asks the same
+question without assigning.
+
+**Retrying failed items.** `--retry dependency`, `--retry item` or
+`--retry item,dependency` sends `sync_now` with `retry`, which gives the items given up
+with those failure classes one more try, and prints the answer's `requeued` counts
+(`requeued: 0 item, 12 dependency`), or `requeued: not counted for this source` for a
+mirrored source, whose answer counts none. `--retry` and `--qualify` exclude each
+other and `--accept-absent`, and neither runs with `--full`.
+
+The command exits 0 once the request is recorded or the report printed, 1 when the
+server refused the request or served it without `qualify`, `profile_digest` or `retry`
+(`not applied by this server: <field>; try again after the upgrade` on standard error),
+when the source's contract could not be read, and when a wait timed out or was stopped,
+and 2 for flags it cannot run as given. A
+server that does not serve an op at all answers 404, and the command adds
+`this server does not serve <op>; try again after the upgrade`.
+
+`loom knowledge source list` adds, on standard error, a contract line and a health line
+for each source whose entry carries them:
+
+```text
+wiki: contract: proven listing (2026-12-01), list_changes (2026-12-01); failed removal_evidence (cursor_gap); declared live_ops
+wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued
+```
+
+The contract line adds the link pattern's check, `requalify` when a run lost a word an
+earlier run proved, and whether a pending revision is approvable. The success age runs
+from the source's registration when no turn has succeeded yet. The health line adds
+`paused until <time>` while the upstream budget holds the source back, and the failures
+when the entry counts them.
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and

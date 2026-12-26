@@ -1,14 +1,16 @@
-"""Exact spelling checks and JSON reading shared by the worker's configuration, its
-backends and its mappings."""
+"""Exact spelling checks, a client's Basic authorization and JSON reading shared by the
+worker's configuration, its backends and its mappings."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import ipaddress
 import json
 import re
 from collections.abc import Iterator
 from typing import Any
+from urllib.parse import quote_plus
 
 import httpx
 
@@ -66,6 +68,13 @@ def folded_revision(base: str, tail: str) -> str:
 
 def visible_ascii(value: str, maximum: int) -> bool:
     return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
+
+
+def basic_authorization(client_id: str, secret: str) -> str:
+    """The Basic authorization of an OAuth client (RFC 6749 section 2.3.1): its id and
+    secret each form encoded first."""
+    pair = f"{quote_plus(client_id)}:{quote_plus(secret)}"
+    return "Basic " + base64.b64encode(pair.encode("ascii")).decode("ascii")
 
 
 def _origin(value: str, scheme: str) -> httpx.URL | None:

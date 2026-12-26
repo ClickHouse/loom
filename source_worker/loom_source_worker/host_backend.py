@@ -160,4 +160,5 @@ class HostBackend:
             live_ops=tuple(
                 MappedOperation(op, mapping, binder_of, spacing=spacing) for op in mapping.live_ops
             ),
+            api_version=mapping.approved_api_version,
         )

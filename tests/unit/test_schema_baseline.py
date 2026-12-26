@@ -394,6 +394,7 @@ def test_the_journal_files() -> None:
         "358_run_reads.sql",
         "377_knowledge_source_card_owner.sql",
         "382_vector_staging_tables.sql",
+        "396_memory_vector_key_leg.sql",
         "397_knowledge_source_passes.sql",
         "410_knowledge_source_unread.sql",
         "411_documents_source_link_index.sql",

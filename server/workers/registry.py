@@ -965,6 +965,17 @@ _WORKERS: tuple[_Worker, ...] = (
         # the work a pass starts inside its budget, and the statements that end it
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Judges every vector scope against its method's threshold and writes the scopes
+    # past the report share, or whose graph is not helping, for the threshold report;
+    # one process at a time, under its lease. It changes no method.
+    _Worker(
+        "knowledge_vector_method_watch",
+        "server.knowledge.workers.vector_method_watch",
+        None,
+        300,
+        # inside the work share of its lease
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Completes each namespace's postings, checks them hourly and removes the postings
     # of chunks that are gone; one read when no namespace holds a document chunk. A pass
     # that stopped at its budget with postings left to write is followed by the next one
@@ -1407,6 +1418,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
     ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "knowledge_vector_method_watch": _picks("server.knowledge.workers.vector_method_watch._pass"),
     "decision_cascade": _picks(
         (
             "server.memory.store.decision_sources.edge_namespaces",

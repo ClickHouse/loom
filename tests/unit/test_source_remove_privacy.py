@@ -209,7 +209,7 @@ def test_a_removal_for_good_is_refused_over_mcp_and_names_where_a_person_makes_i
     # op an agent could call to the same end.
     op = OPERATIONS_BY_NAME[op_name]
     given = op.input_model(org=ORG, namespace=NS, **body)
-    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
     assert refused is not None
     shown = refused["result"]["structuredContent"]
     assert shown["code"] == "OP_NOT_ON_MCP" and shown["fields"] == [field]
@@ -218,8 +218,10 @@ def test_a_removal_for_good_is_refused_over_mcp_and_names_where_a_person_makes_i
     # The same call without the field is served.
     plain = {k: v for k, v in body.items() if k not in ("delete_documents", "mode")}
     assert (
-        mcp_call._person_field_refusal(
-            1, op, op.input_model(org=ORG, namespace=NS, **plain), {}, "r"
+        asyncio.run(
+            mcp_call._person_field_refusal(
+                1, op, op.input_model(org=ORG, namespace=NS, **plain), {}, "r"
+            )
         )
         is None
     )

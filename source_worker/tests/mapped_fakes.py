@@ -250,6 +250,8 @@ class ToolServer(Origin):
         self.stream = False
         self.piece = 0
         self.methods: list[str] = []
+        # The protocol revision the server answers `initialize` with.
+        self.protocol_version = "2025-06-18"
 
     def entries(self) -> list[dict[str, Any]]:
         return [
@@ -273,7 +275,7 @@ class ToolServer(Origin):
         headers: dict[str, str] = {}
         if method == "initialize":
             result: dict[str, Any] = {
-                "protocolVersion": "2025-06-18",
+                "protocolVersion": self.protocol_version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "pages", "version": "1"},
             }

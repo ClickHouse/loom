@@ -219,6 +219,7 @@ describe("PAGE_OP_MIN_ROLE", () => {
       "namespace.get",
       "namespace.taxonomy",
       "knowledge.list",
+      "knowledge.catalog",
       "facts.list",
       "run.list",
       "run.get",
@@ -242,6 +243,11 @@ describe("PAGE_OP_MIN_ROLE", () => {
   // Fails when a source's Explain access offers its call to a role below the registry's.
   it("carries Explain access's call at namespace admin", () => {
     expect(PAGE_OP_MIN_ROLE["knowledge.access.explain"]).toBe("admin");
+  });
+
+  // Fails when a finding's Confirm in the Links section is offered to a role below the registry's.
+  it("carries a finding's Confirm at namespace admin", () => {
+    expect(PAGE_OP_MIN_ROLE["knowledge.links.confirm"]).toBe("admin");
   });
 
   // An op in both maps would have two roles to keep in step, and `callReason` reads this one.
