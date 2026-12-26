@@ -82,10 +82,16 @@ def subject_of(actor: str) -> str:
     return ""
 
 
+def principal_subject(principal: str) -> str:
+    """The principal `principal` (`kind:subject`) without its kind (`PRINCIPAL_KINDS`), in
+    its own case."""
+    return _PRINCIPAL_KIND.sub("", principal, count=1)
+
+
 def actor_subject(actor: str) -> str:
     """The principal `ACTOR_SUBJECT` reads from a memory row's `actor`, as a user erasure
-    matches the row's writer: the actor without its kind, lower-cased."""
-    return _PRINCIPAL_KIND.sub("", actor, count=1).lower()
+    matches the row's writer: `principal_subject`, lower-cased."""
+    return principal_subject(actor).lower()
 
 
 def hash_is_set(sha: str | None) -> bool:

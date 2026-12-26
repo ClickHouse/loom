@@ -135,8 +135,9 @@ async def _propose(row: SourceRow) -> int:
     proposed = 0
     for shape in shapes:
         pass_context.check_stop()
-        # The count holds a record that may be copied: none is served whole only when one
-        # left since, its value is not a proven query's or its head moved to the shadow.
+        # The count saw a record that may be copied, but it may have been deleted since,
+        # hold a value that is not a proven query's or have its head in the namespace's
+        # shadow: the shape is skipped this pass.
         if (example := examples.get(shape.shape12)) is None:
             continue
         resource_id = f"{row.source_id}/{shape.shape12}"

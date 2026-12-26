@@ -33,8 +33,9 @@ from server.auth.single_user import acting_subject
 from server.core import instances, leases
 from server.core.background import bounded_gather
 from server.core.ch import query_step_tag, set_query_tag
-from server.core.datetimes import utc_now
+from server.core.datetimes import naive_utc_now_ms, utc_now
 from server.core.errors import (
+    ErasureRunningError,
     LoomServerError,
     NotFoundError,
     PreconditionFailedError,
@@ -71,6 +72,7 @@ from server.live.store import specs
 from server.live.store.proven import ShapeCount
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import labels
+from server.memory.app.provenance import writer_actor
 from server.memory.app.query import MemoryRow, note_shared_served, shared_rows
 from server.memory.app.write import MEMORY_SET, handle_memory_set
 from server.memory.domain.definitions import LIVE_OPERATION_DRAFT_KIND
@@ -78,6 +80,7 @@ from server.memory.domain.delete_marks import proven_trace
 from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.trust import actor_subject
 from server.observability import audit, metrics
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Operation, Role
 
 log = logging.getLogger(__name__)
@@ -411,7 +414,7 @@ async def served_drafts(
     request's read receipts and exposure ledger name those records (`note_shared_served`).
     A draft whose live source is gone, or with no such record, is served as stored, with no
     hash. One read of the newest records per live source, `SERVED_SOURCES_AT_ONCE` live
-    sources at a time."""
+    sources at a time, which hold the request to the list's `live_operation` budget."""
     by_name: dict[str, list[tuple[str, Mapping[str, Any], str]]] = {}
     for r in rows:
         if r.get("source_kind") != LIVE_OPERATION_DRAFT_KIND or r.get("status") != "pending":
@@ -421,6 +424,10 @@ async def served_drafts(
         except (ValueError, TypeError, KeyError):  # blanked by an erasure, or not a draft's
             continue
         by_name.setdefault(name, []).append((str(r["candidate_id"]), value, op_id))
+    if not by_name:
+        return {}
+    # In the request's own context, which the gathered tasks only copy.
+    note_budget_shape("live_operation")
 
     async def served(
         name: str, drafts: list[tuple[str, Mapping[str, Any], str]]
@@ -458,8 +465,10 @@ async def approve_draft(
     golden parameters of the shape's newest record the request reads, and approve the new
     spec: the digest approved. `approved_sha256` is the hash `served_drafts` gave the draft
     with those golden parameters, so the values approved are the values the admin read.
-    Refused while an erasure of that record's writer is unfinished. The caller holds the
-    draft's claim and read `row` under it.
+    Refused while an erasure of that record's writer is unfinished or has finished since
+    the read, asked before the spec is set and again once it is: a spec set while such an
+    erasure began is withdrawn, never approved. The caller holds the draft's claim and
+    read `row` under it.
 
     Repeatable: an operation already in the approved spec answers that spec's digest, and
     a spec an earlier attempt left pending is approved without being set again, or set
@@ -500,7 +509,8 @@ async def approve_draft(
 
     # The golden parameters are the record writer's literals, and no user erasure reaches a
     # spec: refused while the writer's erasure is unfinished or has finished since the read.
-    await refuse_erased(org, namespace, read_s, {actor_subject(record.actor)})
+    writer = {actor_subject(record.actor)}
+    await refuse_erased(org, namespace, read_s, writer)
     raw = spec.canonical(active)
     raw["operations"].append({**value["operation"], "golden_params": served["golden_params"]})
     new = _parsed(reg, raw)
@@ -515,10 +525,31 @@ async def approve_draft(
         stored = await handle_set_spec(set_spec)
         await _audited(live_source_set_spec, set_spec, stored)
         digest = stored.digest
+        # Asked again once the spec is stored: an erasure of the writer that began while it
+        # was being set had no ledger entry for the first check to find.
+        try:
+            await refuse_erased(org, namespace, read_s, writer)
+        except ErasureRunningError:
+            await _withdraw(reg, digest)
+            raise
     approve = LiveSourceApproveInput(org=org, namespace=namespace, name=name, digest=digest)
     approved = await handle_approve(approve)
     await _audited(live_source_approve, approve, approved)
     return approved.active_spec
+
+
+async def _withdraw(reg: SourceRow, digest: str) -> None:
+    """Retire the spec `digest` an approval set pending on `reg`'s live source, so it is
+    never approved; a spec another write set pending since is left as it is."""
+    started = int(time.time())
+    org, ns, name = reg.org, reg.namespace, reg.source_name
+    async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
+        cur = await registrations.row(org, ns, name, fresh=True)
+        if cur is None or cur.deleted or cur.pending_spec != digest:
+            return
+        stored = await specs.rows(org, ns, name, digest)
+        retired = specs.retired_rows(stored, actor=writer_actor("explicit"), now=naive_utc_now_ms())
+        await registrations.write_next(cur, started, specs=retired, pending_spec="")
 
 
 async def _audited(op: Operation, input: Any, answer: BaseModel) -> None:

@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 from server.core import leases, pg
 from server.core.datetimes import naive_utc_now_seconds
@@ -184,6 +184,7 @@ async def propose_operation(
         resource_id,
         supporters,
         rationale,
+        status="pending",
         proposed_value=json.dumps(value, sort_keys=True),
         reason="",
     )
@@ -203,7 +204,14 @@ async def record_unproposable(
     approve: a review answers it as a missing candidate, and no pass counts the shape
     again. Whether this call wrote it, as `propose_operation`."""
     return await _first_operation(
-        org, namespace, resource_id, supporters, rationale, proposed_value="", reason=reason
+        org,
+        namespace,
+        resource_id,
+        supporters,
+        rationale,
+        status="rejected",
+        proposed_value="",
+        reason=reason,
     )
 
 
@@ -214,11 +222,12 @@ async def _first_operation(
     supporters: int,
     rationale: str,
     *,
+    status: Literal["pending", "rejected"],
     proposed_value: str,
     reason: str,
 ) -> bool:
-    """The `live_operation` candidate of `resource_id` holding `proposed_value`, pending,
-    or decided `rejected` for `reason` when one is given, where no candidate of its id is:
+    """The `live_operation` candidate of `resource_id` holding `proposed_value` in
+    `status`, a rejected one decided now for `reason`, where no candidate of its id is:
     whether this call wrote it."""
     cid = candidate_id(org, namespace, LIVE_OPERATION_DRAFT_KIND, resource_id)
     async with _claimed(f"definition.review/{org}/{namespace}/{cid}") as held:
@@ -241,9 +250,9 @@ async def _first_operation(
             "source_kind": LIVE_OPERATION_DRAFT_KIND,
             "source_resource_id": resource_id,
             "agent": "",
-            "status": "rejected" if reason else "pending",
+            "status": status,
             "proposed_at": now,
-            "decided_at": now if reason else None,
+            "decided_at": None if status == "pending" else now,
             "decided_by": "",
             "decision_reason": reason,
             "version": next_version(),

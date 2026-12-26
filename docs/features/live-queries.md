@@ -814,7 +814,8 @@ An approval leaves the draft pending when it cannot finish:
 - no record of the shape that the admin can read remains to take golden parameters from;
   the draft is then listed with no hash and no `golden_params`;
 - an erasure of the person who wrote the record the golden parameters come from is
-  running, a retryable refusal: once it has removed their records, the list shows another
+  running, a retryable refusal, also when it begins while the approval sets the spec,
+  which is then withdrawn: once it has removed their records, the list shows another
   record's values and hash;
 - `approved_sha256` is missing or is not the listed hash, as when a newer record changed
   the golden parameters since the list: a 409 `PRECONDITION_FAILED`, and listing the

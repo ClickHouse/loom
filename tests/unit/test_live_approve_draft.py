@@ -13,7 +13,7 @@ import asyncio
 import copy
 import json
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
@@ -318,6 +318,26 @@ async def test_an_approval_is_held_to_the_priced_shape_of_its_spec_writes(world:
         assert (
             declared_budget_ms("learnings.review", OP_BUDGETS_P99_MS["learnings.review"])
             == (OP_SHAPE_BUDGETS_P99_MS["learnings.review"]["live_operation"])
+        )
+    finally:
+        budget_shape_var.reset(token)
+
+
+async def test_a_list_that_reads_golden_parameters_is_held_to_its_priced_shape(
+    world: World,
+) -> None:
+    """Fails when a `learnings.list` page whose drafts' newest records are read is held to
+    the list's base budget, or a page with no pending draft to read is priced as one."""
+    await _ready(world)
+    token = budget_shape_var.set("")
+    try:
+        await proven.served_drafts("acme", "team", [{**world.draft(), "status": "promoted"}])
+        assert current_budget_shape() == ""
+        await proven.served_drafts("acme", "team", [world.draft()])
+        assert current_budget_shape() == "live_operation"
+        assert (
+            declared_budget_ms("learnings.list", OP_BUDGETS_P99_MS["learnings.list"])
+            == OP_SHAPE_BUDGETS_P99_MS["learnings.list"]["live_operation"]
         )
     finally:
         budget_shape_var.reset(token)
@@ -657,6 +677,64 @@ async def test_an_open_erasure_of_the_golden_records_writer_refuses(
     assert (len(world.store.rows), len(world.store.specs)) == written
     assert world.checked == [] and world.audited == []
     assert world.draft()["status"] == "pending"
+
+
+def _writer_erased_after(
+    checks: int, then: Callable[[], Awaitable[None]] | None = None
+) -> Callable[..., Awaitable[bool]]:
+    """An erasure ledger in which the golden record's writer is being erased from their
+    check number `checks` on, which first awaits `then`; no namespace erasure runs."""
+    asked = 0
+
+    async def erasure_since(org: str, ns: str, since_s: int, people: set[str]) -> bool:
+        nonlocal asked
+        if "checkout@example.com" not in people:
+            return False
+        asked += 1
+        if asked == checks and then is not None:
+            await then()
+        return asked >= checks
+
+    return erasure_since
+
+
+async def test_an_erasure_that_begins_while_the_spec_is_set_withdraws_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an approval goes on to approve, or leaves pending, the spec holding the
+    golden record's literals once its writer's erasure began while the spec was set, after
+    the check before it."""
+    await _ready(world)
+    monkeypatch.setattr(gaps, "erasure_since", _writer_erased_after(2))
+    with pytest.raises(ErasureRunningError):
+        await learnings.handle_learnings_review(_review(world))
+    digest = _digest(_with_operation(world))
+    head = world.store.rows[-1]
+    assert (head["active_spec"], head["pending_spec"]) == (DIGEST, "")
+    states = [r["state"] for r in world.store.specs if r["spec_digest"] == digest]
+    assert states and states[-1] == "retired"
+    assert world.checked == [] and [event for event, _ in world.audited] == ["live.source.set_spec"]
+    assert world.draft()["status"] == "pending"
+
+
+async def test_a_withdrawal_leaves_a_spec_set_since_by_another_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the withdrawal of the approval's spec retires the spec another admin set
+    pending after it."""
+    await _ready(world)
+    raw = copy.deepcopy(RAW)
+    raw["operations"][1]["title"] = "One error"
+
+    async def set_other() -> None:
+        await handlers.handle_set_spec(_set(raw))
+
+    monkeypatch.setattr(gaps, "erasure_since", _writer_erased_after(2, set_other))
+    with pytest.raises(ErasureRunningError):
+        await learnings.handle_learnings_review(_review(world))
+    other = _digest(raw)
+    assert world.store.rows[-1]["pending_spec"] == other
+    assert {r["state"] for r in world.store.specs if r["spec_digest"] == other} == {"pending"}
 
 
 async def test_a_destination_refuses(world: World) -> None:
