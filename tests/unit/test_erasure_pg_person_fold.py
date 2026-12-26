@@ -344,3 +344,29 @@ def test_a_reconciles_count_of_the_acts_binds_the_spellings_widened_by_their_pri
     assert all(f"->>'{c}'" in read for c in MEMORY_ACTS)
     assert len(conn.asked) == len(steps_pg._PG_MEMORY_ROWS)
     assert all(a[1:3] == (BOUND, resolver_pattern([SPELLING])) for _, a in conn.asked)
+
+
+def test_the_held_heads_a_delivery_owes_bind_the_spellings_widened_by_the_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read of the held heads that a delivery still owes ClickHouse binds a
+    user's spellings alone: in a database of the C locale a head `human:JOSÉ@x.io` wrote, or
+    a delivery naming them so, is not found the user's for `josé@x.io`. The wide values are
+    read from the documents of the scope's namespaces."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, str]]:
+        sent.append((sql, args))
+        return [{"v": v} for v in WIDE] if "octet_length(v) > length(v)" in sql else []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    read = steps_pg.held_unpublished_heads
+    asyncio.run(read("o", ["n"], ["source:plans"], [], [], spellings=[SPELLING]))
+    [(wide, wide_args), (heads, args)] = sent
+    assert [r.split(", unnest(")[0] for r in wide.split(" UNION ")] == [
+        "SELECT v FROM loom.knowledge_heads",
+        "SELECT v FROM loom.knowledge_deliveries",
+    ]
+    assert wide_args == ("o", ["n"])
+    assert "= ANY($6::text[])" in heads and args[5] == BOUND
