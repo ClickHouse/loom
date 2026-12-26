@@ -2963,6 +2963,7 @@ An answer whose check never came back (the connection was lost, or the page was 
 "Check didn't finish". Each question goes with the conversation's newest 50 messages.
 
 An answer's actions are small named icon buttons under it (44 px under a coarse pointer).
+**Good answer** and **Bad answer** label it ([answer feedback](#answer-feedback)).
 **Copy** copies a finished answer as stored, Markdown and citation markers included. The
 last answer offers **Ask again**, which answers its question again in its place with the
 page line it was asked with, after it ended or was stopped. An answer that failed says so in
@@ -3414,6 +3415,39 @@ the field; the other tab's answer appears here once it ends. Where the browser h
 Locks (a page served over plain HTTP, not from localhost), each tab answers on its own,
 every save keeps the turns another tab finished, and an answer still unfinished an hour
 after it started shows as stopped.
+
+#### Answer feedback
+
+A finished answer whose run takes a label shows two thumbs before **Copy**, **Good answer**
+and **Bad answer**, each named with the answer's number and pressed while it holds your
+label. A thumbs-up stores `correct`. A thumbs-down stores `unsure` first and then opens a
+dialog that says so and asks what was wrong: **Wrong** or **Partly correct**, and "What
+should it have said? (optional)", a note up to the length the server took when it answered
+(`answer_feedback_note_chars`, 2,000 characters by default; no note field when it takes
+none). **Send** replaces your label with the choice, or stores `unsure` with the note when
+nothing is chosen. Closing the dialog sends nothing, so `unsure` stays. Pressing the
+pressed thumbs-up withdraws your label. Pressing the pressed thumbs-down sends nothing and
+opens the dialog again with your choice selected: **Send** replaces your earlier label and
+note, and **Remove my label** withdraws it. While a label is saved both thumbs read
+"Saving…". While chat is set up, whatever keeps Ask AI from asking a question leaves the
+thumbs as they are: a label names the answer's run.
+
+A note goes to the namespace's admins with your name, whatever you chose: it waits as an
+answer report under Review queue → Reports → Answers, and only an admin who reads every
+namespace the answer read sees it
+([answer reports](../architecture/assistant.md#review-drafts-and-answer-reports)).
+**Wrong** also opens a review draft on each item the answer cited that you read, and
+"Sent." says how many. The dialog names the account that maintains the first document the
+answer cited that Loom verified, in the namespace the answer read it from, or the
+namespace's steward, when one is set. A note longer than the server
+takes now is said on the note field, which keeps the text, and **Send** waits until it
+fits. An answer the server no longer holds says "This answer can't take feedback."; any
+other failure says "Not recorded:" with the server's words and the request id. Your label
+is kept with the conversation in this browser, so a reload shows the pressed thumb; the
+note is not. An answer whose record the server did not keep, or from a server that records
+none, shows no thumbs ([answer feedback](../architecture/assistant.md#answer-feedback)).
+Nor does a conversation History opens while chat is not set up: it is read-only and keeps
+no label.
 
 ### A page's address and its namespace
 
@@ -4855,9 +4889,10 @@ operation.
   MCP: an admin reads answer labels outside the chat
   ([answer feedback](../architecture/assistant.md#answer-feedback)).
 - `assistant.feedback.submit` ([reference](../reference/operations/assistant.md#assistantfeedbacksubmit)):
-  the dashboard's Ask AI client can send a label, and no control under an answer calls it
-  yet; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an
-  answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
+  in the dashboard, the thumbs under an Ask AI answer and the feedback dialog
+  ([answer feedback](#answer-feedback));
+  `loom call assistant.feedback.submit run_id=<run id> label=wrong`. Not served over MCP:
+  only a person labels an answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
 
 ## Operations the dashboard uses
 
