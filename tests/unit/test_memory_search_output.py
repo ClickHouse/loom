@@ -426,6 +426,85 @@ async def test_refilling_a_lost_match_does_not_need_a_scope_demotion(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("paging", [False, True])
+@pytest.mark.parametrize("refusal", ["floor", "tag", "digest", "body"])
+async def test_a_stale_name_under_postgres_still_needs_an_eligible_replacement(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, paging: bool, refusal: str
+) -> None:
+    from server.memory.app.search import pg_validation
+
+    key = "accounts/review"
+    _hold(world, **{"weak": (HERE,), "guide": (HERE,), key: (HERE,)})
+    weak, guide, named = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(
+            weak,
+            distance=0.72 if refusal == "floor" else 0.1,
+            status="active",
+            content_excerpt="Too short" if refusal == "body" else "Read the invoice details.",
+        ),
+        replace(guide, distance=0.16, status="active", content_excerpt="Review the vendor list."),
+        replace(named, distance=0.32, status="active", content_excerpt="Check the payment terms."),
+    ]
+    if refusal == "tag":
+        world.heads["weak"] = {"tags": [HERE, "noise"]}
+    if refusal == "digest":
+        world.heads["weak"] = {"version": 2, "content_sha256": "changed"}
+    validate = pg_validation.validate
+    seen = []
+
+    async def stale(org: str, namespace: str, hits: list[Any]) -> list[bool]:
+        return [h.memory_key == key for h in hits]
+
+    async def validate_page(ctx: Any) -> list[Any]:
+        seen.extend(h.memory_key for h in ctx.final_hits)
+        with monkeypatch.context() as patch:
+            patch.setattr(pg_validation.pg, "enabled", lambda: True)
+            return await validate(ctx)
+
+    monkeypatch.setattr(pg_validation, "stale_flags", stale)
+    monkeypatch.setattr(pg_validation, "validate", validate_page)
+    asked = _asked(
+        query=key,
+        top_k=1,
+        paging=paging,
+        min_similarity=0.5,
+        floor_mode="drop",
+        min_body_chars=15,
+        exclude_tags=["noise"],
+        key_match_mode="always",
+        retrieval_budget="deep",
+    )
+    out = await handler.handle_memory_search_op(asked)
+    assert seen == [key]
+    assert _keys(out) == ["guide"]
+    assert not out.next_page
+    assert not out.abstain
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("remaining", [0, 1])
+async def test_the_next_page_only_counts_rows_that_pass_the_snapshot(
+    world: SimpleNamespace, remaining: int
+) -> None:
+    rows = {"lead": (HERE,), "edited": (HERE,)}
+    if remaining:
+        rows["guide"] = (HERE,)
+    _hold(world, **rows)
+    world.heads["edited"] = {"tags": [HERE, "noise"]}
+    out = await handler.handle_memory_search_op(
+        _asked(top_k=1, paging=True, exclude_tags=["noise"])
+    )
+    assert _keys(out) == ["lead"]
+    assert bool(out.next_page) == bool(remaining)
+    assert out.retrieval_work["page_tail_rows"] == remaining
+    if out.next_page:
+        page = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=1))
+        assert _keys(page) == ["guide"]
+        assert not page.next_page
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("places", [0, 1, 3])
 @pytest.mark.parametrize("alternative", ["same_session", "elsewhere", "past_rejections"])
 @pytest.mark.parametrize("rejected", [False, True])

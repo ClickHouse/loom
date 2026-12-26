@@ -336,7 +336,7 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
         wire_hit._row_identity = identity  # type: ignore[attr-defined]
-    if entities := getattr(leg_hit, "entities", None):
+    if (entities := getattr(leg_hit, "entities", None)) is not None:
         wire_hit._row_entities = tuple(entities)  # type: ignore[attr-defined]
     if stored := getattr(leg_hit, "row_namespace", ""):
         wire_hit._row_namespace = stored  # type: ignore[attr-defined]

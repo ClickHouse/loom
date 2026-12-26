@@ -426,6 +426,26 @@ async def test_the_vote_reads_only_the_entities_of_the_set_the_legs_bound(
     assert params["entities"] == ["acme", "checkout", "globex"]
 
 
+@pytest.mark.parametrize("has_account", [False, True])
+@pytest.mark.parametrize("query", ["AccountSweep", "what did we agree with the customer"])
+async def test_a_current_vector_fact_keeps_an_empty_entity_list(
+    world: _World, monkeypatch: pytest.MonkeyPatch, has_account: bool, query: str
+) -> None:
+    """Only the other rows need a point read, even past the type set cap."""
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    rows = world.env.hits_by_ns[HOME]
+    rows[0] = dataclasses.replace(
+        rows[0],
+        content_excerpt="AccountSweep checks the payment journal.",
+        entities=["acme"] if has_account else [],
+    )
+    # The published row still associates this key with the account.
+    expected = ["acme-renewal", "globex-contract"] if has_account else ["globex-contract"]
+    assert _keys(await _search(query=query, entity_type="account")) == expected
+    ((_, params),) = world.ch.reads("any(entities) AS entities")
+    assert "acme-renewal" not in params["keys"]
+
+
 async def test_the_entities_a_leg_read_with_its_row_are_not_read_again(world: _World) -> None:
     """Fails when the check point-reads the entities of a row the fact leg read them with:
     only a row whose leg read none is point-read."""
