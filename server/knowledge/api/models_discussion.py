@@ -52,8 +52,8 @@ class Turn(BaseModel):
         default="", description="The message's link in the store, for chat; '' otherwise."
     )
     char_start: int = Field(
-        description="Where the turn starts in Unicode code points of the served text: a search "
-        "hit's content, knowledge.get's content, else the stored text; clipped to it."
+        description="Where the turn starts in code points of the served text: a search hit's "
+        "content, knowledge.get's whole served text, else the stored text; clipped to it."
     )
     char_end: int = Field(description="Where the turn ends (exclusive), counted as char_start is.")
     asr_confidence: float | None = Field(
