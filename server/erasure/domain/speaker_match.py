@@ -697,9 +697,13 @@ def basis_of(
     """Why a derived row is the person's: "quotes" when one of its texts holds a run of
     the person's words in its sources (`run_hashes`, keyed by `org` as a preview record
     keeps them, so another org's runs never match), else "names" when a text names the
-    person, else None: the row is kept and not listed."""
-    if run_hashes and not text_run_hashes(org, texts).isdisjoint(run_hashes):
-        return "quotes"
+    person, else None: the row is kept and not listed. One text tokenized and one window
+    hashed at a time, until the first that meets `run_hashes`."""
+    if run_hashes:
+        prefix = _run_prefix(org)
+        windows = (w for t in texts for w in _windows(refusals.tokens(t)))
+        if any(sha256_text(prefix + " ".join(w)) in run_hashes for w in windows):
+            return "quotes"
     return "names" if names_person(texts, needles) else None
 
 
