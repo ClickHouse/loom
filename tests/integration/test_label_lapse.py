@@ -74,9 +74,10 @@ def _at(org: str, namespace: str) -> dict[str, Any]:
 @dataclass
 class World:
     """An org with the collection `n` everyone reads, the namespace `t` a bot wrote into
-    from a memory of `n`, and the tokens that read it: `lacking` reads `t` alone,
-    `holding` reads `t` and `n` by the owner's grant. Each read as `lacking` is for
-    `audience` when one is set."""
+    from a memory of `n`, and the tokens that read it: `lacking` names `t` alone, and
+    reads `n` only while everyone in the org does, `holding` reads `t` and `n` by the
+    owner's grant. Each read as `lacking` is for `audience` when one is set, which is how a
+    change that leaves `n` with everyone is read by someone who does not read it."""
 
     base: str
     org: str
@@ -365,10 +366,12 @@ def _revoke(w: World, *, base: str = "", subject: str = "everyone") -> None:
 
 
 def _hidden_in_place(w: World, ch_client: Any, *, within: float = _POLL_S) -> None:
-    """Once `within` has passed, when the change binds every server process, the reader of
-    `t` who cannot read `n` is served no row of the key, by key, list or search, its id
-    read answers as for an id no row holds, and each scan tests the removals; the reader
-    who holds `n` is served it under the plain filter; the row is stored as it was."""
+    """Once `within` has passed, when the change binds every server process, `lacking`, for
+    the world's audience where one is set, is served no row of the key, by key, list or
+    search, its id read answers as for an id no row holds, and each scan tests the
+    removals; the reader who holds `n` is served it under the plain filter; the row is
+    stored as it was. Where an audience is set, `lacking` for no audience reads `n` as
+    everyone in the org does, and is still served the row."""
     time.sleep(within)
     assert not w.listed(w.lacking) and not w.found(w.lacking) and not w.searched(w.lacking)
     assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
@@ -380,6 +383,8 @@ def _hidden_in_place(w: World, ch_client: Any, *, within: float = _POLL_S) -> No
     for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
         assert any(carried_by), (op, carried_by)
     assert w.listed(w.holding) and w.found(w.holding)
+    if w.audience:
+        assert _KEY in post(w.base, w.lacking, "memory.list", at).text
     assert '"found":true' in w.by_id(w.holding, w.memory_id).replace(" ", "")
     calls = {"memory.list": post(w.base, w.holding, "memory.list", at)}
     for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
@@ -442,7 +447,7 @@ def _labelled_world(base: str, mint: Any, ch_client: Any) -> World:
         tag=tag,
         n=n,
         t=t,
-        owner_subject="",
+        owner_subject=f"h-{tag}",
         owner="",
         writer=writer,
         lacking=lacking,
@@ -499,7 +504,9 @@ def lapsed_world(change: str, base: str, mint: Any, ch_client: Any) -> Iterator[
 
 
 def lapse(change: str, w: World, ch_client: Any) -> float:
-    """Make `change` (`LAPSES`) in `w`; the seconds it may take to bind every process."""
+    """Make `change` (`LAPSES`) in `w`; the seconds it may take to bind every process. A
+    grant to the public on `t` leaves `n` with everyone in the org, so `lacking` reads for
+    the public from then on."""
     if change in ("revoke", "public_revoke"):
         _revoke(w, subject="everyone" if change == "revoke" else "public")
         return _POLL_S
@@ -507,6 +514,7 @@ def lapse(change: str, w: World, ch_client: Any) -> float:
         parent = f"col-q-{w.tag}" if change == "moved" else ""
         if parent:
             ok(w.base, w.owner, "collection.create", {"org": w.org, "namespace": parent})
+            acl_change_adopted()
         move = {"org": w.org, "namespace": w.n, "parent": parent}
         assert ok(w.base, w.owner, "collection.move", move)["moved"] is True
         return _POLL_S
@@ -516,6 +524,7 @@ def lapse(change: str, w: World, ch_client: Any) -> float:
         return _POLL_S
     if change == "public_target":
         _grant_public(ch_client, w.org, w.t)
+        w.audience = "public"
         return _ADOPTED_S
     if change == "readable_cleared":
         restrict = {"org": w.org, "namespace": w.n, "classification": "restricted"}
@@ -547,9 +556,7 @@ def test_a_public_grant_on_the_place_hides_the_rows_written_from_a_collection_ev
     read `n`, or hides it from a reader who does."""
     w = _world(control_plane_url, mint_test_token, ch_client, collection=True)
     assert w.listed(w.lacking) and w.listed(w.holding)
-    _grant_public(ch_client, w.org, w.t)
-    w.audience = "public"
-    _hidden_in_place(w, ch_client, within=_ADOPTED_S)
+    _hidden_in_place(w, ch_client, within=lapse("public_target", w, ch_client))
 
 
 def test_a_public_audience_on_the_repository_hides_the_rows_written_from_a_collection(

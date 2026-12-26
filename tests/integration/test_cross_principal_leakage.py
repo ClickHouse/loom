@@ -25711,14 +25711,14 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
     everyone, a move of `n` from under it to a parent no such grant reaches, a cleared
     default label on `t`, `public` dropped from the audience grants of the repository `n`, a
     revoke of the grant to the public on the collection `n`, a grant to the public on the
-    collection `t`, and the repository `n`, org-readable by its deployment entry,
-    restricted. Fails when, before the change, a reader of `t` who cannot read `n` is not
-    served the row by key, by id, by search and in the list's count as a reader who holds
-    `n` is (but under the default label, which refuses `t` to that reader); when that reader
-    then finds the row any of those ways, or its text in any reply; when the reader who
-    holds `n` loses it; or, for a revoke, when its dry run names `t` to an admin of `n` who
-    does not read `t`, or leaves it out for one who does
-    (tests/integration/test_label_lapse.py)."""
+    collection `t`, after which the reader reads for the public, and the repository `n`,
+    org-readable by its deployment entry, restricted. Fails when, before the change, a
+    reader of `t` who holds no grant on `n` is not served the row by key, by id, by search
+    and in the list's count as a reader who holds one is (but under the default label,
+    which refuses `t` to that reader); when that reader then finds the row any of those
+    ways, or its text in any reply; when the reader who holds `n` loses it; or, for a
+    revoke, when its dry run names `t` to an admin of `n` who does not read `t`, or leaves
+    it out for one who does (tests/integration/test_label_lapse.py)."""
     from tests.integration import test_label_lapse as lapse
 
     with lapse.lapsed_world(change, control_plane_url, mint_test_token, ch_client) as w:
@@ -25728,7 +25728,7 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
         def served(token: str) -> tuple[bool, bool, bool, int]:
             """Whether `token` is served the row by key, by id and by search, and the list's
             total."""
-            listed = _post(w.base, token, "memory.list", at)
+            listed = w.read(token, "memory.list", at)
             assert listed.status_code == 200, listed.text[:300]
             by_id = '"found":true' in w.by_id(token, w.memory_id).replace(" ", "")
             return w.found(token), by_id, w.searched(token), int(listed.json()["total"])
@@ -25747,14 +25747,14 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
                 assert [p["namespace"] for p in r.json()["withheld"]] == named, r.text[:300]
                 assert (w.t in r.text) is bool(named), r.text[:300]
 
-        within = lapse.lapse(change, w, ch_client)
-        wait_until(lambda: not w.listed(w.lacking), max_wait=within, description="the row withheld")
+        # Each read may be another server process: wait until the change binds every one.
+        time.sleep(lapse.lapse(change, w, ch_client))
         bodies = {
             "memory.get": {**at, "memory_key": lapse._KEY},
             "memory.search": {**at, "query": "quarterly plan goals"},
             "memory.list": at,
         }
-        replies = {op: _post(w.base, w.lacking, op, b) for op, b in bodies.items()}
+        replies = {op: w.read(w.lacking, op, b) for op, b in bodies.items()}
         for op, r in replies.items():
             assert r.status_code == 200, (op, r.text[:300])
             assert lapse._TEXT not in r.text and w.memory_id not in r.text, (op, r.text[:300])
