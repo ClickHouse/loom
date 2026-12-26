@@ -4337,6 +4337,8 @@ export interface CodeSymbolInput {
   /** Return raw bodies by default or prefix source lines with their numbers. */
   source_mode?: "inline" | "numbered";
   include_history?: boolean;
+  /** Include citations, type hierarchy, registrations and fan-in by default, keeping fan-in for filtering and sorting even when false. */
+  include_relationships?: boolean;
   include_examples?: boolean;
   /** Restrict usage examples to indexed tests. */
   test_examples_only?: boolean;
