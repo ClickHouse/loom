@@ -1,8 +1,8 @@
 /**
  * The notice of a starter's pending terms: one per starter, the namespace's own pending
  * terms alone counted, Accept all after a confirm listing them, one apply that sends
- * `keep_source` and every term as accepted, the outcome handed to the page, a one-term
- * button named by its starter, and a viewer's Accept all unavailable.
+ * `keep_source` and every term as accepted, the outcome handed to the page, each button
+ * named by its starter, and a viewer's Accept all unavailable.
  */
 import { cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -96,11 +96,11 @@ describe("BulkAcceptNotice", () => {
     const { onAccepted, view } = show();
     expect(screen.getByText("2 terms from engineering@1 are pending.")).toBeInTheDocument();
     expect(await axeViolations(view.container)).toEqual([]);
-    await userEvent.click(screen.getByRole("button", { name: "Accept all 2" }));
+    await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
     expect(confirmAction).toHaveBeenCalledWith({
       title: "Accept 2 terms from engineering@1?",
       message: "team and incident are accepted in one change; extraction uses them within a minute.",
-      confirmLabel: "Accept all 2",
+      confirmLabel: "Accept all 2 terms from engineering@1",
     });
     await waitFor(() => expect(onAccepted).toHaveBeenCalledWith("Accepted 2 terms from engineering@1."));
     const [, sent, expected] = vi.mocked(applyOntology).mock.calls[0];
@@ -129,17 +129,26 @@ describe("BulkAcceptNotice", () => {
     });
   });
 
+  // Fails when two notices with the same count each have a button named "Accept all 2".
+  it("names the starter on the button of a notice with several terms", async () => {
+    const customer = { source: "starter:customer@1" };
+    show(null, [entry("team"), entry("incident"), entry("account", customer), entry("ticket", customer)]);
+    expect(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from customer@1" }));
+    expect(vi.mocked(confirmAction).mock.calls[0][0].title).toBe("Accept 2 terms from customer@1?");
+  });
+
   it("hands a failure to the page with its starter", async () => {
     vi.mocked(exportOntology).mockRejectedValue(new Error("down"));
     const { onFailed, onAccepted } = show();
-    await userEvent.click(screen.getByRole("button", { name: "Accept all 2" }));
+    await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
     await waitFor(() => expect(onFailed).toHaveBeenCalledWith(expect.any(Error), "engineering@1"));
     expect(onAccepted).not.toHaveBeenCalled();
   });
 
   it("makes a viewer's Accept all unavailable with the role reason", async () => {
     show("Needs admin on billing. An admin of it can grant that.");
-    const accept = screen.getByRole("button", { name: "Accept all 2" });
+    const accept = screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" });
     expect(accept).toHaveAttribute("aria-disabled", "true");
     expect(accept).toHaveAccessibleDescription("Needs admin on billing. An admin of it can grant that.");
     await userEvent.click(accept);

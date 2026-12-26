@@ -1042,7 +1042,7 @@ export const DOCS_TEXT = {
   "ui.structure.starter.newer_one": "{starter} is available: 1 new term",
   "ui.structure.starter.add_as": "Add as",
   "ui.structure.starter.accepted": "Accepted (extraction uses them within a minute)",
-  "ui.structure.starter.pending": "Pending (accept each first)",
+  "ui.structure.starter.pending": "Pending (extraction uses them once accepted)",
   "ui.structure.starter.checking": "Checking {starter}…",
   "ui.structure.starter.nothing": "Nothing to add: {namespace} holds every term of {starter}.",
   "ui.structure.starter.tick": "Add {name}",
@@ -1050,6 +1050,8 @@ export const DOCS_TEXT = {
   "ui.structure.starter.apply_one": "Add 1 term",
   "ui.structure.starter.plan_failed": "Could not check the starter vocabulary.",
   "ui.structure.starter.apply_failed": "Could not add the starter vocabulary.",
+  "ui.structure.starter.busy_retrying": "Too many vocabulary checks in {namespace} right now; trying again in {s} s",
+  "ui.structure.starter.busy": "Too many vocabulary checks in {namespace} right now; try again in {s} s",
   "ui.structure.starter.added":
     "Added {n} terms from {starter}. Extraction uses them within a minute; agents are told nothing new until a term has usage notes.",
   "ui.structure.starter.added_one":
@@ -1063,7 +1065,7 @@ export const DOCS_TEXT = {
     "Added {written} terms from {starter}; 1 of them is pending, and extraction uses it once it is accepted.",
   "ui.structure.bulk.pending": "{n} terms from {starter} are pending.",
   "ui.structure.bulk.pending_one": "1 term from {starter} is pending.",
-  "ui.structure.bulk.accept": "Accept all {n}",
+  "ui.structure.bulk.accept": "Accept all {n} terms from {starter}",
   "ui.structure.bulk.accept_one": "Accept 1 term from {starter}",
   "ui.structure.bulk.confirm_title": "Accept {n} terms from {starter}?",
   "ui.structure.bulk.confirm_title_one": "Accept 1 term from {starter}?",

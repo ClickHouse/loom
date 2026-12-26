@@ -2260,7 +2260,8 @@ async def _file_call(
     """One plan or apply call. A 429 or a busy parse waits the time the server names and
     sends it once more, and an apply that met another save's claim on the vocabulary (a
     503 with no reason) waits 1 s; a second one stops. `changes`: an in-memory apply, said
-    as a vocabulary change rather than a file check."""
+    as a vocabulary change rather than a file check; a starter's call is a vocabulary
+    check, as it reads no file."""
     for attempt in (1, 2):
         try:
             # one retry of its own, after the server's wait: not the transport's silent ones
@@ -2274,7 +2275,10 @@ async def _file_call(
             wait = _LEASE_RETRY_S if lease_busy else float(e.retry_after_s or 1)
             if attempt == 2:
                 namespace = _line(agent.namespace)
-                what = "vocabulary changes" if changes else "file checks"
+                if changes:
+                    what = "vocabulary changes"
+                else:
+                    what = "vocabulary checks" if body.get("starter") else "file checks"
                 said = _FILE_BUSY.format(what=what, namespace=namespace, s=wait)
                 if lease_busy:
                     said = _LEASE_BUSY.format(namespace=namespace)

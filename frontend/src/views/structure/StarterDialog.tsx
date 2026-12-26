@@ -23,6 +23,7 @@ import { useMounted } from "../../lib/hooks";
 import { refusedField } from "../../lib/notApplied";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { wait } from "../../lib/wait";
 import {
   ReviewTable,
   addsType,
@@ -100,11 +101,12 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * locked, so it never holds Add back; Add applies the ticked terms (`only`) with the plan's
  * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
  * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
- * pending term changes nothing until it is accepted. A pick and Add as leave the focus on
- * their radio, and only the answer to the latest plan is shown. Above the picker, a starter
- * whose newer version adds terms the namespace does not store says so, from the listed
- * terms' sources, with no call. A viewer previews: Add is unavailable with the apply op's
- * role reason.
+ * pending term changes nothing until it is accepted, and the table and Add are hidden until
+ * that plan answers. A pick and Add as leave the focus on their radio, and only the answer
+ * to the latest plan is shown. A plan refused as busy goes once more after the server's
+ * wait. Above the picker, a starter whose newer version adds terms the namespace does not
+ * store says so, from the listed terms' sources, with no call. A viewer previews: Add is
+ * unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -157,8 +159,9 @@ export function StarterDialog({
 
   // `focus`: after a Retry, whose button the plan removes, the summary takes the focus once
   // the plan is shown. A pick or Add as keeps it on its radio, where an arrow key checks
-  // the next option; the summary, a status region, says the plan.
-  const replan = async (starter: OntologyStarter, as: Status, focus: boolean) => {
+  // the next option; the summary, a status region, says the plan. `retried`: a busy plan
+  // goes once more after the wait the server names, as Apply file's does.
+  const replan = async (starter: OntologyStarter, as: Status, focus: boolean, retried = false) => {
     const asked = ++latestPlan.current;
     setPlanError(null);
     setApplyError(null);
@@ -177,6 +180,14 @@ export function StarterDialog({
       if (focus) requestAnimationFrame(() => summary.current?.focus());
     } catch (err) {
       if (!mounted.current || asked !== latestPlan.current) return;
+      const s = fileBusySeconds(err);
+      if (s !== null && !retried) {
+        setStatus(docsText("ui.structure.starter.busy_retrying", { namespace, s: fmtInt(s) }));
+        await wait(s * 1000);
+        // A pick or Add as during the wait asked for a newer plan, which replaces this one.
+        if (mounted.current && asked === latestPlan.current) await replan(starter, as, focus, true);
+        return;
+      }
       setStatus("");
       setPlanError(err);
     }
@@ -232,7 +243,7 @@ export function StarterDialog({
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
   const failure = (err: unknown, read: boolean) => {
     const s = fileBusySeconds(err);
-    if (s !== null) return docsText("ui.structure.review.file_busy", { namespace, s: fmtInt(s) });
+    if (s !== null) return docsText("ui.structure.starter.busy", { namespace, s: fmtInt(s) });
     if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace });
     return err instanceof ApiError ? errorLine(err, { read }) : String((err as Error).message);
   };
@@ -289,6 +300,9 @@ export function StarterDialog({
                 value={addAs}
                 onChange={(as) => {
                   setAddAs(as);
+                  // The shown plan's rows read the other status: Add would write what they
+                  // do not say. The ticks stay for the terms the new plan lists.
+                  setPlan(null);
                   void replan(picked, as, false);
                 }}
                 options={STATUSES}

@@ -20,11 +20,12 @@ export function pendingByStarter(entries: readonly OntologyEntry[]): Map<string,
 
 /**
  * Above the team vocabulary, one notice per starter whose terms are pending in the
- * namespace: "13 terms from engineering@1 are pending." with "Accept all 13", which,
- * after a confirm listing them, accepts them in one apply that keeps each term's source
- * (`applyTerms`), so every row still reads "From starter engineering@1". A viewer's
- * Accept all is unavailable with the apply op's role reason. The page says the outcome:
- * `onAccepted` with the toast's sentence, `onFailed` with the failure.
+ * namespace: "13 terms from engineering@1 are pending." with "Accept all 13 terms from
+ * engineering@1", which names its starter so two notices' buttons differ. After a confirm
+ * listing them, it accepts them in one apply that keeps each term's source (`applyTerms`),
+ * so every row still reads "From starter engineering@1". A viewer's Accept all is
+ * unavailable with the apply op's role reason. The page says the outcome: `onAccepted`
+ * with the toast's sentence, `onFailed` with the failure.
  */
 export function BulkAcceptNotice({
   scope,
