@@ -1,0 +1,8 @@
+{
+  "name": "loom-mastra-1-91-check",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@mastra/core": "1.91.0"
+  }
+}
