@@ -515,7 +515,7 @@ def test_confirmed_addresses_are_recorded_a_page_at_a_time_and_counted_as_retire
     monkeypatch.setattr(source_sync, "_free", free)
     turn = source_sync.TurnResult()
     answer = asyncio.run(source_sync.retire_confirmed(_source(), [GONE, KEPT, MOVED], run(), turn))
-    assert answer == (3, {GONE, MOVED}) and turn.removed == 2
+    assert answer == source_sync.Retired(3, {GONE, MOVED}) and turn.removed == 2
     recorded, settled = inserts
     assert _states(recorded) == {GONE: "candidate", KEPT: "candidate", MOVED: "candidate"}
     assert _states(settled) == {GONE: "removed", KEPT: "cancelled", MOVED: "removed"}
@@ -535,7 +535,7 @@ def test_confirmed_retirements_out_of_time_answer_how_far_they_got(
             _source(), [GONE, MOVED], run(), turn, out_of_time=lambda: bool(deletes.deleted)
         )
     )
-    assert answer == (1, {GONE}) and deletes.deleted == [GONE]
+    assert answer == source_sync.Retired(1, {GONE}) and deletes.deleted == [GONE]
     assert _states(inserts[-1]) == {GONE: "removed", MOVED: "cancelled"}
 
 
@@ -555,7 +555,7 @@ def test_confirmed_retirements_out_of_time_before_they_start_write_nothing(
             _source(), [GONE, MOVED], run(), turn, out_of_time=lambda: True
         )
     )
-    assert answer == (0, set()) and deletes.deleted == [] and inserts == []
+    assert answer == source_sync.Retired() and deletes.deleted == [] and inserts == []
 
 
 def test_confirmed_retirements_page_and_stop_where_the_time_ran_out(
@@ -592,7 +592,7 @@ def test_confirmed_retirements_page_and_stop_where_the_time_ran_out(
             _source(), [a, b, c, d, e], run(), turn, out_of_time=lambda: len(asked) == 3
         )
     )
-    assert answer == (3, {a, b, c}) and deletes.deleted == [a, b]
+    assert answer == source_sync.Retired(3, {a, b}, {c}) and deletes.deleted == [a, b]
     assert (turn.removed, turn.deferred) == (2, 1)
     assert fresh == [[c]] and [call["docs"] for call in records.deferrals] == [{c: (11,)}]
     assert [_states(rows) for rows in inserts] == [

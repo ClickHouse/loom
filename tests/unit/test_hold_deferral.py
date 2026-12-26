@@ -134,7 +134,7 @@ def test_unread_holds_defer_and_retire_nothing(
 
 def _moved(
     sync: dict[str, Any], deletes: Deletes, monkeypatch: pytest.MonkeyPatch, *uris: str
-) -> tuple[source_sync.TurnResult, tuple[int, set[str]]]:
+) -> tuple[source_sync.TurnResult, source_sync.Retired]:
     """`retire_confirmed` over `uris` (HELD by default): the turn, and what it answered."""
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
@@ -197,7 +197,7 @@ def test_a_refused_unheld_address_is_not_recorded(
     monkeypatch.setattr(source_sync, "_free", not_ours)
     turn, answer = _moved(sync, Deletes(set()), monkeypatch)
     assert records.deferrals == [] and (turn.removed, turn.deferred) == (0, 0)
-    assert answer == (1, set())  # done with, and neither retired nor deferred
+    assert answer == source_sync.Retired(1)  # done with, and neither retired nor deferred
 
 
 def test_held_addresses_are_deferred_in_one_write_and_the_others_retired(
@@ -209,7 +209,8 @@ def test_held_addresses_are_deferred_in_one_write_and_the_others_retired(
     turn, answer = _moved(sync, deletes, monkeypatch, HELD, FREE, other)
     (call,) = records.deferrals
     assert call["docs"] == {HELD: (7,), other: (7,)} and deletes.deleted == [FREE]
-    assert (turn.removed, turn.deferred, answer) == (1, 2, (3, {HELD, FREE, other}))
+    assert (turn.removed, turn.deferred) == (1, 2)
+    assert answer == source_sync.Retired(3, {FREE}, {HELD, other})
 
 
 def test_held_addresses_past_a_page_are_deferred_a_page_at_a_time(
@@ -220,7 +221,7 @@ def test_held_addresses_past_a_page_are_deferred_a_page_at_a_time(
     sync["held"] = held_on(*held)
     turn, answer = _moved(sync, Deletes(set()), monkeypatch, *held)
     assert [list(call["docs"]) for call in records.deferrals] == [held[:2], held[2:]]
-    assert (turn.deferred, answer) == (3, (3, set(held)))
+    assert (turn.deferred, answer) == (3, source_sync.Retired(3, deferred=set(held)))
 
 
 def test_an_address_whose_retirement_waits_on_the_hold_is_left_as_it_is(
@@ -233,7 +234,7 @@ def test_an_address_whose_retirement_waits_on_the_hold_is_left_as_it_is(
     deletes = Deletes(set())
     turn, answer = _moved(sync, deletes, monkeypatch)
     assert records.deferrals == [] and deletes.deleted == []
-    assert (turn.deferred, answer) == (0, (1, set()))
+    assert (turn.deferred, answer) == (0, source_sync.Retired(1))
     # Only the held address is asked about, never every deferred address of the source.
     assert records.waiting_reads == [[HELD]] and records.uri_reads == 0
 
@@ -267,14 +268,15 @@ def test_an_address_written_again_since_its_deferral_is_deferred_again(
     sync["held"] = held_on(HELD)
     turn, answer = _moved(sync, Deletes(set()), monkeypatch)
     assert [call["docs"] for call in records.deferrals] == ([{HELD: (7,)}] if again else [])
-    assert (turn.deferred, answer) == (int(again), (1, {HELD} if again else set()))
+    deferred = {HELD} if again else set()
+    assert (turn.deferred, answer) == (int(again), source_sync.Retired(1, deferred=deferred))
 
 
 def test_a_failed_later_page_still_counts_what_the_earlier_ones_did(
     sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
 ) -> None:
-    """Fails when a store failure on a later page drops from the turn's counts the
-    addresses earlier pages already retired or deferred."""
+    """Fails when a store failure on a later page drops from the turn's counts, or from
+    the caller's record, the addresses earlier pages already retired or deferred."""
     monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 1)
     sync["held"] = held_on(HELD)
     deletes = Deletes(set())
@@ -287,11 +289,12 @@ def test_a_failed_later_page_still_counts_what_the_earlier_ones_did(
 
     monkeypatch.setattr(source_sync, "_retire_page", second_page_fails)
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
-    turn = source_sync.TurnResult()
+    turn, got = source_sync.TurnResult(), source_sync.Retired()
     uris = [HELD, FREE, "kb://eng/free-too.md"]
     with pytest.raises(ConnectionError):
-        asyncio.run(source_sync.retire_confirmed(_source(), uris, run(), turn))
+        asyncio.run(source_sync.retire_confirmed(_source(), uris, run(), turn, into=got))
     assert deletes.deleted == [FREE] and (turn.removed, turn.deferred) == (1, 1)
+    assert (got.retired, got.deferred) == ({FREE}, {HELD})
 
 
 # ---- row 4: the retirement queue, and a worker commit's reports ----

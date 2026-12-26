@@ -17,7 +17,7 @@ stopped, or not applied by a complete one; a cursor moved past a reported copy a
 not apply; a take that does not shrink after a stop or grow back after a complete pass,
 so a reported copy holds the rotation for good; a held copy deleted, or deferred again by
 each rotation; a retirement after the source was removed; a status block that counts what
-the pass did not retire."""
+the pass did not retire, or drops what a pass that then failed retired."""
 
 from __future__ import annotations
 
@@ -337,8 +337,40 @@ async def test_a_failed_retirement_keeps_the_rotation_as_stored(
     monkeypatch.setattr(source_sync, "retire_confirmed", down)
     turn, state = await _phase()
     entry = _entry(state)
-    assert entry["last"]["pass"] == "error" and "after" not in entry
-    assert turn.status == "ok" and world.counter.added == {"error": 1}
+    assert (entry["last"]["pass"], entry["last"]["retired"]) == ("error", 0)
+    assert "after" not in entry and turn.status == "ok"
+    assert world.counter.added == {"error": 1, "checked": 2, "gone": 1}
+
+
+async def test_a_retirement_failing_on_a_later_page_counts_the_earlier_ones(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass whose retirements fail part way records and counts none of the
+    copies the earlier pages retired."""
+    _copies(world, 4)
+    moved = Moved("item-2", "https://docs.example.com/p/r2")
+    _registered(world, outcomes={"item-0": "gone", "item-2": moved, "item-3": "gone"})
+
+    async def fails_on_the_last(
+        src: Any, uris: Any, run: Any, turn: Any, *, into: Any, out_of_time: Any
+    ) -> None:
+        into.retired.add(uris[0])
+        into.deferred.add(uris[1])
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(source_sync, "retire_confirmed", fails_on_the_last)
+    _, state = await _phase()
+    entry = _entry(state)
+    assert (entry["last"]["pass"], entry["last"]["retired"]) == ("error", 1)
+    assert entry["last"]["relocated"] == 1 and "after" not in entry
+    assert world.counter.added == {
+        "error": 1,
+        "checked": 1,
+        "gone": 2,
+        "moved": 1,
+        "retired": 1,
+        "relocated": 1,
+    }
 
 
 async def test_the_status_shows_the_rotation_and_what_the_last_pass_retired(

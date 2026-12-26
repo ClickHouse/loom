@@ -74,7 +74,8 @@ time, so a read's coverage holds it behind as the catalogue card does.
 
 A turn of a kind whose listing cannot report a removal, a move or a child record's edit
 ends with that kind's revalidation pass (`revalidation`), which hands the kind's
-revalidator its oldest-checked copies and retires nothing.
+revalidator its oldest-checked copies and, once it has gone through all of them, retires
+the copies it reported gone and the addresses moved copies left (`retire_confirmed`).
 
 After the sync, the extraction leg mines into decision rows in the same namespace
 (`decision_extract.extract_document`, as `loom decisions extract` does) each of a
@@ -1934,7 +1935,7 @@ async def _defer_retired(
 
 
 @dataclass(slots=True)
-class _Retired:
+class Retired:
     """What `_retire_or_defer` did so far: how many of its addresses, from the first, it is
     done with, the ones it retired and the ones it deferred. Filled a page at a time, so a
     failure on a later page leaves the earlier pages counted."""
@@ -1951,7 +1952,7 @@ async def _retire_or_defer(
     pass_id: str,
     held: HeldSet | None,
     *,
-    into: _Retired,
+    into: Retired,
     out_of_time: Callable[[], bool] | None = None,
 ) -> None:
     """Retire the source's documents at `uris` (cause `store_retired`, naming `decided`),
@@ -2007,16 +2008,17 @@ async def retire_confirmed(
     run: Pass,
     turn: TurnResult,
     *,
+    into: Retired | None = None,
     out_of_time: Callable[[], bool] | None = None,
-) -> tuple[int, set[str]]:
+) -> Retired:
     """Retire the source's copies at `uris`, each decided by a read of its own item: the
     item moved away from it, or its upstream answered it gone (by lookup). A legal hold
     defers a retirement (`_retire_or_defer`), and `out_of_time` ends them early. The
-    addresses are the turn's, so `retire_absent` leaves them. The turn counts each page
-    retired or deferred, a failure on a later page included. Answers how many of `uris`,
-    from the first, it is done with, and the ones it retired or deferred."""
+    addresses are the turn's, so `retire_absent` leaves them. Fills `into` (a new record
+    when None) as each page lands and answers it, so the turn, and a caller that passes
+    one, count the earlier pages of a failure on a later page."""
     turn.addresses_touched.update(uris)
-    got = _Retired()
+    got = Retired() if into is None else into
     try:
         await _retire_or_defer(
             src,
@@ -2030,7 +2032,7 @@ async def retire_confirmed(
     finally:
         turn.removed += len(got.retired)
         turn.deferred += len(got.deferred)
-    return got.done, got.retired | got.deferred
+    return got
 
 
 async def _retire_kept_out(src: KnowledgeSource, uri: str) -> None:
@@ -2047,7 +2049,7 @@ async def _retire_kept_out(src: KnowledgeSource, uri: str) -> None:
     gate = source_gate.current()
     held = gate.held if gate is not None else await _held_or_none(src)
     decided = document_removals.decided_for(src, "erasure")
-    await _retire_or_defer(src, [uri], decided, new_pass_id(), held, into=_Retired())
+    await _retire_or_defer(src, [uri], decided, new_pass_id(), held, into=Retired())
 
 
 async def _held_now(
@@ -3914,6 +3916,7 @@ __all__ = [
     "NoPromptTurn",
     "Pass",
     "PassResult",
+    "Retired",
     "SourceGone",
     "TurnResult",
     "capped",

@@ -224,14 +224,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         run: source_sync.Pass,
         turn: source_sync.TurnResult,
         *,
+        into: source_sync.Retired | None = None,
         out_of_time: Callable[[], bool] | None = None,
-    ) -> tuple[int, set[str]]:
-        for n, uri in enumerate(uris):
+    ) -> source_sync.Retired:
+        got = source_sync.Retired() if into is None else into
+        for uri in uris:
             if out_of_time is not None and out_of_time():
-                return n, set(uris[:n])
+                return got
             w.retired.append(uri)
+            got.retired.add(uri)
+            got.done += 1
             turn.removed += 1
-        return len(uris), set(uris)
+        return got
 
     async def current(src: KnowledgeSource) -> KnowledgeSource:
         return src

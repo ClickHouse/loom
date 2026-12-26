@@ -438,7 +438,8 @@ runs none.
   copies are deferred and the others retired a page at a time, the turn's bounds asked
   before each page and each retirement. The source is read again before the first
   retirement, so one removed during the re-reads retires nothing. A copy is retired only
-  by that per-item answer, never for being absent from a listing.
+  by that per-item answer, never for being absent from a listing. A confirmed move writes
+  no address alias, as a sync's own move check writes none.
 - **What a partial pass keeps.** A pass the revalidator ended early applies no `gone` and
   no `moved`, not even for the copies before the stop: a stop often follows an auth or
   rate failure the revalidator may have misread. Its cursor moves only over the copies it
@@ -460,8 +461,9 @@ runs none.
   through, so it completes and applies the report even when the budget lets a pass read
   fewer than 50 copies.
 - **Failures.** A failure that is not one copy's, such as a store failure, is logged with
-  the source's id and the error's type, counted as `error`, and leaves the rotation as
-  stored; the turn's status stands, and the next turn tries again.
+  the source's id and the error's type, counted as `error` with what the pass did before
+  it, retirements on earlier pages included, and leaves the rotation as stored; the
+  turn's status stands, and the next turn tries again.
 - **State.** The rotation is kept in the source's sync state under `revalidate`: `after`,
   `rotation_started_at`, `marks`, the previous rotation's start, end and marks, `take`,
   and `last`, the last pass's outcome (`complete`, `partial` or `error`) with its counts:
@@ -4271,7 +4273,10 @@ statements and census keys against these, and its tests pin each one:
   migration: a build without the pass runs none and writes the key back as it read it,
   so the rotation pauses on that build's turns
   ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
-  never overlaps a turn of the other build.
+  never overlaps a turn of the other build. A build whose pass applies nothing moves its
+  cursor past the copies reported gone or moved, which come back in the next rotation.
+  It hands the setting's count whatever `take` holds and keeps `take`, since it merges
+  its write over the stored entry (rule 598 of [rolling upgrades](rolling-upgrades.md)).
 - **Containers.** The entries are a key of a state row both builds write, so they need
   no migration. A build without them fails the turn when one container fails and
   writes the key back as it read it. A build that reads them takes the source's time
@@ -4772,9 +4777,10 @@ Each implementing pull request lists its own; these pin the model:
   each pass on a reported copy still has it retired within three passes; `take` shrinks
   after a deadline and grows back; the turn's bounds stop the retirements before the next
   report; a copy no longer the source's is left and not counted; a held copy is deferred
-  once and kept; a source removed during the re-reads retires nothing; the status block
-  shows the rotation and the counts. `tests/unit/test_revalidation_child_records.py`: an
-  open item's changed child record is written through its kind's write path, a closed
+  once and kept; a source removed during the re-reads retires nothing; a retirement that
+  fails on a later page records and counts the earlier pages' retirements; the status
+  block shows the rotation and the counts. `tests/unit/test_revalidation_child_records.py`:
+  an open item's changed child record is written through its kind's write path, a closed
   item is never handed, and an unchanged one is counted and not written.
   `tests/unit/test_hold_deferral.py`: held addresses are deferred a page at a time, one
   whose retirement waits on the hold gets no second record, and one written again since

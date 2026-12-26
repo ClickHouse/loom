@@ -191,12 +191,14 @@ def next_take(take: int, limit: int, *, stopped: str, reached: int, done: int) -
     """The `take` the next pass starts from, after a pass that handed at most `take` of
     the setting's `limit`, was stopped by the turn's bounds (`deadline`), the upstream's
     rate or budget (`rate_limited`) or nothing (''), got through `reached` copies and is
-    done with the first `done`. A stopped pass applies nothing, and one stopped the same
-    way every turn would never complete, so a stop of either kind shrinks it to what the
-    pass reached, `TAKE_MIN` at the least. A pass done with none of the copies it reached
-    stopped behind a copy it reported, which the next pass starts on: that pass hands
-    exactly what this one reached, so it fits and applies the report. A complete pass
-    doubles it. 0 once it reaches `limit`, so a raised setting applies at once."""
+    done with the first `done`. A pass whose retirements the turn's bounds stop passes the
+    copies before the first one it did not retire as both `reached` and `done`. A pass
+    stopped the same way every turn would never complete, so a stop of either kind
+    shrinks it to what the pass reached, `TAKE_MIN` at the least. A pass done with none
+    of the copies it reached stopped behind a copy it reported, which the next pass
+    starts on: that pass hands exactly what this one reached, so it fits and applies the
+    report. A complete pass doubles it. 0 once it reaches `limit`, so a raised setting
+    applies at once."""
     if not stopped:
         n = max(TAKE_MIN, take * 2)
     elif reached and not done:

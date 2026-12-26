@@ -13,7 +13,8 @@ in an upstream budget scope of its own on the turn's budget: a budget store outa
 the pass ends the pass and leaves the turn's status as it was. The revalidator writes a
 changed child record as a new version through its kind's write path. Once it has gone
 through every copy, the pass retires each one it reported gone and the address each one
-it reported moved left (`_apply`). A pass it stopped early applies neither: its report
+it reported moved left (`_apply`), and writes no address alias for a move, as the sync's
+own move check writes none. A pass it stopped early applies neither: its report
 may follow a failure it misread, so the cursor stays before the first copy it reported,
 and the next pass reads that copy again. A stopped pass hands fewer copies next time
 (`domain.revalidation.next_take`), so a later one completes.
@@ -173,8 +174,9 @@ async def run_phase(
     through reported gone or moved (`_apply`), and record the rotation in
     `turn.kind_state`. Nothing runs for a kind with no revalidator, with the setting at 0,
     for a mirrored source, after a turn that does not end ok or once the pass's bounds are
-    reached. A failure records the pass as `error` and leaves the rotation as stored; the
-    turn's status stands, a budget store outage during the pass included."""
+    reached. A failure records the pass as `error`, with what it did before, and leaves the
+    rotation as stored; the turn's status stands, a budget store outage during the pass
+    included."""
     rv = revalidator_for(src.kind)
     limit = settings.knowledge_revalidate_items_per_pass
     if rv is None or limit == 0 or source_sync._mirrored(src) or not _ends_ok(turn):
@@ -202,13 +204,14 @@ async def run_phase(
             if scan.picked:
                 result = await rv.revalidate(src, scan.picked, RevalidationRun(turn, run))
                 if not result.stopped:
-                    applied = await _apply(src, scan.picked, result, run, turn)
+                    await _apply(src, scan.picked, result, run, turn, applied)
     except source_sync.SourceGone:
         raise  # the turn stops and records nothing
     except Exception as e:  # noqa: BLE001 — the turn's own work is recorded; the pass retries next turn
         log.warning("knowledge_revalidation: %s: %s", src.source_id, type(e).__name__)
-        record_revalidation(src.kind, {"error": 1})
-        _record(turn, stored, None, "error", RevalidateResult(), _Applied())
+        counts = _counts(result, applied)  # what it did before the failure
+        record_revalidation(src.kind, {**counts, "error": 1})
+        _record(turn, stored, None, "error", counts)
         return
     picked = scan.picked
     if result.stopped:
@@ -226,20 +229,9 @@ async def run_phase(
         r = replace(r, take=next_take(take, limit, stopped=stopped, reached=reached, done=done))
     partial = bool(stopped) or scan.cut
     outcome = "partial" if partial else "complete"
-    _record(turn, stored, r, outcome, result, applied)
-    record_revalidation(
-        src.kind,
-        {
-            "checked": result.checked,
-            "changed": result.changed,
-            "gone": len(result.gone),
-            "moved": len(result.moved),
-            "skipped": result.skipped,
-            "retired": applied.retired,
-            "relocated": applied.relocated,
-            "partial": int(partial),
-        },
-    )
+    counts = _counts(result, applied)
+    _record(turn, stored, r, outcome, counts)
+    record_revalidation(src.kind, {**counts, "partial": int(partial)})
     log.info(
         "knowledge_revalidation: %s: checked=%d changed=%d gone=%d moved=%d skipped=%d"
         " retired=%d relocated=%d pass=%s",
@@ -339,11 +331,13 @@ def _checked_prefix(picked: Sequence[RevalidationCopy], result: RevalidateResult
     return min(next(iter(_reports(picked, result)), n), n)
 
 
-class _Applied(NamedTuple):
+@dataclass(slots=True)
+class _Applied:
     """What `_apply` did: how many of the picked copies, from the first, it is done with;
     the gone copies it retired; and the moved ones whose old address it retired. A copy
     whose retirement a legal hold defers counts too, but not one whose retirement already
-    waits on a hold, nor one no longer the source's."""
+    waits on a hold, nor one no longer the source's. The counts are filled when a
+    retirement fails too, from what the pages before it did."""
 
     done: int = 0
     retired: int = 0
@@ -356,32 +350,49 @@ async def _apply(
     result: RevalidateResult,
     run: Pass,
     turn: TurnResult,
-) -> _Applied:
+    into: _Applied,
+) -> None:
     """Apply what a revalidator that went through every copy of `picked` reported, in
-    their order: retire each copy it named gone, and the address each copy it named
-    moved left, the copy already written at its new address
-    (`source_sync.retire_confirmed`, which a legal hold defers). The source is read again
-    before the first retirement, as before any write, so one removed during the re-reads
-    retires nothing (SourceGone). Stops before a copy once the turn's bounds are reached;
-    a copy with neither report needs nothing."""
+    their order, filling `into`: retire each copy it named gone, and the address each copy
+    it named moved left, the copy already written at its new address
+    (`source_sync.retire_confirmed`, which a legal hold defers). A move writes no address
+    alias. The source is read again before the first retirement, as before any write, so
+    one removed during the re-reads retires nothing (SourceGone). Stops before a copy once
+    the turn's bounds are reached; a copy with neither report needs nothing."""
     reports = _reports(picked, result)
     if not reports:
-        return _Applied(len(picked))
+        into.done = len(picked)
+        return
     await source_sync.require_current(src)
-    done, applied = await source_sync.retire_confirmed(
-        src,
-        [picked[i].source_uri for i in reports],
-        run,
-        turn,
-        out_of_time=lambda: bool(run.cut_by()),
-    )
-    kinds = [kind for i, kind in reports.items() if picked[i].source_uri in applied]
     places = list(reports)
-    return _Applied(
-        places[done] if done < len(places) else len(picked),
-        retired=kinds.count("gone"),
-        relocated=kinds.count("moved"),
-    )
+    got = source_sync.Retired()
+    try:
+        await source_sync.retire_confirmed(
+            src,
+            [picked[i].source_uri for i in places],
+            run,
+            turn,
+            into=got,
+            out_of_time=lambda: bool(run.cut_by()),
+        )
+    finally:
+        applied = got.retired | got.deferred
+        kinds = [kind for i, kind in reports.items() if picked[i].source_uri in applied]
+        into.retired, into.relocated = kinds.count("gone"), kinds.count("moved")
+    into.done = places[got.done] if got.done < len(places) else len(picked)
+
+
+def _counts(result: RevalidateResult, applied: _Applied) -> dict[str, int]:
+    """The pass's counts by outcome, as its `last` entry and the counter keep them."""
+    return {
+        "checked": result.checked,
+        "changed": result.changed,
+        "skipped": result.skipped,
+        "gone": len(result.gone),
+        "moved": len(result.moved),
+        "retired": applied.retired,
+        "relocated": applied.relocated,
+    }
 
 
 def _copy(row: Mapping[str, Any], written_at: datetime) -> RevalidationCopy:
@@ -398,25 +409,12 @@ def _copy(row: Mapping[str, Any], written_at: datetime) -> RevalidationCopy:
 
 
 def _record(
-    turn: TurnResult,
-    stored: Any,
-    r: Rotation | None,
-    outcome: str,
-    result: RevalidateResult,
-    applied: _Applied,
+    turn: TurnResult, stored: Any, r: Rotation | None, outcome: str, counts: Mapping[str, int]
 ) -> None:
-    """The rotation `r` (None: as stored) and the pass's outcome, over the stored entry."""
+    """The rotation `r` (None: as stored) and the pass's outcome and `counts`, over the
+    stored entry."""
     entry = dict(stored) if isinstance(stored, Mapping) else {}
     if r is not None:
         entry.update(asdict(r))
-    entry["last"] = {
-        "pass": outcome,
-        "checked": result.checked,
-        "changed": result.changed,
-        "skipped": result.skipped,
-        "gone": len(result.gone),
-        "moved": len(result.moved),
-        "retired": applied.retired,
-        "relocated": applied.relocated,
-    }
+    entry["last"] = {"pass": outcome, **counts}
     turn.kind_state[STATE_KEY] = entry

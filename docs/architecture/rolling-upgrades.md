@@ -13050,11 +13050,11 @@ in ClickHouse as before.
 
 598. **A complete revalidation pass retires the copies it confirmed gone or moved** (no
      migration): once the revalidator has gone through every copy it was handed, N's
-     pass retires each copy reported gone and the address each moved copy left, and
-     keeps in the `revalidate` entry of the source's sync state `take`, the most copies
-     the next pass hands, and the pass's `last.retired` and `last.relocated`
-     ([revalidation](document-sources.md#revalidation)). N-1 is rule 516's N, whose pass
-     applies nothing. While both builds serve:
+     pass retires each copy reported gone and the address each moved copy left, writing
+     no address alias, and keeps in the `revalidate` entry of the source's sync state
+     `take`, the most copies the next pass hands, and the pass's `last.retired` and
+     `last.relocated` ([revalidation](document-sources.md#revalidation)). N-1 is rule
+     516's N, whose pass applies nothing. While both builds serve:
      - N-1's pass moves its cursor past the copies reported gone or moved, so they come
        back in the next rotation, when N's pass applies them.
      - N-1 hands the setting's count whatever `take` holds, and writes the entry over
