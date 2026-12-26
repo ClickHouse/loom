@@ -179,8 +179,10 @@ The shard tables are named `content.<table>` in the registries:
   reads them. `CONTENT_DERIVED` names the vectors, codes and centres, derived from text with
   no person column; `CONTENT_NO_MEMORY_CONTENT` names the tables that hold ids, marks and
   counts only, `hold_waits` and `pass_sets` among them. `content_tables()` takes the rest.
-  `document_blobs` takes the predicates of the cell's `loom.document_blobs`: sealed bytes
-  keyed by namespace and hash, with no user or person column.
+  `document_blobs` takes the predicates of the cell's `loom.document_blobs`: an original's
+  sealed rows are shared by every upload of the same bytes, so they have no user predicate,
+  and the uploader is in the cell's upload records (`loom.blob_uploads`, or Postgres
+  `document_uploaders`).
 - `PERSON_ID_TABLES` names `heads` and `discussion_turns` with the speaker rewrite, and the
   access tables with the reason a person erasure removes words, not access.
 - `label_scope.CONTENT_HEAD_TABLES` holds `heads`, which carries the four head columns;

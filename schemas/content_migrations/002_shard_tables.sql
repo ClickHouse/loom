@@ -1,9 +1,9 @@
 -- The content shard's own tables (docs/architecture/content-shards.md). Every key leads
--- with the directory's numeric (org_id, ns_id), except `vectors`', which puts the content
--- version ahead of them. Every row carries the identity tuple and `ins_time`, except the
--- rows derived from a document's text or access (postings, term_df, vectors, vector_codes,
--- vector_centres, access_principal_groups), which carry only their ids; postings and
--- term_df carry no `ins_time` either.
+-- with the directory's numeric (org_id, ns_id), except those of `segments` and `vectors`,
+-- which put the content version ahead of them. Every row carries the identity tuple and
+-- `ins_time`, except the rows derived from a document's text or access (postings, term_df,
+-- vectors, vector_codes, vector_centres, access_principal_groups), which carry only their
+-- ids; postings and term_df carry no `ins_time` either.
 --
 -- Every table keeps a loaded part's primary index in memory (`primary_key_lazy_load = 0`)
 -- and loads marks as reads need them. Merges stop at 4 GiB (heads at 8 GiB), and the
