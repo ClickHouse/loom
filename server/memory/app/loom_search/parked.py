@@ -1442,7 +1442,7 @@ def _listing_coverage(
     answer: PageAnswer,
     fresh: Coverage | None,
     counted: Counted,
-    expanded: LegCoverage | None = None,
+    expanded: LegCoverage | None,
     *,
     view: Any,
 ) -> Coverage:
