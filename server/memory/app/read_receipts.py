@@ -64,7 +64,7 @@ from server.core import instances, request_work
 from server.core.ch import own_write_reads
 from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
-from server.core.naming import is_reserved_name, named, target_of
+from server.core.naming import is_mirror_name, is_reserved_name, named, target_of
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
@@ -557,8 +557,11 @@ def note_document(
     reach_removed: Iterable[str] | None = None,
 ) -> None:
     """Note the revision of a document the running op holds, with its label columns when
-    the read selected them (`request_work.note_served_row`)."""
+    the read selected them (`request_work.note_served_row`), and a mirrored document as a
+    served item (`request_work.note_served_item`)."""
     request_work.note_served_row(namespace, label_set_id=label_set_id, reach_removed=reach_removed)
+    if is_mirror_name(namespace):
+        request_work.note_served_item(namespace, source_uri)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))

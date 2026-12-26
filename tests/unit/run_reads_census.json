@@ -39,5 +39,6 @@
     "namespace.snapshot",
     "ops.projection_failures.list",
     "org.model_calls"
-  ]
+  ],
+  "item_note": "server/memory/app/read_receipts.py"
 }

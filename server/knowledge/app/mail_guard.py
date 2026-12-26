@@ -68,7 +68,7 @@ STATE_KEY: Final = "mail_mailboxes"  # the sync state's per-mailbox entries
 JOURNAL_KIND: Final = "mailbox_attestations"
 REFUSED_PREFIX: Final = "mailbox_refused:"
 FACTS_RETRY_S: Final = 5  # not a setting: a hint, after a person store could not be read
-ROLLOUT_RETRY_S: Final = 30  # not a setting: a hint while two builds read mail fields apart
+ROLLOUT_RETRY_S: Final = 30  # not a setting: a hint while a later build's mail fields are unread
 # The mail fields of `knowledge.source.update`'s card, and with `shape` those of
 # `knowledge.source.worker_assign` and its preview.
 MAIL_CARD_FIELDS: Final = ("mailboxes", "mailbox_attestations", "mailbox_credential_ack")

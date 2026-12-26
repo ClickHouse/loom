@@ -21187,7 +21187,32 @@ in ClickHouse as before.
      state they read in place, and a complete full listing there comes only from a
      worker source, whose listing writes no row on either build.
 
-873. **Mail sources and the personal-mailbox guard** (`435_person_address_history.sql`: the
+873. **Per-item reads are recorded, and a bot is registered to keep contexts apart, only
+     once every live build erases those reads** (`435_run_read_items.sql`,
+     `171_run_read_items.sql`; `label_scope.PER_ITEM_MIGRATION`). The migrations add
+     `item`, `reader_person` and `delegator` to `loom.run_reads`, each defaulting to `''`,
+     with the `item_bloom` index, the Postgres table `loom.run_read_items`, and
+     `isolates_contexts` to `loom.machine_identities` in both stores, defaulting to "no
+     flag". N-1's erasure does not reach every item read: none of its erasure steps, org
+     deletion, document purge or retention sweep reads `run_read_items`, and its document
+     purge leaves the ClickHouse item rows of a purged address. So N records no item read
+     until every live process runs migration 435 (`run_reads.items_recorded`), and until
+     then a write finds no item entry, as it finds none from N-1. N-1 reads a run's rows by
+     kind and takes no entry from an item row; it never reads a writer identity key or
+     `run_read_items`. `bots.create` takes `isolates_contexts` only once every live process
+     runs the migration, and answers 503 `OVERLOADED`, reason `rollout_incomplete`, before:
+     N copies the flag into the bot's tokens, and N-1, which cannot read it, refuses such a
+     token 503 `bot_flags_pending` (rule 598). N-1 reads a flagged bot's row as unflagged;
+     in ClickHouse its save of the bot writes the column's default, while under the
+     Postgres authority its save keeps the flag. A rollback below the migration keeps the
+     columns, the table and their rows: `loom doctor --rollback-to` warns while an item
+     read is held (`rollback_per_item_reads`) and names each active bot that keeps
+     contexts apart with the command that restores its flag after the roll-forward
+     (`rollback_isolating_bots`). `tests/unit/test_run_reads_items.py`,
+     `tests/unit/test_bot_flags.py` and `tests/unit/test_doctor_rollback.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+874. **Mail sources and the personal-mailbox guard** (`436_person_address_history.sql`: the
      table `loom.person_address_history`, the column `mail` of
      `loom.knowledge_source_cards` and the index `addresses_bloom_idx` of
      `loom.scim_users`, which N-1's reads ignore; `mail_guard.MAIL_SOURCES_MIGRATION`;
@@ -21199,7 +21224,7 @@ in ClickHouse as before.
      knows no mail source: it reads the card without the column and would claim such a
      source's turns naming no mailbox. So every mail field is refused with 503 `OVERLOADED`
      and reason `rollout_incomplete` (`retry_after_s` 30) until `machines.fleet_at` says
-     every live replica runs migration 435, and a claim lists `mail_sources`, and reads a
+     every live replica runs migration 436, and a claim lists `mail_sources`, and reads a
      source's card for its mailboxes, only then: while N-1 serves, no source holds a
      mailbox. N-1 names the new fields in `ignored_args`, so the dashboard saves no mail
      source an answer without `mailboxes` describes, and a worker sends `mailbox_evidence`

@@ -2450,6 +2450,8 @@ a call served could not be stored, so nothing the call found was sent
 - `fleet_unread`: the record had begun in the deployment, or the process could not read
   whether it had, and the process could not read which releases its replicas run.
 - `store`: a person's read whose incomplete marker failed too: the store took no write.
+- `items`: a read of mirrored documents whose item reads could be neither recorded nor
+  marked lost; refused for a person too, since a later write could carry what it read.
 
 First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
 stored, and `clickhouse_reachable` whether ClickHouse answers.
