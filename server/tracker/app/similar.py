@@ -520,6 +520,7 @@ async def _similar_vector_leg(
     distance only — the table holds no text — and the ones that reach the answer are
     hydrated after fusion (`_hydrate`). `served` with rows; `empty` when the namespace has
     rows but none qualified; `not_computed` when it has none (the pass has not run)."""
+    from server.embedding.embedder import get_embedder
     from server.tracker.app import embed_index as ei
 
     repo = _embed_repo()
@@ -555,6 +556,7 @@ async def _similar_vector_leg(
             exclude=exclude,
             limit=50,
             repo=repo,
+            model=get_embedder().model_name,
         )
         timings["vector_scan"] = int((time.monotonic() - t1) * 1000)
         return vector, rows

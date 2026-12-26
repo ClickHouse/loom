@@ -126,6 +126,17 @@ EXEMPT: dict[str, str] = {
         "vector index; no memory text, and it is built only from the name's own "
         "memory_embeddings rows"
     ),
+    **dict.fromkeys(
+        (
+            "loom.code_vector_state",
+            "loom.conversations_vector_state",
+            "loom.entities_vector_state",
+            "loom.tracker_vector_state",
+            "loom.other_vector_state",
+        ),
+        "the method, reset requests and build state of the name's index of a vector class; "
+        "no content, and it is built only from the name's own rows of the class's tables",
+    ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
