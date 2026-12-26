@@ -2514,8 +2514,8 @@ class Scenario:
         unrecorded as missing; N-1 then starts again for the cases after this one. That run
         stands for one N-1 answered, which has no record either. Beside a base build that
         carries the table, N records an answer at once and answers a run no answer recorded
-        as missing. A person granted viewer on the gate's namespace asks each answer and
-        labels each run it asked (`granted_asker`)."""
+        as missing. A person granted viewer on the gate's namespace sends every ask and
+        label (`granted_asker`)."""
         asker = self.granted_asker("gate-labeller@example.com")
         if asker is None:
             return
@@ -2556,7 +2556,7 @@ class Scenario:
                 "that has the table",
             )
             return
-        status, detail = self.answer("N", op, probe)
+        status, detail = self.answer("N", op, probe, asker)
         self.check(
             (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
             == (503, "OVERLOADED", 30, "rollout_incomplete"),
@@ -2564,7 +2564,7 @@ class Scenario:
             "30-second retry while N-1 serves",
         )
         self.check(
-            self.refusal("N-1", op, probe)[0] == 404,
+            self.answer("N-1", op, probe, asker)[0] == 404,
             "N-1 answers an answer label it does not have as 404",
         )
         base = self.builds["N-1"]

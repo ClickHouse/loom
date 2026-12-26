@@ -1386,10 +1386,10 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
             "N grants gate-labeller@example.com a read of the gate's namespace"
         ]
         return
-    # Every ask, and every label on an asked run, comes from the one granted viewer.
+    # Every ask and every label comes from the one granted viewer.
     (asker,) = set(askers.values())
     assert granted == {asker.split("|")[0]: "viewer"} and asker.endswith("|viewer|person")
-    assert {token for run_id, token in labels if run_id in askers} <= {asker}
+    assert {token for _, token in labels} == {asker}
     if carried:
         assert "stop" not in steps
         return
