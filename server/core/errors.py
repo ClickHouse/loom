@@ -170,7 +170,10 @@ class ValidationError(LoomServerError):
     re-add that sets its tier or records an override reason resolves first; nothing was
     written. A tier change (`knowledge.source.update` with `tier` or
     `tier_override_reason`) sent beside another change answers `tier_alone`, with `fields`
-    naming the others. `knowledge.source.update` answers it with `reason`
+    naming the others, and an `unfurl` option `unfurl_alone`; an unfurl host that is not
+    one host name or IP literal answers `invalid_host`, one listed twice `duplicate_host`,
+    and one the deployment's outbound host allowlist does not admit `host_not_allowlisted`,
+    each with `field` naming its place. `knowledge.source.update` answers it with `reason`
     `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
     `user:` target the source did not map that is an account's verified email or login
     handle or a verified alias of one: map a service identity, a shared identity or a
@@ -209,7 +212,10 @@ class ValidationError(LoomServerError):
     admin raise the setting.
     `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
     `links.relations` for a relation the namespace does not register, naming the ones it
-    does; nothing was read. `knowledge.links.audit` answers it with `reason` `audit_args`
+    does; nothing was read. `knowledge.get` of an entity address answers it with `reason`
+    `entity_option` and `fields` for the fields of a document's read it was sent (`lines`,
+    `chars`, `revision` and the like), which an entity record has none of; nothing was
+    read. `knowledge.links.audit` answers it with `reason` `audit_args`
     for `sample_id` or `label` sent with an action other than `label`, and for action
     `label` sent without both; nothing was written.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
@@ -1769,9 +1775,11 @@ class OrgNotFoundError(LoomServerError):
 class OrgExistsError(LoomServerError):
     """409 — `org.create` names an org the org directory holds from another create request,
     an org placed before the directory registered it, or another spelling of a placed org's
-    name; with no router, a sign-up names an org already in use (docs/architecture/cells.md,
-    "The org directory"). Nothing was written; `org.get` reads the org, or create it under
-    another name."""
+    name; with no router, a sign-up names an org already in use. Any create or sign-up
+    also refuses an org that an absorb begun here and not landed brings
+    (docs/architecture/cells.md, "The org directory"; docs/architecture/deployment-moves.md).
+    Nothing was written: `org.get` reads an org the directory holds, though not one an
+    absorb brings until it lands; or create the org under another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -2181,10 +2189,11 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a source's environment tier (a
-    `knowledge.source.add` that stores a `tier`, and every `knowledge.source.update` with
-    `tier` or `tier_override_reason`), a live source's environment tier or override (a
-    `live.source.add` that changes either), a
+    `webhook.register` with `source.erasure_notice`, a
+    `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
+    environment tier (a `knowledge.source.add` that stores a `tier`, and every
+    `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
+    environment tier or override (a `live.source.add` that changes either), a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
@@ -2221,24 +2230,29 @@ class OverloadedError(LoomServerError):
     plan) while a shipped index is half applied to an entry another Loom instance indexes
     (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built);
     `compliance.export` and its pack route while a live replica lacks the export table
-    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `namespace.register_ontology`
-    while another save of the namespace's vocabulary held its claim past the 5 s wait
-    (`retry_after_s` 1; nothing was written); a write that files a session's
-    text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
-    `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
-    private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
-    `retry_after_s` 5; no memory was stored); a `code.index_status` or `code.repos` call
-    whose status computation could not start before the status would be
-    `code_status_ttl_s` old, behind its namespace's earlier computation or with every
-    status slot of the process busy (`reason: "status_busy"`, `retry_after_s` 1; the
-    refused status sent no read); a `memory.record.write` of a record whose
-    schema declares a `link`, after its record is stored, while another write of its
-    finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when
-    the link store failed or refused its link (`reason: "finding_unlinked"`),
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `knowledge.source.update` that
+    sets a source's `unfurl` option while a live replica lacks its column (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
+    `namespace.register_ontology` while another save of the namespace's vocabulary held
+    its claim past the 5 s wait (`retry_after_s` 1; nothing was written); a write that
+    files a session's text in a team (`memory.set_from_messages`, `observe.record`,
+    `session.brief_save`, `run.complete`, and `working_memory.set`, `.append` and
+    `.replace`) while the person's private notes, which it leaves out, cannot be read
+    (`reason: "private_notes_unread"`, `retry_after_s` 5; no memory was stored); a
+    `code.index_status` or `code.repos` call whose status computation could not start
+    before the status would be `code_status_ttl_s` old, behind its namespace's earlier
+    computation or with every status slot of the process busy (`reason: "status_busy"`,
+    `retry_after_s` 1; the refused status sent no read); a `memory.record.write` of a
+    record whose schema declares a `link`, after its record is stored, while another write
+    of its finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`)
+    or when the link store failed or refused its link (`reason: "finding_unlinked"`),
     `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
-    to read the refusal; and a `knowledge.links.confirm` while another write of the
+    to read the refusal; a `knowledge.links.confirm` while another write of the
     finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
-    confirmed).
+    confirmed); and a `knowledge.source.worker_assign`, its preview or a
+    `knowledge.source.update` that sends mail fields while a store of people's addresses
+    the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
+    `retry_after_s` 5; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -2594,10 +2608,11 @@ class RunLabelUnavailableError(BackendUnavailableError):
     `store_unavailable` (the waited insert failed, or the run the request names could not
     be read, which refuses a person's call too), `label_state` (the namespaces' label
     state could not be read), `served_unknown` (a served item's namespace could not be
-    read), `fleet_unread` (which builds serve could not be read), or `store` for a
-    person's read whose marker could not be stored either. Retryable after
-    `retry_after_s`. An answer with too many items to record refuses a bot that can write
-    with `ScopeTooLargeError` instead, since a resend answers alike."""
+    read), `fleet_unread` (which builds serve could not be read), `store` for a person's
+    read whose marker could not be stored either, or `items` for anyone whose item reads
+    could be neither recorded nor marked lost. Retryable after `retry_after_s`. An answer
+    with too many items to record refuses a bot that can write with `ScopeTooLargeError`
+    instead, since a resend answers alike."""
 
     def __init__(self, message: str, *, cause: str, retry_after_s: int = 5) -> None:
         super().__init__(message, retry_after_s=retry_after_s, reason="run_label_unavailable")

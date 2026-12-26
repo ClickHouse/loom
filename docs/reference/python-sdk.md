@@ -1042,6 +1042,13 @@ whose body has neither, or one the SDK raised itself:
   `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
+- a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
+  is `dependency` and retryable when it carries a wait (`.retry_after_s` above 0): run the
+  session again after it. With no wait it is not retryable, and has the category the item
+  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
+  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
+  `internal` here;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`, or `BACKEND_UNAVAILABLE`
   with `reason: "idempotency_unavailable"`, the refusal of a keyed call whose idempotency
@@ -1098,10 +1105,12 @@ or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejecte
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
 `AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
-`PastTimeNotAnswered`, `NotAppliedError`, `OlderReplicaError` and `PrivateNotKept`, with
-the two codes `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
-`SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
-code means and what to do about it is in the [errors reference](./errors.md).
+`PastTimeNotAnswered`, `NotAppliedError`, `OlderReplicaError`, `PrivateNotKept`,
+`DelegationRequired`, `SecretRefused`, `PublicationError`, `PushError`, `PushNotDue` and
+`PushTurnExpired`, with the two codes `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`;
+`Overloaded`, `BackendTimeout`, `SchemaPending` and `IdempotentInProgress` import from
+`loom.errors`. What each server code means and what to do about it is in the
+[errors reference](./errors.md).
 
 ```python
 from loom import PreconditionFailed, RateLimited

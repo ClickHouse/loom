@@ -707,7 +707,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `source_uri` | `str` | `''` | The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as `registration/<live source>`. |
+| `source_uri` | `str` | `''` | The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as `registration/<live source>`; `entity:<kind>/<key>` reads an entity record… |
 | `items` | `list[FetchItem] \| None` | `None` | Several documents in one call, answered in `items` in this order, each read as current and whole or by its own `lines` or `chars`, at most `knowledge_fetch_max_items` (reason `limit_exceeded`); with `links`, at most… |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
@@ -791,6 +791,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
 | `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
 | `bidi_controls` | `int` | The bidirectional control characters `content` holds, kept as written: they can make text read in another order than it is stored. |
+| `unfurled` | `Unfurled \| None` | The pages its source's write quoted after the item's text from links to the hosts its admin listed, and the links it did not quote; absent when the write neither quoted nor skipped a link, and `sections` empty when it skipped every one. |
 | `machine_omitted` | `int` | With machine_authored `exclude`: the turns bots or agents wrote left out of `content`, or 1 when one of them wrote the whole document. |
 | `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants, links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map could not be read on a read… |
 | `truncated` | `bool` | True when the reply holds part of the span asked for: `cut` says where it stopped. |
@@ -800,6 +801,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
 | `facets` | `dict[str, list[str]] \| None` | The item's current facet values by field, each list sorted: the values its source's profile read of it, but none read from text the answer leaves out, and `["masked"]` for a field whose class your access does not include. |
 | `facet_explain` | `list[KnowledgeFacetExplain] \| None` | With `explain: "facets"`: one entry per facet value, naming its rule and where it came from. |
+| `entity_record` | `EntityOut \| None` | For an `entity:<kind>/<key>` address: the entity record you read there, which has no text, revision or draft. |
 | `audience_label` | `str` | The audience the namespace that stores the document's row declares, read from its reach settings: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`; `unknown` when they could not be read. |
 | `machine_authored` | `bool` | True when the document's stored author kind is a bot's or an agent's, or a turn of a meeting or chat that shares a character with `range` was written by a bot, an app or an agent, as its turn map stores the author. |
 | `_meta` | `ItemMeta \| None` | `{"ifc": {source_class, audience_label, machine_authored}}`: the document's information-flow label (`server.core.ifc`), `source_class` `unknown` when empty. |
@@ -2098,10 +2100,12 @@ One document source: its items, sync state, documents and who reads its copies.
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
 | `table_contract` | `KnowledgeSourceTableContract \| None` | The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its detail; null for any other source, and until a turn on the source's current… |
+| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin who owns it; absent otherwise. |
 | `rate` | `KnowledgeSourceRate \| None` | The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else, and when the store did not answer (noted rate_unread). |
 | `progress` | `KnowledgeSourceProgress \| None` | How far the source's current listing has come, as the caller may see it; null from a build that does not report it. |
 | `last_good_pass` | `list[KnowledgeSourcePass]` | The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose copies live in a mirror, a platform admin gets the mirror's records in place of… |
+| `unread` | `KnowledgeSourceUnread \| None` | What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or when it could not be read (`unread_failed` in `degraded`). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins only, [] for anyone else. |
 | `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
 | `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and left out when the count could not be read. |
@@ -2111,6 +2115,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
 | `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
+| `unfurl` | `UnfurlView \| None` | The source's unfurl option, for a source that takes one: the hosts whose pages its items quote and the limits in force; absent when none is stored. |
 
 ## `knowledge.source.list`
 
@@ -2234,6 +2239,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `namespace` | `str` | required | The source's namespace. |
 | `name` | `str` | required | The registered source name. |
 | `enabled` | `bool` | `True` | Enable a fresh setup; false disables push. |
+| `scheme` | `Literal['provider', 'standard_webhooks']` | `'provider'` | How deliveries are signed: `provider`, the provider's own scheme (gdrive, linear, notion), or `standard_webhooks` (github, linear, recording, slack); default provider. |
 | `agent` | `str` | `'-'` | The configuring agent, default '-'. |
 | `user_id` | `str` | `'-'` | The configuring user, default '-'. |
 | `session_id` | `str` | `'-'` | The configuring session, default '-'. |
@@ -2243,6 +2249,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2251,6 +2258,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.push_confirm`
 
@@ -2265,13 +2273,14 @@ Activate the exact pending setup.
 | `name` | `str` | required | The registered source name. |
 | `generation` | `str` | required | The pending setup generation. |
 | `challenge_fingerprint` | `str` | `''` | The inspected Notion challenge's SHA-256 fingerprint; empty for Linear. |
-| `signing_secret` | `str` | `''` | The Linear webhook signing secret; empty for Notion. |
+| `signing_secret` | `str` | `''` | The Linear webhook signing secret, or the `whsec_` secret of a Standard Webhooks setup; empty for Notion. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2280,6 +2289,7 @@ Activate the exact pending setup.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.push_status`
 
@@ -2299,6 +2309,7 @@ Read push setup as a namespace admin.
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2307,6 +2318,7 @@ Read push setup as a namespace admin.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.remove`
 
@@ -2507,9 +2519,13 @@ Add items to a registered document source or remove them, change a gdrive source
 | `group_evidence` | `KnowledgeSourceGroupEvidence \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it; sent with no other change but dry_run and preview_sha256: where the source's… |
 | `preview_sha256` | `str` | `''` | With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. |
 | `recheck_after_s` | `int \| None` | `None` | Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read past which it is rechecked live before it is served, and withheld when the source… |
+| `mailboxes` | `list[str] \| None` | `None` | Of a mail source, a card field: The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. |
+| `mailbox_attestations` | `list[KnowledgeSourceMailboxAttestation] \| None` | `None` | Of a mail source, a card field: A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. |
+| `mailbox_credential_ack` | `bool \| None` | `None` | Of a mail source, a card field: A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes are then read and shown as… |
 | `derivation` | `Literal['cancel', 'resume'] \| None` | `None` | Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. |
 | `tier` | `Literal['', 'production', 'staging', 'development'] \| None` | `None` | Namespace admins only, sent with no other change: the source's environment tier, '' to take the deployment's; null leaves it as stored. |
 | `tier_override_reason` | `str \| None` | `None` | Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used only when the tiers differ. |
+| `unfurl` | `UnfurlInput \| None` | `None` | Namespace admins only, sent with no other change, on a source Loom syncs into its namespace or one assigned to a worker: quote the pages that links in the source's items point to, from the listed hosts only, after each item's text, as… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2544,6 +2560,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `labels_without_bot` | `list[str] \| None` | The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. |
 | `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label's targets with the source's copies whose access list names each (null when its mirror is too large to count); a user target that admits nothing has items 0 and refused reads_as_person (Loom knows it as a… |
 | `preview_sha256` | `str` | A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. |
+| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. |
 | `profile` | `ProfileAnswer \| None` | The link profile after an applied profile change; left out otherwise. |
 | `preview` | `ProfilePreview \| None` | With profile and dry_run: what the change would do to the source's stored items; left out otherwise. |
 | `group_evidence` | `KnowledgeSourceGroupEvidencePreview \| None` | With group_evidence and dry_run: what the change admits; left out otherwise. |
@@ -2616,6 +2633,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `held` | `bool` | `False` | With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left`, so the next turn lists that page again. |
 | `failed_reasons` | `dict[str, int]` | *(computed)* | Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol, source_address_taken, timeout, upstream_unavailable, validation_failed; another… |
 | `dropped_elements` | `dict[str, int]` | *(computed)* | The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does not count refuses the commit. |
+| `mailbox_evidence` | `list[KnowledgeSourceWorkerMailboxEvidence] \| None` | `None` | With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld included; a mailbox of the source the list leaves out is one the mapping does not name. |
 | `total_estimate` | `int \| None` | `None` | The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
@@ -2855,6 +2873,10 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `identity_kind` | `str \| None` | `None` | The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. |
 | `owner_webhook` | `str \| None` | `None` | Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the source so the owner erases its own copy; '' clears it, null keeps the source's. |
 | `derived` | `bool \| None` | `None` | Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the source's. |
+| `shape` | `Literal['email_thread'] \| None` | `None` | `email_thread`: the source is a mail source, which names the mailboxes it reads in `mailboxes`, each thread one document. |
+| `mailboxes` | `list[str] \| None` | `None` | The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. |
+| `mailbox_attestations` | `list[KnowledgeSourceMailboxAttestation] \| None` | `None` | A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. |
+| `mailbox_credential_ack` | `bool \| None` | `None` | A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes are then read and shown as `credential_scope_verified: false`. |
 | `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
@@ -2869,6 +2891,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote the source's registry row or its card, false when the assignment was already as sent; a contract change shows in `contract`. |
+| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now; left out otherwise. |
 | `switch` | `Literal['', 'narrow', 'widen']` | How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. |
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. |
 
@@ -2900,6 +2923,10 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `identity_kind` | `str \| None` | `None` | The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. |
 | `owner_webhook` | `str \| None` | `None` | Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the source so the owner erases its own copy; '' clears it, null keeps the source's. |
 | `derived` | `bool \| None` | `None` | Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the source's. |
+| `shape` | `Literal['email_thread'] \| None` | `None` | `email_thread`: the source is a mail source, which names the mailboxes it reads in `mailboxes`, each thread one document. |
+| `mailboxes` | `list[str] \| None` | `None` | The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. |
+| `mailbox_attestations` | `list[KnowledgeSourceMailboxAttestation] \| None` | `None` | A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. |
+| `mailbox_credential_ack` | `bool \| None` | `None` | A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes are then read and shown as `credential_scope_verified: false`. |
 | `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
@@ -2923,6 +2950,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `copies` | `int` | With a switch: the source's live copies now, where they live now. |
 | `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
 | `readers` | `int` | With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
+| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. |
 | `preview_sha256` | `str` | With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. |
 | `spec` | `WorkerSpecSummary \| None` | What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. |
 

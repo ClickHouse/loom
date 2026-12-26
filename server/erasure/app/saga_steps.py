@@ -95,6 +95,7 @@ from server.erasure.store.rows import RequestRow
 from server.identity.app import ontology_refs
 from server.knowledge.app import (
     ingest_jobs,
+    mail_guard,
     org_identity,
     source_claims,
     speaker_documents,
@@ -376,6 +377,26 @@ async def _step_delete_run_reads_by_session(org: str, namespace: str, session_id
 async def _step_delete_pg_run_reads_by_session(org: str, namespace: str, session_id: str) -> int:
     """`_step_delete_run_reads_by_session` under the Postgres authority."""
     n = await pg_steps.delete_pg_run_reads_by_session(org, namespace, session_id)
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_pg_run_read_items_by_user(org: str, user_id: str) -> int:
+    """The item entries of the runs' reads that name the user in `subjects`, as
+    `_step_delete_pg_run_reads_by_user` matches them (`_forget_recorded_reads`)."""
+    n = await pg_steps.delete_pg_run_read_items_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_pg_run_read_items_by_session(
+    org: str, namespace: str, session_id: str
+) -> int:
+    """The item entries of the runs' reads of one session of `namespace`
+    (`_forget_recorded_reads`)."""
+    n = await pg_steps.delete_pg_run_read_items_by_session(org, namespace, session_id)
     await _forget_recorded_reads(org)
     return n
 
@@ -1205,26 +1226,39 @@ async def _alias_names(org: str, user_id: str) -> tuple[list[str], list[str]]:
     return spellings, await alias_rows.addresses_of(org, spellings, _default_client())
 
 
+async def _keep_alias_addresses(org: str, spellings: list[str], addresses: list[str]) -> None:
+    """The address of every alias row the step deletes, in any state, recorded in the
+    address history before the delete, under the org's alias lease the caller holds: a mail
+    source's guard still refuses a mailbox at an address that was the user's alias once the
+    row is gone. The user's own spellings stay refused by the `erased` rows
+    `org_identity_members.rewrite` wrote."""
+    held = await alias_rows.stored_addresses(org, spellings, addresses, _default_client())
+    await mail_guard.keep_alias_addresses(org, held)
+
+
 async def _step_delete_pg_person_aliases_by_user(org: str, user_id: str) -> int:
-    """The user's email aliases out of the Postgres head, and the user's name off the
-    aliases they entered for others, under the org's alias lease, so no claim or proof that
-    read a row before the change writes it back."""
+    """The user's email aliases out of the Postgres head, their addresses kept in the
+    address history first, and the user's name off the aliases they entered for others,
+    under the org's alias lease, so no claim or proof that read a row before the change
+    writes it back."""
     spellings, addresses = await _alias_names(org, user_id)
     async with alias_rows.claim_lease(org):
+        await _keep_alias_addresses(org, spellings, addresses)
         return await pg_steps.delete_pg_person_aliases_by_user(org, spellings, addresses)
 
 
 async def _step_delete_person_aliases_by_user(org: str, user_id: str) -> int:
     """The user's email aliases in ClickHouse, and the user's name off the aliases they
-    entered for others, under ClickHouse-only under the org's alias lease, moving the org's
-    grants watermark once the mutation returns or raises, as `alias_rows.write` does: the
-    cached grant maps hold a person's verified aliases. Under Postgres the head's step ran
-    first, and this one changes the rows the head's copy left in ClickHouse, which no
-    writer touches."""
+    entered for others, under ClickHouse-only under the org's alias lease, their addresses
+    kept in the address history first, moving the org's grants watermark once the mutation
+    returns or raises, as `alias_rows.write` does: the cached grant maps hold a person's
+    verified aliases. Under Postgres the head's step ran first and kept the addresses, and
+    this one changes the rows the head's copy left in ClickHouse, which no writer touches."""
     spellings, addresses = await _alias_names(org, user_id)
     if pg.enabled():
         return await principal_steps.delete_person_aliases_by_user(org, spellings, addresses)
     async with alias_rows.claim_lease(org), grant_cache.announced(org):
+        await _keep_alias_addresses(org, spellings, addresses)
         return await principal_steps.delete_person_aliases_by_user(org, spellings, addresses)
 
 
@@ -2142,6 +2176,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
     ("run_reads.delete", ledger_steps.delete_run_reads_by_namespace),
     ("pg_run_reads.delete", pg_steps.delete_pg_run_reads_by_namespace),
+    ("pg_run_read_items.delete", pg_steps.delete_pg_run_read_items_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
@@ -2189,6 +2224,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("run_reads.delete", _step_delete_run_reads_by_user),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_user),
+    ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
@@ -2251,6 +2287,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_memory_principals.scrub",
         "pg_label_state.delete",
         "pg_run_reads.delete",
+        "pg_run_read_items.delete",
     }
 )
 
@@ -2637,6 +2674,7 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("run_ledger.delete", ledger_steps.delete_run_ledger_by_session),
     ("run_reads.delete", _step_delete_run_reads_by_session),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_session),
+    ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_session),
     ("instance_transfers.drop", _step_drop_transfers_of_session),
 )
 

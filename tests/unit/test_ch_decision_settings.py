@@ -67,7 +67,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import doctor_rollback, instance_export, journal_widening
+from server.cli import authority_switch, doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -75,6 +75,7 @@ from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
 from server.core import (
+    absorbs_here,
     backup_points,
     ch,
     control_state,
@@ -113,6 +114,7 @@ from server.erasure.store import (
     removal_markers,
     speaker_code_rows,
     speaker_items,
+    speaker_suppressions,
     steps_held,
     steps_living_documents,
     steps_memory,
@@ -194,6 +196,7 @@ from server.knowledge.store import (
     item_links,
     legal_holds,
     link_checks,
+    person_addresses,
     retired_purge,
     revocation_queue,
     source_controls,
@@ -1539,6 +1542,15 @@ async def _clustered_of(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 3
 
 
+async def _scim_addresses(client: _SettingsRecorder) -> None:
+    """The provisioning users' addresses a mail source's personal-mailbox guard reads,
+    under the ClickHouse authority."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scim.pg, "enabled", lambda: False)
+        await scim.addresses_held("acme", ["ada@example.com"])
+    assert "arrayPushFront(addresses, email)" in client.sent[-1][0]
+
+
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
     """A read of the restricted or closed directory rows, which every restricted check
     stands on, with no snapshot kept: a fresh one answers with no statement."""
@@ -2526,6 +2538,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "turn key marker read": lambda c: idempotency.read_marker(
         idempotency.Scope(key="key-1", org="acme", subject="alice")
     ),
+    # What a retry replays once the switch hands the authority to Postgres.
+    "authority switch idempotency copy": lambda c: authority_switch._copy_idempotency(c, None),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",
@@ -2537,6 +2551,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
     "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
+    # Whether an absorb not landed brings an org, which refuses an import into it and an
+    # org created under its name.
+    "unlanded absorbs": lambda c: absorbs_here.unlanded(c, ["acme"]),
     # Whether a derived shadow holds deletion refusals an export would leave behind.
     "export shadow probe": lambda c: instance_export.refuse_shadow_refusals(c, {"acme": ["n"]}),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
@@ -3187,6 +3204,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
     ),
+    # From those sets to the label sets that carry them and the rows those label: what a
+    # person erasure finds as built from its items behind a mirror line.
+    "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
+        "acme",
+        [("docs~derived", 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a purge retired a set, which decides the id a write stores its items under.
     "label item set retired": lambda c: label_item_sets.retired("acme", 7),
     # The sets a whole purge of a document retires, which no reader reads again.
@@ -3211,6 +3236,31 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
     # The confirm's hash: the collection's grants, label settings and lapsing removals.
     "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
+    # The person stores a mail source's personal-mailbox guard reads, and the card whose
+    # mailboxes each claim decides.
+    "mail guard provisioning addresses": _scim_addresses,
+    "mail guard account addresses": lambda c: alias_rows.held_by_accounts(
+        "acme", ["ada@example.com"]
+    ),
+    "mail guard released account addresses": lambda c: alias_rows.released_by_accounts(
+        "acme", ["ada@example.com"]
+    ),
+    "mail guard alias addresses": lambda c: alias_rows.addresses_named("acme", ["ada@example.com"]),
+    "mail guard address history": lambda c: person_addresses.held([("acme", "a" * 64)]),
+    "mail guard keep-out hashes": lambda c: speaker_suppressions.email_hashes_held(
+        "acme",
+        ["a" * 64],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+}
+
+
+# The funnels whose store the unit suite stands in for in every other test
+# (`tests/unit/conftest.py`), by the marker that keeps the real one.
+_STOOD_IN = {
+    "mail guard address history": pytest.mark.address_history,
+    "source card mail fields": pytest.mark.source_controls,
 }
 
 
@@ -3359,7 +3409,9 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
 @pytest.mark.page_documents  # a copy's row read is a decision statement too
 @pytest.mark.review_gate  # exercise the namespace rule read instead of the all-off fixture
-@pytest.mark.parametrize("funnel", sorted(FUNNELS))
+@pytest.mark.parametrize(
+    "funnel", [pytest.param(f, marks=_STOOD_IN.get(f, ())) for f in sorted(FUNNELS)]
+)
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

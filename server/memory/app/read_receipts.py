@@ -64,11 +64,12 @@ from server.core import instances, request_work
 from server.core.ch import own_write_reads
 from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
-from server.core.naming import is_reserved_name, named, target_of
+from server.core.naming import is_mirror_name, is_reserved_name, named, target_of
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
+from server.knowledge.domain.addresses import parse_entity
 from server.memory.app import read_batch, recall_credit, receipt_commit
 from server.memory.app.served_reads import printed_rows, reader, served_hits, stack_keys
 from server.memory.domain.read_receipts import (
@@ -557,8 +558,11 @@ def note_document(
     reach_removed: Iterable[str] | None = None,
 ) -> None:
     """Note the revision of a document the running op holds, with its label columns when
-    the read selected them (`request_work.note_served_row`)."""
+    the read selected them (`request_work.note_served_row`), and a mirrored document as a
+    served item (`request_work.note_served_item`)."""
     request_work.note_served_row(namespace, label_set_id=label_set_id, reach_removed=reach_removed)
+    if is_mirror_name(namespace):
+        request_work.note_served_item(namespace, source_uri)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
@@ -1347,11 +1351,16 @@ def knowledge_get_items(input: Any, out: Any) -> list[Item] | None:
     """knowledge.get: the source's copy the answer serves (`_source_copy`); None for a
     namespace's own document or a card, which the handler notes. A read of several
     documents (`items`): each item it serves, as such a read names it, its own document at
-    its revision; never a deferred item, which the call may have read and noted."""
+    its revision; never a deferred item, which the call may have read and noted, nor an
+    entity record, which is no document."""
     if input.items is None:
         copy = out._source_copy
         return None if copy is None else [source_copy_item(copy)]
-    return [_fetched_item(item) for item in out.items or () if item.found and not item.deferred]
+    return [
+        _fetched_item(item)
+        for item in out.items or ()
+        if item.found and not item.deferred and parse_entity(item.source_uri) is None
+    ]
 
 
 def _fetched_item(item: Any) -> Item:

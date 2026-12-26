@@ -456,6 +456,16 @@ operation.
   mismatch stopped; `loom call knowledge.source.update`. Over MCP an update that sends
   `tier_override_reason` is refused: only a namespace admin, a person, gives it
   ([environment tiers](../architecture/security.md#environment-tiers)).
+- A source's unfurl option (`unfurl` on `knowledge.source.update`, answered by
+  `knowledge.source.inspect`; the last sync turn's counts in `sync.unfurl` on
+  `knowledge.source.list` and `.inspect`; the quoted sections in `unfurled` on
+  `knowledge.get`): in the dashboard, the source's details, **Unfurl links** with
+  **Edit…**; `loom knowledge source update` with `--unfurl-host`,
+  `--unfurl-per-item`, `--unfurl-timeout-s`, `--unfurl-max-chars`, `--unfurl-key-pattern`,
+  `--no-unfurl-key-patterns` and `--no-unfurl`, and `loom knowledge source inspect` prints it;
+  `loom call knowledge.source.update`. Over MCP an update that names hosts is refused:
+  only a namespace admin, a person, chooses them; turning it off is not
+  ([unfurling links](#unfurling-links-to-allowlisted-hosts)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;
@@ -2427,6 +2437,103 @@ or the current rate marked "(not declared)", with a tip that names the limit. An
 else reads no `rate` and causes no budget read. When the budget store does not answer,
 `rate` is left out of a list entry and of inspect, a card's `rate` is null, and the
 answer notes `rate_unread`.
+
+### Unfurling links to allowlisted hosts
+
+An item often says little more than a link: a ticket that points at a design page, a
+message that names a runbook. A namespace admin can have a source quote the pages its
+items link to, from hosts the admin lists. When the source writes an item, Loom reads
+the http(s) links in its text, in order, fetches the page each listed link points to and
+appends its text after the item's own, as a Markdown block quote under a header line that
+names the link and when it was read:
+
+```text
+> Unfurled from https://docs.example.com/runbooks/restart at 2026-01-14T09:30:00Z
+>
+> Restart the queue workers one zone at a time ...
+```
+
+The option applies to a source Loom syncs into its namespace and to a source assigned to a
+worker subject, whatever its access; a mirrored source Loom syncs, a connected source and a
+source worker's registration answer 422 `not_governable`. It is set alone, by a namespace
+admin: in the dashboard, the source's details show every reader an **Unfurl links** row
+with the hosts, the limits in force and the last sync's counts, and its **Edit…** opens
+the option as stored; or from the command line:
+
+```bash
+loom knowledge source update --namespace team-docs --name tickets \
+  --unfurl-host docs.example.com --unfurl-host wiki.example.com --unfurl-per-item 2
+loom knowledge source update --namespace team-docs --name tickets --unfurl-max-chars 5000
+loom knowledge source update --namespace team-docs --name tickets --no-unfurl
+```
+
+`unfurl` holds `hosts`, exact host names or IP literals with no scheme, port, path or
+wildcard, each once (`invalid_host` and `duplicate_host` otherwise, with `field` naming the
+host); `per_item`, the links quoted per item; `timeout_s`, the seconds one item's fetches
+may take together; `max_chars`, the characters kept per page; and `key_patterns`, RE2
+patterns of links that carry a key. A null limit takes the deployment's setting
+(`LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX`, `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S`,
+`LOOM_KNOWLEDGE_UNFURL_MAX_CHARS`), and a value above the setting is refused with
+`out_of_range`; a setting lowered later binds every source at once. An update replaces the
+whole option, so the command line reads the stored one first and changes only what its
+flags name; `hosts: []` turns it off.
+
+The outbound host allowlist bounds the hosts only under `outbound_hosts_mode=enforce`:
+then each host must be on it (`host_not_allowlisted` otherwise), and a link to a host it
+stops admitting is not fetched. Under `off`, the default, or `report`, the source's own
+list alone decides which hosts are fetched from. A host on a private address is reached
+only when `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` lists it, in every mode.
+
+What is fetched:
+
+- A link that may carry a key is never requested and counts `capability_url`: one with
+  user information, a fragment that is not a plain anchor, a query parameter whose name
+  holds a key word (`token`, `key`, `sig`, `session`, `auth` and the like), a match of
+  one of the source's key patterns, or a value the secret screen would mask, whatever the
+  source's secret policy lets through.
+- A link to a host the source does not list, or that the outbound host allowlist refuses
+  under `enforce`, counts `not_allowlisted`, and so does an `http` link: pages are read
+  over https, except from a host `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` lists. A link past
+  the per-item limit counts `over_limit`. A link in a passage no read serves is left
+  alone: one the item's file hides, a comment, or an element its markup hides.
+- The rest are fetched side by side under the item's timeout, from the address the host
+  resolved to when checked, with no cookie, credential or identity, following no
+  redirect. A text, Markdown or HTML page is quoted (an HTML page without the passages it
+  hides, read within the same timeout); a redirect, another status or media type, an empty
+  page or one not read in time counts `failed`, and so does a host that does not answer.
+  After two unanswered fetches in a row a host is skipped for that source for ten minutes,
+  and a sync turn waits at most a minute in all on hosts that do not answer: the links it
+  skips count `failed` and are tried at the item's next change.
+
+The quoted text is the page's, not the item's: its chunks are stored as `source_class:
+external`, with the page's URL and read time in their metadata, and a link found in it is
+at most a lead. `knowledge.get` answers `unfurled`, each section's URL, read time and
+range in `content`, and the links not quoted by outcome; a sync turn records its counts
+in the source's `sync.unfurl`. The secret screen reads the quoted text after the item's
+own, and masks a value it finds there even under a `refuse` policy: the page is text the
+item's author did not write, so it keeps no item out, while a value in the item's own text
+is refused as before. A file stored with its original keeps it when the screen changes
+only the quoted text, since the original holds the item alone, and a hidden-text recheck
+(`loom docs recheck-hidden`) compares the original with the item's own text and keeps the
+quoted pages as they are. A person erasure's
+keep-out reads each page as fetched: a page that writes a form of a person an erasure
+erased the document for is not quoted and counts `failed`, and the item is written
+without it, as its own text allows.
+
+Changing the option leaves stored quotes in place until the source rewrites the item.
+A sync that skips an unchanged item makes no page requests. If the source sends a new
+revision with the same text and tags, a single upload can keep the existing chunks and
+quotes. A batch rewrites the item and fetches its links under the current option.
+With the option off, or its link gone, the rewritten item has no quote from that link.
+In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
+under the same heading. Only the imported item carries `synced_from`.
+
+An edit of the copy keeps
+a quoted page while the copy still names it, by a link in the item's own text or by the
+page's block still in place under its header line: an edit that drops the link alone
+keeps the page, and one that removes the block, or both its header and the link, drops
+it. A speaker erasure or a retention cut that removes the only turn linking a page
+removes the page and its URL with the turn.
 
 ### Source cards
 
@@ -4476,11 +4583,65 @@ Sources' Progress column, with the rate after them as `· 1,210/h`, and when the
 and the last complete listing ended; Health → Sources shows the first under **First
 complete**. The metric `loom.source.pass_records` counts the records by `result`.
 
+#### What the last full listing did not read
+
+Each complete full listing of a source records what it saw and did not read, and why, and
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `unread` to an admin of
+the namespace; anyone else gets `null`. A delta pass changes nothing, so the record always
+describes the last complete full listing.
+
+| Reason             | What was not read                                                                                                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded`         | An item a rule or the retention kept out, a Slack channel the follow item's patterns refuse, or a document a person erasure keeps out                                                          |
+| `not_member`       | A Slack channel the app is not in                                                                                                                                                              |
+| `shared_channel`   | A Slack channel shared with another organisation                                                                                                                                               |
+| `pending_notice`   | A followed Slack channel waiting for its notice                                                                                                                                                |
+| `over_cap`         | A Slack channel past the follow limit, or documents a worker's listing left past its cap                                                                                                       |
+| `acl_stale`        | Documents a worker did not send because their access list is older than the source's permission lag, which an assignment that states none takes from `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` |
+| `ignored_label`    | A `github` issue or pull request with a label the repository's `ignore_labels` names; its `rule_id` is `label:<name>`                                                                          |
+| `creator_excluded` | A `notion` workspace page whose creator an `exclude_creator` item names; its `rule_id` is `creator:<index>`, the item's position in the source's items, never the person                       |
+| `too_large`        | Documents a worker did not send because they are over the size a copy may have                                                                                                                 |
+| `over_budget`      | Documents not imported because the model gateway refused the embedding call for the namespace's identity                                                                                       |
+
+`unread` holds the listing's id (its pass id), when it was recorded, exact `counts` by
+reason, `uncounted` for a reason whose count could not be read, and `items`: on list and
+inspect one line per person-erasure entry that kept documents out (`rule_id` `person`, the
+entry's id, its date and how many documents it held, never an address), and on inspect
+then a sample of the addresses, at most 500 a part, drawn evenly across the reasons.
+`truncated` says the sample leaves out an address the listing noted, or on inspect that its
+rows expired, 30 days after the listing. A worker source records its counts only, with no
+address.
+
+The items of a mirrored source and of a Slack source that reads private channels are
+private entries: a platform admin sees them summed with the rest, and for such a source
+every other admin gets `private_only: true` and no counts, never a record that reads as
+nothing missed. A Slack listing, a `notion` workspace's reading and a `github` source's
+repository listings span many turns, and their counts of items kept out one by one
+(`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn that ended the
+listing kept out; when that Slack turn could not list every channel of the follow item,
+`excluded` is in `uncounted`. A summary that could not be read answers `null` and names `unread_failed` in
+`degraded`. `loom knowledge source list --unread` prints one row a source:
+
+```text
+SOURCE       LISTING                    NOT READ
+design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1
+orders       —                          —
+shares       —                          platform admins only: every item of the source is private
+```
+
+`loom knowledge source inspect` prints the summary, the keep-out lines and the first rows
+of the sample under "Not read". The dashboard shows them under Coverage in a source's
+details, to an admin of the namespace. The metric `loom.source.unread_items` counts the
+items each record did not read, by `reason`.
+
 ### Change notifications
 
 A `gdrive`, `notion` or `linear` source shown to every reader of its namespace can have
-its provider notify Loom of a change, so an edit is searchable after one gap at most and
-the turn that reads it, without waiting for the next pass. A source under a hold, which
+its provider notify Loom of a change, and a `slack`, `recording`, `github` or `linear`
+one can take the notifications of a sender that signs them as
+[Standard Webhooks](../architecture/source-push.md#standard-webhooks-change-hints), so an
+edit is searchable after one gap at most and the turn that reads it, without waiting for
+the next pass. A source under a hold, which
 the bounds below describe, waits for the hold's end instead. A notification is a hint:
 it asks for the source's turn, writes no content, and chooses nothing the turn reads.
 The pass every sync interval stays behind every source and serves a notification that
@@ -4505,13 +4666,15 @@ An operator turns notifications on with two switches and a public address:
 | `LOOM_PUBLIC_BASE_URL`                    | The deployment's HTTPS origin, with no path. A provider posts to `<origin>/hooks/knowledge/<namespace>/<source id>/<setup>?org=<org>`, so that path must reach the server from the provider. |
 
 A namespace administrator then sets up each source, from its **Push notifications**
-menu item in the dashboard or with the three operations:
+menu item in the dashboard, whose **Signing** choice picks Standard Webhooks for a
+`linear` source, or with the three operations:
 
-| Source kind | Setup                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gdrive`    | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                       |
-| `linear`    | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects (and Issues and Comments for a source of teams), then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                     |
-| `notion`    | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`. |
+| Source kind                              | Setup                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gdrive`                                 | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                                                                                          |
+| `linear`                                 | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects (and Issues and Comments for a source of teams), then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                                                                                        |
+| `notion`                                 | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`.                                                                    |
+| `slack`, `recording`, `github`, `linear` | `push_configure` with `scheme: standard_webhooks` answers `pending` with the notification address. Give it to a sender that signs change events as [Standard Webhooks](../architecture/source-push.md#standard-webhooks-change-hints), then call `push_confirm` with the `generation` and the `whsec_` secret the sender signs with as `signing_secret`. A lifecycle event asks for a full turn, every other event for an incremental one. |
 
 From a terminal,
 `loom knowledge source push enable --namespace <ns> --name <source>` sends
@@ -4520,8 +4683,9 @@ prints the setup's state and its generation (`--reveal-challenge` also prints th
 verification token a pending `notion` setup holds),
 `loom knowledge source push confirm --namespace <ns> --name <source> --generation <n>`
 confirms it, with `--challenge-fingerprint <value>` for a `notion` source or
-`--signing-secret-file <file>` for a `linear` one, whose secret is read from the file or
-standard input and is never an argument, and
+`--signing-secret-file <file>` for a `linear` one or a Standard Webhooks setup
+(`enable --scheme standard_webhooks`), whose secret is read from the file or standard
+input and is never an argument, and
 `loom knowledge source push disable --namespace <ns> --name <source>` ends the setup;
 `enable`, `confirm` and `disable` write at once.
 
@@ -4536,6 +4700,10 @@ has run, `sync.last_synced_at` of `knowledge.source.inspect` moves and the edit 
 searchable. A notification that arrives while a request already waits joins that request
 and leaves `last_delivery_at` as it is, so under a run of notifications the time is that
 of the first.
+`push_status` also answers `hint_share`: since a notification first started a turn, of
+the documents that notifications' turns and scheduled turns wrote, the share that
+notifications' turns wrote. A turn a person asked for counts on neither side. A share
+that stays low says that polling finds the changes first.
 
 | `status` of `push_status`  | Meaning                                                                                 | Remedy                                                                                                        |
 | -------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -7866,11 +8034,16 @@ read with `memory.record.query`: [findings as links](memory/writing.md#findings-
 `namespace`, `source_class` (where its text came from, as a document read names it; left
 out for an entity) and `state`: `live`; `revised` when a link that found it names an
 older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
-resolves to no record, or only to leads. A node whose item moved names the address the
-link holds in `moved_from`. An address is one node: when the links to one address find
-items in different namespaces, all of them name the first live item a link finds in key
-order (below), else the first deleted one. When the finding records cannot be read, the
-answer leaves out every link that has a finding at an end or is owned by one, and
+resolves to no record, or only to leads. An entity node that one record answers strongly,
+whose kind binds a live operation, also names `live`, the call that reads the record's
+current state, which no read runs ([reading an entity](#reading-an-entity)). The node
+names no namespace: `live.query` addresses the operation as
+`<namespace>/<registration>/<operation>`, with the `entity_record.namespace` that
+`knowledge.get` of the node's address answers. A node whose item moved names the address
+the link holds in `moved_from`. An address is one node: when the links to one address
+find items in different namespaces, all of them name the first live item a link finds in
+key order (below), else the first deleted one. When the finding records cannot be read,
+the answer leaves out every link that has a finding at an end or is owned by one, and
 `degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
@@ -7999,6 +8172,71 @@ path is longer than the limit allows now). The dashboard's document view lists t
 derived links and these warnings under **Include derived** in its **Links** section
 ([the Documents page](dashboard.md#documents)). How rules are checked and walked:
 [derived rules](../architecture/links.md#derived-rules).
+
+### Reading an entity
+
+`knowledge.get` of an entity address, `entity:<kind>/<key>`, answers the
+[entity record](../architecture/entity-identity.md#entity-kinds-and-records) you may read
+there and the items that mention it. `loom_fetch` takes the address as its `source_uri`.
+
+```bash
+loom call knowledge.get source_uri=entity:service/billing
+loom call knowledge.get source_uri=entity:service/billing links.relations=member_of links.direction=out
+```
+
+- `entity_record` holds the record's identity alone: `address`, `kind`, `key`, the
+  `namespace` that holds it, its display `names`, its identity `attributes`, `state`
+  (`live` or `retired`, with `retired_at`), `first_seen` and `last_seen`, the `origin`
+  that writes it (`catalog:<source>/<operation>` or `stream:<source>`), the records
+  `joined` to it by a verified key or a decision, and `live`. Of the address's records in
+  the namespaces of its kind you read, the one last changed is served. When its namespace is another than
+  the call's, it is checked as a namespace a call names is: a restricted one leaves its
+  audit row, its rules judge the call, and one your request may not read answers as a
+  missing address. The namespace counts as one the answer was read from. A name or
+  attribute of a [field class](../architecture/sharing.md#field-classes) your access to
+  that namespace does not include reads `masked`, as does `joined` when the record's key
+  is of such a class, since each joined address holds a key. Over MCP the names and
+  attributes are fenced as data, as a catalogue read them from an upstream.
+- `live`, when the record's kind binds a live operation
+  ([a live binding](#a-live-binding)), is the call that reads the record's current state:
+  `registration`, `operation` and `params`, which hold the record's key under the
+  binding's parameter and nothing else. The read never runs it: run it with `live.query`
+  (`loom_query` over MCP), which reads under your own access, as the operation
+  `<namespace>/<registration>/<operation>` with the record's `namespace`.
+- `graph` holds the items that mention the record, read as
+  [an item's links](#reading-an-items-links) are, with the record as the node at `hop` 0.
+  The default is `relations: ["mentions"]`, `direction: "in"` and `authority: "all"`:
+  every mention is stored as a lead, so a strong-only walk finds none. A `links` you send
+  replaces the default whole, strong links alone unless it sends `authority: "all"`.
+  Every rule of a links read holds: an item you cannot read is absent and counted
+  nowhere, and the caps, cuts, cursors and reply budget apply. No derived link is
+  computed for a record: a `links.derived` you send is named in `ignored_args`.
+- An address no record you may read answers, one of a kind no namespace registers and a
+  key no entity address holds (a contact address) answer `found: false`, exactly as a
+  missing document does, so no answer tells a record you cannot read from none.
+- `lines`, `chars`, `revision`, `known_as_of`, `include_superseded`, `include_turns`,
+  `turns_cursor`, `draft`, `draft_id`, `include_hidden` and `explain` are refused with 422
+  `entity_option`, the fields sent named in `fields`, before anything is read: a record has
+  no text or revisions.
+- With `fresh`, the answer is the stored record with `fresh_unavailable: "unavailable"`.
+- The read stores nothing of the record: no row, and no read receipt, since a record is
+  no document. A record held in a restricted namespace leaves that namespace's audit row,
+  as a read that names the namespace does.
+
+With `items`, an entity address is one item: it answers its record in `entity_record`,
+its `namespace` the one that holds the record, and with `links` the call's one graph walks
+from it as from a document. The records of every entity item are found, and their
+namespaces checked, before any item is read, so a rule that refuses the call refuses it
+whether the reply budget serves the entity item or defers it. An entity item's own
+`lines` and `chars` are refused with 422 `entity_option` before any item is read; the
+call's `include_superseded`, `include_hidden` and `explain` apply to its documents alone.
+A server a release behind answers an entity address as a missing document.
+
+`knowledge.add`, `.upsert`, `.bulk_add` and `.ingest` store no new document at an
+`entity:<kind>/<key>` address: where no live document is, they answer 422
+`VALIDATION_FAILED` with `detail.reason` `entity_address`. A document an earlier release
+stored at such an address is still listed, searched, written and deleted, and
+`knowledge.get` reads its address as the entity's.
 
 ### Expanding hits with links
 

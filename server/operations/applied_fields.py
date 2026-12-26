@@ -204,6 +204,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # and names `unresolved` in `ignored_args`; a current one answers a report on each
     # source entry to a namespace admin, and names the field in `applied` to anyone else.
     "knowledge.source.list": {"unresolved": ""},
+    # A server a release behind sets up the provider's own scheme in place of Standard
+    # Webhooks, and names `scheme` in `ignored_args`.
+    "knowledge.source.push_configure": {"scheme": ""},
     # A server a release behind records a plain sync request in place of a qualification,
     # and names `qualify` in `ignored_args`; one that qualifies no revision names
     # `profile_digest` and qualifies the assigned spec.

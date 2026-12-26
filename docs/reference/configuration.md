@@ -228,6 +228,7 @@ Authentication, tokens and identity providers.
 | `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses. |
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
+| `LOOM_LABELS_TOKEN_RUN_WINDOW_S` | `int` | `28800` | live | Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts. |
 | `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody. |
 
 ### Timeouts, budgets and caches
@@ -990,7 +991,7 @@ context.pack, context offload, session briefs and the mentor's hints.
 | `LOOM_SESSION_BRIEF_LLM` | `bool` | `True` | live | session.brief_save. `session_brief_llm` off = every brief comes from the deterministic builder (goal, status, files, errors, rules, pointers; no decisions or dead ends), except under an operator's extraction policy, where a save of events alone with no model to call writes nothing. The model is the deployment's LLM when `session_brief_llm_model` has no key. A save condenses its events into windows of `session_brief_window_chars` (≈6k tokens each) and revises the brief once per window, at most `session_brief_max_windows` calls per save (the last window takes the remainder, condensed harder). |
 | `LOOM_SESSION_BRIEF_WINDOW_CHARS` | `int` | `24000` | live | Condensed size, characters, of one brief window (floor 2000); a window holds about three times this much raw event text before it is condensed. |
 | `LOOM_SESSION_BRIEF_MAX_WINDOWS` | `int` | `4` | live | Most windows (and model revision calls) per brief save; the last window takes the rest. |
-| `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
+| `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds a per-process mentor profile of one (org, namespace, agent) under one label scope is cached; the profile as each token is told it for one audience is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
 | `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there. |
 | `LOOM_VOCABULARY_SECTION_TOKENS` | `int` | `250` | live | Tokens of context.pack's "Team vocabulary" section and of what a plugin adds per prompt, read as at least 80 (the startup index takes at most 100); 0 turns delivery off. |
 | `LOOM_VOCABULARY_ENTRIES_MAX` | `int` | `5000` | live | Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past it is not delivered, and the pack's meta and namespace.list_ontology count it. |
@@ -1272,6 +1273,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start. |
 | `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
 | `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
+| `LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX` | `int` | `50` | live | Mailboxes one mail source names at most; the personal-mailbox guard reads every form of each address in one statement per person store. |
 
 ### Timeouts, budgets and caches
 
@@ -1434,6 +1436,15 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_EXTRACTOR_PRECISION_FLOOR` | `float` | `0.95` | live | The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels put it under the floor. |
 | `LOOM_KNOWLEDGE_EXTRACTOR_AUDIT_MIN_LABELS` | `int` | `50` | live | The labels an extractor version's audit needs before it gives any verdict, 20 to 1,000; not the number that promotes it: at the default floor, 73 correct labels do. A lead-serving version stays on the admins' worklist until it passes. |
 | `LOOM_KNOWLEDGE_UNRESOLVED_SAMPLES_MAX` | `int` | `20` | live | The distinct sample addresses each group of a source's unresolved-reference report lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. |
+
+### Unfurled links
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX` | `int` | `3` | live | Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every source. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S` | `int` | `10` | live | Seconds the fetches of one item's links may take together, 1 to 30. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_MAX_CHARS` | `int` | `10000` | live | Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hosts or IP literals, no port, that unfurl may reach on a private address and over http on any port; list only a host that serves nothing else. "" = none. |
 
 ## Live
 
@@ -2145,7 +2156,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 | --- | --- | --- | --- | --- |
 | `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` | `int` | `72` |  | Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires, 1 to 8760 (a year); its ledger row stays 30 days longer. |
 | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between instance-transfer passes. A pass runs one queued transfer. |
-| `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` | `int` | `21600` |  | Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not). |
+| `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` | `int` | `21600` |  | Seconds one export, upload, import or absorb may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not). |
 | `LOOM_INSTANCE_TRANSFER_WORK_DIR` | `str` | `''` |  | Where a transfer writes its bundle, which it holds twice (the files and their tar); "" = the system temp dir. |
 
 ### Namespace write marks

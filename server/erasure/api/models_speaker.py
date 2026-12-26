@@ -374,8 +374,8 @@ class SpeakerMirrorLine(BaseModel):
     retiring: list[str] = Field(default_factory=list)
     count: int | None = None  # the person's live documents there: for a platform admin only
     # The rows derived from the person's items behind this mirror that the caller may not
-    # see listed (a row stored in a mirror, or one whose label carries an item the
-    # caller's list check does not admit): for a platform admin only.
+    # see listed (a row stored in a mirror, or one whose label carries, or whose sources
+    # hold, an item the caller's list check does not admit): for a platform admin only.
     derived: int | None = None
 
 

@@ -1432,6 +1432,11 @@ settings:
   # their expiry from the write, so a change applies to rows written after it. [live]
   # run_reads_retention_days: 30
 
+  # Seconds a per-item read counts toward the writes of its reader's sign-in session,
+  # bot or token outside the runs that read it. A run counts its reads while it lasts.
+  # [live]
+  # labels_token_run_window_s: 28800
+
   # Namespaces one write's label may name after its removals (the target, its default
   # label, what the public or everyone in the org reaches). A wider label is refused
   # (label_too_wide) rather than stored for almost nobody. [live]
@@ -3424,9 +3429,10 @@ settings:
   # rest. [live]
   # session_brief_max_windows: 4
 
-  # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
-  # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
-  # the mentor everywhere (no pack section, no call hints, empty mentor.brief). [live]
+  # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
+  # scope is cached; the profile as each token is told it for one audience is kept at
+  # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
+  # section, no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
   # At most this many hints per session, each code once, counted in each namespace the
@@ -4269,6 +4275,10 @@ settings:
   # document that names the one before it. [live]
   # knowledge_mail_messages_per_thread_max: 1000
 
+  # Mailboxes one mail source names at most; the personal-mailbox guard reads every form
+  # of each address in one statement per person store. [live]
+  # knowledge_mail_mailboxes_per_source_max: 50
+
   # --- timeouts, budgets and caches ---
 
   # Seconds the repository-docs read for a brief may take. [live]
@@ -4911,6 +4921,25 @@ settings:
   # The distinct sample addresses each group of a source's unresolved-reference report
   # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
   # knowledge_unresolved_samples_max: 20
+
+  # --- unfurled links ---
+
+  # Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every
+  # source. A source may set less, never more. [live]
+  # knowledge_unfurl_links_per_item_max: 3
+
+  # Seconds the fetches of one item's links may take together, 1 to 30. A source may set
+  # less, never more. [live]
+  # knowledge_unfurl_timeout_s: 10
+
+  # Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never
+  # more. [live]
+  # knowledge_unfurl_max_chars: 10000
+
+  # Comma-separated hosts or IP literals, no port, that unfurl may reach on a private
+  # address and over http on any port; list only a host that serves nothing else. "" =
+  # none. [restart]
+  # knowledge_unfurl_private_hosts: ""
 
   # ===== The live broker: legs read from upstreams at request time =====
 
@@ -7039,7 +7068,7 @@ settings:
   # Seconds between instance-transfer passes. A pass runs one queued transfer. [restart]
   # instance_transfer_interval_seconds: 30
 
-  # Seconds one export, upload or import may run before its pass is cancelled; a
+  # Seconds one export, upload, import or absorb may run before its pass is cancelled; a
   # transfer stopped three times is failed (a cancelled run counts, one a rollback held
   # does not). [restart]
   # instance_transfer_max_pass_seconds: 21600

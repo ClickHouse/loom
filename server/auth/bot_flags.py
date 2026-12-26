@@ -7,10 +7,12 @@ new claim. The row-only attributes (`delegation`, `public_client`, `client_id_ur
 not know a key or value of the `bot_flags` claim refuses the token, so each is read from
 the bot's row (`for_subject`).
 
-Two flags of the run record travel in the token too (`RUN_FLAGS`), and narrow nothing:
+Three flags of the run record travel in the token too (`RUN_FLAGS`), and narrow nothing:
 `companion_writer`, the bot that writes what a read-only bot reads, which makes the
-read-only bot's reads recorded, and `declares_derivation`, which says the bot declares
-what each write derives from.
+read-only bot's reads recorded, `declares_derivation`, which says the bot declares what
+each write derives from, and `isolates_contexts`, which says the bot's host keeps the
+people and audiences it reads for apart, so a write is attributed to the per-item reads of
+its own context alone.
 
 This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`
 (`ENFORCED`). A read-only bot's token is read with every role at viewer, whichever build
@@ -62,7 +64,7 @@ BOT_FLAGS_MIGRATION: Final = 323
 # tokens with 503.
 REQUIRE_AUDIENCE_MIGRATION: Final = 349
 # The flags a token carries for the run record, which narrow nothing.
-RUN_FLAGS: Final = ("companion_writer", "declares_derivation")
+RUN_FLAGS: Final = ("companion_writer", "declares_derivation", "isolates_contexts")
 # The narrowing flags this build enforces; a token with any other is refused. Kept apart
 # from the flags a token carries (`BotFlags.narrowing`) so a flag can be read (and its
 # tokens refused) a release before it is enforced.
@@ -84,6 +86,7 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "audience_groups",
         "companion_writer",
         "declares_derivation",
+        "isolates_contexts",
     }
 )
 # What a grants-only bot calls: it reads and manages grants, and reads no content.
@@ -102,6 +105,7 @@ BOOL_COLUMNS: Final = (
     "require_audience",
     "public_client",
     "declares_derivation",
+    "isolates_contexts",
 )
 LIST_COLUMNS: Final = ("redirect_uris", "reads_as", "audience_groups")
 COLUMNS: Final = (
@@ -116,7 +120,7 @@ COLUMNS: Final = (
 # The claim's boolean narrowing flags; `BOOL_COLUMNS` are the row's, `public_client` too.
 _NARROWING_BOOLEANS: Final = ("read_only", "grants_only", "require_audience")
 # The claim's boolean flags: the narrowing ones and the run record's.
-_CLAIM_BOOLEANS: Final = (*_NARROWING_BOOLEANS, "declares_derivation")
+_CLAIM_BOOLEANS: Final = (*_NARROWING_BOOLEANS, "declares_derivation", "isolates_contexts")
 # The words of `grants_only_max_role` and `acting_for`, on a row ('' is the default) and
 # in a claim.
 _MAX_ROLES: Final[Mapping[str, Role]] = {
@@ -148,10 +152,12 @@ class BotFlags:
     grants_only_max_role: Role = Role.VIEWER
     acting_for: ActingFor = "attribution"
     require_audience: bool = False
-    # The bot that writes what this bot reads ('' for none), and whether the bot declares
-    # what each write derives from.
+    # The bot that writes what this bot reads ('' for none), whether the bot declares
+    # what each write derives from, and whether its host keeps the contexts it reads for
+    # apart.
     companion_writer: str = ""
     declares_derivation: bool = False
+    isolates_contexts: bool = False
     # Row-only attributes, never in a token.
     delegation: Delegation = ""
     public_client: bool = False
@@ -212,6 +218,7 @@ def from_row(row: Mapping[str, Any]) -> BotFlags:
         require_audience=bool(row.get("require_audience")),
         companion_writer=str(row.get("companion_writer") or ""),
         declares_derivation=bool(row.get("declares_derivation")),
+        isolates_contexts=bool(row.get("isolates_contexts")),
         delegation="consented" if row.get("delegation") == "consented" else "",
         public_client=bool(row.get("public_client")),
         client_id_url=str(row.get("client_id_url") or ""),
@@ -240,6 +247,7 @@ def to_row(flags: BotFlags) -> FlagColumns:
         "require_audience": flags.require_audience,
         "companion_writer": flags.companion_writer,
         "declares_derivation": flags.declares_derivation,
+        "isolates_contexts": flags.isolates_contexts,
         "delegation": flags.delegation,
         "public_client": flags.public_client,
         "client_id_url": flags.client_id_url,
@@ -426,6 +434,8 @@ def dropped(old: BotFlags, new: BotFlags) -> tuple[str, ...]:
         said.append(("companion_writer", f"--companion-writer {old.companion_writer}"))
     if old.declares_derivation and not new.declares_derivation:
         said.append(("declares_derivation", "--declares-derivation"))
+    if old.isolates_contexts and not new.isolates_contexts:
+        said.append(("isolates_contexts", "--isolates-contexts"))
     if old.delegation and not new.delegation:
         said.append(("delegation", f"--delegation {old.delegation}"))
     if not new.redirect_uris:
@@ -459,6 +469,8 @@ def label(flags: BotFlags) -> str:
         said.append(f"writes through {flags.companion_writer}")
     if flags.declares_derivation:
         said.append("declares derivation")
+    if flags.isolates_contexts:
+        said.append("keeps contexts apart")
     return ", ".join(said)
 
 
@@ -473,6 +485,7 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
         "require_audience": flags.require_audience,
         "companion_writer": flags.companion_writer,
         "declares_derivation": flags.declares_derivation,
+        "isolates_contexts": flags.isolates_contexts,
         "unknown": list(flags.unknown),
     }
     if row:

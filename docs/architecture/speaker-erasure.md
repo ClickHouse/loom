@@ -474,8 +474,12 @@ the request erases, to judge a derived row whose source lost a passage since. On
 caller's reach) and the documents it was found from; one per derived document, memory or
 shadow row found, in each block that found it, holds the same with its kind, the
 namespace that stores it, the (namespace, address) pairs of the items it records as its
-sources, and the state `hidden` for a row in the erasure's reach the caller may not read
-or `kept` for a row that neither quotes nor names them ([derived rows](#derived-rows)).
+sources, and the state `hidden` for a row in the erasure's reach the caller may not read,
+`per_item` for a per-item row the request's per-item check does not admit, `mirrored` for
+a row built only from their copies behind a mirror line, which every confirmation keeps
+([per-item rows](#per-item-rows)), or `kept` for a row with a listed source that neither
+quotes their words there nor names them, recorded with what it quotes of their copies
+([derived rows](#derived-rows)).
 One `preview_ids` row per namespace that matched an upstream id holds each id's kind,
 `id_sha256` and step, which the erasure's receipt lists. One `preview_identified` row per
 upstream id S10 found, in each block that answers it, holds the id's person hash and its
@@ -691,8 +695,17 @@ recorded keys a batch, and the census reads them in the same batches.
 
 The renderer (`speaker_text.remove_turns`) replaces each removed turn with a placeholder
 paragraph, drops the person from the participants and the turn map, and gives a title
-that names them `Meeting · <start> UTC`. A Slack channel's name is never rewritten: Slack
-owns it. A held document is listed and left: its wait row has the hold's release erase it
+that names them `Meeting · <start> UTC`. A page a source quoted after the item's text
+([quoted pages](document-sources.md#quoted-pages)) goes with the person's turns when
+only they linked it: the renderer cuts the block of each page whose link the person's
+turns held and the turns left do not, with the header line that repeats the URL, and the
+write stores the sections left, so neither the link the person wrote nor the page it
+pulled in outlives their words. A page no turn linked before the rewrite, a block an
+edit left under its header, stays. The check that refuses a rewrite still holding a run
+of a removed turn's words reads the item's own text alone: a page a kept turn links
+holds its host's words, even where the person quoted them. A Slack channel's name is
+never rewritten: Slack owns it. A held document is listed and left: its wait row has the
+hold's release erase it
 ([legal holds and release](#legal-holds-and-release)). When the head written since still
 has something to change, the rewrite's second try reads the holds and that head's source
 tags again, and lists and leaves a head a hold covers the same way.
@@ -806,7 +819,10 @@ org (`server/erasure/store/derived_rows.py`), from each page of the person's lis
   listed items is rewritten, never erased as derived;
 - a memory whose `derived_from` edge in `loom.operator_edges` (`memory.link`) points at an
   item's address, stored in the edge's namespace or in its derived shadow (a shadow row).
-  The extractor's decisions are left to `speaker.decisions`.
+  The extractor's decisions are left to `speaker.decisions`;
+- from the person's copies behind a block's mirror lines: a document whose
+  `derived_from` link names one, and a shadow row whose label set carries one
+  ([per-item rows](#per-item-rows)).
 
 These rows are erased whoever stored them, another writer's documents, memories and
 shadow rows included: the request is to remove the person's words, so a row that quotes
@@ -829,9 +845,9 @@ record keeps them; it `names` them when a text names them and quotes none; else 
 kept. A row its writer deleted is judged on every version it still stores, since the
 delete left them restorable.
 
-Once every block has ended, the preview drops the person's own listed documents and the
-decisions any block found, wherever a block found them, and merges a row several blocks
-found: it is judged on all their sources, answered in the first of those blocks by
+Once every block has ended, the preview drops the person's own listed documents, their
+copies behind a mirror line in reach ([per-item rows](#per-item-rows)) and the decisions
+any block found, wherever a block found them, and merges a row several blocks found: it is judged on all their sources, answered in the first of those blocks by
 namespace and recorded in each, so a confirmation that leaves one of their namespaces out
 still judges it. A block answers the rows that quote or name the person within the
 erasure's reach, the widest the request may carry, as the confirmation reaches a row (the
@@ -841,7 +857,7 @@ namespaces the caller administers and, for a shadow row, where the caller reads 
 namespace of its label (`derived_rows`, at most 500 of each kind).
 The rest within the reach are counted in `derived_more`, which sets `truncated`; those
 outside it are counted in `derived_outside_scope`. Each row carries its kind, basis, path
-(`derived_from` and the first item it names) and the start of its text, left empty for a
+(`derived_from` and the first item it names outside a mirror) and the start of its text, left empty for a
 memory labelled `high`, a text holding a high shape (`sensitivity.reads_high`, the rule
 for copied text), or a row its writer deleted: its stored versions are judged, never
 shown.
@@ -908,21 +924,23 @@ erased and scrubbed by kind (`derived_erased`, `derived_scrubbed`) and
 
 ### Per-item rows
 
-A derived row is per-item when it is stored in a mirror, or when it is a shadow row whose
-label set carries items ([labels](labels.md)). Every surface of a person erasure shows such
-a row only to a requester whom every item's list admits; any other reader learns nothing of
-it, not even a count. `server/erasure/domain/per_item_rows.py` holds the rule:
+A derived row is per-item when it is stored in a mirror, or when it has items: the items
+its label set carries ([labels](labels.md)) and the person's copies behind a mirror line
+among its sources. Every surface of a person erasure shows such a row only to a requester
+whom every item's list admits; any other reader learns nothing of it, not even a count.
+`server/erasure/domain/per_item_rows.py` holds the rule:
 
-- A row's items are its label set's items. Once every block has ended, the preview reads
-  the label sets of every row the blocks found (`namespace_labels.shadow_sets`); a shadow
-  whose copy in this process lacks a row's set, which another replica may have added
-  since, is read again once without the copy. A row is per-item when its set carries an
-  item set, whatever that set loads. A set that loads fewer items than it counts, or none,
-  or holds the retired marker, and a label set still not found carry the retired marker,
-  which no list admits. Label sets or item sets that cannot be read hide the rows that
-  need them, as a read serves no such row, and fail no preview. A row stored in a mirror
-  has one item, its mirror with no address, which no list admits either: no preview lists
-  a mirror's row.
+- A row's items are its label set's items and the person's copies among its sources
+  (`per_item_rows.copies`). Once every block has ended, the preview reads the label sets
+  of every row the blocks found (`namespace_labels.shadow_sets`); a shadow whose copy in
+  this process lacks a row's set, which another replica may have added since, is read
+  again once without the copy. A row is per-item when its set carries an item set,
+  whatever that set loads, or when a copy is among its sources. A set that loads fewer
+  items than it counts, or none, or holds the retired marker, and a label set still not
+  found carry the retired marker, which no list admits. Label sets or item sets that
+  cannot be read hide the rows that need them, as a read serves no such row, and fail no
+  preview. A row stored in a mirror has one item, its mirror with no address, which no
+  list admits either: no preview lists a mirror's row.
 - The preview takes the rows a page at a time (`speaker_derived.BATCH`): one load of a
   page's item sets (`namespace_labels.load_item_sets`) and one run of the request's
   per-item check over the distinct items of its rows with a basis
@@ -941,6 +959,61 @@ it, not even a count. `server/erasure/domain/per_item_rows.py` holds the rule:
   `derived` for a platform admin only, as it carries `count`; for anyone else the line
   reads the same whether it hides no row or forty. The preview's hash covers no mirror
   line figure, which moves with writes the requester cannot see.
+
+A row can be built from one of the person's copies behind a mirror line: a file the
+mirror keeps for one of the namespace's per-item sources. The preview searches the copies
+only once every live process runs migration 433 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`,
+read through `machines.fleet_at_cached`), since an export on a build before it would
+serve such a row to any admin of its namespace ([rolling upgrade](#rolling-upgrade)).
+For each line of a block, it takes the copies there whose turn map may name the person
+(S1, at most `MAX_PREVIEW_DOCUMENTS` a mirror, read one past it: for a requester who sees
+the line's `count`, a mirror past it sets the answer's `truncated`). A page at a time, it
+loads the live copies, keeps each whose turn map names the person with the keyed runs of
+their words there, and finds the documents whose `derived_from` link names one. Once the
+block's copies are read, it finds from the matching copies' addresses alone the shadow
+rows whose label set carries one: the item sets that hold a copy
+(`label_item_sets.items_held`, which keeps the copies each set holds), the live label sets
+of any shadow that carry those sets (`label_sets.carrying`, both through
+`labels.sets_carrying`), and the rows any stored version of which carries one of those
+label sets (`derived_rows.labelled_keys`, over `loom.memory_versions` and the heads, so a
+merge changes nothing it finds, and through both tables' `label_set_bloom` index, so the
+read keeps to the granules holding those label sets), each read with sequential
+consistency and the query condition cache off. The copies those rows carry are read
+again, a page at a time, to judge them. A row is judged against the person's words in the
+copies its own label carries or its link names, never in another copy. Nothing of a copy
+is answered, and no record row is filed under a mirror's name: a copy's address is
+recorded only among a derived row's sources, which no answer or export serves, so a line
+reads the same whatever its mirror holds. A row's path never names a copy, whose address
+names a file of a per-item source: it is `derived_from` and the row's first listed item,
+or `derived_from` alone for a row built only from copies. A copy is never a derived row
+itself, even when a link names one of the person's listed items, whatever the search's
+bound: once every block has ended, each document the blocks found stored in a mirror
+behind a line in reach that the search did not match, past its bound or while it waits
+for the fleet, is loaded a page at a time, and one whose turn map names the person goes
+with its line (`speaker_preview._copies_found`). A row's items include every copy among
+its sources, whatever its current label carries, so every row found this way is per-item.
+
+Past the bound, a document found outside a mirror may be built from a copy the search did
+not read. So for each mirror whose search was cut, the preview reads the `derived_from`
+links the documents the blocks found declare into it (`derived_rows.links_into`, one read
+of `loom.document_links` bounded by those documents), and a document linked to a document
+of that mirror the search did not match gains the mirror with no address among its
+sources. No list admits that item: the row is hidden from every requester and counted on
+the line, and the export leaves it out. A row built only from copies past the bound is
+not found, so the export serves it to no one.
+
+`speaker.derived` judges a row only against the person's listed items the request erases,
+and a copy behind a mirror line is none of them, so the preview judges the same way: a
+row's basis counts only its listed items, and what it quotes of a copy decides only
+whether the row is the person's. A row built only from the person's copies is recorded
+`mirrored`, with what it quotes or names of them as its basis and its line, and is in no
+figure: not in `derived_rows`, `derived_more`, `derived_outside_scope`, `truncated` or a
+line's `derived`, since every confirmation keeps it. For the same reason it covers no
+added row of its key, which the requester's confirmation then erases
+([rows added from the identifier search](#rows-added-from-the-identifier-search)). A row
+that also records a listed item among its sources follows the rules above on its listed
+items' basis, its copies among its items; one with no such basis is `kept`, recorded with
+what it quotes of a copy for the export.
 
 Every per-item row is recorded with `per_item` and its line, and `speaker.derived`
 judges it as any other: an in-reach row that meets the test is erased or scrubbed whether
@@ -962,11 +1035,16 @@ row is answered as a `leave` line; `erasure.list` answers a platform admin the l
 count a row, each with the request's choice and `derived`.
 
 The person export serves a derived row, a decision or an added row only as a read serves
-it to the requester: never a row stored in a mirror, and a shadow row only when the label
-scope admits its label, items included. A row left out is in no figure of the export, and
-a page names a next one only when a later row serves, so a page it would follow reads the
-same, `truncated` included. The identifier search's added keys never resolve to a per-item
-row: a key in a mirror or a shadow answers `missing`, as a key that does not exist.
+it to the requester: never a row stored in a mirror, a shadow row only when the label
+scope admits its label, items included, and a row recorded with one of the person's copies
+behind a mirror line among its sources only when the request's per-item check admits every
+such copy. A row left out is in no figure of the export, and a page names a next one only
+when a later row serves, so a page it would follow reads the same, `truncated` included.
+An added key in a mirror or a shadow answers `missing`, as a key that does not exist. A
+document elsewhere that is per-item only because a copy is among its sources resolves as
+any document the requester reads, but a recorded row in the state `per_item` covers no
+added row of its key, as a `mirrored` one covers none: the key is labelled as one the
+preview never recorded, so the label tells nothing of a row the check hides.
 
 ## Copies left outside
 
@@ -1176,15 +1254,15 @@ the person's forms, until the record and the saga's items expire. The hash
 `preview_sha256` gains a part, `+added`, over each row's key, label and line hashes, only
 once a row is added, so a preview with none keeps the hash it had.
 
-| Label                  | The erasure                                                                                                                                                               |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `covered_by_selection` | Leaves it to the other steps: the preview lists or records it already, or the requester left it out.                                                                      |
-| `not_erased_outside`   | Leaves it: the request may not erase rows of its namespace.                                                                                                               |
-| `matched_item`         | The person's own item in a namespace the preview did not search: removes only their units, and keeps their later units out of later syncs.                                |
-| `matched_name_only`    | Leaves it: an item matched by a name alone, which a fresh preview of that namespace reaches.                                                                              |
-| `head_kept`            | A repository's document, whose repository writes it again: keeps its current text, purges every version below it, and names the follow-up beside it.                      |
-| `head_clear`           | The receipt's, never a preview's: a `head_kept` document whose current text no longer holds the person's identifiers or names at the step: purges every version below it. |
-| `erased_whole`         | Erases it with every version, every author's text; a synced document is also kept out of later syncs while a version of it holds the person's identifiers or names.       |
+| Label                  | The erasure                                                                                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `covered_by_selection` | Leaves it to the other steps: the preview lists or records it already, but not as a row the per-item check hides or one built only from the person's copies, or the requester left it out. |
+| `not_erased_outside`   | Leaves it: the request may not erase rows of its namespace.                                                                                                                                |
+| `matched_item`         | The person's own item in a namespace the preview did not search: removes only their units, and keeps their later units out of later syncs.                                                 |
+| `matched_name_only`    | Leaves it: an item matched by a name alone, which a fresh preview of that namespace reaches.                                                                                               |
+| `head_kept`            | A repository's document, whose repository writes it again: keeps its current text, purges every version below it, and names the follow-up beside it.                                       |
+| `head_clear`           | The receipt's, never a preview's: a `head_kept` document whose current text no longer holds the person's identifiers or names at the step: purges every version below it.                  |
+| `erased_whole`         | Erases it with every version, every author's text; a synced document is also kept out of later syncs while a version of it holds the person's identifiers or names.                        |
 
 A request may erase added rows in the namespaces the preview searched and, for an org-wide
 admin, in every namespace it administers, a restricted one only with its grant
@@ -1465,7 +1543,11 @@ the speaker request's emails, chat member ids and names alone.
   a legal hold either writes a `store_retired` deferral instead, which the release leg
   runs and a later listing does not cancel. A move is refused `suppressed` naming the
   entry, and an upload fails `suppressed`. A version that writes none is stored. An
-  address no entry erased is never read.
+  address no entry erased is never read. A page a source quotes after the item's text
+  ([quoted pages](document-sources.md#quoted-pages)) is tested alone, as fetched, once
+  the item's own title and text passed: a page that writes a form is not quoted, and the
+  version is stored without it, so a linked page never keeps an item out or retires its
+  copy.
 - **Change history** (`server/code/app/pr_keep_out.py`). A GitHub entry's change history
   names each author by login. The change-history pass reads the code namespace's entries
   at most once per entry, inside the entry lease, and the merged-change walk at most once
@@ -1767,7 +1849,7 @@ row, even rows the erasure leaves (`covered_by_selection`, `not_erased_outside`,
 request succeeds on N once the rollout ends.
 
 A confirmation whose preview record holds a per-item derived row, in any state, is
-accepted only once every live replica runs migration 430
+accepted only once every live replica runs migration 433
 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`, `handlers.require_per_item_rollout`): a
 replica below it would count the row in the receipt's derived figures and record it
 outside its reach with `per_item` = 0, for any admin of its namespace to list. Until then
@@ -1784,6 +1866,24 @@ admin of its namespace while the document waits, and counts its release in
 `derived_scrubbed`, `derived_outside_scope` and `outside_left`, and a replay it runs
 after a restore writes the rows it left outside again with `per_item` = 0
 ([rolling upgrades](rolling-upgrades.md), rule 868).
+
+A preview searches the person's copies behind a mirror line only once every live replica
+runs migration 433, and until then finds no row through them, as N-1's preview does. N-1's
+export serves a recorded derived row without checking a copy among its sources, so a
+preview that recorded one while N-1 runs would let N-1 serve it to any admin of its
+namespace whom the copy's list does not admit. N-1's saga judges such a row as N does,
+against the listed items the request erases, so the confirmation keeps a row built only
+from copies on either build. Migration 433 adds the `label_set_bloom` index to
+`loom.memory` and `loom.memory_versions`, which N-1 never names; it changes no statement
+N-1 runs. After a rollback N-1's export serves the rows N recorded through a copy to any
+admin of their namespace, as it serves any derived row, until the record's TTL. N-1's
+identifier search covers an added row with any recorded derived row of its key: a key N
+recorded `per_item` reads `covered_by_selection`, which tells the requester the preview
+recorded a row hidden from them, and a key recorded `mirrored` is left to a confirmation
+that keeps it. A copy a
+block found as a document built from a listed item goes with its line on N whatever the
+fleet runs, since dropping it records less; N-1's preview records it as a per-item row of
+its mirror, and a confirmation of that record waits for migration 433.
 
 Migration 403 adds `loom.speaker_outside_rows`, which only build N reads and writes. A
 build N-1 records no copy left outside and lists none; a saga it resumes leaves the rows N

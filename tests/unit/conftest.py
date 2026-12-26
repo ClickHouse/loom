@@ -41,8 +41,10 @@ for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
     os.environ.pop(_name, None)
 
 # The unit suite runs as CI does: no dotenv, no LOOM_* or provider keys from
-# the developer's shell, and no PYTHON_DOTENV_DISABLED, which turns the CLI's
-# dotenv copy off. Set before `server.settings` builds its singleton.
+# the developer's shell, none of the libpq variables a Postgres address is read with
+# (PGHOST, PGPORT, PGDATABASE, PGUSER, PGSERVICE), and no PYTHON_DOTENV_DISABLED,
+# which turns the CLI's dotenv copy off. Set before `server.settings` builds its
+# singleton.
 # LOOM_UPDATE_* are the snapshot tests' regenerate switches and LOOM_TEST_* other
 # test switches (LOOM_TEST_REQUIRE_SANDBOX), not settings.
 _TEST_SWITCH_PREFIX = ("LOOM_UPDATE_", "LOOM_TEST_")
@@ -53,6 +55,11 @@ for _name in [
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    "PGHOST",
+    "PGPORT",
+    "PGDATABASE",
+    "PGUSER",
+    "PGSERVICE",
     "PYTHON_DOTENV_DISABLED",
 ]:
     os.environ.pop(_name, None)
@@ -817,6 +824,29 @@ def draw_scope() -> Iterator[DrawScope]:
 
 
 @pytest.fixture(autouse=True)
+def _no_address_history(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A provisioning write records each address it drops from its user row in
+    `loom.person_address_history` (`person_addresses.record`), and a mail source's guard
+    reads it (`held`). The unit fakes hold no history: each record is dropped and each read
+    finds none, unless a test is marked `address_history`. No `monkeypatch`, as above."""
+    from server.knowledge.store import person_addresses
+
+    before = (person_addresses.record, person_addresses.held)
+    if not request.node.get_closest_marker("address_history"):
+
+        async def _dropped(*_args: Any, **_kwargs: Any) -> int:
+            return 0
+
+        async def _none(*_args: Any, **_kwargs: Any) -> set[Any]:
+            return set()
+
+        person_addresses.record = _dropped  # type: ignore[assignment]
+        person_addresses.held = _none  # type: ignore[assignment]
+    yield
+    person_addresses.record, person_addresses.held = before
+
+
+@pytest.fixture(autouse=True)
 def _no_removal_requests() -> Iterator[None]:
     """A document removal record that changes state and a speaker erasure that finishes
     look for the removal requests waiting on them (`removal_requests.after_removals`,
@@ -970,9 +1000,9 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     """A sync turn reads its source's retention, its acting changes and its exclusion
     rules, a derive and an inspect read its link profile, and a source's add,
-    list, inspect and removal read or write its controls, changes, rules, governance row
-    and card (`server.knowledge.store.source_controls`,
-    `source_rules`, `source_governance`, `catalog`), a write and a turn read its card and
+    list, inspect and removal read or write its controls, changes, rules, governance row,
+    card and unread sample (`server.knowledge.store.source_controls`, `source_rules`,
+    `source_governance`, `catalog`, `source_unread`), a write and a turn read its card and
     its card tags' state, and list and inspect read the namespace's documents retention
     beside it. The unit fakes hold none of them: each read
     finds no row and no namespace retention and each write is dropped, unless a test is
@@ -983,6 +1013,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     from server.knowledge.store import source_controls as controls
     from server.knowledge.store import source_governance as governance
     from server.knowledge.store import source_rules as rules
+    from server.knowledge.store import source_unread as unread
 
     async def _none(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -1070,6 +1101,12 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "write_card": _none,
             "delete_namespaces": _none,
             "source_link_hosts": _no_rows,
+            "read_mail": _no_map,
+        },
+        unread: {
+            "insert": _none,
+            "read_listing": _no_rows,
+            "delete_namespaces": _none,
         },
         controls_app: {"namespace_retention": _no_namespace_retention},
     }

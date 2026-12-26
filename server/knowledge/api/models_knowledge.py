@@ -114,6 +114,7 @@ from server.knowledge.api.models_facets import (
 )
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_links import (
+    EntityLive,
     ExpandRequest,
     Graph,
     LinkedItem,
@@ -168,6 +169,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_entity import RecordState
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
@@ -1519,8 +1521,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     namespace: str
     # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
     # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
-    # `registration/<live source>`. Leave it unset with `items`: a call names one of the
-    # two (reason `source_uri_required`).
+    # `registration/<live source>`; `entity:<kind>/<key>` reads an entity record in
+    # `entity_record` and the items that mention it in `graph`. Leave it unset with
+    # `items`: a call names one of the two (reason `source_uri_required`).
     source_uri: str = ""
     # Several documents in one call, answered in `items` in this order, each read as
     # current and whole or by its own `lines` or `chars`, at most
@@ -1619,6 +1622,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # reads each person key's holders once; None for a read of one document. Never on the
     # wire.
     _person_holders: Any = PrivateAttr(default=None)
+    # The records the entity addresses among the items of the call of several documents
+    # this read is an item of serve, by address as sent, each record's namespace judged
+    # before any item is read (`entity_fetch.gated_records`); set in process on each
+    # item's read, None for a read of one document. Never on the wire.
+    _entity_records: Any = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
@@ -1680,6 +1688,41 @@ class KnowledgeFacetExplain(BaseModel):
                 "snapshot",
             ),
         )
+
+
+class UnfurledRange(BaseModel):
+    """Where a quoted section sits in `content`, in characters, end exclusive."""
+
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+
+class UnfurledSection(BaseModel):
+    """A page a link in the item pointed to, quoted after the item's text."""
+
+    url: str = Field(description="The link the page was read from.")
+    fetched_at: datetime = Field(description="When Loom read the page, UTC.")
+    range: UnfurledRange = Field(
+        description="The section's place in the whole served text, as the hidden passages "
+        "count it, even when the call pages the text."
+    )
+    source_class: Literal["external"] = Field(
+        default="external",
+        description="The section's text is the page's, not the item's: its chunks are "
+        "external text, and links in it are leads.",
+    )
+
+
+class Unfurled(BaseModel):
+    """The pages a source's write quoted after the item's text from links to the hosts
+    its admin listed, and the links it did not quote."""
+
+    sections: list[UnfurledSection] = Field(default_factory=list)
+    skipped: dict[str, int] = Field(
+        default_factory=dict,
+        description="The links not quoted, by outcome: capability_url (it may carry a key), "
+        "not_allowlisted, over_limit and failed.",
+    )
 
 
 class HiddenPassageOut(BaseModel):
@@ -1933,6 +1976,38 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     hidden_omitted: int = 0
 
 
+class EntityOut(BaseModel):
+    """The entity record an `entity:<kind>/<key>` address reads: its identity alone, as
+    its catalogue or identity stream recorded it."""
+
+    # Its address, `entity:<kind>/<key>`.
+    address: str
+    kind: str
+    key: str
+    # The namespace that holds the record.
+    namespace: str
+    # Its display names.
+    names: Annotated[list[str], CONTENT]
+    # Its identity attributes, by name, as its kind declares them.
+    attributes: Annotated[dict[str, str], CONTENT]
+    # live, or retired: its writer stopped recording it.
+    state: RecordState
+    # When it was retired; null while live.
+    retired_at: datetime | None = None
+    # When a write first and last recorded it.
+    first_seen: datetime
+    last_seen: datetime
+    # The catalogue or identity stream that writes it: `catalog:<source>/<operation>` or
+    # `stream:<source>`.
+    origin: str
+    # The other records of its namespace and kind joined to it by a verified key or a
+    # decision, at most 8.
+    joined: list[str]
+    # Its kind's live binding as the call that reads its current state, never run by the
+    # read; null when the kind binds none.
+    live: EntityLive | None = None
+
+
 class DocumentAnswer(FetchEvidence):
     """One document as `knowledge.get` answers it: the answer of a read of one, and each
     item of a read of several."""
@@ -1955,11 +2030,20 @@ class DocumentAnswer(FetchEvidence):
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
         # The hold fields ride only on an answer to a namespace admin, the fresh ones only
-        # on an answer to a request that sent `fresh`, and the facet ones only on an
-        # answer about an item that has facets.
+        # on an answer to a request that sent `fresh`, the facet ones only on an answer
+        # about an item that has facets, and `entity_record` only on an entity address's.
         omitted = omit_none(
             data,
-            ("on_hold", "hold_ids", "fresh", "fresh_unavailable", "facets", "facet_explain"),
+            (
+                "on_hold",
+                "hold_ids",
+                "fresh",
+                "fresh_unavailable",
+                "facets",
+                "facet_explain",
+                "unfurled",
+                "entity_record",
+            ),
         )
         return self._shaped(project(omitted, self._projection))
 
@@ -2136,6 +2220,10 @@ class DocumentAnswer(FetchEvidence):
     # The bidirectional control characters `content` holds, kept as written: they can
     # make text read in another order than it is stored. Absent at 0.
     bidi_controls: int = 0
+    # The pages its source's write quoted after the item's text from links to the hosts its
+    # admin listed, and the links it did not quote; absent when the write neither quoted
+    # nor skipped a link, and `sections` empty when it skipped every one.
+    unfurled: Unfurled | None = None
     # With machine_authored `exclude`: the turns bots or agents wrote left out of
     # `content`, or 1 when one of them wrote the whole document. Absent at 0.
     machine_omitted: int = 0
@@ -2187,6 +2275,10 @@ class DocumentAnswer(FetchEvidence):
     # With `explain: "facets"`: one entry per facet value, naming its rule and where it
     # came from. Absent otherwise.
     facet_explain: list[KnowledgeFacetExplain] | None = None
+
+    # For an `entity:<kind>/<key>` address: the entity record you read there, which has no
+    # text, revision or draft. Absent for a document.
+    entity_record: EntityOut | None = None
 
     # The audience the namespace that stores the document's row declares, read from its
     # reach settings: `public`, `internal`, `members`, `personal`,
