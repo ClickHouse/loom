@@ -518,7 +518,9 @@ after `store.retention_days` or by [`chat-app forget`](#erasure-requests).
 `loom.chat_app.answer_feedback{value}` counts the votes,
 `loom.chat_app.deletions{result}` the clicks on Delete, and
 `loom.chat_app.chart_fallbacks{reason}` the charts posted as rows: a rise in `upload`
-says the app lacks `files:write` or the platform refuses its files.
+says the platform refuses or fails the app's uploads. A missing `files:write` shows
+instead as readiness failing with `missing_scope:files:write`, and no question is
+answered.
 
 ## Commands and Home
 

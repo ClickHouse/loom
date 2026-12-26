@@ -249,7 +249,8 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
         ("unsure", None, "member-2@example.com"),
         ("wrong", "Fridays from noon", "member-2@example.com"),
     ]
-    assert journey("feedback_submit.json")["labeler_kind"] == "person"
+    run_id = json.loads(actions(answer)["fb_down"])["r"]
+    assert fake_loom.labels == {(run_id, "member-2@example.com"): "wrong"}
 
     # A second question while the first is held is told so, and answered after it.
     conversation(platform, "channel-4", "public")

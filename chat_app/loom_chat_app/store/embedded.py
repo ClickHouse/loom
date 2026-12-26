@@ -684,14 +684,14 @@ class EmbeddedStore:
 
         await self._run(add)
 
-    async def clear_posted(self, turn_id: str, parts: Collection[str]) -> None:
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
         def clear(db: sqlite3.Connection, now: datetime) -> None:
             found = db.execute("SELECT marks FROM chat_turns WHERE turn_id = ?", (turn_id,))
             row = found.fetchone()
             if row is None:
                 return
             marks = json.loads(row[0])
-            marks["posted"] = [p for p in marks.get("posted", []) if p.get("part") not in parts]
+            marks["posted"] = [p for p in marks.get("posted", []) if p.get("key") not in keys]
             db.execute(
                 "UPDATE chat_turns SET marks = ?, updated_at = ? WHERE turn_id = ?",
                 (json.dumps(marks), iso(now), turn_id),

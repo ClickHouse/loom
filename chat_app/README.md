@@ -196,7 +196,10 @@ Kubernetes with its probes, NetworkPolicy and alert rules.
 
 The suite runs every store case on the embedded store, and on Postgres when
 `LOOM_CHAT_APP_TEST_DSN` names one. Each Postgres case uses a schema of its own and drops
-it.
+it. `uv sync` builds Pillow from the source archive the lock verifies, so it needs a C
+compiler and the JPEG, zlib and FreeType headers
+(`sudo apt-get install -y build-essential libjpeg-dev zlib1g-dev libfreetype-dev` on
+Debian/Ubuntu, `brew install jpeg-turbo freetype` on macOS).
 
 ```bash
 docker run -d --name chat-app-pg -e POSTGRES_PASSWORD=chatapp -p 127.0.0.1:55432:5432 postgres:18

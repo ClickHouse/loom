@@ -17,7 +17,7 @@ from conftest import Backend, eventually
 from core.turns import both_passes, put
 from fake_loom import ABSENT, FakeLoom
 from loom_chat_app import feedback, intake, inventory, metrics
-from loom_chat_app.adapters.base import PlatformEvent, Target
+from loom_chat_app.adapters.base import PlatformError, PlatformEvent, Target
 from loom_chat_app.adapters.slack import blocks
 from loom_chat_app.adapters.testing import MemoryPlatform, MemoryPost, member
 from loom_chat_app.feedback import Feedback
@@ -220,6 +220,32 @@ async def test_a_label_given_while_the_last_is_slow_to_land_is_the_one_kept(
     # The second waited for the first to land, so Loom keeps the second.
     assert len(fake_loom.feedback_asked) == 2
     assert fake_loom.labels == {("run-1", f"{VOTER}@example.com"): kept}
+
+
+async def test_a_click_that_leaves_with_no_label_keeps_the_line(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    runner = make_runner()
+    post = await answered(store, platform, runner, fake_loom)
+    # The thumbs-up is slow to land, and the thumbs-down after it leaves with no label,
+    # its voter unread.
+    fake_loom.feedback_delays_s = [0.5]
+    votes = Feedback(runner)
+    up = asyncio.create_task(votes.handle(click(post, "fb_up")))
+    await eventually(lambda: bool(fake_loom.feedback_asked))
+    platform.person_error = PlatformError("ratelimited", retryable=True)
+    left = asyncio.create_task(votes.handle(click(post, "fb_down")))
+    await eventually(
+        lambda: ("feedback_failed", VOTER) in [(e, to) for e, _, to in private(platform)]
+    )
+    platform.person_error = None
+    await asyncio.gather(up, left, votes.handle(click(post, "fb_down")))
+    # The third click still waited for the first to land, so Loom keeps the third.
+    assert [body["label"] for body, _ in fake_loom.feedback_asked] == ["correct", "unsure"]
+    assert fake_loom.labels == {("run-1", f"{VOTER}@example.com"): "unsure"}
 
 
 async def test_the_dialog_opens_within_the_trigger_window_while_the_owner_read_is_slow(

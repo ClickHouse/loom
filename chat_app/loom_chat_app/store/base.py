@@ -156,8 +156,9 @@ class Store(Protocol):
     async def add_posted(self, turn_id: str, item: Mapping[str, str]) -> None:
         """Record a post in `marks.posted`: one item per key, at most `POSTED_MAX`."""
 
-    async def clear_posted(self, turn_id: str, parts: Collection[str]) -> None:
-        """Forget the posts of `parts` in `marks.posted`: they were deleted."""
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        """Forget the posts of `keys` in `marks.posted`: they were deleted. A post recorded
+        since they were read stays recorded."""
 
     async def record_feedback_fallback(
         self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue

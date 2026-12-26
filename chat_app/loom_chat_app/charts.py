@@ -13,7 +13,9 @@ each draws its own marker shape too, so colour is never the only cue.
 a `chart_image` message after the answer, where the answer went, so the file never
 reaches a conversation without the post's metadata. A chart that cannot be drawn or
 posted, and every chart while `charts.enabled` is off, posts its rows instead, and a
-chart Loom left out adds a line to the answer (`dropped_lines`).
+chart Loom left out adds a line to the answer (`dropped_lines`). Once Delete removed the
+answer, no further chart posts, and one that posted meanwhile is deleted too
+(`feedback.answer_deleted`).
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import io
+import itertools
 import json
 import math
 import re
@@ -32,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from loom.assistant import AssistantChart
 from PIL import Image, ImageDraw, ImageFont
 
-from loom_chat_app import inventory, logs, metrics
+from loom_chat_app import feedback, inventory, logs, metrics
 from loom_chat_app.adapters.base import PlatformError, Target
 from loom_chat_app.loom_client import AnswerResult
 from loom_chat_app.renderer import ir
@@ -68,11 +71,28 @@ MARKER_R: Final = 4.0
 # Series 1 to 3 draw circles, and the rest these shapes in turn, the dashboard's order.
 MARKERS: Final = ("square", "triangle", "diamond", "cross", "ring")
 ROWS_SHOWN: Final = 20  # the rows a chart posted as numbers shows
+# The entry a chart's rows post under, by why they post; any other reason is a chart
+# that could not be drawn (`chart_failed`).
+_ROWS_ENTRY: Final = {"off": "chart_rows", "upload": "chart_upload_failed"}
 RENDER_TIMEOUT_S: Final = 5.0
 POST_TITLE_CHARS: Final = 250
 ALT_CHARS: Final = 1000  # the platform's longest alt text
 # A number written as text, which the spec reads as one under its parse rule.
 _NUMERIC: Final = re.compile(r"[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?")
+# The keys each object of a spec may hold, as Loom writes it.
+_SPEC_KEYS: Final = frozenset({"$schema", "title", "data", "mark", "encoding"})
+_MARK_KEYS: Final = frozenset({"type"})
+_DATA_KEYS: Final = frozenset({"values", "format"})
+_FORMAT_KEYS: Final = frozenset({"parse"})
+_PARSE_KEYS: Final = frozenset({"y"})
+_ENCODING_KEYS: Final = frozenset({"x", "y", "color", "xOffset", "theta"})
+_CHANNEL_KEYS: Final = frozenset({"field", "type", "title", "sort"})
+_OFFSET_KEYS: Final = frozenset({"field"})
+_ROW_KEYS: Final = frozenset({"x", "y", "color"})
+# The channels a pie encodes, and those bars, lines and points need and may add.
+_ARC_CHANNELS: Final = frozenset({"theta", "color"})
+_XY_NEEDED: Final = frozenset({"x", "y"})
+_XY_CHANNELS: Final = frozenset({"x", "y", "color", "xOffset"})
 
 Fault = Literal["spec", "series", "values", "render", "timeout"]
 Scalar = str | int | float | bool | None
@@ -170,7 +190,7 @@ def _only(value: object, keys: frozenset[str]) -> Mapping[str, Any]:
 def _channel(value: object, field: str, types: Sequence[str]) -> tuple[str, str]:
     """An encoding channel as Loom writes one, on `field`, of one of `types`, titled and
     unsorted: its type and title."""
-    ch = _only(value, frozenset({"field", "type", "title", "sort"}))
+    ch = _only(value, _CHANNEL_KEYS)
     kind, title = ch.get("type"), ch.get("title")
     if ch.get("field") != field or ch.get("sort") is not None or kind not in types:
         raise ChartError("spec")
@@ -184,19 +204,19 @@ def _axes(encoding: Mapping[str, Any], mark: str) -> tuple[str, str, str | None,
     x; bars', lines' or points' colour splitting the rows into series, bars of one x
     standing side by side (`xOffset`)."""
     if mark == "arc":
-        if encoding.keys() != {"theta", "color"}:
+        if encoding.keys() != _ARC_CHANNELS:
             raise ChartError("spec")
         _, y = _channel(encoding["theta"], "y", ("quantitative",))
         _, x = _channel(encoding["color"], "x", ("nominal",))
         return x, y, None, "ordinal"
-    if not {"x", "y"} <= encoding.keys() <= {"x", "y", "color", "xOffset"}:
+    if not _XY_NEEDED <= encoding.keys() <= _XY_CHANNELS:
         raise ChartError("spec")
     types = ("ordinal",) if mark == "bar" else ("ordinal", "temporal", "quantitative")
     x_type, x = _channel(encoding["x"], "x", types)
     _, y = _channel(encoding["y"], "y", ("quantitative",))
     color = _channel(encoding["color"], "color", ("nominal",))[1] if "color" in encoding else None
     if "xOffset" in encoding:
-        offset = _only(encoding["xOffset"], frozenset({"field"}))
+        offset = _only(encoding["xOffset"], _OFFSET_KEYS)
         if mark != "bar" or color is None or offset.get("field") != "color":
             raise ChartError("spec")
     return x, y, color, cast(XType, x_type)
@@ -255,28 +275,26 @@ def check_spec(chart: AssistantChart) -> _Model:
     writes, with the chart's mark, inline values only and at most `MAX_VALUES` of them;
     `values` for a y that is no number or a pie slice below zero; `series` for more
     series, or slices, than `MAX_SERIES`."""
-    spec = _only(chart.spec, frozenset({"$schema", "title", "data", "mark", "encoding"}))
+    spec = _only(chart.spec, _SPEC_KEYS)
     if spec.get("$schema") != VEGA_LITE_V5 or not isinstance(spec.get("title"), str):
         raise ChartError("spec")
-    mark = _only(spec.get("mark"), frozenset({"type"})).get("type")
+    mark = _only(spec.get("mark"), _MARK_KEYS).get("type")
     if mark not in MARKS or mark != chart.mark:
         raise ChartError("spec")
-    data = _only(spec.get("data"), frozenset({"values", "format"}))
+    data = _only(spec.get("data"), _DATA_KEYS)
     values = data.get("values")
     if not isinstance(values, list) or len(values) > MAX_VALUES:
         raise ChartError("spec")
     parse = "format" in data
-    if parse and _only(
-        _only(data["format"], frozenset({"parse"})).get("parse"), frozenset({"y"})
-    ) != {"y": "number"}:
-        raise ChartError("spec")
-    x_title, y_title, color_title, x_type = _axes(
-        _only(spec.get("encoding"), frozenset({"x", "y", "color", "xOffset", "theta"})), mark
-    )
+    if parse:
+        rule = _only(_only(data["format"], _FORMAT_KEYS).get("parse"), _PARSE_KEYS)
+        if rule != {"y": "number"}:
+            raise ChartError("spec")
+    x_title, y_title, color_title, x_type = _axes(_only(spec.get("encoding"), _ENCODING_KEYS), mark)
     points: list[PlotPoint] = []
     texts: list[str] = []
     for value in values:
-        row = _only(value, frozenset({"x", "y", "color"}))
+        row = _only(value, _ROW_KEYS)
         x, written = _scalar(row.get("x")), _scalar(row.get("y"))
         y = _y_value(written, parse)
         if mark == "arc" and y is not None and y < 0:
@@ -377,14 +395,16 @@ def _x_axis(model: _Model, left: float, right: float) -> _XAxis:
     width = right - left
     if model.x_type == "ordinal":
         # Bands in first-seen order: the query's order, never sorted.
+        keys = [_key(p.x) for p in model.points]
         index: dict[str, int] = {}
         names: list[str] = []
-        for p in model.points:
-            if index.setdefault(_key(p.x), len(names)) == len(names):
+        for key, p in zip(keys, model.points, strict=True):
+            if key not in index:
+                index[key] = len(names)
                 names.append(text_of(p.x))
         band = width / max(1, len(names))
         centre = [left + band * (i + 0.5) for i in range(len(names))]
-        at = tuple(centre[index[_key(p.x)]] for p in model.points)
+        at = tuple(centre[index[key]] for key in keys)
         return _XAxis(at, _thinned(list(zip(centre, names, strict=True)), width), band)
     read = _time if model.x_type == "temporal" else _number
     values = [read(p.x) for p in model.points]
@@ -438,15 +458,11 @@ def _marks(model: _Model, x: _XAxis, y: Callable[[float], float], base: float) -
             run.sort(key=lambda item: item[1])
         color = PALETTE[k]
         if model.mark == "line":
-            # A gap breaks the line.
-            segment: list[tuple[float, float]] = []
-            for p, at in [*run, (PlotPoint(None, None, name), 0.0)]:
-                if p.y is not None:
-                    segment.append((at, y(p.y)))
-                    continue
+            # A gap breaks the line: each run of points between gaps is one line.
+            for _, points in itertools.groupby(run, key=lambda item: item[0].y is None):
+                segment = tuple((at, y(p.y)) for p, at in points if p.y is not None)
                 if len(segment) > 1:
-                    drawn.append(Path(tuple(segment), color, 2))
-                segment = []
+                    drawn.append(Path(segment, color, 2))
         drawn += [Marker(at, y(p.y), _shape(k), color) for p, at in run if p.y is not None]
     return drawn
 
@@ -653,12 +669,19 @@ async def post_charts(
     """Each chart of the answer right after it, at `target`, where the answer went: as an
     image, or as its rows while `enabled` is off or when it cannot be drawn or posted. A
     chart never fails the answer: rows the platform refused are logged and the turn goes
-    on."""
+    on. A chart whose answer was deleted before it posted ends the charts."""
     place = runner.progress_place(turn)
     for chart in answer.charts:
         reason = await _post_chart(runner, turn, answer, chart, target, place, enabled=enabled)
-        result = "posted" if not reason else "rows"
-        logs.info("chart", turn_id=turn.turn_id, run_id=answer.run_id, result=result, reason=reason)
+        result = "deleted" if reason is None else "rows" if reason else "posted"
+        logs.info(
+            "chart", turn_id=turn.turn_id, run_id=answer.run_id, result=result, reason=reason or ""
+        )
+        if reason is None:
+            return
+    if answer.charts:
+        # A Delete that read the record before the last chart was recorded missed it.
+        await feedback.answer_deleted(runner, turn.turn_id)
 
 
 async def _post_chart(
@@ -670,19 +693,14 @@ async def _post_chart(
     place: ir.Place | None,
     *,
     enabled: bool,
-) -> str:
-    """Post one chart; "" once its image posted, else why it posted as rows."""
-    if not enabled:
-        return await _post_rows(runner, turn, answer, chart, target, place, "chart_rows", "off")
-    try:
-        png = await asyncio.wait_for(asyncio.to_thread(render_png, chart), RENDER_TIMEOUT_S)
-    except ChartError as e:
-        fault: str = e.reason
-    except TimeoutError:
-        fault = "timeout"
-    except Exception:  # noqa: BLE001 — a chart that cannot be drawn never fails the answer
-        fault = "render"
-    else:
+) -> str | None:
+    """Post one chart once it is drawn, unless its answer was deleted by then, which also
+    deletes a chart posted before it; "" once its image posted, else why it posted as
+    rows, None when the answer is gone."""
+    png, fault = await _draw(chart) if enabled else (None, "off")
+    if await feedback.answer_deleted(runner, turn.turn_id):
+        return None
+    if png is not None:
         title, alt = chart.title[:POST_TITLE_CHARS], alt_text(chart)
         try:
             file = await runner.adapter.upload(png, title=title, alt=alt)
@@ -696,10 +714,21 @@ async def _post_chart(
             return ""
         except PlatformError as e:
             logs.warning("chart_upload_failed", turn_id=turn.turn_id, error=e.code)
-            return await _post_rows(
-                runner, turn, answer, chart, target, place, "chart_upload_failed", "upload"
-            )
-    return await _post_rows(runner, turn, answer, chart, target, place, "chart_failed", fault)
+            fault = "upload"
+    return await _post_rows(runner, turn, answer, chart, target, place, fault)
+
+
+async def _draw(chart: AssistantChart) -> tuple[bytes | None, str]:
+    """The chart's PNG, drawn in a worker thread within `RENDER_TIMEOUT_S`; else None and
+    why it was not."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(render_png, chart), RENDER_TIMEOUT_S), ""
+    except ChartError as e:
+        return None, e.reason
+    except TimeoutError:
+        return None, "timeout"
+    except Exception:  # noqa: BLE001 — a chart that cannot be drawn never fails the answer
+        return None, "render"
 
 
 async def _post_rows(
@@ -709,15 +738,15 @@ async def _post_rows(
     chart: AssistantChart,
     target: Target,
     place: ir.Place | None,
-    entry: str,
     reason: str,
 ) -> str:
-    """Post the chart's rows under `entry`; `reason`, counted."""
+    """Post the chart's rows under the entry for `reason`; `reason`, counted."""
+    entry = _ROWS_ENTRY.get(reason, "chart_failed")
     metrics.CHART_FALLBACKS.add(1, {"reason": reason})
     table, more = rows_table(chart)
     vars = {
         "title": chart.title[:POST_TITLE_CHARS],
-        "rows": inventory.table_text(table),
+        "rows": inventory.table_var(table),
         "more": inventory.text("chart_more_rows", {"n": f"{more:,}"}) if more else "",
     }
     try:

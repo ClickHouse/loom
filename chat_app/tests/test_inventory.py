@@ -410,7 +410,7 @@ def test_an_image_a_table_and_a_button_s_label_and_confirmation_fill_in(
 
 def test_a_table_var_keeps_each_cell_on_its_row() -> None:
     table = ir.Table(("month", "count"), (("2026-01", "12"), ("a\tb\nc", "7")))
-    assert inventory.table_text(table) == "month\tcount\n2026-01\t12\na b c\t7"
+    assert inventory.table_var(table) == "month\tcount\n2026-01\t12\na b c\t7"
 
 
 def test_a_dialog_takes_its_words_and_is_sealed() -> None:

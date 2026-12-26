@@ -37,7 +37,7 @@ from loom_chat_app.renderer.ir import _SEAL
 NodeKind = Literal["text", "lines", "context", "markdown", "table", "image", "alt", "title"]
 _IMAGE: Final = frozenset({"image", "alt", "title"})
 # A table node's text holds one row per line, its cells split by tabs, the header first
-# (`table_text`).
+# (`table_var`).
 _CELL: Final = "\t"
 
 
@@ -79,7 +79,7 @@ def note_vars(entry_id: str, help_pointer: str, request_id: str) -> dict[str, st
     return {name: known[name] for name in var_names(entry_id)}
 
 
-def table_text(table: ir.Table) -> str:
+def table_var(table: ir.Table) -> str:
     """A table as a table node's var: one row per line, the header first, each cell's tabs
     and line breaks as spaces."""
 

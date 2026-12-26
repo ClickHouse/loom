@@ -4,23 +4,26 @@ turn's row aged out, only an admin may, and only the clicked message goes."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 
 import pytest
 from adapters.second import SecondPlatform
+from conftest import eventually
 from core.turns import both_passes, put, turn
 from fake_loom import FakeLoom
-from loom_chat_app import inventory, metrics
-from loom_chat_app.adapters.base import PlatformError, PlatformEvent, Target
+from loom_chat_app import charts, inventory, metrics
+from loom_chat_app.adapters.base import PlatformError, PlatformEvent, Posted, Target
 from loom_chat_app.adapters.slack import blocks
 from loom_chat_app.adapters.testing import MemoryPlatform, MemoryPost
 from loom_chat_app.feedback import Feedback
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
-from loom_chat_app.store.base import Store
+from loom_chat_app.store.base import Store, posted_item
 from test_charts import EVENT
 
 CONFIRM = ir.Confirm(
@@ -186,7 +189,9 @@ async def test_a_delete_the_platform_refuses_keeps_what_is_left_for_the_next_cli
     platform.fail["delete"] = [PlatformError("ratelimited", retryable=True)]
     await Feedback(runner).handle(delete(answer, "member-1"))
     assert deletions == {"failed": 1}
-    assert len((await turn(store, tid)).marks["posted"]) == 3
+    # The answer the platform kept stays recorded; the chart's file and message went.
+    [kept] = (await turn(store, tid)).marks["posted"]
+    assert kept["key"] == answer.posted.key
     await Feedback(runner).handle(delete(answer, "member-1"))
     assert [p.payload.entry for p in platform.posts] == ["delete_failed"]
     assert platform.files == [] and (await turn(store, tid)).marks["posted"] == []
@@ -210,3 +215,91 @@ async def test_past_the_turn_s_retention_an_admin_deletes_only_the_clicked_messa
     assert len(platform.files) == 1
     assert platform.deleted[-1].key == answer.posted.key
     assert platform.posts[0].target == Target("dm-1", "m1")
+
+
+def answer_post(platform: MemoryPlatform) -> MemoryPost:
+    [answer] = [p for p in platform.posts if p.payload.entry == "answer"]
+    return answer
+
+
+async def test_a_delete_while_a_chart_is_drawn_posts_no_chart(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    deletions: Counter[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = make_runner()
+    drawing, drawn = threading.Event(), threading.Event()
+
+    def held(chart: object) -> bytes:
+        drawing.set()
+        drawn.wait(5)
+        return b"png"
+
+    monkeypatch.setattr(charts, "render_png", held)
+    fake_loom.charts = [EVENT["chart"]]
+    tid = await put(store, platform)
+    answering = asyncio.create_task(both_passes(store, runner))
+    await eventually(drawing.is_set)
+    await Feedback(runner).handle(delete(answer_post(platform), "member-1"))
+    drawn.set()
+    await answering
+    assert platform.posts == [] and platform.files == [] and "upload" not in platform.calls
+    assert (await turn(store, tid)).marks["posted"] == []
+    assert deletions == {"deleted": 1}
+
+
+async def test_a_chart_posted_while_its_answer_is_deleted_is_deleted_too(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    deletions: Counter[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = make_runner()
+    upload = platform.upload
+
+    async def deleted_meanwhile(png: bytes, *, title: str, alt: str) -> Posted:
+        await Feedback(runner).handle(delete(answer_post(platform), "member-1"))
+        return await upload(png, title=title, alt=alt)
+
+    # The Delete runs while the chart uploads: it reads the record before the chart is in.
+    monkeypatch.setattr(platform, "upload", deleted_meanwhile)
+    fake_loom.charts = [EVENT["chart"]]
+    tid = await put(store, platform)
+    await both_passes(store, runner)
+    # The chart uploaded and posted, then went with its answer.
+    assert platform.calls.count("upload") == 1
+    assert platform.posts == [] and platform.files == []
+    assert (await turn(store, tid)).marks["posted"] == []
+    assert deletions == {"deleted": 1}
+
+
+async def test_a_chart_recorded_while_delete_runs_is_found_by_its_second_read(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    deletions: Counter[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = make_runner()
+    tid, answer = await charted(store, platform, fake_loom, runner)
+    real = platform.delete
+    late: list[Posted] = []
+
+    async def chart_meanwhile(posted: Posted) -> None:
+        # A second chart is recorded after the Delete read the record.
+        if not late:
+            late.append(await platform.upload(b"png", title="Late", alt="Late chart"))
+            await store.add_posted(tid, posted_item("", late[0].key, "file", "chart"))
+        await real(posted)
+
+    monkeypatch.setattr(platform, "delete", chart_meanwhile)
+    await Feedback(runner).handle(delete(answer, "member-1"))
+    assert platform.posts == [] and platform.files == []
+    assert (await turn(store, tid)).marks["posted"] == []
+    assert deletions == {"deleted": 1}

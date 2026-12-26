@@ -137,7 +137,7 @@ _CLEAR_POSTED = """
 UPDATE chat_turns
    SET marks = jsonb_set(marks, '{posted}', COALESCE((
          SELECT jsonb_agg(e) FROM jsonb_array_elements(COALESCE(marks->'posted', '[]'::jsonb)) e
-          WHERE NOT (e->>'part' = ANY($2::text[]))), '[]'::jsonb)),
+          WHERE NOT (e->>'key' = ANY($2::text[]))), '[]'::jsonb)),
        updated_at = now()
  WHERE turn_id = $1
 """
@@ -613,9 +613,9 @@ class PostgresStore:
         async with self._conn() as conn:
             await conn.execute(_ADD_POSTED, turn_id, dict(item), POSTED_MAX)
 
-    async def clear_posted(self, turn_id: str, parts: Collection[str]) -> None:
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
         async with self._conn() as conn:
-            await conn.execute(_CLEAR_POSTED, turn_id, list(parts))
+            await conn.execute(_CLEAR_POSTED, turn_id, list(keys))
 
     async def record_feedback_fallback(
         self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue

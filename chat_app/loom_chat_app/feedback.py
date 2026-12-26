@@ -17,7 +17,10 @@ thanked privately, once per process.
 
 Delete removes the answer's messages and its charts, files included, for everyone; only
 the asker or a workspace admin, read afresh at each click, may. Once the turn's row aged
-out, only an admin may, and only the clicked message goes.
+out, only an admin may, and only the clicked message goes. A Delete clicked while the
+answer's charts still post forgets only what it deleted and reads the record again; the
+charts' poster checks before each chart and after the last whether the answer is gone
+(`answer_deleted`), so no chart outlives its answer with no button to remove it.
 
 No log line or metric carries a voter or a clicker, and no note is logged or stored.
 """
@@ -28,7 +31,7 @@ import asyncio
 import contextlib
 import json
 import secrets
-from collections.abc import Iterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, cast
 
@@ -166,7 +169,7 @@ class Feedback:
         ref = _ref(ev.value)
         if ref is None or not ev.requester:
             return
-        with self._in_line(ref.run_id, ev.requester) as earlier:
+        async with self._in_line(ref.run_id, ev.requester) as earlier:
             vote = await self._vote(ev, ref.run_id, Target(ev.conversation, ev.thread_key))
             if vote is None:
                 return
@@ -189,26 +192,33 @@ class Feedback:
         )
         if value is None:
             return
-        with self._in_line(ref.run_id, ev.requester) as earlier:
+        async with self._in_line(ref.run_id, ev.requester) as earlier:
             vote = await self._vote(ev, ref.run_id, Target(ref.conversation, ref.thread_key))
             if vote is not None:
                 await self._submit(vote, value, note, thank=True, after=earlier)
 
-    @contextlib.contextmanager
-    def _in_line(self, run_id: str, user_id: str) -> Iterator[asyncio.Event | None]:
+    @contextlib.asynccontextmanager
+    async def _in_line(self, run_id: str, user_id: str) -> AsyncIterator[asyncio.Event | None]:
         """A place in line for the voter's labels of the run, taken on entry, so in the
         order the events came: it yields the click or dialog before it in line, set once
-        that was handled, None when there is none. A thumbs-down keeps its place while its
-        dialog opens, so the dialog's label reaches Loom after the click's."""
+        that was handled, None when there is none. A place is given up only once the one
+        before it was handled, also by an event that leaves with no label, so the line
+        holds. A thumbs-down keeps its place while its dialog opens, so the dialog's label
+        reaches Loom after the click's."""
         key = (run_id, user_id)
         earlier = self._last.get(key)
         mine = self._last[key] = asyncio.Event()
         try:
             yield earlier
         finally:
-            mine.set()
-            if self._last.get(key) is mine:
-                del self._last[key]
+            try:
+                if earlier is not None:
+                    await earlier.wait()
+            finally:
+                # Set even when the wait was cancelled, so no later event waits for ever.
+                mine.set()
+                if self._last.get(key) is mine:
+                    del self._last[key]
 
     async def _vote(self, ev: PlatformEvent, run_id: str, target: Target) -> _Vote | None:
         """The vote of the event's person, mapped to Loom; None once they were told why
@@ -328,20 +338,19 @@ class Feedback:
             await self._private(target, ev.requester, entry, {})
             await self._deleted(ev, ref, "refused" if allowed is False else "failed")
             return
-        failed = False
-        for posted in _posts(turn) or [Posted(ev.conversation, ev.key)]:
-            try:
-                await self._adapter.delete(posted)
-            except PlatformError as e:
-                if e.code not in self._adapter.SETTLED | self._adapter.GONE:
-                    logs.warning("delete_failed", error=e.code, run_id=ref.run_id)
-                    failed = True
-        if failed:
-            # What is left stays recorded, so the next click deletes it.
+        turn_id = turn.turn_id if turn is not None else None
+        done = await delete_posts(
+            self._runner, turn_id, _posts(turn) or [Posted(ev.conversation, ev.key)]
+        )
+        if done and turn_id is not None:
+            # A chart recorded while those went shows in a second read; one recorded after
+            # it finds the answer gone and deletes itself (`answer_deleted`).
+            done = await delete_posts(
+                self._runner, turn_id, _posts(await self._store.turn(turn_id))
+            )
+        if not done:
             await self._private(target, ev.requester, "delete_failed", {})
-        elif turn is not None:
-            await self._store.clear_posted(turn.turn_id, DELETED)
-        await self._deleted(ev, ref, "failed" if failed else "deleted")
+        await self._deleted(ev, ref, "deleted" if done else "failed")
 
     async def _deleted(self, ev: PlatformEvent, ref: _Ref, result: str) -> None:
         metrics.DELETIONS.add(1, {"result": result})
@@ -386,13 +395,49 @@ class Feedback:
             logs.warning("private_note_failed", kind=entry, error=e.code)
 
 
+async def delete_posts(runner: Runner, turn_id: str | None, posts: Sequence[Posted]) -> bool:
+    """Delete `posts`, a post already gone counting as deleted, and forget those deleted
+    in the turn's record; whether all went. One the platform kept stays recorded, so the
+    next Delete finds it."""
+    adapter = runner.adapter
+    deleted: list[str] = []
+    for posted in posts:
+        try:
+            await adapter.delete(posted)
+        except PlatformError as e:
+            if e.code not in adapter.SETTLED | adapter.GONE:
+                logs.warning("delete_failed", error=e.code, turn_id=turn_id or "")
+                continue
+        deleted.append(posted.key)
+    if turn_id is not None and deleted:
+        await runner.store.clear_posted(turn_id, deleted)
+    return len(deleted) == len(posts)
+
+
+async def answer_deleted(runner: Runner, turn_id: str) -> bool:
+    """Whether Delete removed the answer of a turn that still posts its charts. The charts
+    that Delete missed are deleted here, as no button is left to remove them: a Delete
+    reads the record again once it forgot the answer, so a chart it missed was recorded
+    after that read, and this check follows each chart's record."""
+    turn = await runner.store.turn(turn_id)
+    if turn is None or any(item.get("part") == "answer" for item in _held(turn)):
+        return False
+    await delete_posts(runner, turn_id, _posts(turn))
+    return True
+
+
+def _held(turn: Turn) -> list[Mapping[str, object]]:
+    """The posts the turn's record holds."""
+    held = turn.marks.get("posted")
+    return [item for item in held if isinstance(item, Mapping)] if isinstance(held, list) else []
+
+
 def _posts(turn: Turn | None) -> list[Posted]:
     """The turn's answer messages and charts, files included, as its record holds them."""
-    held = turn.marks.get("posted") if turn is not None else None
     return [
         Posted(str(item["conversation"]), str(item["key"]), _kind(item))
-        for item in (held if isinstance(held, list) else ())
-        if isinstance(item, Mapping) and item.get("part") in DELETED and item.get("key")
+        for item in (_held(turn) if turn is not None else ())
+        if item.get("part") in DELETED and item.get("key")
     ]
 
 

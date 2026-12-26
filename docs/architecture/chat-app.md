@@ -873,8 +873,15 @@ sent is acknowledged at intake, then handled by `feedback.Feedback` apart from t
 - **Delete** is allowed to the asker and to a workspace admin, read afresh at each click
   (`delete_refused`, `delete_failed` when the read fails). It deletes the answer's
   messages and charts, files included, from `marks.posted`, a post already gone
-  counting as deleted, then forgets them there. Once the turn's row aged out only an
-  admin may, and only the clicked message goes.
+  counting as deleted, and forgets there only those it deleted, so one the platform
+  kept is found by the next click. Once the turn's row aged out only an admin may, and
+  only the clicked message goes.
+- **Delete while the charts post.** Delete reads `marks.posted` again once it forgot
+  the answer and deletes what was recorded since. The charts' poster reads it before
+  each chart and after the last: once the answer is gone it posts no further chart and
+  deletes the charts recorded after Delete's second read. Every chart is recorded
+  before that check, so either Delete or the poster finds it, and no chart outlives its
+  answer with no button left to remove it.
 
 `loom.chat_app.answer_feedback{value}` counts the votes and `loom.chat_app.deletions{result}`
 the clicks on Delete. Their log lines carry the label, the result and the kind of

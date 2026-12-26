@@ -25,7 +25,7 @@ from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, memb
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
-from PIL import Image
+from PIL import Image, features
 
 # The posting cases run on the embedded store alone: what they check is not the store's.
 EMBEDDED = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -130,6 +130,12 @@ def test_a_chart_renders_a_png_of_its_size_with_no_network(
         assert png.startswith(b"\x89PNG\r\n\x1a\n")
         with Image.open(io.BytesIO(png)) as image:
             assert image.size == (charts.WIDTH, charts.HEIGHT)
+
+
+def test_the_installed_pillow_draws_text() -> None:
+    # The lock builds Pillow from source: without FreeType the charts' font cannot load,
+    # and every chart would post as rows.
+    assert features.check("freetype2")
 
 
 def test_words_that_break_a_line_draw_on_one() -> None:
