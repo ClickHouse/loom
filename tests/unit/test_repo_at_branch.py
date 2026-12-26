@@ -666,61 +666,6 @@ def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPa
     assert refused is None  # the form is a code call's: the tracker gate reads the name as given
 
 
-_OWN = "https://github.com/Acme/kj.git"
-_FORK = "https://github.com/SomeFork/kj.git"
-
-
-@pytest.mark.parametrize("branch", ["master", "26.7"])
-def test_an_entry_from_another_remote_is_never_its_repositorys_trunk(
-    monkeypatch: pytest.MonkeyPatch, branch: str
-) -> None:
-    """Fails when a fork's `main`, added after the repository and sorting before it by
-    branch or by name, holds its documents for any reader; the other members keep the
-    page's order."""
-    from datetime import datetime
-
-    from server.code.app import memory_links, repo_scope
-    from server.code.app.index import repo_documents
-    from server.code.domain.index.remote import entry_tag
-
-    def added(ns: str, on: str, day: int, remote: str) -> repos.RepoConfig:
-        at = datetime(2026, 1, day)
-        return _entry(ns, "Acme/kj", on, git_remote=remote, source="registry", created_at=at)
-
-    entries = [
-        added("code-a-fork", "main", 2, _FORK),
-        added("code-kj", branch, 1, _OWN),
-        added("code-kj-dev", "dev", 3, _OWN),
-    ]
-    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
-    monkeypatch.setattr(memory_links, "configured_repos", lambda: list(entries))
-    assert [c.namespace for c in repos.repo_members(ORG, "Acme/kj")] == [
-        "code-kj",
-        "code-a-fork",
-        "code-kj-dev",
-    ]
-    for cfg in entries:
-        assert repo_scope.trunk_namespace_of(ORG, cfg.namespace) == "code-kj"
-        assert memory_links.trunk_namespace(ORG, cfg.namespace) == "code-kj"
-        assert repo_documents._trunk_of(cfg) is entries[1]
-    assert memory_links.followed_trunks() == {(ORG, "code-kj")}
-    # its name and its namespace give the id of its own remote, whose addresses its
-    # documents have, whichever entry the registry lists first
-    monkeypatch.setattr(repo_scope, "configured_repos", lambda: list(entries))
-    own = entry_tag(_OWN, "Acme/kj")
-    assert repo_scope.repo_trunk(ORG, "Acme/kj") == ("code-kj", own)
-    for ref in ("Acme/kj", "code-kj"):
-        found = repo_scope.resolve_repository(ORG, ref)
-        assert found is not None
-        assert (f"repo:{found.repo_id}", found.code_namespace) == (own, "code-kj")
-    # an operator's entry comes before one a member added, whenever that was
-    entries[0] = _entry("code-a-fork", "Acme/kj", "main", git_remote=_FORK)
-    assert repo_scope.trunk_namespace_of(ORG, "code-kj") == "code-a-fork"
-    # and of several of the operator's, the one marked the trunk
-    entries[1] = _entry("code-kj", "Acme/kj", branch, git_remote=_OWN, trunk=True)
-    assert repo_scope.trunk_namespace_of(ORG, "code-a-fork") == "code-kj"
-
-
 # ------------------------------------------------------------------ the callers keep their answers
 #
 # The two derivations `repo_members` replaced, as they were: each caller's answer on one

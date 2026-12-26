@@ -213,7 +213,6 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_source,
     handle_code_repo_update,
     repo_add_audit_subject,
-    repo_add_branch_audit_subject,
     repo_remove_all_audit_subject,
     repo_set_access_audit_subject,
     repo_update_audit_subject,
@@ -720,7 +719,6 @@ OPERATIONS: list[Operation] = [
         idempotent=False,
         required_role=Role.ADMIN,
         audit=True,
-        audit_subject=repo_add_branch_audit_subject,
     ),
     Operation(
         name="code.repo.update",

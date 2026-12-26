@@ -162,7 +162,6 @@ TYPED_FIELDS = {
     "CodeCatchUpInput.repo",
     "CodeDraftDocInput.repo",
     "CodeDraftTargetsInput.repo",
-    "CodeRepoAddInput.repo_name",
     "CodeReposInput.repo",
     "CodeReposInput.repos",
     "CodeWhyInput.repo",
@@ -194,7 +193,6 @@ _REGISTERS = "registers a remote: `parse_remote` refuses a URL with credentials 
 _ALLOWLISTED = "an allowlisted Org/repo, refused by pattern with its position"
 EXCEPTIONS = {
     "CodeRepoAddInput.repo": _REGISTERS,
-    "CodeRepoAddBranchInput.git_remote": _REGISTERS,
     "CodeRepoRemoteBranchesInput.repo": _REGISTERS,
     "CodeRepoUpdateInput.repo": (
         "refused when named (REMOVE_AND_ADD) with a text that holds no part of it: never read"

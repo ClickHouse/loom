@@ -242,9 +242,6 @@ export async function addCodeRepo(
     /** What the namespace of each index is made of in place of the repository's own name:
      *  `code-<name>`, or `code-<name>-<branch>` off `main` and `master`. */
     name?: string;
-    /** The new name, for an add that gives a remote indexed here a second one: refused with
-     *  `CONFIRM_REQUIRED` until it is sent. */
-    confirm?: string;
   },
 ): Promise<CodeRepoAddResult> {
   return post<CodeRepoAddResult>("/v1/code.repo.add", { org, ...body });

@@ -381,8 +381,6 @@ def test_refine_touches_only_what_presence_floored() -> None:
 
 
 class _Cfg:
-    git_remote = ""
-
     def __init__(self, ns: str, branch: str, repo: str = "ClickHouse/ClickHouse") -> None:
         self.namespace, self.git_branch, self.repo, self.org = ns, branch, repo, ORG
 

@@ -437,11 +437,14 @@ async def _reuse_from(org: str, namespace: str) -> str:
     return namespace
 
 
-def _way_to_another_namespace(indexer: str = "local") -> str:
-    """The clause that ends the refusal of a taken namespace with the way to another one:
-    the `name` an add or a branch add gives. A shipment fits an entry another Loom
-    instance indexes only when both have one namespace (`path_snapshot.shape_of`), so an
-    external entry added under another name alone would never get an index."""
+def _way_to_another_namespace(indexer: str = "local", base_namespace: str = "") -> str:
+    """The clause that ends the refusal of a taken namespace with the way to another one;
+    '' for a branch added from an entry (`base_namespace`), which takes that entry's stem
+    and has no name to give. A shipment fits an entry another Loom instance indexes only
+    when both have one namespace (`path_snapshot.shape_of`), so an external entry added
+    under another name alone would never get an index."""
+    if base_namespace:
+        return ""
     if indexer == "external":
         return (
             "; a shipment fits an entry only under the namespace of the indexer's own "
@@ -504,41 +507,6 @@ async def _require_settings_fleet(columns: Mapping[str, Any]) -> None:
     await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
 
 
-async def _require_name_fleet(org: str, repo: str, git_remote: str) -> None:
-    """A `repo` name that is not the remote's own, and an entry whose name another remote
-    has here or whose remote has another name here, whichever came first, are stored only
-    once every live process runs this build's migration: an older one keeps a name's
-    documents at the namespace that sorts first, whatever its remote, and takes a
-    collection for any name. 503 `rollout_incomplete` until then, and nothing is
-    written."""
-    want = repo_key(repo, git_remote)
-    if not docs.another_name(repo, git_remote) and all(
-        c.org != org or (c.repo == repo) == (repo_key(c.repo, c.git_remote) == want)
-        for c in code_repos.configured_repos()
-    ):
-        return
-    from server.core.ch import get_client
-
-    await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
-
-
-def _require_one_spelling(org: str, repo: str) -> None:
-    """BAD_REPO for a name spelled as no entry here spells it, while one spells it another
-    way (`Acme/Widgets` and `acme/widgets`), the remote's own or not: the two would be two
-    repositories, and a lookup by either name answers one of them."""
-    named = docs.repo_id("/", repo)
-    held = {
-        c.repo
-        for c in code_repos.configured_repos()
-        if named and c.org == org and docs.repo_id("/", c.repo) == named
-    }
-    if held and repo not in held:
-        raise ValidationError(
-            f"this repository is written {quoted_name(min(held))} here: send that as `repo_name`",
-            code="BAD_REPO",
-        )
-
-
 def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     """The account-claim name of one repository branch: the repository as `_indexed` reads
     it. A colon is no part of a namespace, so no namespace's claim is the same."""
@@ -582,7 +550,7 @@ class _AddedFrom:
 
 @asynccontextmanager
 async def _branch_claimed(
-    org: str, repo: str, git_remote: str, branch: str, by_path: bool, confirm: str | None = None
+    org: str, repo: str, git_remote: str, branch: str, by_path: bool
 ) -> AsyncIterator[None]:
     """Hold the claim of the repository's branch, with the branch found free under it.
     One add of a repository's branch at a time, whatever namespace each would get: the
@@ -591,23 +559,11 @@ async def _branch_claimed(
     that of the entry a branch is added from, so none waits on another. An entry added
     by path (`by_path`) first claims its name with no branch, which no branch's claim
     is: two paths can get one name, and of two such adds at once, on whatever branches,
-    one finds the name free. So does an add that may give its remote a second name
-    (`confirm` given), which is asked about once the branch is found free
-    (`_require_name_confirmed`): of two at once, one finds the other's name. It claims the
-    name it stores next, in any spelling (`_require_one_spelling`): of two remotes added at
-    once under one name, the later one finds the other and is registered after it
-    (`repo_registry._registered_at`)."""
+    one finds the name free."""
     named = (
-        account_change(org, _branch_claim_key(repo, git_remote, ""))
-        if by_path or confirm is not None
-        else nullcontext()
+        account_change(org, _branch_claim_key(repo, git_remote, "")) if by_path else nullcontext()
     )
-    stored = (
-        account_change(org, "repository:" + (docs.repo_id("/", repo) or json.dumps(repo)))
-        if confirm is not None
-        else nullcontext()
-    )
-    async with named, stored, account_change(org, _branch_claim_key(repo, git_remote, branch)):
+    async with named, account_change(org, _branch_claim_key(repo, git_remote, branch)):
         # A failed refresh keeps the old snapshot, which can miss a competing add.
         if not await reg.read_registry():
             raise GrantBusyError("the self-service registry cannot be read; retry shortly")
@@ -620,45 +576,7 @@ async def _branch_claimed(
                 "join it instead",
                 code="REPO_EXISTS",
             )
-        _require_one_spelling(org, repo)
-        if confirm is not None:
-            _require_name_confirmed(org, repo, git_remote, confirm)
         yield
-
-
-def _require_name_confirmed(org: str, repo: str, git_remote: str, confirm: str) -> None:
-    """CONFIRM_REQUIRED for an add, or a branch add from another remote, that gives a remote
-    a second name in the org, until `confirm` is that name. An operator's configuration may
-    give one too and is not asked. The other name and its namespace are not told: they may
-    be restricted."""
-    want = repo_key(repo, git_remote)
-    listed = [c for c in code_repos.configured_repos() if c.org == org]
-    names = {c.repo for c in listed if repo_key(c.repo, c.git_remote) == want}
-    if not names or repo in names or confirm.strip() == repo:
-        return
-    if any(c.repo == repo for c in listed):  # a repository here, so far from other remotes
-        raise ValidationError(
-            "this remote is already indexed here under another name. The branch would join "
-            f"{quoted_name(repo)} and not the repository the remote has here. Both go by the "
-            "remote's id (repo:<id>): a memory tagged with it counts as about either, and a "
-            "lookup by it answers only one of them. To add the branch to the remote's own "
-            "repository, add it from an index of that one; to go on, send "
-            f"{quoted_name(repo)} in `confirm`",
-            code="CONFIRM_REQUIRED",
-            repo_name=repo,
-        )
-    raise ValidationError(
-        f"this remote is already indexed here under another name. {quoted_name(repo)} would "
-        "be a repository of its own: its documents and decisions are kept in its own "
-        "namespace, for that namespace's readers. What goes by the remote stays common to "
-        "both: a memory tagged with the repository's id (repo:<id>) counts as about either, "
-        "and a lookup by that id or by the remote answers only one of them, which may be "
-        "the new one. Only the name the remote itself gives can have its documents in a "
-        "collection. To add a branch to the repository already here, use "
-        "code.repo.add_branch; to go on, send the new name in `confirm`",
-        code="CONFIRM_REQUIRED",
-        repo_name=repo,
-    )
 
 
 @pg_registry.landing()
@@ -674,14 +592,12 @@ async def _register(
     entry: EntryKeywords | _AddedFrom,
     indexer: str = "local",
     by_path: bool = False,
-    confirm: str | None = None,
 ) -> CodeRepoAddOutput:
     """Register `repo` @ `branch` as `namespace`, under the repository branch's claim
     (`_branch_claimed`; `by_path` for an entry added by path) and the account claims.
     `entry`: the other keywords of `_store_entry`. A plain add gives them. A branch added
     from an entry gives where they are read (`_AddedFrom`): under that entry's account
-    claim, held beside the branch's own. `confirm`: what the call sent, for a second name of
-    a remote (`_require_name_confirmed`); None asks nothing."""
+    claim, held beside the branch's own."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
     from server.code.app.index.registry import sync_maintainers
@@ -689,8 +605,7 @@ async def _register(
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
-    async with _branch_claimed(org, repo, git_remote, branch, by_path, confirm):
-        await _require_name_fleet(org, repo, git_remote)
+    async with _branch_claimed(org, repo, git_remote, branch, by_path):
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name
         # (`accounts_change`), as each holder of several account claims takes them, so no
@@ -804,7 +719,7 @@ async def _store_entry(
     if await _namespace_taken(org, namespace):
         raise ValidationError(
             f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)"
-            + _way_to_another_namespace(indexer),
+            + _way_to_another_namespace(indexer, base_namespace),
             code="REPO_EXISTS",
         )
     await _require_branch_claim_fleet(name_stem)
@@ -993,12 +908,10 @@ async def _add_extra_branches(
     reuse_from: str = "",
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """The other branches chosen at add time, each its own
-    index sharing the mirror, stored under the name the first was (`_stored_repo`), copying
-    vectors from `reuse_from`; none is marked the trunk. Refusals are per branch and never
-    undo the ones already registered."""
+    index sharing the mirror and copying vectors from `reuse_from`; none is marked the
+    trunk. Refusals are per branch and never undo the ones already registered."""
     from server.identity.app.namespace import reaches_new_name
 
-    stored = _stored_repo(input, repo, by_path=by_path)
     also: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
     for raw in input.branches:
@@ -1011,7 +924,7 @@ async def _add_extra_branches(
         if not await _repo_room(input.org):
             skipped.append({"branch": branch, "reason": "the org's repository quota is reached"})
             continue
-        namespace = reg.namespace_for(stored, branch, input.name)
+        namespace = reg.namespace_for(repo, branch, input.name)
         # Before the remote job: the answer reads the token, not what is indexed.
         if not await reaches_new_name(input.org, namespace):
             skipped.append({"branch": branch, "reason": f"this token does not write {namespace}"})
@@ -1040,7 +953,7 @@ async def _add_extra_branches(
             out = await _register(
                 org=input.org,
                 namespace=namespace,
-                repo=stored,
+                repo=repo,
                 git_remote=git_remote,
                 provider=provider,
                 branch=branch,
@@ -1059,7 +972,6 @@ async def _add_extra_branches(
                     name_stem=input.name,
                 ),
                 by_path=by_path,
-                confirm=input.confirm,
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
@@ -1156,43 +1068,6 @@ def _remote_of(repo: str, hint: str = "") -> tuple[str, str, str]:
         raise ValidationError(f"{e}{hint}", code="BAD_REPO") from None
 
 
-def _stored_repo(input: CodeRepoAddInput, repo: str, *, by_path: bool = False) -> str:
-    """The name an add stores its entry under: `repo_name` where the call gives one, as an
-    operator's entry names its repository with `repo`, else `repo`, the name the remote
-    gives. The remote still decides which branch is which (`repo_key`): a branch indexed
-    under one name is not indexed again under another. `BAD_REPO` for a name an add by
-    path is given, since such an entry is its name (`_require_name_of_one_checkout`), for
-    one of the form kept for those entries, and for one no lookup by name finds."""
-    from server.code.app.repos import repo_slug
-    from server.code.domain.index.remote import is_path_repo
-
-    name = input.repo_name.strip()
-    if not name:
-        return repo
-    if by_path:
-        raise ValidationError(
-            "a repository added by path is named by its path and takes no repo_name",
-            code="BAD_REPO",
-        )
-    if is_path_repo(name) or is_path_repo(repo_key(name, "")):
-        raise ValidationError(
-            "repo_name must not read as local/<10 hex>/<name>, the name of a repository "
-            "added by path",
-            code="BAD_REPO",
-        )
-    if not repo_slug(name):
-        raise ValidationError(
-            "repo_name is written owner/name: a repository is looked up by its owner and name",
-            code="BAD_REPO",
-        )
-    if not input.name and reg.namespace_for(name, "main") == "code":
-        raise ValidationError(
-            "repo_name gives no namespace stem; name the namespace with `name`",
-            code="BAD_NAMESPACE",
-        )
-    return name
-
-
 def _require_branch_name(branch: str) -> None:
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -1278,8 +1153,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     if explicit and input.name:
         raise ValidationError("give either name or index_namespace", code="BAD_NAMESPACE")
     await _require_branch_claim_fleet(input.name)
-    stored = _stored_repo(input, repo)
-    namespace = explicit or reg.namespace_for(stored, branch, input.name)
+    namespace = explicit or reg.namespace_for(repo, branch, input.name)
     if reason := _refused_name(namespace):
         raise ValidationError(f"index_namespace: {reason}", code="BAD_NAMESPACE")
     from server.identity.app.namespace import refuse_unreached_name
@@ -1297,7 +1171,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     return await _register(
         org=input.org,
         namespace=namespace,
-        repo=stored,
+        repo=repo,
         git_remote=git_remote,
         provider=provider,
         branch=branch,
@@ -1314,7 +1188,6 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             base_namespace=await _reuse_from(input.org, input.embed_reuse_from),
             columns=_indexing_columns(input) | {"trunk": int(input.trunk)},
         ),
-        confirm=input.confirm,
         indexer="external",
     )
 
@@ -1339,7 +1212,6 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_branch_claim_fleet(input.name)
     token, proxy_identity = input.access_token, input.git_proxy_identity
     repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
-    stored = _stored_repo(input, repo, by_path=by_path)
     reuse_from = await _reuse_from(input.org, input.embed_reuse_from)
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
@@ -1358,7 +1230,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
                 _HEAD_NAMES_NO_BRANCH if by_path else _NO_DEFAULT_BRANCH, code="BAD_BRANCH"
             )
     _require_branch_name(branch)
-    namespace = reg.namespace_for(stored, branch, input.name)
+    namespace = reg.namespace_for(repo, branch, input.name)
     from server.identity.app.namespace import refuse_unreached_name
 
     # Before the branch's remote read: a name outside the token's reach costs no job.
@@ -1384,7 +1256,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
-            f"the namespace {namespace} that {stored} @ {branch} would get is taken in this org"
+            f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org"
             + _way_to_another_namespace(),
             code="REPO_EXISTS",
         )
@@ -1394,7 +1266,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     out = await _register(
         org=input.org,
         namespace=namespace,
-        repo=stored,
+        repo=repo,
         git_remote=git_remote,
         provider=provider,
         branch=branch,
@@ -1413,7 +1285,6 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             name_stem=input.name,
         ),
         by_path=by_path,
-        confirm=input.confirm,
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -1439,17 +1310,6 @@ def repo_remove_all_audit_subject(input: CodeRepoRemoveAllInput, response: Any) 
     refused = response["refused"]
     subject["retired_not_erased"] = [r["namespace"] for r in refused if r.get("retired")]
     subject["refused"] = [r["namespace"] for r in refused if not r.get("retired")]
-    return subject
-
-
-def repo_add_branch_audit_subject(input: CodeRepoAddBranchInput, response: Any) -> dict[str, Any]:
-    """What a branch add's audit row records: the input as any op's is shaped
-    (`audit.input_subject`) without the access token, and whether one was given
-    (`authenticated`)."""
-    from server.observability import audit
-
-    subject = audit.input_subject(input.model_copy(update={"access_token": ""}))
-    subject["authenticated"] = bool(input.access_token)
     return subject
 
 
@@ -2185,7 +2045,8 @@ async def _branch_source(
     all: a repository index whose stored token opens, one this deployment fetches, the
     rule of an entry added by path (`_require_path_entry_read`, asked of the row as read;
     such an entry stores no token, so none is opened and none is missed), every build
-    taking the branch claim when a stem is inherited, and a sandbox."""
+    taking the branch claim when a stem is inherited, a sandbox, and the platform admin a
+    git proxy identity asks for."""
     from server.code.domain.index.repos import repo_for_namespace
 
     await reg.refresh_db_repos(force=True)
@@ -2205,6 +2066,11 @@ async def _branch_source(
     stem = reg.inherited_stem(src)
     await _require_branch_claim_fleet(stem)
     await _require_sandbox()
+    # The branch inherits the entry's git proxy identity: as for naming one in an add.
+    _require_git_proxy_admin(
+        src.git_proxy_identity,
+        f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
+    )
     return listed, src, current, stem
 
 
@@ -2276,19 +2142,11 @@ async def _taken_from(
 
 
 async def _branch_keywords(
-    input: CodeRepoAddBranchInput,
-    src: Any,
-    current: dict[str, Any] | None,
-    *,
-    reuse_from: str,
-    stem: str,
+    input: CodeRepoAddBranchInput, src: Any, current: dict[str, Any] | None, *, reuse_from: str
 ) -> EntryKeywords:
     """What a branch add registers its branch with: what the branch takes from the entry
-    `src` (`_taken_from`), with what the call names in its place. For `git_remote` that is
-    the call's own token and no proxy identity (`_branch_remote`), and yes to the trunk's
-    readers is stored undecided: the branch's trunk is that remote's, not the one whose
-    readers read `src` (`_branch_inheritance`). Then the namespace vectors are copied from
-    (`reuse_from`), the name `stem` and the indexing rules (`_branch_rules`).
+    `src` (`_taken_from`), with the namespace vectors are copied from (`reuse_from`) and the
+    fields the call names (`_branch_rules`) in place of the entry's.
     RESTRICTED_NOT_ORG_READABLE where the call names `org_readable` and the access the
     branch takes is restricted."""
     taken = await _taken_from(input, src, current)
@@ -2296,52 +2154,7 @@ async def _branch_keywords(
         raise ValidationError(
             "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
         )
-    _, token, proxy_identity, _ = _branch_remote(src, input)
-    inherits = taken["inherits_trunk_access"]
-    if input.git_remote.strip() and inherits == inheritance.YES:
-        inherits = inheritance.UNDECIDED
-    return {
-        "classification": taken["classification"],
-        "join_policy": taken["join_policy"],
-        "github_token": token,
-        "git_proxy_identity": proxy_identity,
-        "base_namespace": reuse_from,
-        "name_stem": stem,
-        "inherits_trunk_access": inherits,
-        **_branch_rules(src, input),
-    }
-
-
-def _branch_remote(
-    src: code_repos.RepoConfig, input: CodeRepoAddBranchInput
-) -> tuple[str, str, str, str]:
-    """(remote, token, git proxy identity, provider) a branch is fetched with: its
-    index's, or for `git_remote` that remote with the `access_token` given (none when
-    none is) and no proxy identity, as an operator's entry under the same `repo` names
-    its own. BAD_REPO for an `access_token` without `git_remote`, for a remote
-    `code.repo.add` does not take as a URL or GitHub name, for the index's own remote,
-    and for an index added by path, which is named by its path."""
-    from server.code.app.index.gitrepo import is_path_entry
-
-    given = input.git_remote.strip()
-    if not given:
-        if input.access_token:
-            raise ValidationError(
-                "access_token goes with git_remote: a branch of the index's own remote is "
-                "fetched with the index's token",
-                code="BAD_REPO",
-            )
-        return src.git_remote, src.github_token, src.git_proxy_identity, src.provider
-    if is_path_entry(src):
-        raise ValidationError(
-            "a repository added by path is named by its path and takes no branch from "
-            "another remote",
-            code="BAD_REPO",
-        )
-    _, remote, provider = _remote_of(given)
-    if repo_key(src.repo, remote) == repo_key(src.repo, src.git_remote):
-        raise ValidationError("git_remote is the index's own remote: leave it out", code="BAD_REPO")
-    return remote, input.access_token, "", provider
+    return {**taken, "base_namespace": reuse_from, **_branch_rules(src, input)}
 
 
 @pg_registry.landing()
@@ -2363,23 +2176,12 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
 
     _require_reach_admin(input.org_readable)
     listed, src, current, stem = await _branch_source(input)
-    git_remote, token, proxy_identity, provider = _branch_remote(src, input)
-    # A branch of the index's remote inherits its git proxy identity: as for naming one in
-    # an add. A branch from another remote fetches under none.
-    _require_git_proxy_admin(
-        proxy_identity,
-        f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
-    )
-    if input.name:
-        await _require_branch_claim_fleet(input.name)
-        stem = input.name
     reuse_from = (
         input.namespace
         if input.embed_reuse_from is None
         else await _reuse_from(input.org, input.embed_reuse_from)
     )
-    keywords = partial(_branch_keywords, input, reuse_from=reuse_from, stem=stem)
-    _require_reachable(remote := git_remote or reg.remote_for(src.repo))
+    _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -2393,7 +2195,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         )
     # Before any remote call, so an outage refuses with no traffic. The registration
     # takes none of this answer: it reads the entry again under its claim.
-    await keywords(src, current)
+    await _branch_keywords(input, src, current, reuse_from=reuse_from)
     namespace = reg.namespace_for(src.repo, branch, stem)
     from server.code.app.index.gitrepo import is_path_entry
     from server.identity.app.namespace import refuse_unreached_name
@@ -2404,12 +2206,11 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         # Before the answer that the branch is indexed, which would name the index of
         # another checkout that holds this entry's name.
         _require_name_of_one_checkout(input.org, src.repo, src.git_remote)
-    if _indexed(input.org, src.repo, git_remote, branch):
+    if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
-            f"the namespace {namespace} that {src.repo} @ {branch} would get is taken in this org"
-            + _way_to_another_namespace(),
+            f"the namespace {namespace} that {src.repo} @ {branch} would get is taken in this org",
             code="REPO_EXISTS",
         )
     await _require_repo_room(input.org)
@@ -2417,9 +2218,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     head = await _branch_head(
         src.repo,
         branch,
-        token,
-        git_remote=git_remote,
-        proxy_identity=proxy_identity,
+        src.github_token,
+        git_remote=src.git_remote,
+        proxy_identity=src.git_proxy_identity,
         by_path=by_path,
     )
     await _require_repo_room(input.org)  # again, after the remote call
@@ -2433,21 +2234,19 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
                 f"{quoted_name(input.namespace)} changed while its remote was asked, so the "
                 "branch was not registered; send the call again"
             )
-        return await keywords(entry, row)
+        return await _branch_keywords(input, entry, row, reuse_from=reuse_from)
 
     out = await _register(
         org=input.org,
         namespace=namespace,
         repo=src.repo,
-        git_remote=git_remote,
+        git_remote=src.git_remote,
         # The one the entry's index status gives: normalize_remote raises for most paths.
-        provider=provider,
+        provider=src.provider,
         branch=branch,
         remote_head=head,
         entry=_AddedFrom(input.namespace, _under_claim),
         by_path=by_path,
-        # The index's own remote has the index's name.
-        confirm=input.confirm if input.git_remote.strip() else None,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out
@@ -3879,17 +3678,7 @@ async def handle_code_repo_set_documents(
         raise ValidationError(problem, code="INVALID_LINK_RULES")
     if wanted.collection and (problem := docs.collection_problem(wanted.collection)):
         raise ValidationError(problem, code="INVALID_COLLECTION")
-    changed = wanted.collection and wanted.collection != previous.collection
-    if changed and cfg.source == "registry" and docs.another_name(cfg.repo, cfg.git_remote):
-        raise ValidationError(
-            f"{quoted_name(cfg.repo)} is not the name its remote gives, and a document's "
-            "address holds the remote's id, so in a collection its documents would be those "
-            "of the repository under the remote's own name. Leave collection empty to keep "
-            "them in the repository's own namespace, or add the remote under its own name "
-            "and place that one's",
-            code="INVALID_COLLECTION",
-        )
-    if changed:
+    if wanted.collection and wanted.collection != previous.collection:
         # A collection the option already names stays without asking again, so a
         # maintainer who no longer administers it still saves the rest of the option.
         await _require_collection(input.org, wanted.collection)

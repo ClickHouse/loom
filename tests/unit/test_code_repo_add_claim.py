@@ -34,7 +34,7 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     namespace.register hold: one that took the name meanwhile wins. The refusal of an add
     says to give the index another name; that of an entry another Loom instance indexes
     says both entries get the other namespace, since a shipment fits no other; a branch
-    added from an entry takes a `name` too, so its refusal says the same as an add's."""
+    added from an entry takes that entry's stem, so its refusal offers none."""
     held: list[str] = []
 
     @asynccontextmanager
@@ -94,7 +94,9 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     )
     of_a_branch = await refusal(base_namespace="code-x-trunk")
     assert of_a_branch["code"] == "REPO_EXISTS"
-    assert of_a_branch["message"] == of_an_add["message"]
+    assert of_a_branch["message"] == (
+        "o/x @ main is code-x, already in use here (join it if it is indexed)"
+    )
     insert.assert_not_awaited()
     emptied.assert_not_awaited()  # another's tracker links are left alone
     make.assert_not_awaited()
@@ -249,33 +251,6 @@ async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace
     assert len(claims) == 1  # the branch's only
     indexed.assert_not_called()
     insert.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_an_add_holds_the_remotes_claim_before_its_branchs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Two adds at once that give one remote two names, on two branches: the claim both
-    take first, whatever the branch or the name, lets the second find the first's. Each
-    claims its name next, then its branch."""
-    from server.core.errors import GrantBusyError
-
-    claims: list[str] = []
-
-    @asynccontextmanager
-    async def _account_change(org: str, namespace: str) -> Any:
-        claims.append(namespace)
-        yield
-
-    monkeypatch.setattr(repo_admin, "account_change", _account_change)
-    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=False))
-    remote = "https://github.com/o/x"
-    for name, branch in (("o/x", "main"), ("o/x-lite", "dev")):
-        with pytest.raises(GrantBusyError):
-            async with repo_admin._branch_claimed("dev", name, remote, branch, False, ""):
-                pass
-    first, name, main, second, lite, dev = claims
-    assert first == second and len({first, name, main, lite, dev}) == 5
 
 
 def test_the_fleet_gate_of_a_custom_name_is_the_migration_that_adds_the_stem() -> None:

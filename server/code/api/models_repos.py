@@ -362,9 +362,7 @@ class CodeRepoAddInput(BaseModel):
     for the branch with the token given (or none, for a public repository) before
     anything is written. With `indexer: external` another Loom instance builds the index
     and ships it here: no remote is read, and the entry takes the namespace and indexing
-    fields of the indexer's own entry, so its shipments fit it. `repo_name` stores the
-    entry under a name of its own, which starts a separate repository over the same
-    remote."""
+    fields of the indexer's own entry, so its shipments fit it."""
 
     org: str
     repo: str = Field(..., description=_REPO_TO_ADD)
@@ -382,22 +380,6 @@ class CodeRepoAddInput(BaseModel):
             "at most 56 characters. Default '': the repository's own name."
         ),
     )
-    repo_name: RepoReference = Field(
-        "",
-        max_length=256,
-        description=(
-            "The repository's name, as an operator's entry names it with `repo`: what groups "
-            "its branches, its trunk, its documents and its maintainers. A name other than "
-            "the remote's starts a separate repository over the same remote, with a trunk "
-            "and documents of its own; a branch indexed under either name is not indexed "
-            "again under the other. Default '': the name the remote gives (`owner/name`). "
-            "Not for a repository added by path, which is named by its path."
-        ),
-    )
-    # Must equal the name the entry is stored under (`repo_name`, else the remote's own) when
-    # the org already indexes the remote under another name, or the call is refused with
-    # CONFIRM_REQUIRED; else unused.
-    confirm: str = ""
     # `open`: any org member joins at once; `approval`: a maintainer approves each
     # request. A `restricted` repository is registered as `approval`, or `closed` when
     # its name is taken back from a closed restricted one, and so is a repository added
@@ -459,7 +441,8 @@ class CodeRepoAddInput(BaseModel):
     # Globs of the remote's branches the mirror carries besides the indexed one
     # (`release/*`), comma-separated; fetched at each pass, never indexed by this entry.
     git_extra_branches: str = Field("", max_length=1024)
-    # Whether the mirror carries the heads of the open pull requests (the PR overlay).
+    # Whether the entry has its mirror carry the heads of the open pull requests (the PR
+    # overlay). Entries of one remote share a mirror: it carries them while one asks for it.
     git_fetch_pr_heads: bool = True
     # The entry is its repository's trunk, as one on `main` or `master` is: the first
     # registered of the repository's trunks counts, never in place of an operator's trunk.
@@ -544,10 +527,7 @@ class CodeRepoAddBranchInput(BaseModel):
     existing index of that repository (the transport's ADMIN gate on it is who may
     call); the new index inherits the remote, token, prefixes, classification and join
     rule. It inherits the index's git proxy identity too, and where there is one only
-    a platform admin may add the branch. With `git_remote` the branch is fetched from
-    that remote instead, with `access_token` or none, as an operator's entry under the
-    same `repo` names a remote of its own: it joins the index's repository and takes
-    neither the index's token nor its git proxy identity."""
+    a platform admin may add the branch."""
 
     org: str
     namespace: str
@@ -576,39 +556,6 @@ class CodeRepoAddBranchInput(BaseModel):
     # The namespace whose vectors the branch's first index copies (one the caller reads);
     # None: the index it is added from.
     embed_reuse_from: str | None = None
-    # Must equal the index's repository when `git_remote` is one the org already indexes under
-    # another name, or the call is refused with CONFIRM_REQUIRED; else unused.
-    confirm: str = ""
-    git_remote: str = Field(
-        "",
-        description=(
-            "Another remote the branch is fetched from (a fork's, a mirror's): GitHub "
-            "owner/name or an HTTPS/SSH Git URL, never a path, and not the index's own. The "
-            "branch joins the index's repository, as an operator's entry with its own "
-            "`git_remote` under the same `repo` does. Default '': the index's remote."
-        ),
-    )
-    access_token: str = Field(
-        "",
-        description=(
-            "Token for a private HTTPS `git_remote`; stored encrypted, never returned. Only "
-            "with `git_remote`: a branch from another remote never takes the index's token, "
-            "so none given fetches it with none."
-        ),
-        json_schema_extra=CREDENTIAL,
-    )
-    name: str = Field(
-        "",
-        # `code-`, the stem, `-` and one branch character fill a namespace's 63 characters.
-        pattern=r"^([a-z0-9]+(-[a-z0-9]+)*)?$",
-        max_length=56,
-        description=(
-            "The stem of the branch's namespace, as `code.repo.add` takes it: `code-<name>` "
-            "for a `main` or `master` branch, `code-<name>-<branch>` for any other. Default "
-            "'': the index's stem. A branch from another remote whose name the index's own "
-            "branch has (its `main`) needs one."
-        ),
-    )
 
 
 class CodeRepoRemoveInput(BaseModel):

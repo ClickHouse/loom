@@ -1958,8 +1958,6 @@ Add a repository's branch as a new read-only index.
 | `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. |
 | `branch` | `str` | `''` | Blank asks the remote for its symbolic default branch. |
 | `name` | `str` | `''` | The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repository's path. |
-| `repo_name` | `str` | `''` | The repository's name, as an operator's entry names it with `repo`: what groups its branches, its trunk, its documents and its maintainers. |
-| `confirm` | `str` | `''` | Must equal the name the entry is stored under (`repo_name`, else the remote's own) when the org already indexes the remote under another name, or the call is refused with CONFIRM_REQUIRED; else unused. |
 | `join_policy` | `Literal['open', 'approval']` | `'open'` | `open`: any org member joins at once; `approval`: a maintainer approves each request. |
 | `classification` | `Literal['standard', 'restricted']` | `'standard'` | `standard` or `restricted` (a reader needs an approved grant and a token that names the namespace). |
 | `access_token` | `str` | `''` | Token for a private HTTPS remote; stored encrypted, never returned. |
@@ -1978,7 +1976,7 @@ Add a repository's branch as a new read-only index.
 | `scip_ts_projects` | `list[str]` | *(computed)* | The TypeScript projects (directories) when the tree's root is not one. |
 | `org_readable` | `bool` | `False` | Every member of the org reads the index, as `org_readable` does for an operator's entry; never a restricted one's. |
 | `git_extra_branches` | `str` | `''` | Globs of the remote's branches the mirror carries besides the indexed one (`release/*`), comma-separated; fetched at each pass, never indexed by this entry. |
-| `git_fetch_pr_heads` | `bool` | `True` | Whether the mirror carries the heads of the open pull requests (the PR overlay). |
+| `git_fetch_pr_heads` | `bool` | `True` | Whether the entry has its mirror carry the heads of the open pull requests (the PR overlay). |
 | `trunk` | `bool` | `False` | The entry is its repository's trunk, as one on `main` or `master` is: the first registered of the repository's trunks counts, never in place of an operator's trunk. |
 | `embed_reuse_from` | `str` | `''` | The namespace whose vectors the first index copies where the content is the same (a namespace the caller reads). |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
@@ -2020,10 +2018,6 @@ Index another branch of a repository the caller maintains.
 | `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index. |
 | `trunk` | `bool` | `False` | The branch is its repository's trunk, as for `code.repo.add`. |
 | `embed_reuse_from` | `str \| None` | `None` | The namespace whose vectors the branch's first index copies (one the caller reads); None: the index it is added from. |
-| `confirm` | `str` | `''` | Must equal the index's repository when `git_remote` is one the org already indexes under another name, or the call is refused with CONFIRM_REQUIRED; else unused. |
-| `git_remote` | `str` | `''` | Another remote the branch is fetched from (a fork's, a mirror's): GitHub owner/name or an HTTPS/SSH Git URL, never a path, and not the index's own. |
-| `access_token` | `str` | `''` | Token for a private HTTPS `git_remote`; stored encrypted, never returned. |
-| `name` | `str` | `''` | The stem of the branch's namespace, as `code.repo.add` takes it: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

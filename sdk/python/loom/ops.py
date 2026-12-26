@@ -14717,8 +14717,6 @@ class CodeRepoAddInput(TypedDict, total=False):
     repo: Required[str]
     branch: NotRequired[str]
     name: NotRequired[str]
-    repo_name: NotRequired[str]
-    confirm: NotRequired[str]
     join_policy: NotRequired[Literal["open", "approval"]]
     classification: NotRequired[Literal["standard", "restricted"]]
     access_token: NotRequired[str]
@@ -14752,8 +14750,6 @@ class CodeRepoAddBody(TypedDict, total=False):
     repo: Required[str]
     branch: NotRequired[str]
     name: NotRequired[str]
-    repo_name: NotRequired[str]
-    confirm: NotRequired[str]
     join_policy: NotRequired[Literal["open", "approval"]]
     classification: NotRequired[Literal["standard", "restricted"]]
     access_token: NotRequired[str]
@@ -14812,10 +14808,6 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     org_readable: NotRequired[bool]
     trunk: NotRequired[bool]
     embed_reuse_from: NotRequired[Optional[str]]
-    confirm: NotRequired[str]
-    git_remote: NotRequired[str]
-    access_token: NotRequired[str]
-    name: NotRequired[str]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -14834,10 +14826,6 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     org_readable: NotRequired[bool]
     trunk: NotRequired[bool]
     embed_reuse_from: NotRequired[Optional[str]]
-    confirm: NotRequired[str]
-    git_remote: NotRequired[str]
-    access_token: NotRequired[str]
-    name: NotRequired[str]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):

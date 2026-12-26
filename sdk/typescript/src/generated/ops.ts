@@ -3400,9 +3400,6 @@ export interface CodeRepoAddInput {
   branch?: string;
   /** The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repo */
   name?: string;
-  /** The repository's name, as an operator's entry names it with `repo`: what groups its branches, its trunk, its documents and its maintainers. A name other than th */
-  repo_name?: string;
-  confirm?: string;
   join_policy?: "open" | "approval";
   classification?: "standard" | "restricted";
   /** Token for a private HTTPS remote; stored encrypted, never returned. */
@@ -3459,13 +3456,6 @@ export interface CodeRepoAddBranchInput {
   org_readable?: boolean;
   trunk?: boolean;
   embed_reuse_from?: string | null;
-  confirm?: string;
-  /** Another remote the branch is fetched from (a fork's, a mirror's): GitHub owner/name or an HTTPS/SSH Git URL, never a path, and not the index's own. The branch j */
-  git_remote?: string;
-  /** Token for a private HTTPS `git_remote`; stored encrypted, never returned. Only with `git_remote`: a branch from another remote never takes the index's token, so */
-  access_token?: string;
-  /** The stem of the branch's namespace, as `code.repo.add` takes it: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other. Default '' */
-  name?: string;
 }
 
 export interface CodeRepoRemoteBranchesInput {

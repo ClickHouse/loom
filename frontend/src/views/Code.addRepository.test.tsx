@@ -21,10 +21,7 @@
  * Under Advanced, a name stands in the namespace of each index in place of the repository's
  * own: sent only when filled, and checked against the server's rule before the call. A
  * refusal for a branch already indexed or a namespace already taken reads true of both.
- * An add that would give a remote a second name is refused until the new name is sent as
- * `confirm`: the dialog asks for it then, and sends it for the refused value alone.
- * The Add branch dialog says what the branch takes from the entry it is added from. On a
- * card that holds more than one remote the maintainer chooses which one it comes from.
+ * The Add branch dialog says what the branch takes from the entry it is added from.
  */
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
@@ -35,14 +32,12 @@ import type { CodeRepoSummary } from "../api/code";
 import { ApiError } from "../lib/errors";
 import { buildCodeFacet } from "../lib/repositoryCard";
 import { axeViolations } from "../test/axe";
-import { stubCodeFetch } from "../test/codeRepos";
 import { AddBranchDialog, AddRepositoryDialog, sandboxProblem } from "./Code";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
-    addCodeBranch: vi.fn(),
     addCodeRepo: vi.fn(),
     remoteBranches: vi.fn(),
     isAuthDisabled: () => false,
@@ -55,7 +50,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
   toastError: vi.fn(),
 }));
 
-import { addCodeBranch, addCodeRepo, codeRepos, isSingleUser, remoteBranches } from "../api";
+import { addCodeRepo, isSingleUser, remoteBranches } from "../api";
 import { toast, toastError } from "../components/Toast";
 
 const added = () => ({
@@ -1618,83 +1613,6 @@ describe("Add repository — a name for the index's namespace", () => {
   });
 });
 
-describe("Add repository — a second name for a remote is confirmed", () => {
-  const WORDS =
-    "this remote is already indexed here under another name. 'acme/widgets' would be a repository of its own";
-  const refusal = () => new ApiError({ status: 422, code: "CONFIRM_REQUIRED", message: WORDS });
-  // A real click: it takes the focus from the Repository field, which asks for the branches.
-  const press = () => userEvent.click(screen.getByRole("button", { name: /Add and start indexing/ }));
-  const field = () => screen.getByLabelText("New name, to confirm");
-  beforeEach(() => {
-    vi.mocked(addCodeRepo).mockReset();
-    vi.mocked(remoteBranches).mockReset().mockResolvedValue(REMOTE);
-  });
-  afterEach(cleanup);
-
-  it("asks for the new name after the refusal, and the retry sends it", async () => {
-    vi.mocked(addCodeRepo).mockRejectedValueOnce(refusal()).mockResolvedValueOnce(added());
-    const { onAdded } = mount();
-    await fillRepo("https://github.com/acme/widgets");
-    expect(screen.queryByLabelText("New name, to confirm")).toBeNull();
-    await press();
-    expect((await screen.findByRole("alert")).textContent).toContain(WORDS);
-    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).not.toHaveProperty("confirm");
-    // The refusal disables Add until a name is typed, so the field takes the focus from it.
-    expect(field()).toHaveFocus();
-    expect(screen.getByRole("button", { name: /Add and start indexing/ })).toBeDisabled();
-    expect(await axeViolations(document.body)).toEqual([]);
-    fireEvent.change(field(), { target: { value: " acme/widgets " } });
-    await press();
-    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(addCodeRepo).mock.calls[1][1]).toMatchObject({
-      repo: "https://github.com/acme/widgets",
-      confirm: "acme/widgets",
-    });
-    await waitFor(() => expect(onAdded).toHaveBeenCalled());
-  });
-
-  it("shows the exact name the server asks for, host included", async () => {
-    const name = "git.example.com/acme/widgets";
-    vi.mocked(addCodeRepo).mockRejectedValueOnce(
-      new ApiError({ status: 422, code: "CONFIRM_REQUIRED", message: WORDS, detail: { repo_name: name } }),
-    );
-    mount();
-    await fillRepo("https://git.example.com/acme/widgets.git");
-    await press();
-    await screen.findByRole("alert");
-    expect(field()).toHaveAccessibleDescription(expect.stringContaining(`type the name it gets: ${name}.`));
-  });
-
-  it("a name that is not the new one is refused again, and the step stays", async () => {
-    vi.mocked(addCodeRepo).mockRejectedValue(refusal());
-    mount();
-    await fillRepo("acme/widgets");
-    await press();
-    await screen.findByRole("alert");
-    fireEvent.change(field(), { target: { value: "acme/widget" } });
-    await press();
-    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(2));
-    expect((await screen.findByRole("alert")).textContent).toContain(WORDS);
-    expect(field()).toHaveValue("acme/widget");
-  });
-
-  it("sends no confirmation for another repository than the one that was refused", async () => {
-    vi.mocked(addCodeRepo).mockRejectedValueOnce(refusal()).mockRejectedValueOnce(refusal());
-    mount();
-    await fillRepo("acme/widgets");
-    await press();
-    await screen.findByRole("alert");
-    fireEvent.change(field(), { target: { value: "acme/widgets" } });
-    await fillRepo("acme/other");
-    expect(screen.queryByLabelText("New name, to confirm")).toBeNull();
-    await press();
-    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(addCodeRepo).mock.calls[1][1]).not.toHaveProperty("confirm");
-    // Refused too, it asks for its own name: the text typed for the first is gone.
-    await waitFor(() => expect(field()).toHaveValue(""));
-  });
-});
-
 describe("Add repository — typed branch, cancel, search reset and focus races", () => {
   const repoField = () => screen.getByLabelText("Repository");
   const branchField = () => screen.getByLabelText("Branch");
@@ -2039,101 +1957,6 @@ describe("Add branch — what the branch takes from its entry", () => {
     expect(described([open, restricted])).toHaveAccessibleDescription(
       `${START} It is restricted, as this entry is, and takes its join rule (approval), ${TOKEN}`,
     );
-  });
-});
-
-describe("Add branch — a card that holds more than one remote", () => {
-  const row = (over: Partial<CodeRepoSummary>): CodeRepoSummary => ({
-    org: "dev",
-    namespace: "code-widgets",
-    repo: "acme/widgets",
-    repo_key: "github.com/acme/widgets",
-    branch: "release",
-    git_head: "abc",
-    clone_head: "abc",
-    fast_tier_lag: 0,
-    scip_lag: 0,
-    scip_py_lag: 0,
-    indexed_at: "",
-    last_refresh_at: "",
-    counts: {},
-    source: "registry",
-    join_policy: "open",
-    classification: "standard",
-    my_status: "member",
-    my_role: "admin",
-    ...over,
-  });
-  const release = row({ namespace: "code-widgets-release" });
-  const fork = row({
-    namespace: "code-fork",
-    branch: "main",
-    repo_key: "github.com/fork/widgets",
-    join_policy: "closed",
-  });
-  // The rows as the page reads them: a key its own read does not name never reaches the dialog.
-  const show = async (listed: CodeRepoSummary[]) => {
-    stubCodeFetch(() => listed);
-    const { repos } = await codeRepos("dev");
-    render(<AddBranchDialog group={buildCodeFacet("acme/widgets", repos)} onOpenChange={vi.fn()} onAdded={vi.fn()} />);
-  };
-  const type = (branch: string) => fireEvent.change(screen.getByLabelText("Branch"), { target: { value: branch } });
-  const button = () => screen.getByRole("button", { name: "Add branch" });
-  const choose = async (remote: string) => {
-    await userEvent.click(screen.getByLabelText("Remote"));
-    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
-    await userEvent.click(within(options).getByText(remote));
-  };
-  beforeEach(() => {
-    vi.mocked(addCodeBranch).mockReset().mockResolvedValue(added());
-  });
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-  });
-
-  it("adds from the remote the maintainer chose, and from none before", async () => {
-    // The fork's `main` is first on the card, so it was the source of every added branch.
-    await show([release, fork]);
-    type("dev");
-    expect(button()).toBeDisabled();
-    await choose("github.com/acme/widgets");
-    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/join rule \(open\)/);
-    fireEvent.click(button());
-    await waitFor(() => expect(addCodeBranch).toHaveBeenCalledWith("dev", "code-widgets-release", "dev"));
-  });
-
-  it("looks for a duplicate among the chosen remote's branches alone", async () => {
-    await show([release, fork]);
-    await choose("github.com/acme/widgets");
-    expect(screen.getByText("Already indexed: release")).toBeInTheDocument();
-    type("main"); // the fork's, not this remote's
-    expect(button()).toBeEnabled();
-    type("release");
-    expect(button()).toBeDisabled();
-    await choose("github.com/fork/widgets");
-    expect(screen.getByText("Already indexed: main")).toBeInTheDocument();
-    expect(button()).toBeEnabled();
-  });
-
-  it("names the one remote the caller maintains when the card holds another too", async () => {
-    await show([row({ namespace: "code-widgets-release", my_role: "viewer" }), fork]);
-    expect(screen.getByLabelText("Remote")).toHaveTextContent("github.com/fork/widgets");
-    type("dev");
-    fireEvent.click(button());
-    await waitFor(() => expect(addCodeBranch).toHaveBeenCalledWith("dev", "code-fork", "dev"));
-  });
-
-  it("asks nothing on a card of one remote, and blocks no branch for a row the caller may not read", async () => {
-    // That row's remote is unknown here and may be a fork's: the server compares it.
-    await show([release, row({ namespace: "code-fork-dev", branch: "dev", repo_key: "", my_role: "" })]);
-    expect(screen.queryByLabelText("Remote")).toBeNull();
-    expect(screen.getByText("Already indexed: release")).toBeInTheDocument();
-    type("release");
-    expect(button()).toBeDisabled();
-    type("dev");
-    fireEvent.click(button());
-    await waitFor(() => expect(addCodeBranch).toHaveBeenCalledWith("dev", "code-widgets-release", "dev"));
   });
 });
 

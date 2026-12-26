@@ -112,17 +112,17 @@ The entry stays in `embedding` until `LOOM_CODE_READY_EMBED_COVERAGE` (0.95) of 
 chunks carry a vector; until then `code.search` answers lexically
 ([freshness](freshness.md)).
 
-| Op                          | Role   | Does                                                                                                                                                                                                                                                                                                                                            |
-| --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                                                                                                                                                                       |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches` and a `repo_name`; access, filters, `scip_producer`, `access_token`, `indexer`                                                                                                                                                                               |
-| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings; with `git_remote` it is fetched from that remote, with its own `access_token` or none ([a branch from another remote](#a-branch-from-another-remote)) |
-| `code.repo.update`          | admin  | change `forge`, `depends_on`, `org_readable` (a platform admin's) or the `access_token` of a repository added here ([changing a repository's settings](#changing-a-repositorys-settings))                                                                                                                                                       |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                                                                                                                                                                         |
-| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                                                                                                                                                                                 |
-| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                                                                                                                                                                                |
-| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                                                                                                                                                                       |
-| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                                                                                                                                                                                                  |
+| Op                          | Role   | Does                                                                                                                                                                                      |
+| --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                 |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                           |
+| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings  |
+| `code.repo.update`          | admin  | change `forge`, `depends_on`, `org_readable` (a platform admin's) or the `access_token` of a repository added here ([changing a repository's settings](#changing-a-repositorys-settings)) |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                   |
+| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                           |
+| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                          |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                 |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                                            |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -278,8 +278,8 @@ Rules:
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller
   `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` asks for below, with or without that
-  setting. A branch of the index's remote inherits it, so `code.repo.add_branch` on such
-  an index takes a platform admin too, unless the branch comes from another remote
+  setting. A branch inherits it, so `code.repo.add_branch` on such an index takes a
+  platform admin too
   ([git through a forward proxy](../../operations/code-index-operations.md#git-through-a-forward-proxy)).
 - A branch is indexed the way the index it is added from is when it is added: it takes
   that index's path rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
@@ -435,7 +435,8 @@ branch has from the index it is added from:
   of the remote the entry's mirror carries, fetched at each pass, never indexed by the
   entry itself. Entries that share a mirror with different globs each fetch their own.
 - `git_fetch_pr_heads` (default true) says whether the mirror carries the heads of the
-  open pull requests that the pull-request overlay reads.
+  open pull requests that the pull-request overlay reads. Entries of one remote share a
+  mirror, which carries them while any of those entries asks for it.
 - `trunk` marks the entry its repository's trunk, as an entry on `main` or `master` is
   ([branches take their trunk's readers](#branches-take-their-trunks-readers)).
 - `embed_reuse_from` names a namespace the caller reads whose vectors the entry's first
@@ -449,99 +450,7 @@ share its mirror, its further branches and its `embed_reuse_from`; none is marke
 trunk. A branch added with `code.repo.add_branch` takes the index's `forge`,
 `depends_on` and tier fields unless the call names them, and the index's
 `git_extra_branches` and `git_fetch_pr_heads`. It copies the index's vectors unless it
-names `embed_reuse_from`, and takes no `org_readable` or `trunk` from the index. `name`
-gives its namespace a stem of its own, as for an add.
-
-### A branch from another remote
-
-An operator's entry can index a branch of a repository fetched from another remote (a
-fork's, a mirror's): the same `repo`, its own `git_remote` and token.
-`code.repo.add_branch` takes the same with `git_remote` (GitHub `owner/name` or an
-HTTPS/SSH URL, never a path, and not the index's own) and, for a private remote,
-`access_token`. The branch joins the index's repository and is read and fetched from
-that remote, with a mirror of its own:
-
-- It never takes the index's token or git proxy identity: with no `access_token` it is
-  read with none, so a proxied index's branch from another remote takes no platform
-  admin. An `access_token` without `git_remote` is refused (`BAD_REPO`), and
-  so is a `git_remote` for an index added by path.
-- Its namespace is `code-<stem>-<branch>`, or `code-<stem>` for `main` or `master`, which
-  for the other remote's `main` is the index's own: name it with `name`, or the call is
-  refused (`REPO_EXISTS`).
-- It takes `forge`, `depends_on` and the tier fields as any added branch does; name the
-  `forge` where the other remote's host is not the index's.
-- Where the org already indexes that remote under another name, the call asks first, as an
-  add does ([A repository's name](#a-repositorys-name)): `CONFIRM_REQUIRED`, until
-  `confirm` equals the name of the repository the branch joins.
-- It waits for an upgrade to end: while a process of a build before this is live, which
-  could take the branch's index for the owner of the repository's documents, the call
-  answers 503 `rollout_incomplete` and stores nothing.
-
-The dashboard shows both remotes' branches on one card. Its **Add branch** then asks which
-remote the branch comes from, among those with an index you maintain, and adds it from that
-index.
-
-The branch behaves as the equivalent operator entry does. A trunk is chosen among the
-entries of one remote, so the branch takes none of the readers of the index's trunk (a
-branch on the other remote's `main` or `master` is that remote's trunk): it starts with
-the caller's admin grant, and its classification and join rule are the index's. Loom's
-readers are not the forge's, here or on any branch: the administrator keeps the branch's
-access in line with its remote (`code.repo.set_access`).
-
-The repository's documents stay with its own remote: the one its operator's entries fetch
-(the entry marked `trunk`, when one is), else the one its first registered entry does. The other remote's `main` reads them there as
-any branch does, and `code.repo.set_documents` is refused on it.
-
-### A repository's name
-
-`repo` names the remote, and the entry's repository takes the name the remote gives
-(`owner/name`, `host/owner/name` on a host other than GitHub). `repo_name` stores the
-entry under a name of its own, as `repo` does for an operator's entry in
-`LOOM_CODE_REPOS_JSON`. The branches in `branches` take the same name, and a branch
-added with `code.repo.add_branch` joins the repository of the entry it is added from;
-that call takes no `repo_name`.
-
-A new name starts a separate repository over the same remote. Use it only for a
-deliberately separate line, such as one embedded with other `embed_exclude` globs; to
-index another branch of a repository, add the branch to it.
-
-An add that gives a remote a second name in the org asks first: it is refused with
-`CONFIRM_REQUIRED`, and the same call with `confirm` equal to the new name goes through. It
-asks both ways round, so an add without `repo_name` asks too where the remote is indexed
-only under a name of its own. The refusal does not say what the other name is, since the
-caller may not be allowed to read that index. The dashboard's **Add repository** then asks
-for the new name and sends it with the same add. An add under a name the remote already has
-asks nothing, and neither does an entry of the configuration. A name that differs from
-one the org has in its spelling alone (`Acme/Widgets` beside `acme/widgets`), the remote's
-own or not, is no second name: it is refused (`BAD_REPO`) with the spelling to send as
-`repo_name`. A second name waits for an upgrade to end, whichever of the two is added
-last: while a process of a build before this is live, the call answers 503 `rollout_incomplete` and stores nothing. What two names over one
-remote have apart and in common:
-
-- Documents and decisions are kept in the namespace of each name's trunk, under that
-  namespace's access. A document's address holds the remote's id, so only the repository
-  under the remote's own name can write its documents into a collection; for one added here
-  under another name `code.repo.set_documents` refuses any ([writing the documents into a
-  collection](#writing-the-documents-into-a-collection)).
-- The `repo:<id>` tag is one: a memory that carries it counts as about either repository.
-- A lookup by that id or by the remote answers one repository only, the first listed: an
-  operator's entry before one added here, then by namespace. A new name can come first. A
-  lookup by a name answers that name's repository.
-
-- The name decides the namespace's stem (`code-<last part of the name>`, unless `name`
-  gives one), which branches are the repository's, its trunk, whose namespace holds the
-  repository's documents and memory links (the first in branch order where it has no
-  `main` or `master`), and its maintainers group.
-- The remote still decides which branch is which: a branch of the remote is indexed
-  once per org, and adding it again under another name is refused with `REPO_EXISTS`.
-  The mirror is shared, the trunk whose readers a branch takes is chosen among all the
-  remote's entries, and the `repo:<id>` tag a checkout and the memories written from it
-  carry is the remote's: a memory with that tag goes to the trunk of the remote's
-  first-configured entry.
-- A repository added by path is named by its path and takes no `repo_name`; a name of
-  the form `local/<10 hex>/<name>` is refused (`BAD_REPO`), and so are a name of one part,
-  which no lookup by name finds (`BAD_REPO`), and one whose last part gives no namespace
-  stem when the call names no `name` (`BAD_NAMESPACE`).
+names `embed_reuse_from`, and takes no `org_readable` or `trunk` from the index.
 
 ### Changing a repository's settings
 
@@ -558,10 +467,9 @@ The call takes the entry's account claim, waiting as the other registry writers 
 reads the row under it and writes only that row: if another change still holds the entry
 when the wait ends, it answers busy and nothing changes. Every refusal below that depends
 on the entry reads that row. A rotated token is checked against the entry's remote before
-the claim. If the namespace was retired
-and taken by another repository (or the same one at another branch or remote) since the
-call read it, the update is refused (`NOT_A_REPO`) and nothing changes. The answer lists
-the fields written and when each applies.
+the claim. If the namespace was retired and taken by another repository (or the same one
+at another branch or remote) since the call read it, the update is refused (`NOT_A_REPO`)
+and nothing changes. The answer lists the fields written and when each applies.
 
 `org_readable` turned on here, and any of `org_readable`, `git_extra_branches`,
 `git_fetch_pr_heads` off and `trunk` that an add or a branch add would store, wait for
@@ -825,8 +733,7 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
 keep their stored values, so a caller that does not send them, such as `loom docs enable`,
 leaves them as they are. Each refusal below answers 422 and stores nothing:
 
-- `INVALID_COLLECTION`: a `collection` that names no collection, or any collection for a
-  repository added here under another name than its remote gives.
+- `INVALID_COLLECTION`: a `collection` that names no collection.
 - `INVALID_LINK_RULES`: a link rule outside its pattern. That is a `link_strip_prefix`
   that starts with `/`, a `link_extension` that is not `keep`, `""` or a dot and 1-16
   letters or digits, a `link_index_names` entry that is empty, over 64 characters or
@@ -1062,12 +969,6 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
   leaves `collection` out, or names the stored one again, keeps it unchecked, so a
   maintainer who does not administer it can still change the other fields, turn the
   documents off or write them into the trunk again.
-- A repository added here under [another name](#a-repositorys-name) than its remote gives
-  keeps its documents in its own namespace: moving them to a collection answers 422
-  `INVALID_COLLECTION`. A branch from another remote is one, also once it is its
-  repository's trunk. To place the documents, add the remote under its own name. An
-  operator's entry takes a collection under any name, so keep two names of one remote out
-  of one collection.
 - The documents keep their addresses, tags, actor and provenance. Readers of the
   collection read them and find them with `knowledge.search` and `knowledge.list` there; a
   reader of the repository who does not read the collection does not, and `loom_search`
@@ -1400,7 +1301,8 @@ A branch is read by whoever reads its repository's trunk. A repository with oper
 entries takes its trunk only from them: the entry with `"trunk": true`, else the operator's
 entry on `master` or `main`; with neither, it has no trunk, whatever was added from the
 page. A repository added from the page takes its entry on `master` or `main`, or added
-with `trunk`, registered first. A repository with two entries marked `trunk`, two operator entries on `master` and
+with `trunk`, registered first. A repository with two entries marked `trunk`, two operator
+entries on `master` and
 `main`, or two page entries on those branches registered in the same second has no trunk,
 and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
 A branch added before a trunk added from the page takes none of that trunk's readers

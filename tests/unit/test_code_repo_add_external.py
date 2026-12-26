@@ -86,19 +86,6 @@ def receiving(plane: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
     return plane
 
 
-async def test_an_external_add_asks_about_a_second_name_too(receiving: Any) -> None:
-    """Fails where an entry another instance indexes takes a remote's second name with no
-    confirmation."""
-    await admin.handle_code_repo_add(_external())
-    lite = {"branch": "dev", "index_namespace": "widgets-dev", "repo_name": "acme/widgets-lite"}
-    with pytest.raises(ValidationError) as refused:
-        await admin.handle_code_repo_add(_external(**lite))
-    assert refused.value.to_detail()["code"] == "CONFIRM_REQUIRED"
-    assert [r["namespace"] for r in _registered(receiving)] == ["widgets-main"]
-    out = await admin.handle_code_repo_add(_external(**lite, confirm="acme/widgets-lite"))
-    assert (out.repo, out.namespace) == ("acme/widgets-lite", "widgets-dev")
-
-
 async def test_an_external_add_stores_the_indexers_entry_and_reads_no_remote(
     receiving: Any,
 ) -> None:

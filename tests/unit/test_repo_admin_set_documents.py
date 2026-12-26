@@ -10,7 +10,6 @@ the set's card back from the collection."""
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -368,39 +367,6 @@ async def test_a_branch_no_longer_the_trunk_is_removed_once_its_documents_left(
     states.option(NS, enabled=True, collection=COL)
     states.option(trunk, enabled=True, collection=COL)  # the trunk's own set is there
     assert await repo_admin._card_to_take_back(cfg) is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("repo", "source", "taken"),
-    [
-        ("acme/handbook", "registry", True),
-        ("Acme/Handbook", "registry", True),
-        ("acme/handbook-lite", "registry", False),
-        ("fork/handbook", "registry", False),
-        ("acme/handbook-lite", "config", True),
-    ],
-)
-async def test_only_the_remotes_own_name_puts_its_documents_in_a_collection(
-    admin: _Admin, repo: str, source: str, taken: bool
-) -> None:
-    """A document's address holds the remote's id, so two names of one remote would retire
-    each other's documents in one collection. Fails where an entry added here under
-    another name, or from another remote than its name's, takes one, or can no longer save
-    the rest of an option that already names one; or where the configuration's entry no
-    longer does."""
-    cfg = admin.world.cfg = replace(admin.world.cfg, repo=repo, source=source)
-    admin.world.members = [cfg]
-    if taken:
-        assert (await admin.ask(collection=COL)).collection == COL
-        return
-    with pytest.raises(ValidationError) as e:
-        await admin.ask(collection=COL)
-    assert e.value.to_detail()["code"] == "INVALID_COLLECTION" and repr(repo) in e.value.message
-    assert admin.asked == [] and admin.moves == [] and docs.STATE_KEY not in admin.world.state
-    admin.world.option(collection=COL)  # as a build before this stored it
-    out = await admin.ask(link_template=SITE)
-    assert out.link_template == SITE and out.collection == COL and admin.moves == []
 
 
 def test_the_gate_names_the_migration_that_adds_the_placed_scope() -> None:

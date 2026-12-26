@@ -101,14 +101,13 @@ export interface HeldRepository {
   documents: number;
 }
 
-/** The repositories whose document sets live in `namespace`, once each, by the name all
- *  their rows carry: a fork's row has the documents of the repository it joined. */
+/** The repositories whose document sets live in `namespace`, once each, by name. */
 export function repositoriesIn(rows: readonly CodeRepoSummary[], namespace: string): HeldRepository[] {
   const out = new Map<string, HeldRepository>();
   for (const r of rows) {
     const docs = r.documents;
     if (!docs?.repo_id || docs.namespace !== namespace || out.has(docs.repo_id)) continue;
-    out.set(docs.repo_id, { id: docs.repo_id, name: r.repo, documents: docs.count });
+    out.set(docs.repo_id, { id: docs.repo_id, name: r.repo_key || r.repo, documents: docs.count });
   }
   return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

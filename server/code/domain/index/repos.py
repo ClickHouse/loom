@@ -1360,14 +1360,10 @@ def repo_members(
     first, then the rest by name. The first is the repository's trunk, whose namespace
     holds its documents, so every branch reads the same docs under the repository's own
     access rules. An entry that fetches the repository from another remote (a fork) is
-    one of them, and never that first one: the first is on the remote of the operator's
-    entries (of the one marked `trunk`, when one is), else of the entry registered first.
-    `entries` is one snapshot to read, default the configured entries. The trunk whose
-    readers its branches take is chosen by who configured it instead (`entry_index`), and
-    may be another entry."""
-    from server.code.domain.index.remote import repo_key
-
-    members = sorted(
+    one of them. `entries` is one snapshot to read, default the configured entries. The
+    trunk whose readers its branches take is chosen by who configured it instead
+    (`entry_index`), and may be another entry."""
+    return sorted(
         (
             c
             for c in (configured_repos() if entries is None else entries)
@@ -1375,14 +1371,3 @@ def repo_members(
         ),
         key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
     )
-    remotes = [repo_key(c.repo, c.git_remote) for c in members]
-    if len(set(remotes)) > 1:
-        operator = sorted((c for c in members if c.source == "config"), key=lambda c: not c.trunk)
-        origins = [
-            repo_key(c.repo, c.git_remote) for c in operator[:1] or _first_registered(members)
-        ]
-        # Several registered in one second (`created_at` holds no less): the one `repo` names.
-        named = repo_key(repo, "")
-        trunk = members[remotes.index(named if named in origins else origins[0])]
-        members.sort(key=lambda c: c is not trunk)  # stable: the others keep their order
-    return members

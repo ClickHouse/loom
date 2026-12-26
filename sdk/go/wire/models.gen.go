@@ -4233,10 +4233,6 @@ type CodeRepoAddBranchInput struct {
 	OrgReadable         *bool              `json:"org_readable,omitempty"`
 	Trunk               *bool              `json:"trunk,omitempty"`
 	EmbedReuseFrom      Optional[string]   `json:"embed_reuse_from,omitempty"`
-	Confirm             *string            `json:"confirm,omitempty"`
-	GitRemote           *string            `json:"git_remote,omitempty"`
-	AccessToken         *string            `json:"access_token,omitempty"`
-	Name                *string            `json:"name,omitempty"`
 }
 
 // CodeRepoAddBranchOutput is the response from code.repo.add_branch.
@@ -4248,8 +4244,6 @@ type CodeRepoAddInput struct {
 	Repo                string           `json:"repo"`
 	Branch              *string          `json:"branch,omitempty"`
 	Name                *string          `json:"name,omitempty"`
-	RepoName            *string          `json:"repo_name,omitempty"`
-	Confirm             *string          `json:"confirm,omitempty"`
 	JoinPolicy          *string          `json:"join_policy,omitempty"`
 	Classification      *string          `json:"classification,omitempty"`
 	AccessToken         *string          `json:"access_token,omitempty"`

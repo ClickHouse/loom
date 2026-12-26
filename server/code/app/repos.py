@@ -249,7 +249,6 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             stage = st.state.get(STAGE_KEY) or {}
             members = repo_members(cfg.org, cfg.repo, every)
             trunk_ns = members[0].namespace if members else ""
-            owner = members[0] if members else cfg  # whose id the documents' addresses carry
             # The trunk's rows hold the option; a branch row shows them only to a
             # caller who reads the trunk.
             trunk_state = (
@@ -318,7 +317,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 documents=await _documents(
                     (cfg.org, trunk_ns),
                     trunk_state,
-                    repo_id=repo_documents.repo_id(owner.git_remote, owner.repo),
+                    repo_id=repo_documents.repo_id(cfg.git_remote, cfg.repo),
                     can_enable=maintains,
                     reads=reads_collection,
                 ),

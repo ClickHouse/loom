@@ -21940,14 +21940,9 @@ in ClickHouse as before.
      (`CODE_REPO_SETTINGS_MIGRATION`): until then an add, a branch add and an update that
      would are refused, 503 `rollout_incomplete`, and nothing is written. An add that
      names none of them asks nothing of the fleet; a branch add asks where the index it is
-     added from holds `git_extra_branches` or `git_fetch_pr_heads` off. The same gate
-     holds an add or a branch add under a name that is not its remote's own, and one that
-     gives a `repo` name a second remote or a remote a second name, in either order: N-1
-     keeps a name's documents at the namespace that sorts first, whatever its remote, and
-     takes a collection for any name, so it could retire another repository's documents.
-     After a rollback the columns and their values stay, so there an add on N-1 over a
-     repository that was removed with such values keeps them. The mixed-version gate does
-     not check this rule.
+     added from holds `git_extra_branches` or `git_fetch_pr_heads` off. After a rollback
+     the columns and their values stay, so there an add on N-1 over a repository that was
+     removed with such values keeps them. The mixed-version gate does not check this rule.
 
 ## What checks them
 

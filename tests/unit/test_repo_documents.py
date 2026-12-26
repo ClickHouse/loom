@@ -927,31 +927,9 @@ async def test_turning_it_off_retires_the_legs_documents(world: World) -> None:
     world.option()
     await world.run()
     assert len(world.docs) == 3
-    world.members = [dataclasses.replace(world.cfg, namespace="code-handbook-main"), world.cfg]
+    world.members = [SimpleNamespace(namespace="code-handbook-main"), world.cfg]
     await world.run()
     assert not world.docs and world.brought.head == ""
-
-
-async def test_a_branch_from_another_remote_leaves_the_repositorys_documents(
-    world: World,
-) -> None:
-    """acme/handbook on `main` with its documents, then a branch `main` from another remote
-    named `fork`, whose namespace sorts first. Fails where the next unchanged pass takes
-    the fork for the trunk and retires the documents."""
-    world.commit(_TREE)
-    world.option()
-    await world.run()
-    assert len(world.docs) == 3
-    added = dataclasses.replace(world.cfg, source="registry", created_at=datetime(2026, 1, 1))
-    fork = dataclasses.replace(
-        added,
-        namespace="code-fork",
-        git_remote="https://git.example/fork/handbook.git",
-        created_at=datetime(2026, 1, 2),
-    )
-    world.members = repos.repo_members(ORG, "acme/handbook", [fork, added])
-    await world.run()
-    assert len(world.docs) == 3 and world.retired == []
 
 
 _FILES = sorted(p for p in _TREE if p.endswith(".md"))
@@ -1319,7 +1297,7 @@ async def test_turning_it_off_after_a_changed_remote_retires_the_documents_under
     await world.run()
     assert sorted(world.docs) == current
     former = [world.leg_document(FORMER_RID, p) for p in _FILES]
-    world.members = [dataclasses.replace(world.cfg, namespace="code-handbook-main"), world.cfg]
+    world.members = [SimpleNamespace(namespace="code-handbook-main"), world.cfg]
     await world.run()
     assert not world.docs and sorted(world.retired) == sorted([*current, *former])
     assert world.calls["ls_tree_blobs"] == 0 and world.brought.head == ""
@@ -2608,21 +2586,3 @@ async def test_a_repository_document_in_a_collection_is_placed() -> None:
     assert not docs.placed(col, uri, [f"repo:{RID}"], REPO_DOCUMENTS_ACTOR)  # not the kind
     assert not docs.placed(col, uri, tags, "writer@example.com")  # a writer's document
     assert not docs.placed(col, "https://example.com/a.md", [docs.KIND_TAG], REPO_DOCUMENTS_ACTOR)
-
-
-@pytest.mark.asyncio
-async def test_a_stored_collection_of_another_name_keeps_its_documents(world: World) -> None:
-    """An option an earlier build stored for a page entry under another name than its
-    remote gives, whose documents have the addresses of those the remote's own name writes
-    there. Fails where its pass takes the documents out of the collection."""
-    world.cfg = dataclasses.replace(world.cfg, source="registry")
-    world.members = [world.cfg]
-    world.commit({"README.md": "# Home\n"})
-    world.option(collection="col-handbook")
-    await world.run()
-    held = dict(world.space("col-handbook"))
-    world.cfg = dataclasses.replace(world.cfg, repo="acme/handbook-lite")
-    world.members = [world.cfg]
-    await world.run()
-    assert held and world.space("col-handbook") == held
-    assert world.retired == [] and not world.docs

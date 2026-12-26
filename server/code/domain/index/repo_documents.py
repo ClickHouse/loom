@@ -428,13 +428,6 @@ def repo_id(git_remote: str, repo: str) -> str:
     return entry_tag(git_remote, repo).removeprefix("repo:")
 
 
-def another_name(repo: str, git_remote: str) -> bool:
-    """Whether `repo` is not the name `git_remote` gives a repository: the id of the name,
-    which a remote with no host leaves to decide, is not the remote's."""
-    rid = repo_id(git_remote, repo)
-    return bool(rid) and repo_id("/", repo) != rid
-
-
 def is_markdown(path: str) -> bool:
     """Whether a repository file is Markdown by its name: only those become documents."""
     return path.lower().endswith(_MARKDOWN)
