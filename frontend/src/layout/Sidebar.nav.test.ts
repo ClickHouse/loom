@@ -17,6 +17,7 @@ import {
 } from "./Sidebar";
 import { mobileMoreItems } from "./MobileMore";
 import type { NamespaceRole, NamespaceRoleRead } from "../lib/namespaceRole";
+import { isMemoryNamespace } from "../lib/namespace";
 import { ALL_VIEWS, viewHref, type AdminBadges } from "../lib/state";
 import { must } from "../test/must";
 
@@ -242,14 +243,17 @@ describe("Review queue in the rail", () => {
     newAgents: 0,
     ...over,
   });
+  // The rail's entry on the namespace `ns`, whose kind the role read's rows name.
+  const entryOn = (who: Parameters<typeof reviewEntry>[0], r: NamespaceRoleRead, ns = NS) =>
+    reviewEntry(who, r, isMemoryNamespace(ns, r.rows));
   const entryOf = (groups: ReturnType<typeof railGroups>) =>
     groups.flatMap((g) => g.items).find((i) => i.id === "admin:review_queue");
 
   it("a viewer of a memory namespace sees Review queue in the rail", () => {
     for (const role of ["viewer", "writer", "admin"] as const)
-      expect(reviewEntry(viewer, read(role, [row(role)]), NS, [row(role)]), role).toBe("counted");
+      expect(entryOn(viewer, read(role, [row(role)])), role).toBe("counted");
     // An admin claim reads admin with no membership row.
-    expect(reviewEntry(admin, read("admin", null), NS, null)).toBe("counted");
+    expect(entryOn(admin, read("admin", null))).toBe("counted");
     const groups = railGroups("counted", null);
     expect(groups.map((g) => g.label)).toEqual(["Context", "Agent activity", "Sources"]);
     expect(groups[0].items.map((i) => i.id).slice(0, 2)).toEqual(["memories", "admin:review_queue"]);
@@ -257,8 +261,8 @@ describe("Review queue in the rail", () => {
   });
 
   it("a role still loading shows no entry", () => {
-    expect(reviewEntry(null, read(null, null), NS, null)).toBe("hidden");
-    expect(reviewEntry(viewer, read(null, null, true), NS, null)).toBe("hidden");
+    expect(entryOn(null, read(null, null))).toBe("hidden");
+    expect(entryOn(viewer, read(null, null, true))).toBe("hidden");
     const groups = railGroups("hidden", badges({ review: 2 }));
     expect(entryOf(groups)).toBeUndefined();
     expect(groups[0].items.map((i) => i.id)).toEqual(["memories", "knowledge", "skills", "profile"]);
@@ -266,8 +270,8 @@ describe("Review queue in the rail", () => {
 
   it("a role that could not be read shows the entry with no badge", () => {
     // A failed membership read, and a read that holds no grant on the namespace.
-    expect(reviewEntry(viewer, read(null, null), NS, null)).toBe("listed");
-    expect(reviewEntry(viewer, read(null, []), NS, [])).toBe("listed");
+    expect(entryOn(viewer, read(null, null))).toBe("listed");
+    expect(entryOn(viewer, read(null, []))).toBe("listed");
     const entry = entryOf(railGroups("listed", badges({ review: 7, conflicts: true })));
     expect(entry).toMatchObject({ label: "Review queue", icon: "flash" });
     expect(entry?.badge).toBeUndefined();
@@ -276,9 +280,9 @@ describe("Review queue in the rail", () => {
   it("a code or tracker namespace has no entry", () => {
     for (const kind of ["code", "qa"] as const) {
       const rows = [{ ...row("admin"), kind }];
-      expect(reviewEntry(viewer, read("admin", rows), NS, rows), kind).toBe("hidden");
+      expect(entryOn(viewer, read("admin", rows)), kind).toBe("hidden");
     }
-    expect(reviewEntry(viewer, read(null, null), "", null)).toBe("hidden");
+    expect(entryOn(viewer, read(null, null), "")).toBe("hidden");
   });
 
   it("the Admin drawer lists no Review queue", () => {
@@ -320,12 +324,18 @@ describe("operator entries", () => {
       "admin:orgs",
       "admin:settings",
       "admin:transfers",
+      "admin:deployment",
     ]);
     expect(operatorItems(who(["admin"]))).toEqual([]);
   });
   it("leave out Orgs with auth off, where the server refuses the org ops", () => {
     const off = { authenticated: false } as never;
-    expect(operatorItems(off).map((i) => i.id)).toEqual(["admin:users", "admin:settings", "admin:transfers"]);
+    expect(operatorItems(off).map((i) => i.id)).toEqual([
+      "admin:users",
+      "admin:settings",
+      "admin:transfers",
+      "admin:deployment",
+    ]);
     expect(isDrawerView("admin:orgs")).toBe(true);
   });
   it("file Deployment settings under Deployment, for every org", () => {

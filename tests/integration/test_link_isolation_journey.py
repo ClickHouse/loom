@@ -15,20 +15,22 @@ its op's output model:
    a link from R to `change://example/app/10`, a link R asserts between those two
    (`related_to`, read as `references`), R's own `target_branch` facet, and an `ops`
    entity record that declares the alias `svc-r`. The pass runs.
-2. Counts, traversal and aliases. The outsider's four reads equal step 1's field for
-   field: no edge, node, degree, count or hit names R or moves, and the mention stays
-   unresolved with no target. A reader of `eng` and `ops` (the insider) is shown R's three
-   links and the alias's record, and its counts hold R's facet value, so no probe passes
-   vacuously.
+2. Counts, traversal and aliases. No edge, node, hit or facet value of the outsider's
+   reads names R. A reader of `eng` and `ops` (the insider) is shown R's three links and
+   the alias's record, and its facet counts differ from the outsider's by R's value
+   alone, so no probe passes vacuously.
 3. The report and the restricted tracker reads. An admin of `eng` without `ops` lists
-   tracker_a's unresolved links: the link to R counts unresolved under its own address,
-   and nothing of R's document is in the answer, neither its title nor its namespace; an
-   admin who reads `ops` is shown that link resolved. On the restricted tracker namespaces
-   of `tracker_contract_db` (in this process, as `tests/integration/test_tracker_audience.py`
-   reads them), two namespaces with disjoint audiences read disjoint rows, and one without
-   an audience answers every section `not_provided`, lacking the audience.
+   tracker_a's unresolved links: the link to R counts unresolved under its own address;
+   an admin who reads `ops` is shown that link resolved. On the restricted tracker
+   namespaces of `tracker_contract_db` (in this process, as
+   `tests/integration/test_tracker_audience.py` reads them), two namespaces with disjoint
+   audiences read disjoint rows, and one without an audience answers every section
+   `not_provided`, lacking the audience.
 4. Outcome: the restricted item shows to the outsider through no link, count, rank, alias
-   or report field that a missing item would not give.
+   or report field that a missing item would not give: the outsider's four reads equal
+   step 1's field for field, no degree, count or rank moves and the mention stays
+   unresolved with no target, and the report names nothing of R's document, neither its
+   title, its facet value nor its namespace.
 
 Skips without LOOM_BASE_URL or LOOM_CH_HOST."""
 
@@ -306,6 +308,11 @@ def _stated_by_restricted(graph: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _branch_counts(answers: dict[str, Any]) -> dict[str, int]:
+    """Each `target_branch` value of a principal's search and its count."""
+    return {v["value"]: v["count"] for v in answers["searched"][1]["target_branch"]["values"]}
+
+
 def _restricted(report: dict[str, Any]) -> list[dict[str, Any]]:
     """The report's group of tracker_a's links to the container R is in."""
     return [
@@ -351,32 +358,31 @@ async def test_a_restricted_item_never_shows_through_links_counts_ranks_aliases_
         await _seed_restricted(org, ch_client)
         await link_checks.run_pass()
 
-    # 2. Counts, traversal and aliases: the outsider's reads are step 1's, field for field.
+    # 2. Counts, traversal and aliases: no outsider read names R.
     after = outsider.all()
-    assert after == before
     for answer in (after["graph"], after["fetched"]):
         assert RESTRICTED not in {n["address"] for n in answer["nodes"]}
         assert not [e for e in answer["edges"] if RESTRICTED in (e["from"], e["to"])]
         assert not _stated_by_restricted(answer)
     assert RESTRICTED not in {uri for uri, _ in after["searched"][0]}
-    assert BRANCH not in {v["value"] for v in after["searched"][1]["target_branch"]["values"]}
-    # The insider is shown R in every probe, so none of the above passes vacuously.
+    outside = _branch_counts(after)
+    assert BRANCH not in outside
+    # The insider is shown R in every probe, and its counts differ from the outsider's by
+    # R's facet value alone, so none of the above passes vacuously.
     seen = insider.all()
     for answer in (seen["graph"], seen["fetched"]):
         assert {(ISSUE, RESTRICTED), (RESTRICTED, CHANGE)} <= _ends(answer)
         assert _stated_by_restricted(answer)
     assert RESTRICTED in {uri for uri, _ in seen["searched"][0]}
-    counts = seen["searched"][1]["target_branch"]["values"]
-    assert {v["value"]: v["count"] for v in counts}[BRANCH] == 1
+    assert _branch_counts(seen) == {**outside, BRANCH: 1}
     assert (seen["mention"]["outcome"], seen["mention"]["targets"]) == ("exact", [RECORD])
 
-    # 3. The unresolved report counts the link to R unresolved under its own address and
-    # names nothing of R's document; an admin who reads ops is shown it resolved.
+    # 3. The unresolved report counts the link to R unresolved under its own address; an
+    # admin who reads ops is shown it resolved.
     report, raw = admin.report()
     (group,) = _restricted(report)
     # the corpus's link to the ops runbook and the link to R
     assert group["unresolved"] == 2 and RESTRICTED in group["samples"]
-    assert TITLE not in raw and BRANCH not in raw and f'"{corpus.OPS}"' not in raw
     resolved, _ = ops_admin.report()
     assert [g["unresolved"] for g in _restricted(resolved)] == [0]
 
@@ -388,3 +394,9 @@ async def test_a_restricted_item_never_shows_through_links_counts_ranks_aliases_
     )
     assert none.sections and all(s.status == "not_provided" for s in none.sections)
     assert all(s.lacking == ["audience"] for s in none.sections)
+
+    # 4. Outcome: the outsider is shown nothing of R that a missing item would not give.
+    # Its reads are step 1's, before R was written, field for field, and the report names
+    # nothing of R's document.
+    assert after == before
+    assert TITLE not in raw and BRANCH not in raw and f'"{corpus.OPS}"' not in raw

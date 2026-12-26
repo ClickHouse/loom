@@ -19,6 +19,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 
 from server.core.governance_fields import TABLE_KEYS
+from server.core.vectors.index.classes import CLASS_INDEXES
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -49,6 +50,18 @@ _MIRRORS = frozenset({"loom.code_repos", "loom.namespaces"})
 # Each ClickHouse client insert whose table is not named where it is written: the tables
 # it may write (none a census lists, when empty), and why.
 UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
+    ("server/cli/deployment_move.py", "_release_source"): (
+        frozenset({"loom.deployment_moves"}),
+        "a move's record in the database of the deployment it releases",
+    ),
+    ("server/cli/deployment_move.py", "_write_move"): (
+        frozenset({"loom.deployment_moves"}),
+        "a move's record in the source's or the target's database",
+    ),
+    ("server/cli/instance_absorb.py", "_record_move"): (
+        frozenset({"loom.deployment_moves"}),
+        "an absorb's record in the source's or the target's database",
+    ),
     ("server/cli/instance_import.py", "_carry"): (
         frozenset(
             {
@@ -59,6 +72,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
             }
         ),
         "an imported namespace's types, policies, guide revisions and identity decisions",
+    ),
+    ("server/cli/move_ch.py", "_record"): (
+        frozenset({"loom.move_partitions"}),
+        "a copied partition's record in the database a move keeps its records in",
     ),
     ("server/cli/secrets.py", "_reseal_clickhouse"): (
         _SECRETS,
@@ -91,6 +108,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
     ("server/core/sealed_keys.py", "insert"): (
         frozenset({"loom.entity_hash_key", "loom.knowledge_hold_key"}),
         "a sealed key's one row, in the key's own table",
+    ),
+    ("server/core/vectors/index/class_index.py", "write_rows"): (
+        frozenset(index.index_table for index in CLASS_INDEXES.values()),
+        "a class's index rows, copied from a batch of one of its base tables",
     ),
     ("server/identity/app/policy_witness.py", "_write"): (
         frozenset({"loom.agent_events", "loom.memory_exposures"}),

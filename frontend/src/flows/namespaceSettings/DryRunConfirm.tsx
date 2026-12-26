@@ -4,7 +4,15 @@ import { Alert } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { fmtInt } from "../../lib/format";
 import { NotAppliedError } from "../../lib/notApplied";
-import { countWords, type Preview, previewChanged, previewChangedLine, refusalWords } from "./fields";
+import {
+  countWords,
+  type Preview,
+  PREVIEW_EXPIRED_LINE,
+  previewChanged,
+  previewChangedLine,
+  previewExpired,
+  refusalWords,
+} from "./fields";
 import type { SettingsSubject } from "./tabs";
 
 /** A refused save, beside the control that sent it: a field the server did not apply is a
@@ -23,9 +31,11 @@ export function RefusalLine({ error, subject }: { error: unknown; subject: Setti
 /**
  * A dry run's answer and its confirm: the counts (or `line`, or `body`, in their place), then Confirm,
  * which sends the dry run's hash. A subject that changed since the dry run refuses the
- * confirm; the step then says so and offers the dry run again in place of Confirm. Cancel
+ * confirm, as does a dry run the server no longer holds, such as one past its expiry; the
+ * step then says which and offers the dry run again in place of Confirm. Cancel
  * sends nothing. `nothing`: the dry run found nothing to change, and Confirm stays disabled.
- * `locked`: a save is out, and Confirm and the dry run wait for it.
+ * `locked`: a save is out, and Confirm and the dry run wait for it. `changedLine`: the
+ * control's own words for a changed subject, in place of the subject kind's.
  */
 export function DryRunConfirm({
   subject,
@@ -34,6 +44,7 @@ export function DryRunConfirm({
   body,
   nothing = false,
   locked = false,
+  changedLine,
   confirm,
   rerun,
   cancel,
@@ -45,6 +56,7 @@ export function DryRunConfirm({
   body?: ReactNode;
   nothing?: boolean;
   locked?: boolean;
+  changedLine?: string;
   /** Sends the change with the dry run's hash; the step closes when it resolves. */
   confirm: (hash: string) => Promise<void>;
   /** Runs the dry run again, answering a new preview. */
@@ -52,8 +64,12 @@ export function DryRunConfirm({
   cancel: () => void;
 }) {
   const [busy, setBusy] = useState<"confirm" | "rerun" | null>(null);
-  const [changed, setChanged] = useState(false);
+  // The line a confirm refused for its dry run shows in place of the counts.
+  const [stale, setStale] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
+
+  const staleLine = (e: unknown): string | null =>
+    previewChanged(e) ? (changedLine ?? previewChangedLine(subject)) : previewExpired(e) ? PREVIEW_EXPIRED_LINE : null;
 
   const run = async (what: "confirm" | "rerun") => {
     if (locked) return;
@@ -62,10 +78,11 @@ export function DryRunConfirm({
     try {
       if (what === "rerun") {
         await rerun();
-        setChanged(false);
+        setStale(null);
       } else await confirm(preview.hash);
     } catch (e) {
-      if (what === "confirm" && previewChanged(e)) setChanged(true);
+      const line = what === "confirm" ? staleLine(e) : null;
+      if (line) setStale(line);
       else setError(e);
     } finally {
       setBusy(null);
@@ -74,8 +91,8 @@ export function DryRunConfirm({
 
   return (
     <fieldset aria-label="Dry run" className="m-0 min-w-0 space-y-2 rounded border border-border p-3">
-      {changed ? (
-        <Alert role="alert" state="warning" text={previewChangedLine(subject)} />
+      {stale ? (
+        <Alert role="alert" state="warning" text={stale} />
       ) : line ? (
         <p className="m-0 text-sm">{line}</p>
       ) : body ? (
@@ -91,7 +108,7 @@ export function DryRunConfirm({
       )}
       {error !== null && <RefusalLine error={error} subject={subject} />}
       <div className="flex gap-2">
-        {changed ? (
+        {stale ? (
           <BusyButton
             type="primary"
             htmlType="button"

@@ -135,6 +135,21 @@ class _Proven:
         return {"outcome": "passed", "reason": "", "fixture": ""}
 
 
+class _Declares(Pages):
+    """A pages reader that reports the table contract it reads under, as a table
+    reader does."""
+
+    def contract_summary(self) -> dict[str, Any]:
+        return {
+            "contract": 1,
+            "kind": "table",
+            "access": "per_document",
+            "deletion_mode": "snapshot",
+            "permission_lag_s": 3600,
+            "kit": None,
+        }
+
+
 async def test_a_revision_turn_qualifies_the_revision_and_lists_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -154,7 +169,7 @@ async def test_a_revision_turn_qualifies_the_revision_and_lists_nothing(
     loom.features = [*_LINKS, "access_lists"]
     loom.qualify = {"stage": "live", "reason": "request", "revision": True, "canary": _CANARY}
     loom.held = ["gone"]  # a copy an ordinary turn's absence check would report
-    backend = ServiceBackend([assigned, revision], readers={"pages": Pages})
+    backend = ServiceBackend([assigned, revision], readers={"pages": _Declares})
     report = await _turn(loom, backend, sorted([assigned.digest, revision.digest]))
     assert report.outcome == "done"
     assert qualified == [revision.digest]
@@ -166,7 +181,7 @@ async def test_a_revision_turn_qualifies_the_revision_and_lists_nothing(
     assert last["revision_contract"] == _REVISED and "contract" not in last
     assert last["link_pattern"] == _PATTERN
     assert last["link_pattern_check"]["outcome"] == "passed"
-    for absent in ("reader_options", "reader_stats", "fields_digest"):
+    for absent in ("reader_options", "reader_stats", "fields_digest", "table_contract"):
         assert absent not in last
     _COMMIT.validate({**last, "org": "acme"})
 

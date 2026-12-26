@@ -1,14 +1,14 @@
 """The triple plane follows the row plane's supersession.
 
 A knowledge update arrives as a memory ROW ("The chairperson of Fatah is
-Moshe Kahlon") and retires its predecessor row under `newest_wins` — by the
+Ivo Lark") and retires its predecessor row under `newest_wins` — by the
 templated-substitution rule, by the judge, or by the value-update linker.
-The triple the predecessor carried, `(fatah, chairperson_of, mahmoud abbas)`,
+The triple the predecessor carried, `(fatah, chairperson_of, hugo banks)`,
 is closed only when the update's OWN triple arrives under the same subject
 and relation name. On multi-hop questions over updated facts most
 misses had the update row active and its predecessor superseded while the
 predecessor's triple stayed open — the extractor had keyed the update
-`moshe_kahlon_chairperson`, named its relation differently, reversed it, or
+`ivo_lark_chairperson`, named its relation differently, reversed it, or
 emitted no triple at all. CURRENT FACTS then asserted the stale value under a
 header saying superseded facts were excluded, and the reader believed it.
 
@@ -124,8 +124,8 @@ def _tokens(text: str) -> list[str]:
 def _without_lead_in(toks: list[str]) -> list[str]:
     # The coverage sweep's facts lead with "User stated that …"; the first
     # pass's do not. The lead-in is not part of the shape:
-    # "Thomas Arne was born in the city of London" and "User stated that
-    # Thomas Arne was born in the city of Bengaluru" are one pair.
+    # "Eli Marsh was born in the city of London" and "User stated that
+    # Eli Marsh was born in the city of Bengaluru" are one pair.
     for lead in _LEAD_INS:
         if len(toks) > len(lead) and tuple(toks[: len(lead)]) == lead:
             toks = toks[len(lead) :]
@@ -135,7 +135,7 @@ def _without_lead_in(toks: list[str]) -> list[str]:
 
 def entity_in(text: str, entity: str) -> bool:
     """Whether `entity` is named in `text`, tolerating the backfill's stems:
-    the graph spells `mahmoud abbas` as `mahmoud abba` and `the beatles` as
+    the graph spells `hugo banks` as `hugo bank` and `the beatles` as
     `beatle`, so each entity token must be a prefix of some text token (and
     at least three characters long, or an exact match)."""
     return _named(_tokens(text), entity)
@@ -190,8 +190,8 @@ def replaced_span(old: str, new: str) -> tuple[str, str] | None:
 
 def substituted_spans(old: str, new: str) -> tuple[str, str] | None:
     """The one span that differs between two statements of the same shape:
-    ("the chairperson of fatah is mahmoud abbas", "… is moshe kahlon") →
-    ("mahmoud abbas", "moshe kahlon"). None when the texts differ in more
+    ("the chairperson of fatah is hugo banks", "… is ivo lark") →
+    ("hugo banks", "ivo lark"). None when the texts differ in more
     than one place, share fewer than two tokens, or one is a prefix of the
     other."""
     a, b = _tokens(old), _tokens(new)

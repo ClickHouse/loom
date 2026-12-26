@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from typing import TYPE_CHECKING, Any
 
-from server.cli._proc import cancel_for_shutdown
+from server.cli._proc import TERMINATED_EXIT, cancel_for_shutdown
 from server.cli.dispatch import run_parsed
 from server.code.app.index.ingest_headers import HEADER_EXTS
 
@@ -58,6 +58,9 @@ Done = tuple[int, list[str], dict[str, int], str]
 # The batch group whose edge batches a worker reads sequentially: the backfill's second
 # resolution of subclasses, right after the pass's writes from other connections
 SEQUENTIAL_EDGES = "edges-sequential"
+# A worker's exit when a Ctrl-C or SIGTERM stopped it: `_worker_main`'s 130, the
+# command's own 143, or killed by a SIGTERM that landed outside the command
+_INTERRUPTED = (130, TERMINATED_EXIT, -signal.SIGTERM)
 
 
 @dataclass(frozen=True)
@@ -232,8 +235,13 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     """N workers running `args` at `head`, each ready (its run opened) when this yields.
     On a normal exit their pipes close and each one retires; a worker that exits
     non-zero then (its drain or retirement failed) fails the run, so the caller keeps
-    its own durable end inside the block. On an exception or a cancellation the pipes
-    close too, and each worker leaves its batch at once."""
+    its own durable end inside the block. A cancellation while they retire (a lost
+    lease, or a Ctrl-C or SIGTERM to the process group) still waits for their exits, and
+    stands when each one exited 0 or was interrupted (`_INTERRUPTED`); any other exit
+    fails the run. An interrupted worker may not have drained its writes: one signalled
+    on its own as the lease is lost leaves the run's exit standing all the same, an
+    accepted edge. On an exception or a cancellation in the block the pipes close too,
+    and each worker leaves its batch at once."""
     workers = [_start(i, n, args, head) for i in range(1, n + 1)]
     try:
         for worker in workers:
@@ -247,7 +255,12 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     except BaseException:  # stop every worker, then raise the run's own failure
         await _close(workers)
         raise
-    codes = await _close(workers)
+    try:
+        codes = await _close(workers)
+    except asyncio.CancelledError:
+        codes = await _close(workers)
+        if all(code == 0 or code in _INTERRUPTED for code in codes):
+            raise
     failed = [(w.number, code) for w, code in zip(workers, codes, strict=True) if code]
     if failed:
         raise SystemExit(

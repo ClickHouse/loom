@@ -130,7 +130,7 @@ from server.auth.jwt import (
     open_artifact,
     sign_artifact,
 )
-from server.core import ch, ch_params, governance_journal
+from server.core import ch, ch_params, governance_journal, instances
 from server.core.background import bounded_gather
 from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
@@ -2212,7 +2212,7 @@ async def _binding(consent: Consent, asked: str | None) -> str:
     as the person, wider than they consented. Not counted, as the token endpoint's own wait
     for the fleet is not: a rollout is no refusal."""
     bound = _bound_audience(consent, asked)
-    if bound and not await machines.fleet_at_cached(CONSENT_AUDIENCES_MIGRATION):
+    if bound and not await instances.fleet_at_cached(CONSENT_AUDIENCES_MIGRATION):
         raise machines.Refused(
             "temporarily_unavailable",
             "tokens bound to an audience wait until every replica can bind them",

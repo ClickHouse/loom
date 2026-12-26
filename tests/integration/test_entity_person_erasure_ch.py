@@ -24,12 +24,10 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.auth import machines
 from server.core import keyed_hash
 from server.core.ch import get_client
 from server.erasure.app import saga_steps, speaker_saga
@@ -38,43 +36,35 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import census, speaker_suppressions
 from server.erasure.store import steps_entities as steps
-from server.knowledge.app import item_links_write
 from server.knowledge.domain.item_links import (
-    STATED_ASSERTER,
     AliasReason,
-    Authority,
-    Basis,
     ItemRef,
-    LinkAssertion,
     Writer,
 )
-from server.knowledge.store.item_links import alias_row, link_row
+from server.knowledge.store.item_links import alias_row
 from server.memory.app import entity_records
 from server.memory.domain.entity_kinds import (
-    EntitySpec,
-    MatchKeySpec,
     address_of,
     pair_ends,
     record_input,
 )
 from server.memory.domain.entity_suggest import PairEvidence
-from server.memory.domain.provenance import cli_actor
 from server.memory.store import entity_pairs as pairs_store
 from tests.integration import _in_process
+from tests.integration._entity_person import (
+    ACTOR,
+    AT,
+    EMPLOYEE,
+    KIND,
+    mention,
+    open_entity_writes,
+    put,
+    register,
+)
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
-KIND = "employee"
-EMPLOYEE = EntitySpec(
-    key_pattern="[a-z][a-z0-9-]{1,40}",
-    names=["name"],
-    match_keys=[MatchKeySpec(name="email", contact=True), MatchKeySpec(name="handle")],
-    person=True,
-)
-ACTOR = cli_actor("entity-import")
-DOC = "kb://notes.md"
-AT = datetime(2026, 12, 1, 12, 0)
 ADA = "ada@example.com"
 # The tables the entity step deletes from and counts.
 ENTITY_TABLES = (*steps.DEPENDENT_TABLES, steps.RECORDS_TABLE)
@@ -83,53 +73,7 @@ WHERE = "WHERE org = {org:String}"
 
 @pytest.fixture
 def writable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fleet's and the link writers' gates open (their own tests check them) and a
-    test entity hash key, so no case draws the deployment's."""
-
-    async def opened(*_: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
-    monkeypatch.setattr(item_links_write, "links_open", opened)
-    monkeypatch.setattr(keyed_hash, "_label_keys", {})
-    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
-
-
-def _register(ch_client: Any, org: str, *namespaces: str) -> None:
-    ch_client.insert(
-        "loom.namespace_ontology",
-        [
-            [org, ns, "entity_type", KIND, "accepted", EMPLOYEE.model_dump_json()]
-            for ns in namespaces
-        ],
-        column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
-    )
-
-
-async def _put(
-    org: str, ns: str, origin: str, key: str, *, aliases: tuple[str, ...] = (), **values: list[str]
-) -> None:
-    record = record_input(org, KIND, EMPLOYEE, key=key, aliases=aliases, match_values=values)
-    out = await entity_records.put_records(
-        org, ns, KIND, origin, [record], actor=ACTOR, source_class="external"
-    )
-    assert out.written == 1, out
-
-
-async def _mention(org: str, ns: str, *keys: str) -> None:
-    rows = [
-        link_row(
-            ItemRef(org, ns, DOC, 1),
-            LinkAssertion(
-                "mentions", DOC, address_of(KIND, k), Basis.STATED, Authority.LEAD, STATED_ASSERTER
-            ),
-            Writer(actor="human:ana", source_class="derived", user_id="ana"),
-            asserted_at=AT,
-            version=1,
-        )
-        for k in keys
-    ]
-    await get_client().insert("loom.item_links", rows)
+    open_entity_writes(monkeypatch)
 
 
 def _decision(
@@ -243,14 +187,12 @@ def _speaker_run(
 @pytest.mark.usefixtures("writable")
 async def test_a_persons_entity_rows_go_and_a_strangers_stay(ch_client: Any) -> None:
     org = unique_org("entity-person")
-    _register(ch_client, org, "eng")
+    register(ch_client, org, "eng")
     async with _in_process.stores():
-        await _put(org, "eng", "catalog:hr/list", "ada", email=[ADA], handle=["ada-l"])
-        await _put(org, "eng", "stream:chat", "ada-chat", handle=["ada-l"])
-        await _put(
-            org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"], handle=["bea-b"]
-        )
-        await _mention(org, "pub", "ada", "ada-l", "ada-chat", "bea", "bea-b")
+        await put(org, "eng", "catalog:hr/list", "ada", email=[ADA], handle=["ada-l"])
+        await put(org, "eng", "stream:chat", "ada-chat", handle=["ada-l"])
+        await put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"], handle=["bea-b"])
+        await mention(org, "pub", "ada", "ada-l", "ada-chat", "bea", "bea-b")
         keys = _keys(org, "Ada@Example.com")
         assert await saga_steps.erase_entity_person(org, keys, user_id=None) > 0
         residue = await saga_steps.entity_person_residue(org, keys, None)
@@ -273,11 +215,11 @@ async def test_a_persons_entity_rows_go_and_a_strangers_stay(ch_client: Any) -> 
 @pytest.mark.usefixtures("writable")
 async def test_under_a_reach_the_namespaces_outside_keep_their_rows(ch_client: Any) -> None:
     org = unique_org("entity-person-reach")
-    _register(ch_client, org, "eng", "ops")
+    register(ch_client, org, "eng", "ops")
     async with _in_process.stores():
         for ns in ("eng", "ops"):
-            await _put(org, ns, "catalog:hr/list", "ada", email=[ADA])
-            await _mention(org, ns, "ada")
+            await put(org, ns, "catalog:hr/list", "ada", email=[ADA])
+            await mention(org, ns, "ada")
         await saga_steps.erase_entity_person(org, _keys(org, ADA), user_id=None, namespaces=["eng"])
     assert _left(ch_client, org, f"SELECT DISTINCT namespace FROM loom.entity_records {WHERE}") == [
         "ops"
@@ -298,18 +240,16 @@ async def test_a_users_erasure_leaves_the_census_nothing_and_their_admin_decisio
     nothing on any table. A `different` the user decided as an admin between two other
     records stays in force with the user scrubbed, and a second person's rows stay."""
     org = unique_org("entity-person-user")
-    _register(ch_client, org, "eng")
+    register(ch_client, org, "eng")
     keys = _keys(org, ADA)
     lovelace = (address_of(KIND, "ada-lovelace"),)
     async with _in_process.stores():
-        await _put(
+        await put(
             org, "eng", "catalog:hr/list", "ada", aliases=lovelace, email=[ADA], handle=["ada-l"]
         )
-        await _put(org, "eng", "stream:mail", "ada-mail", email=[ADA])
-        await _put(org, "eng", "stream:code", "ada-code", handle=["ada-l"])
-        await _put(
-            org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"], handle=["bea-b"]
-        )
+        await put(org, "eng", "stream:mail", "ada-mail", email=[ADA])
+        await put(org, "eng", "stream:code", "ada-code", handle=["ada-l"])
+        await put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"], handle=["bea-b"])
         await pairs_store.insert(
             [
                 _decision(
@@ -337,7 +277,7 @@ async def test_a_users_erasure_leaves_the_census_nothing_and_their_admin_decisio
         )
         await _decision_alias(org, "eng", "m1", "a-lovelace", "ada")
         for ns in ("eng", "pub"):
-            await _mention(org, ns, "ada", "ada-l", "ada-lovelace", "a-lovelace", "bea", "bea-b")
+            await mention(org, ns, "ada", "ada-l", "ada-lovelace", "a-lovelace", "bea", "bea-b")
         assert await saga_steps._step_erase_entity_person_by_user(org, ADA) > 0
         spellings = await saga_steps.census_spellings(org, "user_id", ADA)
         contact_keys = await saga_steps.census_contact_keys(org, "user_id", ADA)
@@ -378,7 +318,7 @@ async def test_an_address_the_account_only_claims_reaches_no_ones_entity_rows(
     erasure leaves that person's records, suggestions and mention links, and the census of
     the entity tables still counts nothing of the user."""
     org = unique_org("entity-person-tie")
-    _register(ch_client, org, "eng")
+    register(ch_client, org, "eng")
     cy = _keys(org, "cy@example.com")
     ch_client.insert(
         "loom.namespaces",
@@ -386,10 +326,10 @@ async def test_an_address_the_account_only_claims_reaches_no_ones_entity_rows(
         column_names=["org", "namespace", "owner_email", "contact_email", "password_hash"],
     )
     async with _in_process.stores():
-        await _put(org, "eng", "catalog:hr/list", "ada", email=[ADA])
-        await _put(org, "eng", "catalog:hr/list", "cy", email=["cy@example.com"])
+        await put(org, "eng", "catalog:hr/list", "ada", email=[ADA])
+        await put(org, "eng", "catalog:hr/list", "cy", email=["cy@example.com"])
         await pairs_store.insert([_suggestion(org, "eng", "c-y", "cy", cy)])
-        await _mention(org, "eng", "ada", "cy")
+        await mention(org, "eng", "ada", "cy")
         assert "cy@example.com" in await saga_steps.folded_spellings(org, ADA)
         await saga_steps._step_erase_entity_person_by_user(org, ADA)
         residue = await census.table_residue(
@@ -413,7 +353,7 @@ async def test_a_rerun_after_a_cut_records_delete_finishes_the_erasure(
     """The records delete stops after the joined record went and before the person's own:
     the rerun plans again from the own record and leaves nothing."""
     org = unique_org("entity-person-cut")
-    _register(ch_client, org, "eng")
+    register(ch_client, org, "eng")
     real = steps.delete_scoped
     sent: list[str] = []
 
@@ -426,9 +366,9 @@ async def test_a_rerun_after_a_cut_records_delete_finishes_the_erasure(
 
     keys = _keys(org, ADA)
     async with _in_process.stores():
-        await _put(org, "eng", "catalog:hr/list", "ada", email=[ADA], handle=["ada-l"])
-        await _put(org, "eng", "stream:chat", "ada-chat", handle=["ada-l"])
-        await _mention(org, "eng", "ada", "ada-chat")
+        await put(org, "eng", "catalog:hr/list", "ada", email=[ADA], handle=["ada-l"])
+        await put(org, "eng", "stream:chat", "ada-chat", handle=["ada-l"])
+        await mention(org, "eng", "ada", "ada-chat")
         monkeypatch.setattr(steps, "delete_scoped", cut)
         with pytest.raises(ConnectionError):
             await saga_steps.erase_entity_person(org, keys, user_id=None)
@@ -453,14 +393,14 @@ async def test_a_speaker_erasure_erases_in_its_confirmations_reach(ch_client: An
     receipts: dict[str, str] = {}
     async with _in_process.stores():
         for layout, org in orgs.items():
-            _register(ch_client, org, "eng", "ops", "hr")
-            await _put(org, "eng", "catalog:hr/list", "ada", email=[ADA])
-            await _mention(org, "eng", "ada")
+            register(ch_client, org, "eng", "ops", "hr")
+            await put(org, "eng", "catalog:hr/list", "ada", email=[ADA])
+            await mention(org, "eng", "ada")
             if layout == "elsewhere":
-                await _put(org, "ops", "catalog:hr/list", "ada", email=[ADA])
-                await _mention(org, "ops", "ada")
-                await _put(org, "hr", "catalog:hr/list", "ada-hr", email=[ADA], handle=["ada-h"])
-                await _mention(org, "eng", "ada-hr", "ada-h")
+                await put(org, "ops", "catalog:hr/list", "ada", email=[ADA])
+                await mention(org, "ops", "ada")
+                await put(org, "hr", "catalog:hr/list", "ada-hr", email=[ADA], handle=["ada-h"])
+                await mention(org, "eng", "ada-hr", "ada-h")
             run = _speaker_run(org, ["eng"], "scope")
             entities = await speaker_saga.step_entities(run)
             residue = await speaker_saga.speaker_residue(run)
@@ -497,7 +437,7 @@ async def test_a_person_a_keep_out_entry_names_is_not_written_again(ch_client: A
     """After a speaker erasure the namespace's keep-out entry names the person's email
     hash: a catalogue that still returns the person writes no record for them."""
     org = unique_org("entity-person-keep-out")
-    _register(ch_client, org, "eng")
+    register(ch_client, org, "eng")
     async with _in_process.stores():
         await speaker_suppressions.insert_entry(
             org,

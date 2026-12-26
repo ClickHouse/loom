@@ -60,6 +60,9 @@ class AuditReadsInput(ReplyChars):
     item: ItemFilter | None = None
     # Only the receipts of one request.
     request_id: str | None = Field(default=None, min_length=1, max_length=128)
+    # Only the receipts of one run. Not `run_id`: the SDKs send that identity key on every
+    # call (`-` outside a run), which would filter each agent's call by its own run.
+    run: str | None = Field(default=None, min_length=1, max_length=128)
     since: datetime | None = Field(
         default=None,
         description="The window's start, inclusive; unset: 24 hours before `until`. One"

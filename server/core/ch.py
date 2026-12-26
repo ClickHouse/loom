@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
 from typing import Any, Final, cast
@@ -64,8 +64,9 @@ from server.core.ch_params import encodes
 from server.core.ch_request_cost import note_result_summary, request_query_id
 from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
-from server.core.ch_target import connection_kwargs
+from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
+from server.core.datetimes import as_utc_instant
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
@@ -120,7 +121,8 @@ async def _guard_statement(
     return extra
 
 
-_QUERY_TAG_MAX = 120
+# not a setting: room for the longest op name, a kept 64-character request id, two steps
+_QUERY_TAG_MAX = 200
 
 
 def set_query_tag(tag: str) -> None:
@@ -143,11 +145,17 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
+def step_tag(step: str) -> str:
+    """The current tag with `step` after it, so the query log tells a step's statements from
+    the rest of its request, and the operation and the request id stay first, where
+    `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the current tag loses
+    its end rather than `step` its name, which a reader matches whole."""
+    head = current_query_tag()[: max(0, _QUERY_TAG_MAX - len(step) - 1)]
+    return f"{head} {step}".lstrip()
+
+
 def query_step_tag(step: str) -> AbstractContextManager[None]:
-    """`query_tag` with `step` after the current tag, for the block only: the query log
-    tells a step's statements from the rest of its request, and the operation and the
-    request id stay first, where `insights.store.usage_measures` reads them."""
-    return query_tag(f"{current_query_tag()} {step}".lstrip())
+    return query_tag(step_tag(step))
 
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
@@ -1514,24 +1522,8 @@ def _insert_data(
         timed = [i for i, t in enumerate(type_names) if "DateTime" in t]
     for i in timed:
         for values in data:
-            values[i] = _as_utc_instant(values[i])
+            values[i] = as_utc_instant(values[i])
     return data
-
-
-# What a list or tuple must hold before it is rebuilt: a datetime, or a container
-# that may hold one. A vector (a long list of floats) is passed through as it is.
-_NESTED = (datetime, list, tuple, dict)
-
-
-def _as_utc_instant(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=UTC)
-    if isinstance(value, list | tuple) and any(isinstance(v, _NESTED) for v in value):
-        marked = [_as_utc_instant(v) for v in value]
-        return marked if isinstance(value, list) else tuple(marked)
-    if isinstance(value, dict):
-        return {_as_utc_instant(k): _as_utc_instant(v) for k, v in value.items()}
-    return value
 
 
 class QueryVector(list[float]):
@@ -2543,10 +2535,14 @@ class CHClient:
         sized = {c: len(rows[i][c]) for i, c in padded}
         placeholders.unpad(rows, padded)
         await codes_state.refuse_on_fresh_widths(table, rows, since=refused_at)
-        placeholders.pad_rows(table, rows)
+        again = placeholders.pad_rows(table, rows)
         # Compare with the lengths the refused attempt sent, not the reading
-        # before it: a background probe may have published the new width mid-insert.
-        if all(codes_state.stored_width(table, c) == n for c, n in sized.items()):
+        # before it: a background probe may have published the new width mid-insert. A
+        # table padded only once its coded width is read (`placeholders.PAD_WHEN_CODED`)
+        # sent its empty vectors unpadded before that reading.
+        if len(again) <= len(padded) and all(
+            codes_state.stored_width(table, c) == n for c, n in sized.items()
+        ):
             raise refused  # the fresh reading does not explain it
         await self._insert_rows(table, rows, settings, required_columns)
 
@@ -3022,6 +3018,75 @@ class AnalystCHClient(CHClient):
             except Exception as e:
                 self._failed_connects += 1
                 raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
+
+
+_SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
+
+
+class ContentShardClient(CHClient):
+    """The client of one content shard: its database on a member of its warehouse,
+    `host:port`, reached with the deployment's ClickHouse credentials. Statements keep
+    Loom's settings, guards, query tags and quota key (docs/architecture/content-directory.md)."""
+
+    def __init__(self, host: str, port: int, database: str) -> None:
+        super().__init__()
+        self._shard_connection = {
+            **connection_kwargs(database=database),
+            "host": host,
+            "port": port,
+            "secure": ch_secure(port=port),
+        }
+        self._failed_connects = 0
+
+    async def connect(self) -> None:
+        # No schema or vector probe: a shard's tables are the content set's, not Loom's.
+        limit = int(settings.ch_pool_maxsize)
+        client = await _make_driver(self._shard_connection, connector_limit=limit)
+        await _turn_off_unsafe_condition_cache(client)
+        self._client = client
+        self._connection_config = self._shard_connection
+        self._disconnecting = False
+
+    async def connect_once(self) -> None:
+        """Connect unless connected; a failed connect answers 503, and so does every caller
+        queued behind it."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_SHARD_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_SHARD_UNREACHABLE) from e
+
+
+# One client per (member, database) this process reached, which the registry's members and
+# shards bound: a switch of a warehouse's inserting member adds the new member's, and the
+# old member's stays open until shutdown.
+_content_shards: dict[tuple[str, int, str], ContentShardClient] = {}
+
+
+async def content_shard_client(host: str, port: int, database: str) -> ContentShardClient:
+    """The client of `database` on the member at `host:port`, connected on first use."""
+    key = (host, port, database)
+    client = _content_shards.get(key)
+    if client is None:
+        client = _content_shards[key] = ContentShardClient(host, port, database)
+    if not client.connected:
+        await client.connect_once()
+    return client
+
+
+async def disconnect_content_shard_clients() -> None:
+    """Close every content shard client at shutdown."""
+    clients = list(_content_shards.values())
+    _content_shards.clear()
+    for client in clients:
+        if client.connected:
+            await client.disconnect()
 
 
 def describe_cache_clear() -> None:

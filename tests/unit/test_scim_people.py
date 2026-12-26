@@ -746,8 +746,8 @@ async def test_a_token_whose_account_state_is_unread_is_refused_in_words_of_no_f
 ):
     """A token that names an address is checked against the store with SCIM configured or
     not, and a bot's token on a cell that requires provisioning. When that read fails the
-    token is a retryable `AuthUnavailable` of reason `provisioning`, and its text names
-    what could not be read: no feature the install may not have, and no person."""
+    token is a retryable `AuthUnavailable`, and its text names what could not be read: no
+    feature the install may not have, and no person."""
     from server.auth import jwt
 
     if not scim_on:
@@ -758,7 +758,7 @@ async def test_a_token_whose_account_state_is_unread_is_refused_in_words_of_no_f
     with pytest.raises(jwt.AuthUnavailable) as refused:
         await jwt.authenticate_token("a-verified-token", secret="unit")
     assert isinstance(refused.value.__cause__, login.SignInUnavailable)
-    assert (refused.value.reason, refused.value.retry_after_s) == ("provisioning", 5)
+    assert (refused.value.reason, refused.value.retry_after_s) == ("unavailable", 5)
     assert str(refused.value) == _UNREAD
 
 

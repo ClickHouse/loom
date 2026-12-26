@@ -207,8 +207,9 @@ def asker_note(reply: Mapping[str, Any]) -> str | None:
     if not isinstance(coverage, Mapping):
         return None
     withheld = coverage.get("withheld")
+    # `type(...) is int`: a bool is no count.
     if isinstance(withheld, Mapping) and any(
-        isinstance(withheld.get(k), int) and withheld[k] > 0 for k in ("audience", "label")
+        type(withheld.get(k)) is int and withheld[k] > 0 for k in ("audience", "label")
     ):
         return WITHHELD_FOR_AUDIENCE
     for leg in coverage.get("legs") or ():

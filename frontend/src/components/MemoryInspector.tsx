@@ -38,6 +38,7 @@ import {
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
+import { isDiscussion } from "../lib/decisionWords";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
@@ -69,6 +70,7 @@ import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge, NameBadge } from "./AgentBadge";
+import { LabelBadge } from "./LabelBadge";
 import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
@@ -85,7 +87,8 @@ import {
   SourceGoneBanner,
 } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
-import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
+import { toast, toastError, toastWithId } from "./Toast";
+import { keepOpenOnToasts } from "./ui/Modal";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
 import { SkeletonText } from "./Skeleton";
@@ -598,7 +601,11 @@ export function MemoryInspector({
     inspect(key, { ...writer, namespace });
   };
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
-    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
+    const row = await getMemory(identity, memoryKey, {
+      include_recall_breakdown: true,
+      include_shared: true,
+      with_entity_types: true,
+    });
     // The same writer can save the key again after a deletion.
     if (expectedId && row.memory_id !== expectedId) return NOT_FOUND;
     // The namespace holds no such key and the reader has a private note under it, which is
@@ -943,10 +950,10 @@ export function MemoryInspector({
   // where the reviews went unread. A server a release behind serves none: Verify stays. A
   // trunk offers neither, as it offers no Verify: its confirmation label says unread reviews.
   const reviewed = !repository && detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
-  // A meeting or chat decision with review fields is edited through Edit and confirm…,
+  // A conversation's decision with review fields is edited through Edit and confirm…,
   // which records who stands behind the new text: the drawer's Edit, Delete and Report a
   // problem… stay off it. A document-origin or recorded decision keeps them.
-  const discussionReviewed = reviewed && (detail?.origin === "meeting" || detail?.origin === "chat");
+  const discussionReviewed = reviewed && isDiscussion(detail?.origin);
   // One Mark as wrong… per decision: the review's wherever the read names `reject`, which
   // records who marked it; the drawer's own (memory.reject) elsewhere, never on the
   // decision extractor's rows, which memory.reject refuses.
@@ -1914,7 +1921,7 @@ export function MemoryInspector({
         // admins to remove it, or their words in it.
         !repository &&
           detail.memory_type === "decision" &&
-          (detail.origin === "meeting" || detail.origin === "chat") &&
+          isDiscussion(detail.origin) &&
           !!detail.memory_id && {
             label: ASK_TO_REMOVE,
             icon: "trash",
@@ -2012,6 +2019,7 @@ export function MemoryInspector({
                 ) : (
                   <Badge size="sm" state="neutral" text={scopeText} />
                 ))}
+              {detail?.found && <LabelBadge label={detail.label} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -2467,6 +2475,7 @@ export function MemoryInspector({
                         <EntityChip
                           key={en}
                           entity={en}
+                          type={detail.entity_types?.[en]}
                           identity={identity}
                           readMentions={readMentions}
                           onInspect={inspectInPlace}
@@ -2474,6 +2483,13 @@ export function MemoryInspector({
                         />
                       ))}
                     </div>
+                    {/* Only a failed read answers null; a server that does not read types
+                    answers without the field, and the chips show none. */}
+                    {detail.entity_types === null && (
+                      <p role="status" className="mt-1.5 text-xs text-text-muted">
+                        Entity types could not be read.
+                      </p>
+                    )}
                   </section>
                 )}
 
@@ -4221,12 +4237,15 @@ const POPOVER_LIST = 5;
  */
 function EntityChip({
   entity,
+  type,
   identity,
   readMentions,
   onInspect,
   onWalk,
 }: {
   entity: string;
+  /** Its served entity type, named after it in brackets. */
+  type?: string;
   identity: Identity;
   readMentions: () => Promise<RelatedMemoryRow[]>;
   onInspect: (key: string) => void;
@@ -4246,6 +4265,7 @@ function EntityChip({
   // whose Graph shows the page's.
   const pageNamespace = useStore((s) => s.identity?.namespace);
   const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
+  const label = `Entity ${entity}${type ? ` (${type})` : ""}`;
   return (
     <AnchoredPopover
       open={open}
@@ -4255,7 +4275,7 @@ function EntityChip({
           ref={chipRef}
           href={graphSeedHref(entity, elsewhere ? identity.namespace : undefined)}
           data-focus-key={entityFocusKey(entity)}
-          aria-label={`Entity ${entity}`}
+          aria-label={label}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={(e) => {
@@ -4268,9 +4288,17 @@ function EntityChip({
         >
           <Icon name="share-network" size="xs" aria-hidden="true" />
           {entity}
+          {/* A text space, so the chip's text reads "acme (account)" when copied; it ends the
+          name's flex item, where it takes no width beside the gap. */}
+          {type && (
+            <>
+              {" "}
+              <span className="text-text-muted">({type})</span>
+            </>
+          )}
         </a>
       }
-      aria-label={`Entity ${entity}`}
+      aria-label={label}
       // The summary takes the focus and hands it to its first link once the links have
       // loaded (Radix would focus the one link drawn before they arrive).
       onOpenAutoFocus={(e) => {

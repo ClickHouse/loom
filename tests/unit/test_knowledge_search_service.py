@@ -33,6 +33,38 @@ class StubCH:
         return self.query_all_returns.pop(0) if self.query_all_returns else []
 
 
+class VectorCH:
+    """The vector leg's statements over `rows`, each recorded: the count of the keys a
+    filter the copy rows do not carry keeps, the ranking of the copy rows, and the read of
+    the hits' chunk rows at their keys."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql, params=None, settings=None):
+        params = params or {}
+        self.calls.append((sql, params))
+        if "SELECT count() AS n" in sql:
+            return [{"n": len(self.rows)}]
+        if "FROM loom.chunk_ivf" in sql:
+            return [{k: r[k] for k in (*_KEY, "distance")} for r in self.rows]
+        if "IN {keys:" in sql:
+            keys = {tuple(key) for key in params["keys"]}
+            return [r for r in self.rows if tuple(r[k] for k in _KEY) in keys]
+        return []
+
+    def of(self, marker: str) -> tuple[str, dict[str, Any]]:
+        """The one statement that holds `marker`."""
+        (found,) = [call for call in self.calls if marker in call[0]]
+        return found
+
+
+_KEY = ("namespace", "source_uri", "chunk_idx", "doc_version")
+# The statement that ranks the copy rows, and the read of the hits' chunk rows.
+_RANKING, _ROWS = "FROM loom.chunk_ivf", "IN {keys:"
+
+
 def _row() -> dict[str, Any]:
     return {
         "namespace": "ns",
@@ -61,20 +93,22 @@ def _q(**overrides) -> HybridSearchQuery:
 
 @pytest.mark.asyncio
 async def test_hybrid_search_emits_canonical_filters() -> None:
-    ch = StubCH()
-    ch.query_all_returns.append([_row()])
+    ch = VectorCH([_row()])
     dated = DateRange(datetime(2024, 3, 1), datetime(2024, 3, 31))
     out = await hybrid_search(_q(dated=dated, tags=["policy"], tags_every=True), ch=ch)
-    sql, params = ch.query_all_calls[0]
+    sql, params = ch.of(_ROWS)
     assert "doc_superseded_at IS NULL" in sql
     assert "embedding_dim > 0" in sql
     assert "embedding_model = {model:String}" in sql
-    # Under a date range and the every-tag switch the bare distance is still the one
-    # sort key, straight before the limit: the shape that pushes the top-k into the scan.
     assert "dated_at >= {dated_since:DateTime}" in sql
-    assert re.search(r"ORDER BY distance ASC\s+LIMIT \{top_k:UInt32\}", sql)
-    assert sql.count("ORDER BY") == 1
     assert params["model"] == "text-embedding-3-small"
+    # Under a date range and the every-tag switch the bare distance is still the one
+    # sort key of the copy's ranking, straight before the limit: the shape that pushes
+    # the top-k into the scan.
+    ranking, _ = ch.of(_RANKING)
+    assert "dated_at >= {dated_since:DateTime}" in ranking
+    assert re.search(r"ORDER BY distance ASC\s+LIMIT \{n:UInt32\}", ranking)
+    assert ranking.count("ORDER BY") == 1
     assert len(out) == 1 and isinstance(out[0], ChunkHit)
     # Which write inserted the chunk: what the Postgres authority's check reads.
     assert "doc_version," in sql and out[0].doc_version == 11
@@ -83,30 +117,27 @@ async def test_hybrid_search_emits_canonical_filters() -> None:
 
 @pytest.mark.asyncio
 async def test_tag_filter_applies_hasany() -> None:
-    ch = StubCH()
-    ch.query_all_returns.append([])
+    ch = VectorCH([])
     await hybrid_search(_q(tags=["sec", "policy"]), ch=ch)
-    sql, params = ch.query_all_calls[0]
+    sql, params = ch.of(_RANKING)
     assert "hasAny(tags, {tags:Array(String)})" in sql
     assert params["tags"] == ["sec", "policy"]
 
 
 @pytest.mark.asyncio
 async def test_no_tags_omits_hasany_clause() -> None:
-    ch = StubCH()
-    ch.query_all_returns.append([])
+    ch = VectorCH([])
     await hybrid_search(_q(), ch=ch)
-    sql, params = ch.query_all_calls[0]
+    sql, params = ch.of(_RANKING)
     assert "hasAny(tags" not in sql
     assert "tags" not in params
 
 
 @pytest.mark.asyncio
 async def test_recency_cutoff_filters_ingested_at() -> None:
-    ch = StubCH()
-    ch.query_all_returns.append([])
+    ch = VectorCH([])
     await hybrid_search(_q(since_seconds=3600), ch=ch)
-    sql, params = ch.query_all_calls[0]
+    sql, params = ch.of(_RANKING)
     assert "ingested_at >= {since:DateTime}" in sql
     assert "since" in params
 
@@ -115,8 +146,7 @@ async def test_recency_cutoff_filters_ingested_at() -> None:
 async def test_hits_hydrate_with_typed_int_chunk_idx() -> None:
     """Defensive: chunk_idx from CH could be UInt32 (cast); hydration
     forces Python int so downstream comparisons don't surprise."""
-    ch = StubCH()
-    ch.query_all_returns.append([{**_row(), "chunk_idx": 5}])
+    ch = VectorCH([{**_row(), "chunk_idx": 5}])
     out = await hybrid_search(_q(), ch=ch)
     assert isinstance(out[0].chunk_idx, int)
     assert out[0].chunk_idx == 5
@@ -124,16 +154,18 @@ async def test_hits_hydrate_with_typed_int_chunk_idx() -> None:
 
 @pytest.mark.asyncio
 async def test_hits_carry_the_section_breadcrumb_and_tolerate_missing_metadata() -> None:
-    ch = StubCH()
-    legacy = _row()
+    legacy = {**_row(), "source_uri": "kb://legacy.md"}
     legacy.pop("chunk_metadata")
-    ch.query_all_returns.append([_row(), legacy, {**_row(), "chunk_metadata": "not json"}])
+    broken = {**_row(), "source_uri": "kb://broken.md", "chunk_metadata": "not json"}
+    ch = VectorCH([_row(), legacy, broken])
     out = await hybrid_search(_q(), ch=ch)
-    sql, _ = ch.query_all_calls[0]
+    sql, _ = ch.of(_ROWS)
     assert "chunk_metadata," in sql
-    assert out[0].section_path == ("Ops", "Deploys") and out[0].section == "Ops > Deploys"
-    assert out[1].section_path == () and out[1].section == ""
-    assert out[2].section_path == ()
+    by_uri = {hit.source_uri: hit for hit in out}
+    hit = by_uri["kb://policy.md"]
+    assert hit.section_path == ("Ops", "Deploys") and hit.section == "Ops > Deploys"
+    assert by_uri["kb://legacy.md"].section_path == () and by_uri["kb://legacy.md"].section == ""
+    assert by_uri["kb://broken.md"].section_path == ()
 
 
 @pytest.mark.asyncio
@@ -232,7 +264,8 @@ class _Embedder:
 
 
 class _LexicalStores:
-    """The statements of the lexical leg, answered from chunks held here: each is
+    """The statements of the lexical leg, and the read of its rows' distances from their
+    copy rows, answered from chunks held here: each is
     `(namespace, source_uri, score, distance)`. The namespaces of `posted` are ranked
     from their postings, which hold `dead` ids with no chunk row above every chunk."""
 
@@ -307,6 +340,13 @@ class _LexicalStores:
         held = {self._key(at): self._row(at) for at in range(len(self.chunks))}
         return [held[key] for key in keys if key in held]
 
+    async def distances(
+        self, org: str, model: str, q: Any, keys: Any, *, ch: Any, at_once: int
+    ) -> Any:
+        """The distance of each of `keys` from its copy row."""
+        held = {self._key(at): chunk[3] for at, chunk in enumerate(self.chunks)}
+        return {key: held[key] for key in keys if key in held}
+
 
 def _serve_search(monkeypatch: pytest.MonkeyPatch, stores: _LexicalStores) -> None:
     """`knowledge.search` over `stores`: the lexical leg runs as it is and sends its
@@ -339,6 +379,7 @@ def _serve_search(monkeypatch: pytest.MonkeyPatch, stores: _LexicalStores) -> No
     monkeypatch.setattr(lexical_leg.chunk_terms, "group_nearest", stores.tie_group)
     monkeypatch.setattr(lexical_leg.chunk_terms, "keys", stores.postings_keys)
     monkeypatch.setattr(lexical_leg.source_candidates, "chunks_at", stores.chunks_at)
+    monkeypatch.setattr(lexical_leg.copy_repo, "distances", stores.distances)
 
 
 async def _answer(namespaces: list[str], **fields: Any) -> KnowledgeSearchOutput:

@@ -348,7 +348,8 @@ async def test_the_key_history_holds_public_keys_only(monkeypatch) -> None:
 def test_the_access_allowlists_follow_the_reads_they_copy() -> None:
     """Every name an access section keeps is one its read answers, or one the reader adds
     (each row's namespace, the person's last activity, the upstream host and who holds a
-    source's endpoint), or `tier` and `tier_check`, kept as the source listing serves them."""
+    source's endpoint), and every name of a source's tier check is one its view answers."""
+    from server.core.environment_tier import TierCheckView, TierOverrideView
     from server.identity.api.models_credentials import (
         CredentialEntry,
         CredentialHolder,
@@ -378,8 +379,10 @@ def test_the_access_allowlists_follow_the_reads_they_copy() -> None:
     assert allow["credentials.feed"] <= fields(FeedReference)
     assert allow["credentials.uses"] <= fields(CredentialUse)
     sources = fields(KnowledgeSourceEntry, LiveSourceRow, Hold)
-    added = {"namespace", "upstream_host", "held_by", "tier", "tier_check"}
+    added = {"namespace", "upstream_host", "held_by"}
     assert allow["governance"] <= sources | added
+    assert allow["governance.tier_check"] <= fields(TierCheckView)
+    assert allow["governance.tier_check.override"] <= fields(TierOverrideView)
     assert allow["governance.effective_retention"] <= fields(EffectiveRetention)
     assert allow["governance.pending_changes"] <= fields(PendingChange)
     assert allow["governance.rules"] <= fields(RuleOut) - {"value", "note"}
@@ -422,6 +425,7 @@ _FLAG_KEYS = (
     "require_audience",
     "companion_writer",
     "declares_derivation",
+    "isolates_contexts",
     "unknown",
     "delegation",
 )

@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ValidationError
@@ -68,6 +69,7 @@ from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from server.knowledge.domain.source_profile import BackportRule, SourceProfile
 from server.knowledge.domain.sources import (
+    GITHUB_BOARDS_MIGRATION,
     GITHUB_SOURCE_MIGRATION,
     IGNORE_LISTS,
     ITEM_FIELDS,
@@ -86,6 +88,9 @@ PULL_SEGMENT = "pull"  # a pull request's address segment, where an issue's is `
 ITEM_TYPE = "issue_thread"
 # The installation permission whose read a repository item's `pulls` needs.
 PULLS_PERMISSION = "pull_requests"
+# The installation permission whose read a repository item's `boards` and the kind's
+# `board_rules` need: the owners' boards (`kinds.github_boards`).
+BOARDS_PERMISSION = "organization_projects"
 MAX_DOCUMENT_ID_CHARS = 128  # not a setting: a node id is far shorter
 REPOSITORY_TAG, STATE_TAG, LABEL_TAG = "repository:", "state:", "label:"
 MAX_LABELS = 100  # not a setting: the API's own ceiling on an issue's labels
@@ -100,6 +105,10 @@ _USER_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 # assertion.
 _APP_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _ADDRESS_RE = re.compile(r"github://([^/#]+)/([^/#]+)/(issues|pull)/([1-9][0-9]*)")
+# The hosts an issue's or a pull request's web link lives on, and its path there, any
+# page of the item included (`/pull/<n>/files`).
+LINK_HOSTS: Final = frozenset({"github.com", "www.github.com"})
+_LINK_PATH_RE = re.compile(r"/([^/]+)/([^/]+)/(issues|pull)/([1-9][0-9]*)(?:/.*)?")
 COMMIT_SEGMENT = "commit"  # a commit's address segment
 SHA_RE: Final = re.compile(r"[0-9a-f]{40}")  # a full commit hash, as an alias stores it
 # The metadata keys of the facts the kind's default link rules read, each a list of
@@ -168,6 +177,27 @@ def pull_address(full_name: str, number: int) -> str:
     return f"{ADDRESS_ROOT}{full_name}/{PULL_SEGMENT}/{number}"
 
 
+def link_addresses(link: str) -> tuple[str, ...]:
+    """The addresses an issue's or a pull request's web link may name the item by: the
+    form its segment names, then the other, since an issue and a pull request share one
+    sequence of numbers and the host serves either at both links. The repository is
+    lower-cased, as the sync stores it. () for any other link."""
+    try:
+        url = urlsplit(link.strip())
+    except ValueError:
+        return ()
+    found = _LINK_PATH_RE.fullmatch(url.path)
+    if url.scheme not in ("https", "http") or url.hostname not in LINK_HOSTS or not found:
+        return ()
+    try:
+        full_name = repository(f"{found[1]}/{found[2]}").lower()
+    except FeedInputError:
+        return ()
+    number = int(found[4])
+    forms = (address(full_name, number), pull_address(full_name, number))
+    return forms[::-1] if found[3] == PULL_SEGMENT else forms
+
+
 def commit_address(full_name: str, sha: str) -> str:
     """`github://<owner>/<repo>/commit/<sha>`, the hash lower-cased."""
     return f"{ADDRESS_ROOT}{full_name}/{COMMIT_SEGMENT}/{sha.lower()}"
@@ -194,6 +224,11 @@ def takes_pulls(item: Mapping[str, Any]) -> bool:
 def pulls_readable(permissions: Mapping[str, str]) -> bool:
     """Whether an installation's permissions read pull requests."""
     return permissions.get(PULLS_PERMISSION) == "read"
+
+
+def boards_readable(permissions: Mapping[str, str]) -> bool:
+    """Whether an installation's permissions read the owners' boards."""
+    return permissions.get(BOARDS_PERMISSION) == "read"
 
 
 def node_metadata(node_id: Any) -> dict[str, str]:
@@ -287,11 +322,17 @@ def _labels(entry: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(n for n in names if n)[:MAX_LABELS]
 
 
+def ignored_label(entry: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+    """The first of a listed issue's labels the repository item's ignore list names, as the
+    list holds it (lower-cased); '' when it names none."""
+    ignore = set(item.get("ignore_labels") or ())
+    return next((n for n in (lb.lower() for lb in _labels(entry)) if n in ignore), "")
+
+
 def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> Ignored:
     """Why the repository item's ignore lists keep a listed issue out: `label` for one of
     its labels, `issue_author` for its author; '' when neither does."""
-    labels = {n.lower() for n in _labels(entry)}
-    if not labels.isdisjoint(item.get("ignore_labels") or ()):
+    if ignored_label(entry, item):
         return "label"
     if login_of(entry.get("user")).lower() in set(item.get("ignore_issue_authors") or ()):
         return "issue_author"
@@ -535,18 +576,23 @@ def attested_ids(kind_options: Mapping[str, Any]) -> frozenset[int]:
     return frozenset(i for i in ids if type(i) is int) if isinstance(ids, list) else frozenset()
 
 
+# The reason a turn leaves a private repository no person attested `no_access` for, which a
+# fresh read takes as not public whatever the entry's `private` says (`readable_id`).
+PRIVATE_UNATTESTED: Final = "private_unattested"
+
+
 def readable_id(detail: Mapping[str, Any], key: str, kind_options: Mapping[str, Any]) -> int | None:
     """GitHub's id of the repository `key` (`repo_id_in`) when its issues are read as a turn
     reads them: its last turn found it public, or the stored attestation covers its id
     (`attested_ids`). None otherwise, for an entry that records no privacy too: a
     repository made private, or made again as private, after a person's statement is
-    never read. An entry left `private_unattested` is not public whatever its `private`
+    never read. An entry left PRIVATE_UNATTESTED is not public whatever its `private`
     says, since a turn that records no privacy keeps the one an earlier turn wrote."""
     repo_id = repo_id_in(detail, key)
     if repo_id is None:
         return None
     entry = detail["github_repositories"][key]
-    public = entry.get("private") is False and entry.get("status_reason") != "private_unattested"
+    public = entry.get("private") is False and entry.get("status_reason") != PRIVATE_UNATTESTED
     return repo_id if public or repo_id in attested_ids(kind_options) else None
 
 
@@ -560,6 +606,45 @@ PRIVATE_REPOSITORIES_ATTESTED = OptionSpec(
     person_only=True,
     gate=GITHUB_SOURCE_MIGRATION,
     answer=answer_attested,
+)
+
+
+BOARD_RULES_MAX: Final = 20  # not a setting: the add and update ops' wire contract
+BOARD_RULE_CHARS: Final = 100  # not a setting: as BOARD_RULES_MAX
+BOARD_RULES_FORM: Final = (
+    f"a list of at most {BOARD_RULES_MAX} name patterns of 1 to {BOARD_RULE_CHARS} characters"
+)
+
+
+def parse_board_rules(raw: Any) -> tuple[str, ...]:
+    """The option `board_rules` as stored: at most BOARD_RULES_MAX patterns of 1 to
+    BOARD_RULE_CHARS printable characters, each once, in the order sent; [] clears them.
+    ValueError for any other value."""
+    if not isinstance(raw, list) or len(raw) > BOARD_RULES_MAX:
+        raise ValueError(BOARD_RULES_FORM)
+    for rule in raw:
+        if not isinstance(rule, str) or not 0 < len(rule) <= BOARD_RULE_CHARS:
+            raise ValueError(BOARD_RULES_FORM)
+        if not rule.isprintable():
+            raise ValueError(BOARD_RULES_FORM)
+    return tuple(dict.fromkeys(raw))
+
+
+def answer_board_rules(stored: Any) -> list[str] | None:
+    """The stored rules as a source's entry answers them; None while none is set."""
+    return list(stored) if stored else None
+
+
+# Name patterns over the titles of the repositories' owners' open boards: a board whose
+# title one matches is proposed for approval, and read only once an admin adds its number
+# to a repository item's `boards` (`github_boards.matching_rule`).
+BOARD_RULES = OptionSpec(
+    key="board_rules",
+    default=(),
+    parse=parse_board_rules,
+    expects=BOARD_RULES_FORM,
+    gate=GITHUB_BOARDS_MIGRATION,
+    answer=answer_board_rules,
 )
 
 
@@ -729,10 +814,10 @@ def derive_pull(
     aliases (`commit_aliases`, at most `commits_max`) and, while `link_edges` is on, its
     backport link (`backport_links` under `backports`). Nothing for an issue, or for an
     item no sync wrote: no other writer may claim a commit."""
-    found = document_id(inp.owner_address, inp.metadata)
-    if not inp.writer_is_sync or found is None or not is_pull(inp.owner_address):
+    found = _ADDRESS_RE.fullmatch(inp.owner_address)
+    if not inp.writer_is_sync or found is None or found[3] != PULL_SEGMENT:
         return Contribution()
-    owner, repo, number = found["owner"], found["repo"], int(found["number"])
+    owner, repo, number = found[1], found[2], int(found[4])
     aliases, omitted = commit_aliases(inp, f"{owner}/{repo}", commits_max)
     made = (
         backport_links(inp, backports, owner, repo, number)
@@ -814,7 +899,7 @@ SPEC = KindSpec(
     kind="github",
     item_types=tuple(ITEM_FIELDS["github"]),
     document_item_types=frozenset({ITEM_TYPE}),
-    options=(AUTHOR_TAGS, PRIVATE_REPOSITORIES_ATTESTED),
+    options=(AUTHOR_TAGS, PRIVATE_REPOSITORIES_ATTESTED, BOARD_RULES),
     author_tags_default=frozenset({ITEM_TYPE}),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -852,6 +937,11 @@ __all__ = [
     "ADDRESS_ROOT",
     "BACKPORTS_RULE",
     "BACKPORT_ASSERTER",
+    "BOARDS_PERMISSION",
+    "BOARD_RULES",
+    "BOARD_RULES_FORM",
+    "BOARD_RULES_MAX",
+    "BOARD_RULE_CHARS",
     "CHANGE_STATE_KEY",
     "CLOSED_BY_KEY",
     "CLOSED_UNMERGED",
@@ -864,8 +954,10 @@ __all__ = [
     "GITHUB_LINKS_MIGRATION",
     "HEAD_REF_KEY",
     "ITEM_TYPE",
+    "LINK_HOSTS",
     "MAX_DOCUMENT_ID_CHARS",
     "PRIVATE_REPOSITORIES_ATTESTED",
+    "PRIVATE_UNATTESTED",
     "PULLS_PERMISSION",
     "PULL_SEGMENT",
     "SHA_RE",
@@ -874,11 +966,13 @@ __all__ = [
     "AppCredential",
     "CompiledBackport",
     "address",
+    "answer_board_rules",
     "attestation",
     "attested",
     "attested_ids",
     "attested_sha256",
     "backport_links",
+    "boards_readable",
     "check_backports",
     "comment_of",
     "commit_address",
@@ -893,13 +987,16 @@ __all__ = [
     "ignore_digest",
     "ignore_lists",
     "ignored",
+    "ignored_label",
     "is_pull",
     "issue_facts",
+    "link_addresses",
     "login_of",
     "node_metadata",
     "nodes_of",
     "non_human",
     "parse_attested",
+    "parse_board_rules",
     "parse_credential",
     "pull_address",
     "pulls_readable",

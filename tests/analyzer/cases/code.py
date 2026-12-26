@@ -58,6 +58,19 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS, "other"], MODEL, tokens, path_prefix=prefix, scope=scope
     )
     await repo.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope)
+    await repo.vector_search_chunks(
+        ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope, locations_only=True
+    )
+    await repo.lexical_search_chunks(
+        ORG,
+        NS,
+        MODEL,
+        tokens,
+        [1.0] * len(tokens),
+        path_prefix=prefix,
+        scope=scope,
+        locations_only=True,
+    )
     await repo.vector_shortlist_ids(
         ORG, NS, MODEL, SMALL_VEC, n=500, path_prefix=prefix, scope=scope
     )
@@ -114,6 +127,7 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # Code.grep's unit spans, one keyed read with the side-table subquery
     await repo.symbol_spans_by_ids(ORG, NS, ["sym-1", "sym-2"])
+    await repo.chunk_tag_owners(ORG, NS, ["sym-1", "sym-2"], MODEL)
     # The coverage claim's test-tree greps, one statement per round
     await repo.grep_files_many(
         ORG,
@@ -183,6 +197,9 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
         per_match=c["per_match"],
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, with_sites=True
+    )
     # The example read: test call sites, a module's own test files first
     await repo.edges_for_symbols(
         ORG, NS, ["s1"], direction="callers", tests_only=True, first_paths=["tests/test_a.py"]
@@ -237,14 +254,19 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pr_history_search(ORG, NS, ["quota", "key"], [1.2, 0.4], pool=30, before=before)
     await repo.pr_corpus_stats(ORG, NS, ["quota", "key"], before=before)
     await repo.prs_by_number(ORG, NS, [1, 2])
-    await repo.prs_linking_issue(ORG, NS, [1, 2])
+    # the changes that close an issue, read from links, in the ledger
+    await repo.prs_among(ORG, NS, [1, 2])
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"] if c["before"] else None)
     # code.symbol_history's read of the record as it stood at `before`
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"], before=before)
     # code.pr_check reads the whole ledger: the same four reads without the head bound
     await repo.pr_history_search(ORG, NS, ["quota", "key"], [1.2, 0.4], pool=30, within_head=False)
     await repo.pr_corpus_stats(ORG, NS, ["quota", "key"], within_head=False)
-    await repo.prs_linking_issue(ORG, NS, [1, 2], within_head=False)
+    await repo.prs_among(ORG, NS, [1, 2], within_head=False)
+    # the closing links' catch-up: the ledger's generation, versions and stored excerpts
+    await repo.pr_history_generation(ORG, NS)
+    await repo.pr_versions(ORG, NS)
+    await repo.bodies_for(ORG, NS, [1, 2])
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"], within_head=False)
     # Where the indexed head sits in the ledger's clock
     await repo.newest_merge_among(ORG, NS, ["a" * 40])
@@ -429,6 +451,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         3,
     )
     await repo.symbols_by_name(ORG, NS, "f")
+    await repo.symbols_by_name(ORG, NS, "Type::f", path="src/a.py")
+    await repo.symbols_by_name(ORG, NS, "f", path_prefix="src/")
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], with_extent_only=tests_flag)
     # code.impact pairs a diff's new side on the parser tier's rows alone
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], source_only=True)
@@ -450,6 +474,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.chunk_hashes_for_symbols(
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
+    await repo.chunk_hashes_for_symbols(ORG, NS, ["s1", "s2"])
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
     # The ids a memory link's callees and callers are read by, with the members of a class
     await repo.ids_at_paths(ORG, NS, [("src/a.py", "m::A")], members=tests_flag)
@@ -458,7 +483,10 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.members_of(ORG, NS, ["m::A"])
     await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
     await repo.symbols_fuzzy(ORG, NS, "quo")
+    await repo.symbols_fuzzy(ORG, NS, "quo", vote_only=True)
     await repo.symbols_by_ids(ORG, NS, ["s1"])
+    # The Go lane's read of the rows its name table holds the keys of
+    await repo.symbols_by_keys(ORG, NS, [("m::f", "s1")])
     # The commit refresh's reached set, path-only
     await repo.symbol_paths_by_ids(ORG, NS, ["s1"])
     await repo.paths_under_prefix(ORG, NS, MODEL, "src/")
@@ -727,9 +755,15 @@ async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
     repo = _repo(ch)
     prefix, indexed = "src/", ("src/", "lib/")  # bound parameters: no value moves a shape
     await repo.files_under_prefix(ORG, NS, prefix=prefix, indexed=indexed, limit=2_001)
-    await repo.outline_rows_for_paths(
-        ORG, NS, ["src/a.py", "src/b.py"], kinds=OUTLINE_DEFAULT_KINDS, max_rows=8_726
-    )
+    for revision in (False, True):
+        await repo.outline_rows_for_paths(
+            ORG,
+            NS,
+            ["src/a.py", "src/b.py"],
+            kinds=OUTLINE_DEFAULT_KINDS,
+            max_rows=8_726,
+            with_revision=revision,
+        )
     await repo.prefix_token_counts(
         ORG,
         NS,
@@ -811,6 +845,16 @@ async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
 
 
+async def _preview_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.code.store.index.preview_parts import Inventory, inventory
+    from server.code.store.index.preview_rows import candidates
+
+    repo = _repo(ch)
+    await inventory(repo._ch)
+    state = Inventory("node", (), frozenset({"code_term_df"}))
+    await candidates(repo._ch, ORG, NS, MODEL, state)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -818,6 +862,24 @@ def cases() -> list[Case]:
             "server.code.store.index.pr_decision_reads",
             _pr_decision_reads,
             {},
+        ),
+        Case(
+            "code_preview.inventory",
+            MODULE,
+            _preview_index,
+            {},
+            rows=rows_by_substring(
+                {
+                    "FROM loom.code_doc_stats": [{"n": 2, "avgdl": 10}],
+                    "FROM loom.code_chunks": [
+                        {
+                            "lexemes": "",
+                            "content": "",
+                            "context_description": "",
+                        }
+                    ],
+                }
+            ),
         ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
         Case("code_erasing.written", "server.code.app.index.erasing", _written_namespaces, {}),

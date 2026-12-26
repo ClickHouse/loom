@@ -414,14 +414,13 @@ def _groups(groups: Sequence[_Group], room: int) -> tuple[list[_DirGroup], int, 
         if not gid or gid in found:
             continue
         members = sorted({identity_stream.email(m) for m in group.members} - {""})
-        whole = group.complete and len(members) <= GROUP_MEMBERS_MAX
         found[gid] = _DirGroup(
             group_id=gid,
             display_name=group.display_name.strip(),
             emails=sorted({identity_stream.email(e) for e in group.emails} - {""}),
             member_groups=sorted({member(g) for g in group.member_groups} - {"", gid}),
-            members=members if whole else None,
-            complete=whole,
+            members=members if group.complete else None,
+            complete=group.complete,
         )
     kept = [found[gid] for gid in sorted(found)[: max(0, room)]]
     incomplete = len(groups) - len(kept) + sum(not g.complete for g in kept)

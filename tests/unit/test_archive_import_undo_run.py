@@ -272,6 +272,39 @@ async def test_an_undo_failing_every_turn_gives_the_job_its_ended_state_back(u: 
     assert kw["subject"]["undo"] == "failed" and kw["subject"]["state"] == "cancelled"
 
 
+async def test_a_later_undo_counts_its_own_failed_turns(
+    u: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uris = _addresses(2)
+    job = _queued(u, uris, state="cancelled")
+    u.turn.fail_after = 0
+    for _ in range(LEG_FAILURES_MAX):
+        await _leg(u)
+    assert "failures" not in json.loads(u.row(job).checkpoint)
+
+    # Undone again, and the first take-up of it fails.
+    u.turn.fail_after = None
+    u.jobs.decisions[(ORG, NS, NAME, job.job_id)]["undo"] = _undo(u.row(job), 2, at=NOW)
+    take_up = archive_leg._take_up_undo
+    failing = [RuntimeError("the take-up write failed")]
+
+    async def failing_once(job: Any) -> None:
+        if failing:
+            raise failing.pop()
+        await take_up(job)
+
+    monkeypatch.setattr(archive_leg, "_take_up_undo", failing_once)
+    await _leg(u)
+
+    assert effective_state(u.jobs.of(job.job_id), NOW) == "undo_queued"
+    assert json.loads(u.row(job).checkpoint)["failures"] == 1
+
+    await _leg(u)
+
+    assert u.row(job).state == "undone" and _live(u, uris) == []
+    assert _figures(u, job) == UndoCounts(documents=2, removed=2, outcome="undone")
+
+
 @pytest.mark.parametrize("taken", [False, True], ids=["undo_queued", "undoing"])
 async def test_a_stalled_undo_gives_the_job_its_ended_state_back_and_says_so(
     u: World, monkeypatch: pytest.MonkeyPatch, taken: bool
@@ -306,6 +339,11 @@ async def test_the_end_waits_for_the_job_s_addresses_to_be_published(
     row = u.row(job)
     assert (row.state, row.paused_reason) == ("undoing", "publication_pending")
     assert _live(u, uris) == [] and u.turn.asked == 1
+
+    # A pause that persists asks no turn of its own: the sync passes take it up.
+    await _leg(u)
+
+    assert u.row(job) == row and u.turn.asked == 1
 
     owed.clear()
     await _leg(u)

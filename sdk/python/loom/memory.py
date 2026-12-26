@@ -779,6 +779,11 @@ class MemorySearchResult(list[MemorySearchHit]):
         identity widened to more stored names or hides (``asked``,
         ``display_name``, ``members_used``, ``members_total``, ``hidden``,
         ``decision``, and ``namespace`` over several namespaces); empty otherwise.
+      • ``type_check`` — under ``entity_type``: the namespaces where the type
+        was checked on the ranked hits alone (``ranked_only``), those not
+        searched because the type is not one there (``skipped``), and
+        ``partial`` when some hits could not be checked and were left out;
+        None otherwise.
     """
 
     def __init__(
@@ -801,6 +806,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         namespaces_skipped: tuple[str, ...] = (),
         next_page: str = "",
         identity: tuple[dict[str, Any], ...] = (),
+        type_check: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(hits)
         self.taken_up_results = taken_up_results
@@ -819,6 +825,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         self.namespaces_skipped = namespaces_skipped
         self.next_page = next_page
         self.identity = identity
+        self.type_check = type_check
 
 
 # memory.search knobs where 0, False or "" is a value the server must see.
@@ -1011,6 +1018,7 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         namespaces_skipped=tuple(str(x) for x in (result.get("namespaces_skipped") or ())),
         next_page=str(result.get("next_page") or ""),
         identity=tuple(dict(e) for e in (result.get("identity") or ())),
+        type_check=None if result.get("type_check") is None else dict(result["type_check"]),
     )
 
 
@@ -1122,6 +1130,7 @@ class MemoryClient:
         if_version: int | None = None,
         fields: builtins.list[str] | None = None,
         follow: bool = False,
+        with_entity_types: bool = False,
     ) -> MemoryGetOutput | None:
         """Fetch a memory entry. Returns None if not found.
 
@@ -1139,7 +1148,12 @@ class MemoryClient:
         `stated_dates_only` withholds a version whose world start its writer did
         not state. With a time field the whole answer is returned, never None:
         `verdict` says what the key answers and `coverage` what the answer covers.
-        `follow` and `if_version` read today's state and are refused with one.
+        `follow`, `if_version` and `with_entity_types` read today's state and are
+        refused with one.
+
+        `with_entity_types=True` also returns `entity_types`: entity -> the type
+        the namespace serves for each entity of the memory that has one, as facts
+        reads label it; `None` when the type read failed.
 
         `fields` whitelists the output fields — e.g.
         `["value", "tags", "status"]` — so the response carries only
@@ -1162,6 +1176,8 @@ class MemoryClient:
             payload["if_version"] = int(if_version)
         if follow:
             payload["follow"] = True
+        if with_entity_types:
+            payload["with_entity_types"] = True
         result = await self._agent.transport.post("/v1/memory.get", payload)
         if not result.get("found") and not at_a_time:
             return None
@@ -1192,7 +1208,9 @@ class MemoryClient:
         valid_to: datetime | None = None,
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
+        entity_types: dict[str, str] | None = None,
         dry_run: bool = False,
+        wait_for_verdict: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
         private: bool = False,
@@ -1234,9 +1252,9 @@ class MemoryClient:
         `char_limit`: server-enforced cap on the stringified value length.
         Server returns 422 if exceeded.
 
-        `relations`: the (subject, relation, object) facts the value states,
-        written to the fact graph and linked to the row. A set carrying them
-        is sent on its own, never coalesced into a bulk write.
+        `relations`: the (subject, relation, object) facts the value states, linked to the row in
+        the fact graph; `entity_types`, at most 32: the accepted type, by name or alias, of each
+        entity it names there or in `entities`, `{}` clearing them. Either is sent alone.
 
         `source_resource_id`: provenance pointer to the primary source this
         fact was cited from — a file path, document id, or URL. Bloom-indexed
@@ -1247,40 +1265,38 @@ class MemoryClient:
         class from the token; a request may only downgrade.
 
         Returns the full server response — `version`, `pinned`, `memory_id`,
-        `content_sha256`. The content_sha256 is the SHA-256 of the value
-        just written; pass it back as `if_match_sha256` on the next write
-        to that key for guaranteed-no-clobber updates. On precondition
-        failure the server raises an `IdempotentConflict` you can catch
-        and decide whether to re-read + retry. From the third set of one
-        identity inside 200 ms the SDK coalesces sets into one
-        `memory.bulk_set`, and such a result carries `coalesced: true` and no
-        `memory_id` / `content_sha256`: read the hash with `get()` (a set
-        with `if_match_sha256` is never coalesced). A blacklisted value raises
-        the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned
-        key, or a close write against a pinned row, the `PreconditionFailed`
-        (`PINNED_CONFLICT`, 409); a write to a `read_only` key a `LoomError`
-        with code `LOCKED` (423); coalesced or not. Where the namespace
-        requires proposals from this writer or independent review of a service
-        account's writes, a new shared fact is stored as a proposal
-        (`status: "proposed"` and a `review_required:`
-        line in `advisories`), and its set over a key that holds a fact
-        raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
-        not.
+        `content_sha256`. The content_sha256 is the SHA-256 of the value just written; pass
+        it back as `if_match_sha256` on the next write to that key for guaranteed-no-clobber
+        updates. On precondition failure the server raises an `IdempotentConflict` you can
+        catch and decide whether to re-read + retry. From the third set of one identity
+        inside 200 ms the SDK coalesces sets into one `memory.bulk_set`, and such a result
+        carries `coalesced: true` and no `memory_id` / `content_sha256`: read the hash with
+        `get()` (a set with `if_match_sha256` is never coalesced). A blacklisted value
+        raises the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned key, or
+        a close write against a pinned row, the `PreconditionFailed` (`PINNED_CONFLICT`,
+        409; a close write answered `pending` is flagged `conflicted` with the row instead);
+        a write to a `read_only` key a `LoomError` with code `LOCKED` (423); coalesced or
+        not. Where the namespace requires proposals from this writer or independent review
+        of a service account's writes, a new shared fact is stored as a proposal
+        (`status: "proposed"` and a `review_required:` line in `advisories`), and its set
+        over a key that holds a fact raises a `LoomError` with code `KEY_HOLDS_FACT` (409),
+        coalesced or not.
 
-        The response also carries the write-time conflict verdict
-        (`conflict_verdict`: clear | merge | duplicate | conflict | refines),
-        the `peers` it was reached against (`memory_id`, `memory_key`,
-        `excerpt`, `valid_at`, `similarity`), a `next` hint naming the op to
-        reach for (`memory.update(key)` on a conflict, `memory.set` with
-        `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
-        (true when nothing was written).
+        The response also carries the write-time conflict verdict (`conflict_verdict`: clear |
+        merge | duplicate | conflict | refines, or `pending` for a new key whose check runs
+        after the answer and lands on the row's `status`; `wait_for_verdict=True` waits for
+        it), the `peers` it was reached against (`memory_id`, `memory_key`, `excerpt`,
+        `valid_at`, `similarity`), a `next` hint naming the op to reach for
+        (`memory.update(key)` on a conflict, `memory.set` with `pinned=true`, which is
+        `pin()` here, on a repeated merge) and `noop` (true when nothing was written). A
+        `clear` answer to `wait_for_verdict=True` may also list `older`, earlier memories
+        near this one that it may have made untrue, and `next` then says how to end one.
 
-        `ontology_notes`, present when there is one, lists each verb in
-        `relations` the namespace's vocabulary does not hold as written: an
-        alias (stored under its verb, `stored_as`), a verb it holds pending or
-        retired (stored as written), or one it does not register (stored as
-        written, with the closest registered verb in `suggest`). A note never
-        means the write failed; nothing needs retrying.
+        `ontology_notes`, present when there is one, lists each verb in `relations` the namespace's
+        vocabulary does not hold as written: an alias (stored under its verb, `stored_as`), a verb
+        it holds pending or retired (stored as written), or one it does not register (stored as
+        written, with the closest registered verb in `suggest`), and each pair of `entity_types` not
+        stored. A note never means the write failed; nothing needs retrying.
 
         `dry_run=True` runs the write's checks and returns the verdict, peers
         and `next` without writing anything — no row, no embedding, no audit
@@ -1308,7 +1324,7 @@ class MemoryClient:
         `labels` names the namespaces the value came from beyond what the run
         read, `[]` for content from outside Loom; `derived_from_run` names a
         run whose reads it derives from. A bot's write that read nothing and
-        sends neither is stored with `label_checked: false`. A set with either
+        sends neither is refused 422 `derivation_required`. A set with either
         is sent alone, never coalesced; a server a release behind ignores them
         and the SDK raises `NotAppliedError`.
 
@@ -1345,7 +1361,9 @@ class MemoryClient:
             valid_to=valid_to,
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
+            entity_types=entity_types,
             dry_run=dry_run,
+            wait_for_verdict=wait_for_verdict,
             proposed=proposed,
             citations=citations,
             private=private,
@@ -1358,12 +1376,10 @@ class MemoryClient:
             payload["files"] = list(files)  # [] explicitly clears prior references
         coalescer = self._set_coalescer()
         if coalescer is not None and set(payload) - set(_IDENTITY_KEYS) <= _BULK_ENTRY_KEYS:
-            # From the third set inside one 200 ms window this
-            # identity's sets travel as one memory.bulk_set (the same four
-            # verdicts). The result then carries the bulk
-            # row's `memory_key` / `version` plus `coalesced`,
-            # `conflict_verdict` and `noop`; `memory_id` / `content_sha256`
-            # are point-path fields a coalesced write does not return.
+            # From the third set inside one 200 ms window this identity's sets travel as one
+            # memory.bulk_set (the same four verdicts). The result then carries the bulk row's
+            # `memory_key` / `version` plus `coalesced`, `conflict_verdict` and `noop`;
+            # `memory_id` / `content_sha256` are point-path fields a coalesced write omits.
             return cast("MemorySetResult", await coalescer.submit(payload))
         return cast("MemorySetResult", await self._agent.transport.post("/v1/memory.set", payload))
 
@@ -1488,6 +1504,7 @@ class MemoryClient:
         valid_to: datetime | None = None,
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
+        entity_types: dict[str, str] | None = None,
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
@@ -1497,16 +1514,15 @@ class MemoryClient:
         stage: str | None = None,
         only_for: str | None = None,
     ) -> MemorySetOutput:
-        """Reinforce: `set` with `pinned=True`, taking the same arguments. A
-        later write close to a pinned row is refused (409 PINNED_CONFLICT)
-        instead of conflicting. A pin decides, so `stage="undecided"` is refused.
+        """Reinforce: `set` with `pinned=True`, taking the same arguments. A later write
+        close to a pinned row is refused (409 PINNED_CONFLICT) instead of conflicting, or,
+        answered `pending`, flagged `conflicted` with it. A pin decides, so
+        `stage="undecided"` is refused.
 
         Returns the server response, as `set` does: a merged or no-op pin
-        says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
+        says so in `conflict_verdict` / `noop` (its `version` is 0). As with
         `set`, a bot's pin that read nothing and sends neither `labels` nor
-        `derived_from_run` is refused 422 `derivation_required` once every
-        live replica records runs' reads; until then it is stored with
-        `label_checked: false`.
+        `derived_from_run` is refused 422 `derivation_required`.
         """
         payload = self._set_payload(
             memory_key,
@@ -1530,6 +1546,7 @@ class MemoryClient:
             valid_to=valid_to,
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
+            entity_types=entity_types,
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
@@ -1592,6 +1609,7 @@ class MemoryClient:
         *,
         ttl_seconds: int | None = None,
         clear_expiry: bool = False,
+        clear_expiry_at_version: int | str | None = None,
         memory_keys: list[str] | None = None,
         on_expire: Literal["", "tombstone", "demote", "anonymize"] = "",
         expire_reason: str = "",
@@ -1602,14 +1620,18 @@ class MemoryClient:
         entities, conflict state or reinforcement: a new TTL
         (`ttl_seconds`) or none at all (`clear_expiry=True`). Pass one
         `memory_key`, or up to 1,000 `memory_keys` of the same identity in
-        one call.
+        one call. To clear just the version you reviewed, pass one
+        `memory_key` and only `clear_expiry_at_version` with the integer version
+        or its decimal text. A changed or missing row at the read gives a
+        409. A concurrent change during the write can return 503
+        `ADMISSION_CONTENDED`. Both leave the timer alone.
 
         `on_expire` re-declares what the expiry sweep does when the new
         expiry passes: tombstone (default), demote (clear expiry, scale
         confidence down) or anonymize (replace the value with a marker).
 
-        Returns {"touched": bool, "version": int|None, "expires_at": str|None};
-        with `memory_keys`, also "results" (one per key), "touched_count" and
+        Returns the touched flag, version, decimal version_text and expires_at.
+        With `memory_keys`, also "results" (one per key), "touched_count" and
         "skipped_protected" (the keys only a person may end sooner).
         `touched=False` means the key doesn't exist (or is tombstoned), or is one
         of those.
@@ -1619,7 +1641,13 @@ class MemoryClient:
             payload["memory_keys"] = list(memory_keys)
         else:
             payload["memory_key"] = memory_key
-        if clear_expiry:
+        if clear_expiry_at_version is not None:
+            if memory_keys or clear_expiry or ttl_seconds is not None or on_expire or expire_reason:
+                raise ValueError(
+                    "pass only memory_key and clear_expiry_at_version to clear one version"
+                )
+            payload["clear_expiry_at_version"] = clear_expiry_at_version
+        elif clear_expiry:
             payload["clear_expiry"] = True
         else:
             payload["ttl_seconds"] = ttl_seconds
@@ -2257,6 +2285,7 @@ class MemoryClient:
         known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
+        with_entity_types: bool = False,
     ) -> MemoryGetByIdOutput | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
@@ -2266,10 +2295,13 @@ class MemoryClient:
 
         `known_as_of`, `as_of` and `stated_dates_only` read the version history
         of the id's key, as on `get`: with one the whole answer is returned,
-        never None, with its `verdict` and `coverage`.
+        never None, with its `verdict` and `coverage`. `with_entity_types=True`
+        also returns `entity_types`, as on `get`.
         """
         payload: dict[str, Any] = {"org": self._agent.org, "memory_id": memory_id}
         at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
+        if with_entity_types:
+            payload["with_entity_types"] = True
         result = await self._agent.transport.post(
             "/v1/memory.get_by_id",
             payload,
@@ -2540,6 +2572,7 @@ class MemoryClient:
         concepts: Sequence[str] | None = None,
         entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
+        entity_types: Mapping[str, str] | None = None,
         revive: bool = False,
     ) -> MemoryUpdateByIdOutput:
         """Update a memory's `value` by opaque memory_id. Preserves
@@ -2560,8 +2593,11 @@ class MemoryClient:
         `relations`: the facts the new value states, as `set()` takes them.
         `entities`: the entities the new value names, as `set()` takes them
         (`[]` names none); unset, the row keeps its entities the new value
-        still names. An update that lands answers the `ontology_notes` of its
-        `relations`, as `set()` does. A note never means the write failed;
+        still names. `entity_types`: the types of the entities the new value
+        names, as `set()` takes them; unset, the row keeps the types of the
+        entities the new value still names, and `{}` clears them. An update
+        that lands answers the `ontology_notes` of its `relations` and
+        `entity_types`, as `set()` does. A note never means the write failed;
         nothing needs retrying.
         """
         payload: dict[str, Any] = {
@@ -2584,6 +2620,8 @@ class MemoryClient:
             payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
+        if entity_types is not None:
+            payload["entity_types"] = dict(entity_types)
         return cast(
             "MemoryUpdateByIdOutput",
             await self._agent.transport.post("/v1/memory.update_by_id", payload),
@@ -2606,6 +2644,7 @@ class MemoryClient:
         reason: str = "",
         entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
+        entity_types: Mapping[str, str] | None = None,
         revive: bool = False,
         run_id: str | None = None,
     ) -> MemoryUpdateOutput:
@@ -2621,9 +2660,10 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s. `entities`: as `update_by_id()` takes them. An update
-        that lands answers the `ontology_notes` of its `relations`, as `set()`
-        does. A note never means the write failed; nothing needs retrying.
+        `run_scope`'s. `entities` and `entity_types`: as `update_by_id()` takes
+        them. An update that lands answers the `ontology_notes` of its
+        `relations` and `entity_types`, as `set()` does. A note never means the
+        write failed; nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2653,6 +2693,8 @@ class MemoryClient:
             payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
+        if entity_types is not None:
+            payload["entity_types"] = dict(entity_types)
         run_id = run_id or current_run_id()
         if run_id:
             payload["run_id"] = run_id
@@ -2786,7 +2828,8 @@ class MemoryClient:
 
         Each entry is a dict with at least `memory_key`, `value`, `memory_type`.
         Optional per-entry: `confidence`, `source_trace`, `ttl_seconds`,
-        `tags`, `entities`, `valid_at`, `char_limit`, `pinned`.
+        `tags`, `entities`, `relations`, `entity_types` (as `set()` takes it),
+        `valid_at`, `char_limit`, `pinned`.
 
         Returns the server response: `written` in input order (each row's
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
@@ -2808,9 +2851,12 @@ class MemoryClient:
         require this caller to submit proposals, the batch also answers
         `proposed` (keys stored for an admin to review) and
         `skipped_review_required` (keys already holding an accepted fact).
-        Each `written` entry carries the `ontology_notes` of its `relations`,
-        as `set()` answers them. A note never means the write failed; nothing
-        needs retrying.
+        Each `written` entry carries the `ontology_notes` of its `relations`
+        and `entity_types`, as `set()` answers them. A note never means the write
+        failed; nothing needs retrying. With an entry that sent `entity_types`,
+        `types_resolved` counts the pairs that resolved (a failed store is
+        reported under `entity_types_dropped`; a dry run resolves none); a
+        server a release behind drops them and the SDK raises `NotAppliedError`.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed
@@ -3103,6 +3149,7 @@ class MemoryClient:
         stated_dates_only: bool = False,
         since: datetime | None = None,
         until: datetime | None = None,
+        entity_type: str | None = None,
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
@@ -3172,6 +3219,13 @@ class MemoryClient:
         `tags_every` or `exclude_tags`: it answered hits carrying any one of
         `tags` and left no tag out.
 
+        `entity_type` keeps the namespace's own memories naming an entity of
+        that type or of one of its subtypes; the result's `type_check` names
+        the namespaces where it is not a type, which were not searched. A
+        shared `scope`, `recent_first`, `anchor_first` and a time field are
+        refused beside it (422). Raises `NotAppliedError` when the server
+        names `entity_type` in `ignored_args`: it answered hits of every type.
+
         `include_superseded=True` also serves the facts a later write replaced, each
         hit with `status` "superseded". In a call with no time field it also carries
         `superseded_by` (the key that replaced it) and `superseded_at` (when). A value
@@ -3224,6 +3278,7 @@ class MemoryClient:
             as_of=as_of,
             since=since,
             until=until,
+            entity_type=entity_type,
             bodies=bodies,
             body_budget_tokens=body_budget_tokens,
             include_tags=include_tags,

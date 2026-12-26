@@ -123,10 +123,12 @@ class FetchEvidence(BaseModel):
     complete: bool | None = None
     # `complete` when `complete` is true, else `partial`.
     evidence: Literal["complete", "partial"] | None = None
-    # With `fresh`: what the copy's source holds now, never stored, and never its text: a
-    # document's text is served only as its write's screen stored it.
+    # With `fresh`: what the copy's source holds now, or for an entity the rows its live
+    # operation read, never stored; never a document's text, which is served only as its
+    # write's screen stored it.
     fresh: Fresh | None = None
-    # With `fresh`: why the source was not read, the copy being served as stored.
+    # With `fresh`: why the source or the entity's live operation was not read, the copy
+    # or record being served as stored.
     fresh_unavailable: FreshUnavailableReason | None = None
 
 

@@ -47,6 +47,9 @@ _ERRORS: dict[str, tuple[str, bool]] = {
     "tool_not_allowed": (BLOCKED, True),
     "server_off": (BLOCKED, True),
     "mapping_changed": (BLOCKED, True),
+    # The upstream reports another API version than the profile's mapping was reviewed
+    # against: a person assigns the source a profile whose mapping names it.
+    "api_version_changed": (BLOCKED, True),
     "rate_limited": (FAILED, True),
     "upstream_unavailable": (FAILED, True),
     "timeout": (FAILED, True),
@@ -93,14 +96,39 @@ EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list cou
 # `qualify`): it waits until a turn claimed after it reports on the assigned digest
 # (`server.knowledge.app.conformance.requested`).
 QUALIFY_REQUESTED_KEY = "qualify_requested_at"
-# The turns in a row that may keep the cursor on a page where a document failed for a
-# reason the next pass may not meet (`upstream_unavailable`, `timeout`); the turn after
-# them moves on, the document counted failed.
+# The kinds of element a worker's HTML conversion leaves out and counts, which a commit's
+# `dropped_elements` names; a commit that names another is refused. A new kind joins this
+# set a release before the worker's converter counts it, so a server one release behind
+# a worker never refuses its commits, and leaves it a release after the converter stops.
+DROPPED_KINDS = frozenset(
+    {
+        "script",
+        "style",
+        "nav",
+        "header",
+        "footer",
+        "aside",
+        "form",
+        "img",
+        "iframe",
+        "video",
+        "audio",
+        "svg",
+        "canvas",
+        "object",
+        "embed",
+        # A table inside a table cell, read as the cell's text.
+        "table_in_cell",
+    }
+)
+# The turns that may keep the cursor on a page where a document failed for a reason the
+# next pass may not meet (`upstream_unavailable`, `timeout`), counted until a commit moves
+# it; the turn after them moves on, the document counted failed.
 CURSOR_HOLD_PASSES = 3  # not a setting: the claim op's wire contract
 # not a setting: how long after a turn that kept its cursor the next one starts, so an
 # upstream that failed for a moment can recover before the page is listed again.
 CURSOR_HOLD_WAIT_SECONDS = 60
-# The turns in a row that kept the stored cursor, until a commit moves it.
+# The turns that kept the stored cursor since a commit last moved it.
 _CURSOR_HELD = "cursor_held"
 # Why a turn counted a document `failed`: its fetch's code, a follow-up of its fetch that
 # failed, a text that is not UTF-8, or the server's refusal of its upload. A commit that
@@ -119,6 +147,13 @@ FAILED_REASONS = (
     "upstream_unavailable",
     "validation_failed",
 )
+# What a turn that ended `api_version_changed` leaves in the sync state,
+# `{"digest", "approved", "reported", "at"}`: the profile digest it ran under, the version
+# that profile's stored report named ('' for none), the version the upstream reported and
+# when. A turn that ends otherwise drops it, and it is shown only while the source is
+# assigned that digest and its last turn's reason is still `api_version_changed`
+# (`api_version_held`).
+_API_VERSION_HELD = "api_version_held"
 
 
 def _text(value: Any) -> str:
@@ -437,8 +472,8 @@ def fields_read(
 
 
 def _held_passes(detail: Mapping[str, Any]) -> int:
-    """The turns in a row that kept the stored cursor, CURSOR_HOLD_PASSES at most; a count
-    that does not read is none."""
+    """The turns that kept the stored cursor since it last moved, CURSOR_HOLD_PASSES at
+    most; a count that does not read is none."""
     return min(max(_number(detail.get(_CURSOR_HELD)), 0), CURSOR_HOLD_PASSES)
 
 
@@ -473,11 +508,6 @@ def _whole_counts(detail: dict[str, Any], key: str) -> dict[str, int]:
         for name, count in counts.items()
         if isinstance(name, str) and type(count) is int and count >= 0
     }
-
-
-def failed_reasons(detail: dict[str, Any]) -> dict[str, int]:
-    """Why the last turn's documents failed, by reason, as its commits counted them."""
-    return _whole_counts(detail, "failed_reasons")
 
 
 def _mark_read_under(detail: dict[str, Any], claimed_at: datetime) -> dict[str, Any] | None:
@@ -654,6 +684,42 @@ def _asked_since(detail: dict[str, Any], claimed_at: datetime) -> bool:
     return asked is not None and asked > claimed_at
 
 
+def api_version_noted(
+    detail: dict[str, Any], *, profile_digest: str, approved: str, reported: str, now: datetime
+) -> dict[str, Any]:
+    """The sync state of a turn whose last commit ended it `api_version_changed` under
+    `profile_digest`: the source held, `approved` against the version the upstream
+    `reported`."""
+    held = {
+        "digest": profile_digest,
+        "approved": approved,
+        "reported": reported,
+        "at": now.replace(microsecond=0).isoformat(),
+    }
+    return {**detail, _API_VERSION_HELD: held}
+
+
+def api_version_dropped(detail: dict[str, Any]) -> dict[str, Any]:
+    """The sync state of a turn whose last commit ended it otherwise: no hold."""
+    after = dict(detail)
+    after.pop(_API_VERSION_HELD, None)
+    return after
+
+
+def api_version_held(detail: dict[str, Any], profile_digest: str) -> dict[str, str] | None:
+    """The API version hold the sync block shows, `{approved, reported, at}`; None for
+    none, for one held under another profile digest than `profile_digest`, since
+    assigning the source another profile ends the hold, and for one beside another
+    reason, which a build that does not know the hold carried over with the rest of the
+    state when it ended a turn."""
+    held = detail.get(_API_VERSION_HELD)
+    if not isinstance(held, dict) or not profile_digest or held.get("digest") != profile_digest:
+        return None
+    if detail.get("reason") != "api_version_changed":
+        return None
+    return {key: _text(held.get(key)) for key in ("approved", "reported", "at")}
+
+
 def cut_reason_of(state: TurnState) -> str:
     """Which bound cut an assigned source's ended turn short; '' when it ran to its end.
     A partial listing is the worker's or its reader's own bound: the commit says only
@@ -672,19 +738,19 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     request, the last turn's end, status and reason, which bound cut that turn short,
     when the source was last verified, the seconds between its verified turns
     (`gap_seconds`) and when its next turn is due ('' while a person must act), when its
-    copies were last retired for their age, when a full listing last completed, the
+    copies were last retired for their age, when a full listing last and first completed, the
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
-    names them, why its failed documents failed, the counts its reader last reported,
-    whether a changed profile is still to be rewritten, what the turn's field profile did
-    (None for nothing), and with `upstream_disabled` what an admin of the upstream does."""
+    names them, why its failed documents failed, the counts its reader last reported, the
+    elements the HTML conversion of the turn's documents left out, whether a changed
+    profile is still to be rewritten, what the turn's field profile did (None for
+    nothing), the links and facet values of its uploads not kept or not stored, and with
+    `upstream_disabled` what an admin of the upstream does. A worker that puts originals
+    also reports the originals its turn handed to transcription (`pending_transcription`,
+    None for none) and the objects it handled by media type."""
     state = turn_state(detail)
     counts = state.counts
-    refused = {
-        k: counts[k]
-        for k in ("too_large", "failed", "over_cap", "over_budget", "profile_refused")
-        if counts.get(k)
-    }
+    refused = {k: counts[k] for k in _REFUSED_COUNTS if counts.get(k)}
     waiting = needs_person(state, version)
     return {
         "requested_at": state.requested_at,
@@ -696,6 +762,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "verified_gap_seconds": gap_seconds(state, interval=interval),
         "copies_expired_at": state.copies_expired_at,
         "last_full_at": state.last_full_at,
+        FIRST_FULL_KEY: _text(detail.get(FIRST_FULL_KEY)),
         "absent_held": state.absent_held,
         "copies": state.copies if state.absent_held else 0,
         "next_due_at": ""
@@ -708,12 +775,48 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
-        "failed_reasons": failed_reasons(detail),
+        "failed_reasons": _whole_counts(detail, "failed_reasons"),
         "reader_stats": reader_stats(detail),
+        "dropped_elements": _whole_counts(detail, "dropped_elements"),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
+        "links_invalid": counts.get("links_invalid", 0),
+        "links_capped": counts.get("links_capped", 0),
+        "links_refused": links_refused(detail),
+        "facets_dropped": counts.get("facets_invalid", 0) + counts.get("facets_dropped", 0),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
+        "pending_transcription": counts.get("queued") or None,
+        **{key: counts.get(key, 0) for key in OBJECT_COUNTS},
     }
+
+
+# The turn counts of the documents a source did not import, each a reason of the sync
+# block's `unconverted_reasons`.
+_REFUSED_COUNTS = (
+    "too_large",
+    "failed",
+    "over_cap",
+    "over_budget",
+    "profile_refused",
+    "no_extractor",
+    "extraction_failed",
+    "object_missing",
+    "object_mismatch",
+    "object_refused",
+    "object_outside",
+)
+# The turn counts of the object rows a worker handled, by media type, which the sync block
+# shows as they are.
+OBJECT_COUNTS = ("objects_audio", "objects_video", "objects_document")
+
+
+def links_refused(detail: dict[str, Any]) -> dict[str, int]:
+    """The links of the turn's copies the relation registry refused, by reason, as its
+    counts hold them; a count that is no whole number above 0 is left out."""
+    counts = detail.get("counts")
+    if not isinstance(counts, dict):
+        return {}
+    return {reason: n for reason, n in _whole_counts(counts, "links_refused").items() if n}
 
 
 def _fields(counts: dict[str, int]) -> dict[str, Any] | None:
@@ -739,7 +842,7 @@ def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
 
 # The sync state's key of a source's identity stream (`IdentityState`): a document turn
 # keeps it as it reads it, and an identity turn writes nothing else.
-IDENTITIES = "identities"
+IDENTITIES_KEY = "identities"
 # An identity turn's error that is no reader's: the worker runs no identity reader for
 # the source.
 NO_IDENTITY_READER = "no_identity_reader"
@@ -822,7 +925,7 @@ class IdentityState:
 
 
 def identity_state(detail: dict[str, Any]) -> IdentityState:
-    raw = detail.get(IDENTITIES)
+    raw = detail.get(IDENTITIES_KEY)
     held = raw if isinstance(raw, dict) else {}
     return IdentityState(
         turn=_text(held.get("turn")),
@@ -846,7 +949,7 @@ def identity_state(detail: dict[str, Any]) -> IdentityState:
 
 def _with_identities(detail: dict[str, Any], state: IdentityState) -> dict[str, Any]:
     after = dict(detail)
-    after[IDENTITIES] = {
+    after[IDENTITIES_KEY] = {
         "turn": state.turn,
         "seq": state.seq,
         "done": state.done,
@@ -893,7 +996,8 @@ def identities_due_at(state: IdentityState, *, bound_s: int, now: datetime) -> d
 
 def _identity_wait(interval: int, bound_s: int, failures: int) -> int:
     """Seconds the next identity turn waits after `failures` turns in a row that did not
-    end ok: `min(interval, bound_s // 2)`, doubled for each, at most 16 times."""
+    end ok, a partial one as a failed one: `min(interval, bound_s // 2)`, doubled for
+    each, at most 16 times."""
     return min(interval, max(1, bound_s // 2)) << min(failures, 4)
 
 
@@ -1004,7 +1108,9 @@ def identities_ended(
     as the org's last whole turn (`OrgTurn`); any other waits from `now` as its claim
     counted it (`identities_claimed`) and leaves the clocks where they were, so its
     memberships age past the bound rather than look fresher than their last whole
-    read."""
+    read. A partial turn backs off as a failed one does: a source whose groups pass what
+    one turn stores ends partial every turn, and the reads it would spend at the whole
+    turn's pace move no clock."""
     state = identity_state(detail)
     status = identity_status(
         complete=complete and not state.overflow and not state.unread, error=error
@@ -1053,12 +1159,13 @@ __all__ = [
     "BLOCKED",
     "CURSOR_HOLD_PASSES",
     "CURSOR_HOLD_WAIT_SECONDS",
+    "DROPPED_KINDS",
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",
     "FAILED_REASONS",
     "HEALTHY",
-    "IDENTITIES",
+    "IDENTITIES_KEY",
     "IDENTITY_OK",
     "IDENTITY_PARTIAL",
     "IDENTITY_RATE_LIMITED",
@@ -1085,7 +1192,6 @@ __all__ = [
     "due_at",
     "ended",
     "expired_within",
-    "failed_reasons",
     "fields_read",
     "full",
     "gap_seconds",

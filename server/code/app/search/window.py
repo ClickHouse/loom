@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import logging
 
+from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
+from server.code.app.search import delivery
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.state import _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
@@ -34,6 +36,7 @@ async def _order_window(
     min_fan_in: int,
     exclude_unit_ids: list[str] | None,
     focus_paths: list[str] | None = None,
+    delivered_ranges: list[CodeDeliveredRange] | None = None,
 ) -> list[CodeUnit]:
     """After relevance: history anchors, the caller's fan-in ordering and
     floor, the seen-set, per-symbol diversity and per-file saturation;
@@ -134,7 +137,9 @@ async def _order_window(
     if result.pick_confidence and (not ranked or ranked[0].unit_id != first):
         result.pick_confidence = ""
 
-    ranked = _focus_window(st, ranked, query, focus_paths, sort_by, min_fan_in)
+    ranked = await _focus_window(
+        repo, org, ns, st, ranked, query, focus_paths, delivered_ranges, sort_by, min_fan_in
+    )
 
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
@@ -142,19 +147,23 @@ async def _order_window(
     return ranked
 
 
-def _focus_window(
+async def _focus_window(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
     st: _SearchState,
     ranked: list[CodeUnit],
     query: str,
     focus_paths: list[str] | None,
+    delivered_ranges: list[CodeDeliveredRange] | None,
     sort_by: str,
     min_fan_in: int,
 ) -> list[CodeUnit]:
-    result = st.result
+    result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
     # Never move a picked unit, named definition, history anchor or exact lookup.
     if (
-        focus_paths
+        (focus_paths or delivered_ranges)
         and sort_by == "score"
         and not min_fan_in
         and not st.constrained
@@ -168,9 +177,16 @@ def _focus_window(
         and not st.reranked
         and not query_names_file(query)
     ):
-        ranked, swaps = PathFocus(focus_paths).near_ties(ranked)
-        st.work["focus_paths"] = len(set(focus_paths))
-        st.work["focus_swaps"] = swaps
+        focus = PathFocus(focus_paths or [])
+        overlap = None
+        if delivered_ranges and focus.can_discount(ranked, {r.path for r in delivered_ranges}):
+            overlap = await delivery.overlap(repo, org, ns, st, ranked, delivered_ranges)
+        ranked, active, covered = focus.near_ties(ranked, overlap)
+        if focus_paths:
+            work["focus_paths"] = len(set(focus_paths))
+            work["focus_swaps"] = active
+        if delivered_ranges:
+            work["overlap_swaps"] = covered
     return ranked
 
 

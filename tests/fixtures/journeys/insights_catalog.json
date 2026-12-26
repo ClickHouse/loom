@@ -1,0 +1,37 @@
+{
+  "op": "insights.catalog",
+  "answer": {
+    "tables": [
+      {
+        "name": "documents",
+        "comment": "One row per document of the namespace.",
+        "notes": "One live row per document: count rows, never sum.",
+        "columns": [
+          {
+            "name": "doc_id",
+            "type": "String",
+            "comment": "The document's id."
+          },
+          {
+            "name": "tags",
+            "type": "Array(String)",
+            "comment": "The document's tags."
+          },
+          {
+            "name": "source_link",
+            "type": "String",
+            "comment": "Where the document came from."
+          },
+          {
+            "name": "dated_at",
+            "type": "DateTime64(3)",
+            "comment": "When the document was dated."
+          }
+        ]
+      }
+    ],
+    "max_result_rows": 1000,
+    "max_execution_s": 30.0,
+    "max_rows_to_read": 100000000
+  }
+}

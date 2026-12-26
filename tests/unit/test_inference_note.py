@@ -24,7 +24,7 @@ def test_inference_questions_are_detected_and_fact_questions_are_not() -> None:
         "What is Melanie's dog's name?",
         "When did Melanie run a charity race?",
         "Where has Melanie camped?",
-        "Which country does the current CEO of Twitter hold citizenship of?",
+        "Which country does the current CEO of Northwind hold citizenship of?",
         "Is Oscar Melanie's pet?",
     ):
         assert not is_inference_question(q), q

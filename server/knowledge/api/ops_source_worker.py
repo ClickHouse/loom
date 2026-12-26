@@ -3,8 +3,9 @@ opens and closes a turn of an assigned document source with, reads and uploads t
 source's copies inside it, and renews the turn's upstream share with. Their wire models
 are in `models_source_worker`.
 
-A claim names no namespace, so the gate admits a scoped token on its best role in the
-org (`row_scoped`), and the handler keeps only the rows whose `worker_subject` is the
+The gate checks no namespace for a claim, whose `namespace` only narrows the offers
+beside a source's `name`, so it admits a scoped token on its best role in the org
+(`row_scoped`), and the handler keeps only the rows whose `worker_subject` is the
 caller. An agent's claim reads the agent's own namespace; any other service account's
 reads the org's rows that name it and starts a turn only in a namespace where the caller
 holds the writer role, the role the turn's commit needs. A commit names its namespace,

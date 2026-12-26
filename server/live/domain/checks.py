@@ -8,10 +8,12 @@ and the approved operations' golden parameters (12) last. A Postgres registratio
 numbered 1 to 14: the same host, TLS and login items, the role's posture and its tables
 (4 to 13), and the golden check (14). A PromQL registration's are numbered 1 to 8: the
 same host and TLS items, the credential, a query, the tenant header, the enforced
-matchers, the caps and the golden check. A code names one item in every engine, with the
-same words; only its number is the engine's. A refusal names each failing item in a
-fixed sentence, never the target's own text, and gives the statement the owner runs to
-fix it.
+matchers, the caps and the golden check. A code names one item in every one of these
+engines, with the same words; only its number is the engine's. A mapped registration's
+are numbered 1 to 4, in words of their own: the source worker configured, the live
+profile approved, the account profile approved and the golden check, whose code is
+`golden` there too. A refusal names each failing item in a fixed sentence, never the
+target's own text, and gives the statement the owner runs to fix it.
 
 The read-only items judge the user by what the server itself answers: a trial statement
 that sets a limit past its pinned value must be refused by the server, and its `SETTINGS`
@@ -59,6 +61,9 @@ CheckCode = Literal[
     "promql_tenant_header",
     "promql_matchers",
     "promql_caps",
+    "worker_configured",
+    "profile_approved",
+    "account_profile_approved",
 ]
 
 # The login's three refusals, by what the connection answered.
@@ -94,8 +99,8 @@ class CheckItem:
     # What a passing item says.
     title: str
     # What a failing item says: one capitalised sentence with no number, where `{detail}`
-    # stands for the host's refusal, the login's fixed sentence or the golden check's
-    # failure, and `{operation}` for the operation it failed on.
+    # stands for the fixed words the failing check gives (`CheckResult.detail`), and
+    # `{operation}` for the operation it failed on.
     refusal: str
     # The statement or setting the owner runs to fix it; "" when none.
     fix: str = ""
@@ -297,24 +302,79 @@ PROMQL_CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
         ),
     )
 }
+# A mapped registration's items, in words of their own.
+MAPPED_CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
+    i.code: i
+    for i in (
+        CheckItem(
+            "worker_configured",
+            1,
+            "The source worker this source names is configured",
+            "The source worker this source names is not configured on this deployment.",
+        ),
+        CheckItem(
+            "profile_approved",
+            2,
+            "The live profile is approved for this organization",
+            "Live profile {detail} is not approved for this organization in the worker routes "
+            "file.",
+        ),
+        CheckItem(
+            "account_profile_approved",
+            3,
+            "The account profile is approved for live reads",
+            "Operations that read as a person need an approved account profile on the source "
+            "worker.",
+        ),
+        # Its fix is the failure's own (`MAPPED_GOLDEN_FIXES`).
+        CheckItem(
+            "golden",
+            4,
+            "Every operation's golden call answers its declared columns",
+            f"Operation {_OPERATION} failed its golden call ({_DETAIL}).",
+        ),
+    )
+}
 # Each engine's items by code, which number its stored results.
 ENGINE_ITEMS: Final[Mapping[str, Mapping[str, CheckItem]]] = {
     "clickhouse": CHECK_ITEMS,
     "postgres": PG_CHECK_ITEMS,
     "promql": PROMQL_CHECK_ITEMS,
+    "mapped": MAPPED_CHECK_ITEMS,
 }
-# Every code's words: a code two engines share has ClickHouse's.
+# Every database engine's code's words: a code two engines share has ClickHouse's.
 _WORDS: Final[Mapping[str, CheckItem]] = {**PROMQL_CHECK_ITEMS, **PG_CHECK_ITEMS, **CHECK_ITEMS}
 
 
-def _item(code: str) -> CheckItem:
-    """The words of `code`, the same in every engine."""
-    return _WORDS[code]
+def _item(r: CheckResult) -> CheckItem:
+    """The words of `r`'s item: a mapped registration's own, else the same in every
+    engine."""
+    return MAPPED_CHECK_ITEMS[r.code] if r.engine == "mapped" else _WORDS[r.code]
+
+
+# The fix of a mapped operation's failed golden call, by the code it failed with.
+MAPPED_GOLDEN_FIXES: Final[Mapping[str, str]] = {
+    "mapping_changed": "Mount the live profile whose mapping matches the upstream's tool or "
+    "endpoint, then set and approve the spec with its operations.",
+    "denied": "Check that the source worker serves this live profile to the organization and "
+    "that the upstream lets the operation's credential read what it calls.",
+    "reconnect": "Connect your account on the account profile again, then approve.",
+    "columns_missing": "Declare the columns the operation answers, by name and in order, and "
+    "set the spec again.",
+    "cut_off": "Narrow the golden parameters so the answer fits the operation's byte bound, "
+    "then set the spec again.",
+    "upstream_error": "Approve again once the upstream answers the operation's call with its "
+    "golden parameters.",
+    "timeout": "Approve again once the operation's call answers in time.",
+    "no_account": "Approve from your own sign-in session, with an active account on the "
+    "account profile.",
+    "golden_params_invalid": "Set golden parameters that the operation's parameter schema accepts.",
+}
 
 
 @dataclass(frozen=True, slots=True)
 class CheckResult:
-    # A `CheckCode`; the last check is "golden".
+    # A `CheckCode`; the golden check's is "golden".
     code: str
     ok: bool
     # Fixed words only, never the target's text.
@@ -327,11 +387,13 @@ class CheckResult:
     item: int = 0
     # A fix of this result's own, over its item's: what the failure names decides it.
     fix: str = ""
+    # The engine whose checklist numbers and words the item.
+    engine: str = "clickhouse"
 
 
 def result(code: CheckCode, ok: bool, *, engine: str = "clickhouse", **kw: Any) -> CheckResult:
-    """A result of `code`, numbered as its item in `engine`'s checklist."""
-    return CheckResult(code, ok, item=ENGINE_ITEMS[engine][code].number, **kw)
+    """A result of `code`, numbered and worded as its item in `engine`'s checklist."""
+    return CheckResult(code, ok, item=ENGINE_ITEMS[engine][code].number, engine=engine, **kw)
 
 
 def _stored(d: Mapping[str, Any], engine: str) -> CheckResult:
@@ -345,6 +407,7 @@ def _stored(d: Mapping[str, Any], engine: str) -> CheckResult:
         operation=str(d.get("operation", "")),
         subject=str(d.get("subject", "")),
         item=known.number if known else int(d.get("item", 0)),
+        engine=engine,
     )
 
 
@@ -411,7 +474,7 @@ def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> C
 
 
 def _sentence(r: CheckResult) -> str:
-    item = _item(r.code)
+    item = _item(r)
     if r.ok:
         return item.title
     return item.refusal.replace(_DETAIL, r.detail).replace(_OPERATION, r.operation)
@@ -425,7 +488,7 @@ def refusal_text(results: Sequence[CheckResult]) -> str:
 def _statement(r: CheckResult, login: str) -> str:
     """A failing item's fix, its login and object filled only with a plain identifier, so
     a copied statement never holds a value that needs quoting."""
-    fix = r.fix or _item(r.code).fix
+    fix = r.fix or _item(r).fix
     if r.ok or not fix:
         return ""
     if re.fullmatch(COLUMN_PATTERN, login):

@@ -462,7 +462,7 @@ async def test_an_append_stores_the_union_set_with_its_row(
     )
     union = set_id(["r1#0", "r2#0"])
     assert _shapes(store)[4:6] == ["INSERT label set", "INSERT ... ON CONFLICT DO UPDATE"]
-    assert store.sets == [("o", "n~derived", pg_int64(union), ["r1#0", "r2#0"], "")]
+    assert store.sets == [("o", "n~derived", pg_int64(union), ["r1#0", "r2#0"], "", 0, 0)]
     assert store.rows[SHADOW_KEY]["content"] == "secret\nmore"
     assert (out.input_namespaces, noted) == (["r1", "r2"], ["n"])
 
@@ -670,3 +670,22 @@ async def test_an_export_counts_the_blocks_it_leaves_behind_in_postgres(
         ("memories", 5),
         ("working_memory", 2),
     ]
+
+
+@pytest.mark.parametrize("admitted", [True, False], ids=["served", "hidden"])
+async def test_a_delete_of_a_served_labelled_block_makes_its_request_touch_one(
+    store: Store, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """Fails when the delete of a labelled block its caller is served leaves the request's
+    ledger row its key (`request_work.touched_labelled`), or the delete of one hidden
+    from the caller, which it is served none of, marks it."""
+    _labelled(monkeypatch)
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
+    )
+    if not admitted:
+        monkeypatch.setattr(label_scope, "_loader", None)  # a reader of `n` alone
+    with request_work.bind(request_work.RequestWork()):
+        out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
+        assert (out.deleted, request_work.touched_labelled()) == (admitted, admitted)
+    assert store.rows == {}

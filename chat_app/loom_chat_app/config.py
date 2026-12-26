@@ -8,6 +8,7 @@ must exist, and are read at use, so a rotated secret is picked up.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, cast, get_args
@@ -23,6 +24,7 @@ from pydantic import (
     ConfigDict,
     Field,
     FilePath,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
     field_validator,
@@ -30,7 +32,11 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from loom_chat_app import adapters
+from loom_chat_app import adapters, inventory
+from loom_chat_app.adapters.base import PROMPTS_MAX, Prompt
+from loom_chat_app.limits import MAX_HISTORY
+from loom_chat_app.renderer import ir, markdown
+from loom_chat_app.renderer.split import Limits, table_fits
 
 ConfigCode = Literal[
     "unreadable",
@@ -48,6 +54,17 @@ ConfigCode = Literal[
     "delegation_needs_key",
     "delegation_return_url_required",
     "delegation_state_key_required",
+    "audience_names_person",
+    "audience_map_not_group",
+    "audience_map_duplicate",
+    "owner_contact_required",
+    "personal_namespace",
+    "marks_not_distinct",
+    "history_messages_over_cap",
+    "command_word_space",
+    "command_word_duplicate",
+    "home_markdown_unreadable",
+    "home_markdown_too_long",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -58,6 +75,9 @@ BOT_TOKEN_S: Final = 3600
 # token is renewed. Loom refuses an answer whose token ends sooner than an answer may
 # run, so the token is renewed before readiness would call it expiring.
 RENEW_AHEAD_S: Final = 60
+# In a direct conversation, an edit that adds a mention of the app within this many
+# seconds of the message asks it (`ui.edit_window_s`).
+EDIT_WINDOW_S: Final = 240
 
 # pydantic's error types, by the code a refusal names; any other type is invalid_value.
 _CODES: dict[str, ConfigCode] = {
@@ -85,6 +105,10 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# Loom reads this name as each asker's personal collection.
+PERSONAL_ALIAS: Final = "@me"
+
+
 def _sendable_namespace(value: str) -> str:
     # The SDK's own rule for a header value, as a namespace is sent: one the SDK refuses
     # to send is a static error here, not a failure of every turn.
@@ -94,6 +118,12 @@ def _sendable_namespace(value: str) -> str:
         raise PydanticCustomError(
             "invalid_value", "must be printable ASCII text with no space at either end"
         ) from None
+    if value == PERSONAL_ALIAS:
+        # Loom echoes the collection's own name as read, outside the answer set the app
+        # checks, so no answer that read it would ever be posted.
+        raise PydanticCustomError(
+            "personal_namespace", "name a namespace; @me is each asker's personal collection"
+        )
     return value
 
 
@@ -125,6 +155,11 @@ class LoomConfig(_Strict):
                 "must be an address without user:password@; an @ in its path is written %40",
             ) from None
         return url
+
+    @property
+    def answer_set(self) -> tuple[str, ...]:
+        """The namespaces an answer reads: the home one, then `namespaces`, each once."""
+        return tuple(dict.fromkeys((self.namespace, *self.namespaces)))
 
     @model_validator(mode="after")
     def _one_credential(self) -> LoomConfig:
@@ -195,6 +230,9 @@ class IdentityConfig(_Strict):
     # and how it acts for a person. It must hold no grant, so it is no person the app
     # answers; the reserved `.invalid` domain is no one's.
     canary_subject: str = Field(default="canary@chat-app.invalid", min_length=3, max_length=320)
+    # The platform user id of the person the app sends its owner alerts to, in a direct
+    # message; empty sends none.
+    owner_contact: str = Field(default="", pattern=r"^[A-Za-z0-9._-]{0,64}$")
 
     @model_validator(mode="after")
     def _some_domain(self) -> IdentityConfig:
@@ -214,10 +252,95 @@ class IdentityConfig(_Strict):
         return self
 
 
+# An audience as Loom reads it and echoes it back, lower-cased: everyone, public or
+# group:<id>. Never user:<person>: Loom reads that as what the asker and that person may
+# both read, and every member of the conversation reads the answer.
+_PRINCIPAL: Final = re.compile(r"everyone|public|group:[a-z0-9][a-z0-9._@-]{0,127}")
+# The `audience.private` value that sends an answer to the asker alone.
+ASKER: Final = "asker"
+
+
+def _principal(value: str) -> str:
+    wire = value.strip().lower()
+    if wire.startswith("user:"):
+        raise PydanticCustomError(
+            "audience_names_person",
+            "every member of a conversation reads its answer: name everyone, public or a group",
+        )
+    if not _PRINCIPAL.fullmatch(wire):
+        raise PydanticCustomError("invalid_value", "name everyone, public or group:<id>")
+    return wire
+
+
+def _private_principal(value: str) -> str:
+    return ASKER if value.strip().lower() == ASKER else _principal(value)
+
+
+Principal = Annotated[str, AfterValidator(_principal)]
+
+
+def is_group(principal: str) -> bool:
+    return principal.startswith("group:")
+
+
+class AudienceConfig(_Strict):
+    # The audience of an answer in a public conversation.
+    workspace: Principal = "everyone"
+    # The audience of an answer in a private conversation `map` does not list, or whose
+    # members are not all in its group; `asker` sends the answer to the asker alone.
+    private: Annotated[str, AfterValidator(_private_principal)] = ASKER
+    # Private conversations answered under a group once every member is in it, as
+    # conversation id: group:<id>.
+    map: dict[str, Principal] = Field(default_factory=dict, max_length=1000)
+    # How long a conversation's members, and whether they are all in its group, are kept.
+    membership_cache_s: int = Field(default=600, ge=60, le=600)
+    # How often one replica counts the workspace's full members outside each group that
+    # `workspace` or `private` names, and the platform's directory is read again.
+    group_check_s: int = Field(default=3600, ge=600, le=86400)
+    # A public conversation's audience while its group misses full members: everyone, or
+    # the group kept.
+    public_while_incomplete: Literal["everyone", "keep"] = "everyone"
+
+    @model_validator(mode="after")
+    def _map_groups(self) -> AudienceConfig:
+        for conversation, principal in self.map.items():
+            if not is_group(principal):
+                raise PydanticCustomError(
+                    "audience_map_not_group",
+                    "map a conversation to a group:<id>",
+                    {"config_key": f"map.{conversation}"},
+                )
+        return self
+
+    def groups(self) -> tuple[str, ...]:
+        """The groups `workspace` and `private` name, whose completeness is checked."""
+        return tuple(dict.fromkeys(p for p in (self.workspace, self.private) if is_group(p)))
+
+
 class PerPersonConfig(_Strict):
     # The questions one person may ask in `window_s`; past them a question is refused.
     questions: int = Field(default=6, ge=1, le=100)
     window_s: int = Field(default=60, ge=10, le=3600)
+
+
+class ThreadsConfig(_Strict):
+    # The newest thread messages a follow-up sends before its question, at most Loom's
+    # history bound.
+    history_messages: int = Field(default=MAX_HISTORY, ge=1)
+    # The human messages a thread of a direct conversation takes; the next one gets the
+    # cap note and is not asked.
+    dm_message_cap: int = Field(default=50, ge=1, le=500)
+
+    @field_validator("history_messages")
+    @classmethod
+    def _within_loom_s_bound(cls, count: int) -> int:
+        if count > MAX_HISTORY:
+            raise PydanticCustomError(
+                "history_messages_over_cap",
+                "at most {most}, the history Loom takes",
+                {"most": MAX_HISTORY},
+            )
+        return count
 
 
 class LimitsConfig(_Strict):
@@ -228,18 +351,127 @@ class LimitsConfig(_Strict):
     per_person: PerPersonConfig = PerPersonConfig()
 
 
+_MARK = r"^[a-z0-9_+-]{1,100}$"
+
+
 class MarksConfig(_Strict):
-    # The platform mark, such as a reaction name, on a question refused under
+    # The platform marks, such as reaction names, on a question: while it is answered,
+    # once it is answered or stopped, once it failed, and when it was refused under
     # `limits.per_person`.
-    limited: str = Field(default="hourglass", pattern=r"^[a-z0-9_+-]{1,100}$")
+    start: str = Field(default="eyes", pattern=_MARK)
+    done: str = Field(default="white_check_mark", pattern=_MARK)
+    failed: str = Field(default="x", pattern=_MARK)
+    limited: str = Field(default="hourglass", pattern=_MARK)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> MarksConfig:
+        # An end mark replaces the start mark, and a replay's end mark the failed one
+        # before it: with one name for both, removing the replaced mark leaves none.
+        seen: set[str] = set()
+        for key in ("start", "done", "failed"):
+            if (name := getattr(self, key)) in seen:
+                raise PydanticCustomError(
+                    "marks_not_distinct",
+                    "start, done and failed name three different marks",
+                    {"config_key": key},
+                )
+            seen.add(name)
+        return self
+
+
+# The most characters of the Home's welcome text: the platform's bound on one block's. At
+# load it must also fit one message (`_welcome_fits`).
+HOME_MARKDOWN_MAX: Final = 3000
+
+
+class CommandWords(_Strict):
+    # The word a direct message holds alone, after case is folded, to run the command
+    # with no model call; "" turns the command off.
+    help: str = Field(default="help", max_length=32)
+    sources: str = Field(default="sources", max_length=32)
+    status: str = Field(default="status", max_length=32)
+
+    @model_validator(mode="after")
+    def _one_word_each(self) -> CommandWords:
+        seen: set[str] = set()
+        for name, word in self.model_dump().items():
+            if any(c.isspace() for c in word):
+                raise PydanticCustomError(
+                    "command_word_space", "a command word is one word", {"config_key": name}
+                )
+            if word and word.casefold() in seen:
+                raise PydanticCustomError(
+                    "command_word_duplicate",
+                    "two commands take the same word",
+                    {"config_key": name},
+                )
+            seen.add(word.casefold())
+        return self
 
 
 class UiConfig(_Strict):
+    # A Markdown file, UTF-8 and at most 3,000 characters, read once at load: the welcome
+    # text of the Home, of a new conversation and of the help command.
+    home_markdown_file: Path | None = None
+    # The prompts a new conversation in the platform's agent view offers, at most four.
+    suggested_prompts: list[Prompt] = Field(default_factory=list, max_length=PROMPTS_MAX)
+    # The words that run the help, sources and status commands in a direct message.
+    commands: CommandWords = CommandWords()
     # Where a person gets help: a channel, a link or a team, such as #help. A note the
     # person cannot act on alone ends with "For help: <pointer>.", so it is one place on
     # one line, with no end mark of its own.
     help_pointer: str = Field(default="", max_length=200)
     marks: MarksConfig = MarksConfig()
+    # A Stop button on the progress message, which only the asker may use.
+    stop_button: bool = True
+    # An answer posted this long after its question starts with the count of the
+    # messages posted since.
+    late_reply_after_s: int = Field(default=60, ge=10, le=3600)
+    edit_window_s: int = Field(default=EDIT_WINDOW_S, ge=10, le=3600)
+    # Where Loom's documentation reads, such as https://docs.example.com/loom: a help
+    # source links to its page there; empty, a help source shows no link.
+    docs_base_url: str = Field(default="", max_length=2048)
+    # Loom's dashboard, such as https://loom.example.com: a document source with no link
+    # of its own links to its page in the library, and the note of an answer cut to fit
+    # links to its run; empty, neither shows a link.
+    dashboard_url: str = Field(default="", max_length=2048)
+    # A statement the answer ran shows as written, with its document sets as comments;
+    # by default it shows as the sentence of what it counted.
+    show_statements: bool = False
+    # An answer that found nothing names who maintains its sources, read from Loom
+    # acting for the asker.
+    owner_line: bool = True
+    # Each answer ends with how long it took and what it cost.
+    cost_footer: bool = False
+    _welcome: str = PrivateAttr(default="")
+
+    @model_validator(mode="after")
+    def _read_welcome(self) -> UiConfig:
+        self._welcome = inventory.text("welcome_default", {})
+        path = self.home_markdown_file
+        if path is None:
+            return self
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as e:
+            raise PydanticCustomError(
+                "home_markdown_unreadable",
+                "the file cannot be read as UTF-8 ({error})",
+                {"config_key": "home_markdown_file", "error": type(e).__name__},
+            ) from None
+        if len(text) > HOME_MARKDOWN_MAX:
+            raise PydanticCustomError(
+                "home_markdown_too_long",
+                "at most {most} characters",
+                {"config_key": "home_markdown_file", "most": HOME_MARKDOWN_MAX},
+            )
+        self._welcome = text or self._welcome
+        return self
+
+    @property
+    def welcome_text(self) -> str:
+        """The Home's welcome text: the file's Markdown, else the inventory's default."""
+        return self._welcome
 
     @field_validator("help_pointer")
     @classmethod
@@ -249,6 +481,36 @@ class UiConfig(_Strict):
                 "help_pointer_form", "name one place, on one line, with no end mark"
             )
         return pointer
+
+    @field_validator("docs_base_url", "dashboard_url")
+    @classmethod
+    def _web_url(cls, url: str) -> str:
+        parts = _url_parts(url)
+        if url and (
+            parts is None
+            or parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.query
+            or parts.fragment
+            or any(c.isspace() for c in url)
+        ):
+            raise PydanticCustomError(
+                "invalid_value",
+                "name an http or https URL with no user name, query, fragment or white space",
+            )
+        return url.rstrip("/")
+
+
+class ChartsConfig(_Strict):
+    # An answer's charts post as images after it; off, each posts as its rows.
+    enabled: bool = True
+
+
+class FeedbackConfig(_Strict):
+    # An answer offers thumbs up and down, which record the voter's label in Loom; its
+    # Delete button stays either way.
+    enabled: bool = True
 
 
 class ReadinessConfig(_Strict):
@@ -337,10 +599,25 @@ class ChatAppConfig(_Strict):
     identity: IdentityConfig
     store: StoreConfig = StoreConfig()
     limits: LimitsConfig = LimitsConfig()
+    threads: ThreadsConfig = ThreadsConfig()
     ui: UiConfig = UiConfig()
+    charts: ChartsConfig = ChartsConfig()
+    feedback: FeedbackConfig = FeedbackConfig()
     readiness: ReadinessConfig = ReadinessConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
     delegation: DelegationConfig = DelegationConfig()
+    audience: AudienceConfig = AudienceConfig()
+
+    @model_validator(mode="after")
+    def _owner_for_groups(self) -> ChatAppConfig:
+        # A group's completeness and a public map entry are told to the owner alone.
+        if (self.audience.groups() or self.audience.map) and not self.identity.owner_contact:
+            raise PydanticCustomError(
+                "owner_contact_required",
+                "an audience names a group: name the owner the app alerts",
+                {"config_key": "identity.owner_contact"},
+            )
+        return self
 
     @model_validator(mode="after")
     def _renewed_in_time(self) -> ChatAppConfig:
@@ -390,14 +667,14 @@ class ChatAppConfig(_Strict):
         return self
 
 
-def _repeated(node: yaml.Node, path: tuple[str, ...]) -> str | None:
-    """The dotted path of the first key a mapping holds twice, else None."""
+def _repeated(node: yaml.Node, path: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The path of the first key a mapping holds twice, else None."""
     if isinstance(node, yaml.MappingNode):
         seen: set[str] = set()
         for key, value in node.value:
             name = str(key.value)
             if name in seen:
-                return ".".join((*path, name))
+                return (*path, name)
             seen.add(name)
             if (found := _repeated(value, (*path, name))) is not None:
                 return found
@@ -409,11 +686,15 @@ def _repeated(node: yaml.Node, path: tuple[str, ...]) -> str | None:
 
 
 class _Loader(yaml.SafeLoader):
-    """YAML's safe loader, refusing a key repeated in one mapping."""
+    """YAML's safe loader, refusing a key repeated in one mapping: plain PyYAML keeps the
+    last one, so a conversation `audience.map` lists twice would take one group silently."""
 
     def construct_document(self, node: yaml.Node) -> Any:
         if (path := _repeated(node, ())) is not None:
-            raise ConfigError("duplicate_key", path, "the key appears twice")
+            code: ConfigCode = (
+                "audience_map_duplicate" if path[:2] == ("audience", "map") else "duplicate_key"
+            )
+            raise ConfigError(code, ".".join(path), "the key appears twice")
         return super().construct_document(node)
 
 
@@ -458,7 +739,26 @@ def load(path: Path) -> ChatAppConfig:
         if name not in cfg.platform.credential_files:
             key = f"platform.credential_files.{name}"
             raise ConfigError("missing_key", key, "the adapter needs this credential file")
+    _welcome_fits(cfg.ui.welcome_text, adapters.limits(cfg.platform.adapter))
     return cfg
+
+
+def _welcome_fits(text: str, limits: Limits) -> None:
+    """Refuse a welcome text one message cannot hold: the help command posts it with one
+    line more and nothing splits it, and a message shows one table, within the bounds an
+    answer's table keeps when the platform shows tables."""
+    blocks = markdown.parse_operator(text)
+    tables = [b for b in blocks if isinstance(b, ir.Table)]
+    most = limits.blocks_per_message - 1
+    if len(blocks) > most or len(tables) > 1:
+        detail = f"at most {most} blocks and one table, which one message holds"
+        raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
+    if limits.tables_per_message and tables and not table_fits(tables[0], limits):
+        detail = (
+            f"a table of at most {limits.table_rows} rows and {limits.table_cols} columns, "
+            "which one message shows"
+        )
+        raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
 
 
 def unmapped_service_problem(

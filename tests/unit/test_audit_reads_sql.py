@@ -64,12 +64,14 @@ def test_every_filter_value_is_bound() -> None:
         "source_id": "src-17",
         "item": ("document", "https://example.com/doc/9"),
         "request_id": "req-42",
+        "run_id": "run-7",
     }
     sql, params = receipts.filter_where(**values)  # type: ignore[arg-type]
     for value in ("Ada@Example.com", "ada@example.com", "desk-bot", "ben@example.com"):
         assert value not in sql
-    for value in ("src-17", "https://example.com/doc/9", "req-42"):
+    for value in ("src-17", "https://example.com/doc/9", "req-42", "run-7"):
         assert value not in sql
+    assert " AND run_id = {f_run:String}" in sql and params["f_run"] == "run-7"
     assert params["f_actor"] == ["Ada@Example.com"] and params["f_actor_lc"] == ["ada@example.com"]
     assert params["f_person"] == ["ben@example.com"]
     assert params["f_audience"] == ["user:ben@example.com"]
@@ -328,12 +330,29 @@ async def test_a_page_runs_on_the_receipt_tables_with_every_filter() -> None:
         source_id="s1",
         item=("memory", "1"),
         request_id="q1",
+        run_id="r1",
     )
     rows = await receipts.read_page(
         ORG, PLATFORM, sql, params, since=_at(2026, 9, 1), until=_at(2026, 12, 1),
         before=None, limit=5, ch=_local(),
     )  # fmt: skip
     assert rows == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_page_filtered_by_run_answers_only_that_runs_receipts() -> None:
+    ch = LocalCH(
+        ddl("read_receipts"),
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, operation, run_id)"
+        " SELECT toDateTime('2026-11-01 00:00:00') + number * 3600, 'acme', 'n1', 'memory',"
+        " toString(number), 'memory.get', ['r1', 'r2', ''][number % 3 + 1] FROM numbers(30)",
+    )
+    where, params = receipts.filter_where(run_id="r1")
+    rows = await receipts.read_page(
+        ORG, SCOPE, where, params, since=_at(2026, 10, 1), until=_at(2026, 12, 1),
+        before=None, limit=50, ch=ch,
+    )  # fmt: skip
+    assert len(rows) == 10 and {r["run_id"] for r in rows} == {"r1"}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

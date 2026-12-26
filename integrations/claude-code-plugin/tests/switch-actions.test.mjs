@@ -264,6 +264,7 @@ test("a verbatim save posts one memory.set with the person-said tags, the sessio
     value: TEXT,
     memory_type: "semantic",
     tags: ["source:claude-code", ...scope.tags, "work:ledger-move", "source_role:user", saveTag],
+    wait_for_verdict: true, // so a merge or a refusal is in the answer the line is read from
   });
   assert.equal(opts.token, "tok");
   assert.deepEqual(opts.headers, SAVE_HEADERS);

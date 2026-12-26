@@ -147,6 +147,24 @@ async def test_labels_read_under_a_bound_audience_name_it(settings: _Settings) -
     }
 
 
+async def test_a_watch_notes_the_targets_whose_labelled_label_reads_as_the_audience(
+    settings: _Settings,
+) -> None:
+    """Fails when a shadow whose rows read as the audience is not noted, so a caller that
+    checks the served labels again takes the audience's label for the rows' label set,
+    or when a label left `labelled`, or another label refined, is noted."""
+    names = ["team", "vault", "team~derived", "side~derived"]
+    with reach.bound(_bound(AUDIENCES["group:eng"])):
+        with al.watch_refined_labelled() as outer:
+            with al.watch_refined_labelled() as noted:
+                labels = await al.audience_labels(ORG, names)
+            await al.audience_labels(ORG, ["vault"])
+        await al.audience_labels(ORG, names)
+    assert (labels["team~derived"], labels["side~derived"]) == ("group:eng", "labelled")
+    assert noted == {"team"}
+    assert outer == set(), "a watch inside another keeps what is made inside it"
+
+
 @pytest.mark.parametrize("audience", ["self", "group:eng"])
 async def test_another_orgs_labels_are_not_read_as_the_audience(
     settings: _Settings, audience: str

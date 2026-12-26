@@ -2,10 +2,11 @@
 never mutated: the refresh exchanges the table under a running mutation, so an
 ALTER DELETE or UPDATE on it never finishes. The erasure purge of a
 repository index therefore reads the code tables from `system.tables` and
-leaves out every such target by the regex in `server/code/app/index/retire.py`.
-An APPEND target is an ordinary table and is purged like one.
+leaves out every such target in its own database by the regexes in
+`server/core/vectors/code_tables.py`. An APPEND target is an ordinary table
+and is purged like one.
 
-These tests run that regex, as ClickHouse receives it, over the dump's view
+These tests run those regexes, as ClickHouse receives them, over the dump's view
 DDL: each non-APPEND target is a `code_*` table (the family the purge
 filter covers), the filter excludes it, and no other erasure step or census
 row names it.
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from server.code.app.index import retire
+from server.core.vectors import code_tables
 from server.erasure.store import census
 from tests.unit.schema_ddl import ddl, tables, views
 
@@ -50,10 +51,15 @@ def _refresh_views() -> dict[str, tuple[str, bool]]:
 
 
 def _excluded_by_the_purge(view: str) -> str | None:
-    """The table retire.py's filter leaves out for this view's DDL, or None."""
+    """The table `refresh_targets_sql` leaves out for this view's DDL, or None: a
+    non-APPEND target in Loom's database, which the dump names `loom`."""
     query = ddl(view)
-    target = _sql_regex(retire._REFRESH_TARGET).search(query)
-    if target is None or _sql_regex(retire._REFRESH_APPEND).search(query):
+    target = _sql_regex(code_tables._REFRESH_TARGET_TABLE).search(query)
+    if target is None or _sql_regex(code_tables._REFRESH_APPEND).search(query):
+        return None
+    # An unqualified target is in the view's own database.
+    db = _sql_regex(code_tables._REFRESH_TARGET_DB).search(query)
+    if (db.group(1) if db else "loom") != "loom":
         return None
     return target.group(1)
 

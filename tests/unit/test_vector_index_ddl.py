@@ -24,7 +24,9 @@ MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 
 def _migration() -> Path:
-    (path,) = MIGRATIONS.glob("*_chunk_vectors.sql")
+    """The migration that creates `loom.chunk_vectors`: `NNN_chunk_vectors.sql`, not the
+    memory chunk index's `NNN_memory_chunk_vectors.sql`."""
+    (path,) = MIGRATIONS.glob("[0-9][0-9][0-9]_chunk_vectors.sql")
     return path
 
 
@@ -69,6 +71,23 @@ def test_the_index_takes_the_stored_width(width: int) -> None:
     assert f"'cosineDistance', {width}," in sql
     # nothing but the dimension and the quantization changed
     assert vid.rewrite_statement(sql, 3072) == _create()
+
+
+def test_each_staging_table_takes_the_stored_width() -> None:
+    """A build moves a staging partition into its index table with `REPLACE PARTITION`,
+    which ClickHouse refuses unless both tables declare the same index: the runner
+    renders each staging table's index at the deployment's width and its quantization,
+    as it renders the index table's."""
+    (path,) = MIGRATIONS.glob("*_vector_staging_tables.sql")
+    creates = split_statements(path.read_text())
+    assert len(creates) == 2 and all(vid.declares_index(stmt) for stmt in creates)
+    for stmt in creates:
+        assert _declared(vid.rewrite_statement(stmt, 1024)) == vid.index_type(1024)
+    ch = _Recorder()
+    migrate._apply_file(ch, path, dry=False, coded=True, codec_dim=1024)  # type: ignore[arg-type]
+    sent = [sql for sql, _ in ch.sent]
+    assert [_declared(sql) for sql in sent] == [vid.index_type(1024)] * 2
+    assert all("'cosineDistance', 1024, 'i8'," in sql for sql in sent)
 
 
 def test_a_plain_deployment_takes_the_configured_width(monkeypatch: pytest.MonkeyPatch) -> None:

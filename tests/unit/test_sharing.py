@@ -14,6 +14,7 @@ import pytest
 from server.auth import authz, gateway, namespace_labels, sharing
 from server.auth.jwt import AuthInfo, TokenError, mint_token, verify_token
 from server.core import grant_cache
+from server.core.collection_tree import MAX_DEPTH
 from server.core.grant_cache import GrantMap, watermark_row
 from server.core.principals import PUBLIC, personal_name
 from server.identity.app.collections import check_placement
@@ -122,7 +123,7 @@ def test_a_lineage_is_nearest_first_and_stops_at_a_cycle() -> None:
 def test_a_lineage_reads_at_most_max_depth_ancestors() -> None:
     names = [f"c{i}" for i in range(12)]
     tree = _tree(**{n: (names[i - 1] if i else "") for i, n in enumerate(names)})
-    assert len(tree.lineage("c11")) == sharing.MAX_DEPTH + 1
+    assert len(tree.lineage("c11")) == MAX_DEPTH + 1
 
 
 def test_descendants_follow_children_down() -> None:
@@ -140,7 +141,7 @@ def test_below_lists_the_collections_inside_level_by_level() -> None:
     assert tree.below("loop") == ["loop2"]
     names = [f"c{i:02}" for i in range(12)]
     chain = _tree(**{n: (names[i - 1] if i else "") for i, n in enumerate(names)})
-    assert chain.below("c00") == names[1 : sharing.MAX_DEPTH + 1]
+    assert chain.below("c00") == names[1 : MAX_DEPTH + 1]
 
 
 def test_a_collection_cannot_move_under_itself() -> None:
@@ -150,7 +151,7 @@ def test_a_collection_cannot_move_under_itself() -> None:
 
 
 def test_a_move_that_would_nest_too_deep_is_refused() -> None:
-    names = [f"c{i}" for i in range(sharing.MAX_DEPTH)]
+    names = [f"c{i}" for i in range(MAX_DEPTH)]
     tree = _tree(**{n: (names[i - 1] if i else "") for i, n in enumerate(names)}, x="", y="x")
     check_placement(tree, "x", names[-2])  # x + y below it: 7 + 1 levels under the root
     with pytest.raises(Exception, match="nest at most"):
@@ -797,6 +798,18 @@ def test_an_end_user_gets_no_directory_self_service() -> None:
     assert {"collection.create", "collection.list"} <= gates.END_USER_ORG_OPS
 
 
+def test_an_end_user_lists_no_starter_vocabulary() -> None:
+    """The starters feed an admin's plan: their list is an org-level op an end user is
+    refused, as docs/features/team-vocabulary.md says."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    op = OPERATIONS_BY_NAME["namespace.list_ontology_starters"]
+    target = gates.Target(org=ORG, namespace=None, named_namespace=None, register_namespace=None)
+    with pytest.raises(PermissionError, match="not open to an end user"):
+        asyncio.run(gates.authorize(op, _user("alice"), target, transport="http"))
+
+
 def test_an_erasure_rewrite_outranks_a_row_versioned_by_a_faster_clock() -> None:
     from server.erasure.store import steps_principals
 
@@ -1249,7 +1262,7 @@ def test_a_scoped_token_may_list_and_create_collections(op_name: str) -> None:
     scoped = _person(namespaces=("col-q3",), ns_roles=(("col-q3", "viewer"),))
     asyncio.run(
         authz.check_authorized(
-            scoped, op.required_role, org=ORG, namespace=None, **authz.scope_flags(op)
+            scoped, op.required_role, org=ORG, namespace=None, **authz.gate_flags(op)
         )
     )
 
@@ -1484,9 +1497,10 @@ def test_an_unreadable_grant_refuses_with_the_short_words(
 def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
     """An op that names no namespace and is not org-level passes the role gate
     on the end user's org membership alone: memory.get_by_id authorizes its
-    row's namespace, and erasure.status and live.query are refused by the end
-    user's own-user read scope (a live source's rows carry no user). A new one
-    must say which it does."""
+    row's namespace, and erasure.status, live.query and assistant.feedback.submit
+    are refused by the end user's own-user read scope (a live source's rows carry
+    no user), whatever their handler then checks. A new one must say which it
+    does."""
     from server.identity.domain.read_scope import honours_read_scope
     from server.operations.registry import ALL_OPERATIONS
 
@@ -1497,8 +1511,14 @@ def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
         and not (o.skip_namespace_authz or o.deployment_scoped)
         and "namespace" not in o.input_model.model_fields
     )
-    assert reachable == ["erasure.status", "live.query", "memory.get_by_id"], reachable
+    assert reachable == [
+        "assistant.feedback.submit",
+        "erasure.status",
+        "live.query",
+        "memory.get_by_id",
+    ], reachable
     assert [op for op in reachable if not honours_read_scope(op)] == [
+        "assistant.feedback.submit",
         "erasure.status",
         "live.query",
     ]

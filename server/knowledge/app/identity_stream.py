@@ -184,12 +184,12 @@ async def write_groups(
 ) -> bool:
     """Store `groups` as the source's memberships read at `read_at`, at most `room` of
     them; False when some did not fit, so the turn cannot end whole. A group sent
-    incomplete, or with more members than one row holds, is stored with no member: it
-    admits nobody until a pass reads it whole. A group past `room`, one whose id is
-    blank, and a repeat of an id the page already sent are not stored. A source with no
-    live over-cap row gets one that caps every reader in the insert that stores its
-    first groups, so no group admits a reader past the cap before the turn's last page
-    counts them."""
+    incomplete is stored with no member: it admits nobody until a pass reads it whole.
+    The input bounds a group's members to what one row holds. A group past `room`, one
+    whose id is blank, and a repeat of an id the page already sent are not stored. A
+    source with no live over-cap row gets one that caps every reader in the insert that
+    stores its first groups, so no group admits a reader past the cap before the turn's
+    last page counts them."""
     if not groups:
         return True
     if not mirrored(src):
@@ -202,7 +202,7 @@ async def write_groups(
         if not name or name in found:
             continue
         members = sorted({email(one) for one in group.members} - {""})
-        found[name] = members if group.complete and len(members) <= GROUP_MEMBERS_MAX else None
+        found[name] = members if group.complete else None
     kept = sorted(found)[: max(0, room)]
     # Each group stored with no member, or not stored, counts once.
     stored_empty = sum(found[name] is None for name in kept)

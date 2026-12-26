@@ -48,6 +48,8 @@ def _scope(rows: int, **over: object) -> reference.Scope:
         "table_parts": 0,
         "dead_rows_share": 0.2,
         "dead_rows_seconds": 7 * 86400,
+        "expiry_days": 0,
+        "ttl_grace_s": 0,
     }
     return reference.Scope(**{**fields, **over})  # type: ignore[arg-type]
 
@@ -261,6 +263,21 @@ def test_the_part_budget_and_the_cold_load_warn_past_their_bounds() -> None:
     assert "cold_load" not in _codes(_dry(vi.HNSW, _scope(200_000)))
 
 
+def test_a_graph_whose_rows_expire_says_when_they_leave_it() -> None:
+    """The window, the TTL merge grace and the audit period, each in one unit: a row
+    leaves the graph by a TTL merge, else by the rebuild an audit begins."""
+    expiring = _scope(300_000, expiry_days=30, ttl_grace_s=8 * 3600)
+    (warning,) = [w for w in _dry(vi.HNSW, expiring).warnings if w.code == "index_rows_expire"]
+    assert warning.setting is None
+    assert warning.text == (
+        "The graph's rows expire with their chunks, 30 days after they are written: a TTL "
+        "merge of the graph table removes them, and a row still there 8 h past its expiry "
+        "starts a rebuild within 1 h more."
+    )
+    assert "index_rows_expire" not in _codes(_dry(vi.HNSW, _scope(300_000)))
+    assert "index_rows_expire" not in _codes(_dry("codes_first", expiring))
+
+
 def test_a_graph_warns_of_a_scope_of_its_own() -> None:
     scoped = _scope(300_000, cls="memory", scope="shared")
     assert "scoped_graph" in _codes(_dry(vi.HNSW, scoped))
@@ -293,6 +310,7 @@ def test_no_warning_names_a_method_id() -> None:
         reference.ONE_CLUSTER,
         reference.SCOPED_GRAPH,
         reference.DEFAULT_NOT_BUILT,
+        reference.INDEX_ROWS_EXPIRE,
     ]
     for text in texts:
         for word in ("hnsw", "ivf", "codes_first", "brute_force", "exact"):

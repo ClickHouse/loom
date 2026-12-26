@@ -99,12 +99,11 @@ class TypedCH:
                 for n in at["entities"]
                 if n in self.labels and self.labels[n] in at["acc"]
             ]
-        if "SELECT namespace, entity" in sql:
-            if self.members is not None:
-                return [{"namespace": "n", "entity": e} for e in self.members]
-            return [
-                {"namespace": "n", "entity": n} for n, t in self.labels.items() if t in at["t0"]
-            ]
+        if "groupArray(entity) AS entities" in sql:
+            held = self.members
+            if held is None:
+                held = [n for n, t in self.labels.items() if t in at["t0"]]
+            return [{"namespace": "n", "entities": held}] if held else []
         read = "{frontier:" in sql or ("loom.entity_triples" in sql and "{lim:UInt32}" in sql)
         if not read:
             return []

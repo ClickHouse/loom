@@ -110,6 +110,21 @@ def params_hash(inp: Any, *, rerank: str, embedding_model: str) -> str:
     parts["query"] = normalize_whitespace(str(parts.get("query") or ""))
     if getattr(inp, "focus_paths", None):
         parts["focus_paths"] = sorted(set(inp.focus_paths))
+    if getattr(inp, "delivered_ranges", None):
+        from server.auth.context import current_auth
+
+        auth = current_auth()
+        parts["delivery_fresh"] = inp.fresh
+        parts["delivery_report"] = inp.report
+        parts["delivery_caller"] = (
+            inp.agent,
+            inp.consumer,
+            auth.subject if auth else "",
+            auth.token_id if auth else "",
+        )
+        parts["delivered_ranges"] = sorted(
+            {(r.path, r.start_line, r.end_line, r.commit, r.blob_sha) for r in inp.delivered_ranges}
+        )
     if getattr(inp, "connectivity", "off") != "off":
         parts["connectivity"] = inp.connectivity
     parts["rerank"] = rerank

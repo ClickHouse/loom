@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
 from tests.integration._catalog import person, private_channel
@@ -216,13 +217,12 @@ def test_a_namespace_erasure_deletes_its_index_lines(
 ) -> None:
     """Lines written beside the running server; its namespace erasure deletes them in its
     own step, counts none left, and completes."""
-    from server.auth import machines
     from server.knowledge.app import catalog_section
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     org, ns = unique_org("catalog-search-erase"), "support"
 
     async def indexed() -> bool:

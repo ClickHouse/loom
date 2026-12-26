@@ -79,8 +79,8 @@ def _paragraphs(count: int) -> list[bytes]:
 
 class _Held(Loom):
     """`Loom` that keeps what a turn sent it: each copy's revision, the checkpoint, the
-    copies a commit retired and the turns in a row that kept the cursor, of which a claim
-    allows three."""
+    copies a commit retired and the turns that kept the cursor since it moved, of which a
+    claim allows three."""
 
     def __init__(self) -> None:
         super().__init__(reader="sitemap", due=10**6)

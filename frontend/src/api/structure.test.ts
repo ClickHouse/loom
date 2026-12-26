@@ -5,17 +5,21 @@ const post = vi.hoisted(() => vi.fn());
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post }));
 import {
   RELATION_DEFAULTS,
+  applyOntology,
   confirmOntology,
   decisionSpellings,
   listOntology,
   listOntologyNames,
   listRecordSchemas,
+  listStarters,
   ontologyVerbs,
+  planOntology,
   previewOntologyEntry,
   queryRecords,
   recordConflicts,
   refFiles,
   refSymbols,
+  registerDerivedRule,
   registerOntologyTerm,
   setInherited,
   termMoved,
@@ -306,6 +310,37 @@ describe("structure client", () => {
     expect(post).toHaveBeenCalledTimes(1);
   });
 
+  // Fails if an edit of a derived rule lands over a rule changed since it was listed, or
+  // if a save a busy vocabulary refused is shown at once rather than sent once more.
+  it("saves a derived rule over its listed digest, once more when the vocabulary is busy", async () => {
+    vi.useFakeTimers();
+    const sha256 = "a".repeat(64);
+    const rule = { path: [{ relation: "fixes", direction: "out" as const, optional: false }], project: "" };
+    post
+      .mockRejectedValueOnce(
+        new ApiError({ status: 503, code: "OVERLOADED", message: "busy", detail: { retry_after_s: 1 } }),
+      )
+      .mockResolvedValue({ registered: true });
+    const saved = registerDerivedRule(id, "fix_scope", rule, { description: "", status: "accepted", sha256 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(saved).resolves.toMatchObject({ registered: true });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    expect(post.mock.calls[0][1]).toEqual({
+      ...id,
+      kind: "relation_verb",
+      name: "fix_scope",
+      cardinality: "",
+      description: "",
+      status: "accepted",
+      derived: rule,
+      if_match_sha256: sha256,
+    });
+    // A new rule has no digest to send.
+    await registerDerivedRule(id, "fix_scope", rule);
+    expect(post.mock.calls[2][1]).not.toHaveProperty("if_match_sha256");
+  });
+
   it("reads who changed a term from a save's 409, and nothing from another failure", () => {
     const refused = (detail: Record<string, unknown>) =>
       new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "works_at changed since it was read", detail });
@@ -480,6 +515,23 @@ describe("structure client", () => {
     post.mockRejectedValueOnce(new ApiError({ status: 409, detail: { reason: "ontology_ref_missing" } }));
     await expect(confirmOntology(id, term, ["3f2a9c1e0b7d"], "")).rejects.toMatchObject({ status: 409 });
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if a starter's plan or apply sends `document` or `format` beside `starter`, which the
+  // ops refuse, or if the starter list sends more than the org.
+  it("plans and applies a starter by name alone, and lists the starters for the org", async () => {
+    const only = [{ kind: "entity_type", name: "team" }] as const;
+    const digests = [{ kind: "entity_type", name: "team", sha256: "a".repeat(64) }] as const;
+    post.mockResolvedValue({ starters: [] });
+    await planOntology(id, { starter: "engineering@1", status: "pending", only: [...only] });
+    await applyOntology(id, { starter: "engineering@1", status: "pending", only: [...only] }, [...digests]);
+    expect(await listStarters("acme")).toEqual([]);
+    const sent = { ...id, starter: "engineering@1", only, status: "pending" };
+    expect(post.mock.calls.map((c) => [c[0], c[1]])).toStrictEqual([
+      ["/v1/namespace.plan_ontology", sent],
+      ["/v1/namespace.apply_ontology", { ...sent, expect: digests }],
+      ["/v1/namespace.list_ontology_starters", { org: "acme" }],
+    ]);
   });
 
   // Fails if a person who backs out during the wait has the term confirmed anyway.

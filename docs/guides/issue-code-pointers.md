@@ -157,11 +157,14 @@ lists the answer's places to edit:
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
 - A test, or a file of a test data directory, is a place when the request asks for tests
-  or the prompt names its file. A document is one when the request asks for
-  documentation or the prompt names its file. A numbered Python migration, a C or C++
-  file in a directory below a directory named `external`, a top-level `extern` or
-  `release` directory, a packaging script and the top-level `pyproject.toml` are places
-  only when the prompt names the file.
+  or the prompt names its file.
+- A document is a place when the request asks for documentation or the prompt names
+  its file. This includes `.html` and `.htm` files under `_site/`, `_build/html/` and
+  `_build/dirhtml/`. HTML templates elsewhere and scripts in those directories remain
+  eligible for implementation questions.
+- A numbered Python migration, a C or C++ file in a directory below a directory named
+  `external`, a top-level `extern` or `release` directory, a packaging script and the
+  top-level `pyproject.toml` are places only when the prompt names the file.
 - A class and its own methods send one pointer: the method the prompt names, else the
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
@@ -186,6 +189,11 @@ tests (`integrations/claude-code-plugin/tests/prompt-pack.test.mjs`), the Python
 (`sdk/typescript/src/pointers.test.ts`) run every case against the function each one
 ships. For the same prompt the three send the same query, and for the same answer they
 build the same block, byte for byte.
+
+This section is about a plugin whose `LOOM_PROMPT_PLAN` is unset or not `compact`:
+under `compact` a plugin's search asks for no pick, the plugin sends at most one
+pointer of its answer, and it bounds the wait at 2.5 seconds for every prompt
+([compact code pointers](../features/integrations/claude-code.md#what-a-prompt-gets)).
 
 What the plugins do and the SDKs do not:
 
@@ -373,10 +381,10 @@ call. The same request without `llm_legs` or `rerank` reaches the model there, a
 The coding-agent plugins' prompt hook sends the same two fields with its search, so a
 prompt it searches starts no text-generation call either. The one exception is
 [the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report):
-for a prompt that reads as a bug report the hook asks for `rerank: "builtin:pick"`,
-which is one model call on a deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL`, a
-second one for the cause sentence after a pick the model is confident of, and none
-elsewhere.
+for a prompt that reads as a bug report the hook, with `LOOM_PROMPT_PLAN` unset or
+not `compact`, asks for `rerank: "builtin:pick"`, which is one model call on a
+deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL`, a second one for the cause
+sentence after a pick the model is confident of, and none elsewhere.
 
 ## What it costs
 

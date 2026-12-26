@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import instances
 from tests.integration._sources import put_source
 from tests.integration.test_knowledge_transcribe_live import AUDIO, SAID
 
@@ -209,13 +210,12 @@ async def folder(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Folder]:
 def fleet(monkeypatch: pytest.MonkeyPatch, *, transcribes: bool = True) -> None:
     """Whether every replica runs the source media marker, as a job's submit reads it; every
     other migration is run."""
-    from server.auth import machines
     from server.knowledge.domain import media
 
     async def at(migration: int) -> bool:
         return transcribes or migration != media.SOURCE_MEDIA_MIGRATION
 
-    monkeypatch.setattr(machines, "fleet_at_cached", at)
+    monkeypatch.setattr(instances, "fleet_at_cached", at)
 
 
 @dataclass(frozen=True)

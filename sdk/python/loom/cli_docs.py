@@ -346,6 +346,10 @@ CLI_TEXT: Mapping[str, str] = {
     # What --fresh says of each document printed, after the documents: `outcome` is
     # changed or unchanged, or the state of one no longer present at its source.
     "cli.files.fresh": "{address}: fresh: read {read_at}, {outcome}",
+    # For an entity, how many rows its live operation read (--json prints them), and
+    # whether rows were left out.
+    "cli.files.fresh_rows": "{address}: fresh: read {read_at}, rows: {n}",
+    "cli.files.fresh_rows_cut": "{address}: fresh: read {read_at}, rows: {n}, more left out",
     "cli.files.fresh_unavailable": "{address}: fresh unavailable: {reason}",
     "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
     "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
@@ -386,11 +390,14 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.search.vector_scanned": "vector search {methods} ({reasons})",
     "cli.search.method.hnsw": "hnsw index",
     "cli.search.method.brute_force": "brute force",
-    # Why a search ranked an indexed namespace by the exact scan, by the server's word.
+    # Why a search ranked a namespace by a scan rather than by its method, by the
+    # server's word.
     "cli.search.skip.building": "index building",
     "cli.search.skip.merging": "index merging",
     "cli.search.skip.filtered": "filtered search",
+    "cli.search.skip.permission": "label removals",
     "cli.search.skip.page_size": "large page",
+    "cli.search.skip.version_resolved": "past record time",
     "cli.search.skip.requested": "brute force requested",
     "cli.search.skip.unverified": "index not verified",
     "cli.search.skip.failed": "index failed",

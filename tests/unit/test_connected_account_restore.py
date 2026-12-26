@@ -88,6 +88,8 @@ class _RestoreWorld(_World):
                 if _worker_marked(row)
                 and not (row.credential_mode == "worker" and not row.owner_subject)
             ]
+        if "arrayJoin(reach_removed)" in query:  # no stored row carries a label removal
+            return []
         if "FROM loom.knowledge_sources" in query and "DISTINCT" in query:
             assert "FINAL" not in query
             # The native listings leave a worker-marked row out.

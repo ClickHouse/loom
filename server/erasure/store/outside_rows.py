@@ -19,6 +19,7 @@ from typing import Any, Final
 
 from server.core.ch import decision_settings, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
+from server.core.naming import mirror_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.predicates import NS_EQ, OUTSIDE_ROW_USER
@@ -31,15 +32,25 @@ _MARK_BATCH: Final = 500  # not a setting: rows one read and one insert of a mar
 UNJUDGED: Final = "removed_by = ''"
 _READ: Final = (
     "namespace, row_key, erasure_id, kind, basis, label_set_id, person_sha256, runs_sha256,"
-    " recorded_at, removed_by"
+    " recorded_at, removed_by, per_item, mirror_line"
 )
+# What a preview lists and counts: never a per-item row, which only a requester every one
+# of its items' lists admits may see, and whose items the table does not keep. A row
+# stored in a mirror is one whatever its flag: a build before the flag records it with 0.
+_LISTABLE: Final = " AND per_item = 0 AND NOT " + mirror_name_sql()
+
+
+# What every statement that matches `_found` sends: the bloom index on `person_sha256`
+# serves the match under FINAL only in exact mode, which keeps every granule holding a
+# newer version of a kept row, so a mark, whose hashes are cleared, still outranks the
+# row it judged. Sent rather than left to the server's default, which a profile can turn
+# off.
+_EXACT_FINAL: Final = {"use_skip_indexes_if_final_exact_mode": 1}
 
 
 def _found(namespace_condition: str) -> str:
-    """The rows of a person no confirmation judged yet, under `namespace_condition`. The
-    bloom index on `person_sha256` serves the match under FINAL in exact mode, ClickHouse's
-    default, which keeps every granule holding a newer version of a kept row: a mark,
-    whose hashes are cleared, still outranks the row it judged."""
+    """The rows of a person no confirmation judged yet, under `namespace_condition`, read
+    under `_EXACT_FINAL`."""
     return (
         "org = {org:String}"
         + namespace_condition
@@ -50,7 +61,9 @@ def _found(namespace_condition: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Left:
     """A row a confirmation leaves outside its reach: where it is, its kind and basis,
-    the keyed hashes of the person's words it holds, and a derived row's label set."""
+    the keyed hashes of the person's words it holds, a derived row's label set, whether it
+    is per-item (stored in a mirror, or with a label that carries items) and the mirror
+    line it counts on ('' for none)."""
 
     namespace: str
     row_key: str
@@ -58,6 +71,8 @@ class Left:
     basis: str
     runs_sha256: frozenset[str]
     label_set_id: int = 0
+    per_item: bool = False
+    mirror_line: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +89,8 @@ class OutsideRow:
     label_set_id: int = 0
     recorded_at: datetime | None = None
     removed_by: str = ""
+    per_item: bool = False
+    mirror_line: str = ""
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -106,6 +123,8 @@ def _row(org: str, r: OutsideRow, version: int) -> dict[str, Any]:
         "recorded_at": r.recorded_at or naive_utc_now_ms(),
         "removed_by": r.removed_by,
         "version": version,
+        "per_item": int(r.per_item),
+        "mirror_line": r.mirror_line,
     }
 
 
@@ -144,6 +163,8 @@ async def record(
                     runs_sha256=tuple(r.runs_sha256),
                     label_set_id=r.label_set_id,
                     recorded_at=recorded_at,
+                    per_item=r.per_item,
+                    mirror_line=r.mirror_line,
                 ),
                 version,
             )
@@ -172,6 +193,8 @@ def _of(r: dict[str, Any]) -> OutsideRow:
         label_set_id=int(r["label_set_id"]),
         recorded_at=r["recorded_at"],
         removed_by=str(r["removed_by"]),
+        per_item=bool(r["per_item"]),
+        mirror_line=str(r["mirror_line"]),
     )
 
 
@@ -207,7 +230,7 @@ async def for_person(
             f"SELECT {_READ} FROM {TABLE} FINAL WHERE {where}"
             " ORDER BY namespace, row_key, erasure_id LIMIT {lim:UInt32}",
             params,
-            settings=decision_settings(),
+            settings=decision_settings() | _EXACT_FINAL,
         )
     return [_of(r) for r in rows]
 
@@ -220,16 +243,18 @@ async def counts(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """namespace -> how many of the person's rows no confirmation judged yet it holds,
-    each row once whichever erasures left it: what a preview lists or counts."""
+    each row once whichever erasures left it, per-item ones left out (`_LISTABLE`): what
+    a preview lists or counts."""
     if not person_sha256 or (namespaces is not None and not namespaces):
         return {}
     params: dict[str, Any] = {"org": org, "person": sorted(person_sha256)}
-    where = _found(_scope(namespaces, params))
+    where = _found(_scope(namespaces, params)) + _LISTABLE
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT namespace, uniqExact(row_key) AS n FROM {TABLE} FINAL WHERE {where}"
             " GROUP BY namespace ORDER BY namespace",
             params,
+            settings=dict(_EXACT_FINAL),
         )
     return {str(r["namespace"]): int(r["n"]) for r in rows}
 
@@ -245,8 +270,9 @@ async def listed(
     ch: _CHClient | None = None,
 ) -> list[Listed]:
     """The person's rows of `kinds` no confirmation judged yet in `namespaces`, each once
-    with every label set it was left under, in key order from just past `after` (the last
-    (namespace, row key) read), at most `limit`: what a preview lists."""
+    with every label set it was left under, per-item ones left out (`_LISTABLE`), in key
+    order from just past `after` (the last (namespace, row key) read), at most `limit`:
+    what a preview lists."""
     if not person_sha256 or not namespaces:
         return []
     params: dict[str, Any] = {
@@ -255,7 +281,7 @@ async def listed(
         "kinds": sorted(kinds),
         "lim": int(limit),
     }
-    where = _found(_scope(namespaces, params)) + " AND kind IN {kinds:Array(String)}"
+    where = _found(_scope(namespaces, params)) + " AND kind IN {kinds:Array(String)}" + _LISTABLE
     if after is not None:
         where += " AND (namespace, row_key) > ({a_ns:String}, {a_key:String})"
         params |= {"a_ns": after[0], "a_key": after[1]}
@@ -267,6 +293,7 @@ async def listed(
             f" FROM {TABLE} FINAL WHERE {where}"
             " GROUP BY namespace, row_key ORDER BY namespace, row_key LIMIT {lim:UInt32}",
             params,
+            settings=dict(_EXACT_FINAL),
         )
     return [
         Listed(

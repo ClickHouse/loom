@@ -63,6 +63,7 @@ class NamespaceClient:
         coverage_sweep: bool | None = None,
         document_review: Literal["off", "agent_drafts"] | None = None,
         facet_person_grouping: Literal["allow", "deny"] | None = None,
+        assistant_default_namespaces: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
 
@@ -132,6 +133,11 @@ class NamespaceClient:
         `person_grouping_denied`); a filter on one person still works.
         Raises `NotAppliedError` when the server that answered does not
         keep it.
+
+        `assistant_default_namespaces` — the namespaces an assistant answer
+        here reads, besides this one, when its request names none; [] reads
+        this namespace alone. Each answer reads only those its asker may read.
+        Raises `NotAppliedError` when the server that answered does not keep it.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -166,6 +172,7 @@ class NamespaceClient:
             "coverage_sweep": coverage_sweep,
             "document_review": document_review,
             "facet_person_grouping": facet_person_grouping,
+            "assistant_default_namespaces": assistant_default_namespaces,
         }
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)

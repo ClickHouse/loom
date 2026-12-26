@@ -26,8 +26,8 @@ from server.memory.api.models_crud import (
     MemoryUpdateByIdInput,
 )
 from server.memory.app import handlers as mem
+from server.memory.app import labels, write
 from server.memory.app import update as update_mod
-from server.memory.app import write
 from server.memory.domain.labels import LabelSet
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
@@ -119,7 +119,7 @@ async def test_a_labelled_set_over_the_target_version_tombstones_it(
     assert list(live) == [SHADOW]
     assert live[SHADOW]["label_set_id"] == LABELLED.label_set_id
     (tomb,) = [r for r in store.history(str(target["memory_id"])) if r["tombstoned_at"]]
-    assert (tomb["namespace"], tomb["source_trace"]) == (NS, write.SUPERSEDED_TRACE)
+    assert (tomb["namespace"], tomb["source_trace"]) == (NS, labels.SUPERSEDED_TRACE)
 
 
 async def test_a_labelled_revision_keeps_what_follows_the_key(

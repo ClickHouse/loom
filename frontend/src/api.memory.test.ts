@@ -396,6 +396,7 @@ describe("setMemory", () => {
     expect(proposal).toMatchObject({ proposed: true, if_match_sha256: "absent", memory_key: key });
     expect(note.private).toBe(true);
     for (const write of [note, direct]) {
+      expect(write.wait_for_verdict).toBe(true);
       expect(write).not.toHaveProperty("proposed");
       expect(write).not.toHaveProperty("if_match_sha256");
     }

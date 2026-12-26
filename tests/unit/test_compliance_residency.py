@@ -168,6 +168,24 @@ def test_the_assistant_and_a_rerank_endpoint_are_named(monkeypatch) -> None:
     assert ("provider", "rerank_endpoints_json[ranker]", "host", "rerank.example.com") in found
 
 
+def test_the_embedding_endpoint_is_named_only_while_the_compatible_embedder_sends_there(
+    monkeypatch,
+) -> None:
+    """Only the `compatible` embedder sends to `embedding_base_url`, and only an explicit
+    `embedding_provider` picks it: an endpoint left set under another embedder is sent
+    nothing and names no place."""
+    endpoint = Place("provider", "embedding_base_url", "host", "embed.example.com")
+    url = "https://embed.example.com/v1"
+    sent = _places(monkeypatch, embedding_provider="compatible", embedding_base_url=url)
+    assert endpoint in sent
+    for provider, model in (("", "text-embedding-3-small"), ("openai", "text-embedding-3-small")):
+        found = _places(
+            monkeypatch, embedding_provider=provider, embedding_model=model, embedding_base_url=url
+        )
+        assert endpoint not in found
+    assert endpoint not in _places(monkeypatch, embedding_base_url=url)
+
+
 def test_the_bucket_names_its_endpoint_or_its_aws_region(monkeypatch) -> None:
     aws = _places(monkeypatch, document_s3_bucket="packs", document_s3_region="eu-west-1")
     assert ("store", "document_s3_region", "region", "eu-west-1") in aws

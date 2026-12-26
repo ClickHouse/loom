@@ -1,8 +1,10 @@
 """A collection's settings: in its directory row its archive (the date it is archived
-from, the namespaces that replace it, the down-rank factor of its hits), its attribution
-opt-out list (`attribution_settings`) and whether reads may group by its person facets
-(`facet_grouping`); its label settings in their own table (`label_settings`), which the
-write-label path reads by the collection's name as it does a namespace's."""
+from, the namespaces that replace it, the down-rank factor of its hits), the categories
+its mined decisions take (`decision_categories`), its default answer set
+(`answer_defaults`), its attribution opt-out list (`attribution_settings`) and whether
+reads may group by its person facets (`facet_grouping`); its label settings in their own
+table (`label_settings`), which the write-label path reads by the collection's name as it
+does a namespace's."""
 
 from __future__ import annotations
 
@@ -22,7 +24,9 @@ from server.identity.api.models_collections import (
     CollectionSettingsSetOutput,
 )
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
+    decision_categories,
     facet_grouping,
     label_settings,
     namespace_lifecycle,
@@ -42,8 +46,10 @@ async def handle_collection_settings_set(
     list, the default label or the bots it works for is previewed first: a dry run, or a
     call without the dry run's `preview_sha256`, answers the previews and writes nothing."""
     org, namespace = input.org, input.namespace
-    patch = namespace_lifecycle.patch_of(input)
+    patch = {**namespace_lifecycle.patch_of(input), **decision_categories.patch_of(input)}
     grouping = input.facet_person_grouping
+    if (defaults := answer_defaults.sent(input)) is not None:
+        patch[answer_defaults.FIELD] = defaults
     sent = attribution_settings.changes(input) or bool(label_settings.sent(input))
     if not patch and grouping is None and not sent and not input.dry_run:
         raise ValidationError("supply at least one collection setting")
@@ -51,6 +57,7 @@ async def handle_collection_settings_set(
         raise ValidationError("collection settings require a non-personal collection")
     ch = get_client()
     await namespace_lifecycle.admit(namespace, patch, ch)
+    await decision_categories.admit(patch, ch)
     # `released` starts the opt-out rewrite once the lock is released, even when the label
     # write fails: a task started under the lock would keep its statement bound and
     # sequential reads.
@@ -71,7 +78,12 @@ async def handle_collection_settings_set(
             return await _answer(input, row, False, opt_out, labels, verdict)
         grouped_was = facet_grouping.policy_of(row)
         regrouped = await facet_grouping.admit(grouping, row, ch)
-        held = namespace_lifecycle.stored(row)
+        await answer_defaults.admit(defaults, row, ch)
+        held = {
+            **namespace_lifecycle.stored(row),
+            **decision_categories.stored(row),
+            answer_defaults.FIELD: answer_defaults.stored_of(row),
+        }
         changed = regrouped or any(held[key] != value for key, value in patch.items())
         if regrouped:
             patch = {**patch, "facet_person_grouping": grouping}
@@ -130,6 +142,7 @@ async def _answer(
             served["preferred_namespaces"], namespace_lifecycle.reach_of(input.org)
         ),
         archived_down_rank_factor=float32_shown(served["archived_down_rank_factor"]),
+        decision_categories=decision_categories.stored(row)[decision_categories.FIELD],
         attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
         label_preview=labels.preview(verdict.shown) if labels is not None else None,
         label_settings=(

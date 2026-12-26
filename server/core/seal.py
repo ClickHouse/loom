@@ -105,6 +105,15 @@ def open_fields(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     return out
 
 
+def rekey(sealed: str, old: bytes, new: bytes) -> str:
+    """`seal_content`'s ciphertext `sealed`, opened with `old` and sealed again under `new`
+    with a fresh nonce: the compressed content is neither decompressed nor parsed."""
+    blob = base64.b64decode(sealed)
+    plain = AESGCM(old).decrypt(blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], None)
+    nonce = os.urandom(_NONCE_BYTES)
+    return base64.b64encode(nonce + AESGCM(new).encrypt(nonce, plain, None)).decode()
+
+
 @dataclass(frozen=True, kw_only=True)
 class SealedTable:
     """A table whose writer stores `column` sealed, a JSON object holding `enc`: the boot
@@ -131,3 +140,9 @@ class SealedTable:
     # The key of each of the refs given, made where missing, in the caller's transaction
     # (None: `loom.content_keys`, through `content_keys.keys_for`).
     keys_for: Callable[[Any, list[Any]], Awaitable[Mapping[Any, bytes]]] | None = None
+    # Whether `table` is partitioned by hour (`server.core.hourly_partitions`): the boot
+    # also seals each table named as one of its partitions that is not attached. A drop that
+    # stops before its `DROP TABLE` leaves one, detached or with its detach pending, which a
+    # later drop attaches again when a delivery or a marker points into it
+    # (`pg_journal._drop`).
+    hourly: bool = False

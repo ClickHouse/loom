@@ -54,21 +54,24 @@ class KnowledgeSourceImportArchiveInput(BaseModel):
     )
     dry_run: bool = Field(
         False,
-        description="Record a previewing job for the export; its counts, preview_sha256 and "
-        "expiry appear once a sync turn has read the export. Writes no document.",
+        description="With upload_ids, record a previewing job for the export, whose counts, "
+        "preview_sha256 and expiry appear once a sync turn has read it; with undo_job, count "
+        "the documents an undo of that job would remove and answer their preview_sha256. "
+        "Writes no document.",
     )
     confirm: str = Field(
         "",
         max_length=64,
-        description="The source's name, to start the import of its previewed job; sent with "
-        "preview_sha256 and nothing else.",
+        description="The source's name: with preview_sha256 alone, starts the import of its "
+        "previewed job; with undo_job and preview_sha256, starts that job's undo.",
     )
     preview_sha256: str = Field(
         "",
         max_length=64,
         pattern=r"^([0-9a-f]{64})?$",
-        description="The preview_sha256 of the source's unexpired previewed job, which the "
-        "confirm starts.",
+        description="Sent with confirm: the preview_sha256 of the source's unexpired "
+        "previewed job, which the confirm starts, or with undo_job the one the undo's dry "
+        "run answered.",
     )
     cancel_job: str = Field(
         "",

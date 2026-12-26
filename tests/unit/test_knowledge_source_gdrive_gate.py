@@ -249,7 +249,13 @@ def test_a_crawl_add_naming_a_new_kind_waits_for_the_fleet(
             "subjects": [{"type": "group", "email": "team@example.com"}],
         },
     )
-    named = {"name": "workspace", "kind": "gdrive", "config": {"include": ["md"]}}
+    named = {
+        "name": "workspace",
+        "kind": "gdrive",
+        "config": {"include": ["md"]},
+        "tier": "",
+        "tier_override": "",
+    }
     call = crawl_sources.add(body, items=list(_CRAWLED.items), **named)
     assert _refused(call) == ROLLOUT and crawl == []
     # A dry run stores nothing, so it waits for no gate.

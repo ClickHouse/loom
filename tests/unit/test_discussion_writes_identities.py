@@ -34,6 +34,9 @@ from tests.unit.test_discussion_writes import (
 
 ANA = replace(sw.ANA, email_verified=True)
 BEN = replace(sw.BEN, email_verified=True)
+# The sources with their identity stream on, whose writes read the records it keyed.
+STREAM_SRC = replace(SPEAKER_SRC, identity_stream=True)
+MIRRORED_STREAM_SRC = replace(MIRRORED_SRC, identity_stream=True)
 
 
 class Identified:
@@ -89,9 +92,9 @@ async def test_a_write_stamps_after_the_suppression_in_the_sources_scope(
     Suppressed(monkeypatch)
     ident = Identified(monkeypatch)
     ident.capture(monkeypatch)
-    await discussion_writes.write_item(SPEAKER_SRC, F, _item(ANA, BEN), ingested_format="t")
+    await discussion_writes.write_item(STREAM_SRC, F, _item(ANA, BEN), ingested_format="t")
     [(refs, scope)] = ident.calls
-    assert scope == IdentityScope("eng", identity_stream.origin(SPEAKER_SRC))
+    assert scope == IdentityScope("eng", identity_stream.origin(STREAM_SRC))
     assert refs == [ParticipantRef("ben@acme.com", email_verified=True)]
     [tm] = ident.written
     assert [(p.name, p.person_keys) for p in tm.participants] == [
@@ -127,9 +130,9 @@ async def test_a_mirrored_sources_scope_is_its_registrations_namespace(
     store ids name into the namespace the source is registered in."""
     Suppressed(monkeypatch, sources={"calls": (4,)})
     ident = Identified(monkeypatch)
-    await discussion_writes.write_item(MIRRORED_SRC, F, _item(ANA, BEN), ingested_format="t")
+    await discussion_writes.write_item(MIRRORED_STREAM_SRC, F, _item(ANA, BEN), ingested_format="t")
     [(_, scope)] = ident.calls
-    assert scope == IdentityScope("eng", identity_stream.origin(MIRRORED_SRC))
+    assert scope == IdentityScope("eng", identity_stream.origin(MIRRORED_STREAM_SRC))
 
 
 async def test_a_held_items_participants_are_stamped_like_any_other(
@@ -214,11 +217,8 @@ async def test_only_an_upstream_author_id_may_link(monkeypatch: pytest.MonkeyPat
     ]
 
 
-async def test_a_turns_stamps_read_a_store_ids_record_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The stamps of one sync turn keep what they read, so a member of many of its items
-    is read once; a stamp outside the turn reads the record again."""
+def _record_world(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Real identification over a fake record store whose stream keyed `U01ADA`."""
     from server.core import keyed_hash
     from tests.unit.test_person_identify import World
 
@@ -230,17 +230,41 @@ async def test_a_turns_stamps_read_a_store_ids_record_once(
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
     world = World(monkeypatch)
     world.records["U01ADA"] = ("key-ada",)
+    return world
+
+
+async def test_a_turns_stamps_read_a_store_ids_record_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stamps of one sync turn keep what they read, so a member of many of its items
+    is read once; a stamp outside the turn reads the record again."""
+    world = _record_world(monkeypatch)
     member = Participant("Ada", "", "U01ADA", store_kind="slack")
     tm = replace(sw.meeting("zoom://m/1", []).turn_map, participants=(member,))
     with discussion_writes.turn_reads():
-        first = await discussion_writes.stamp(SPEAKER_SRC, [tm])
-        second = await discussion_writes.stamp(SPEAKER_SRC, [tm])
+        first = await discussion_writes.stamp(STREAM_SRC, [tm])
+        second = await discussion_writes.stamp(STREAM_SRC, [tm])
     assert [r["store_ids"] for r in world.reads] == [["U01ADA"]]
-    outside = await discussion_writes.stamp(SPEAKER_SRC, [tm])
+    outside = await discussion_writes.stamp(STREAM_SRC, [tm])
     assert [r["store_ids"] for r in world.reads] == [["U01ADA"], ["U01ADA"]]
     assert [m.participants[0].person_keys for m in (*first, *second, *outside)] == [
         ("key-ada",)
     ] * 3
+
+
+async def test_a_source_whose_identity_stream_is_off_reads_no_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a source's own identity stream keys records its writes link by, so a source
+    whose stream is off stamps a member id with no key and reads nothing for it, while a
+    verified email still gives its key."""
+    world = _record_world(monkeypatch)
+    member = Participant("Ada", "", "U01ADA", store_kind="slack")
+    tm = replace(sw.meeting("zoom://m/1", []).turn_map, participants=(member, BEN))
+    [out] = await discussion_writes.stamp(SPEAKER_SRC, [tm])
+    assert world.reads == []
+    ada, ben = out.participants
+    assert ada.person_keys == () and len(ben.person_keys) == 1
 
 
 async def test_a_recorded_map_keeps_its_keys_and_identifies_no_one(

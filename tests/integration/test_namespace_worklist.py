@@ -670,12 +670,21 @@ class _Tenant:
             ).result_rows[0][0]
         )
 
+    def embedded(self, key: str) -> bool:
+        """Whether the key's search document holds its vector yet."""
+        rows = self.ch.query(
+            "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND memory_key = {key:String} AND embedding_dim > 0",
+            parameters={"org": self.org, "ns": self.ns, "key": key},
+        ).result_rows
+        return rows[0][0] > 0
+
     def read_until_served(self, key: str, query: str, memory_id: str, **extra: Any) -> None:
-        """Search for `key` until the search returns it (its embedding lands in the
-        background), then wait for that read's served row."""
-        wait_until(
-            lambda: self.search(query, **extra) == [key], description=f"a search returns {key}"
-        )
+        """Wait for the key's embedding, which lands in the background, then search for it
+        once and wait for that read's served row. A search sent earlier could return, and
+        count, another row, and any search that returns the key leaves a receipt."""
+        wait_until(lambda: self.embedded(key), description=f"{key} is embedded")
+        assert self.search(query, **extra) == [key]
         wait_until(
             lambda: self.served_total(memory_id) >= 1, description=f"the read of {key} is served"
         )

@@ -125,10 +125,10 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes. The gate
     judges the identity the op transports run the call as
-    (`gateway.effective_auth`), and a call acting for another subject counts as
-    writer here, so it never passes either: an admin route acts and records under
-    the caller's own name. A verified caller refused a setting change is told the
-    setting it named is a platform setting."""
+    (`gateway.effective_auth`), and a call acting for another subject
+    (`X-Loom-On-Behalf-Of`) never passes either, whatever its token holds: an admin
+    route acts and records under the caller's own name. A verified caller refused a
+    setting change is told the setting it named is a platform setting."""
     from server.auth.bearer import missing_bearer, refused_acting_for, verify_request_bearer
     from server.auth.gateway import effective_auth
 
@@ -147,8 +147,8 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"this admin endpoint requires the {needed.name} role, and a call"
-                " acting for another subject counts as WRITER here",
+                "message": "this admin endpoint acts under the caller's own name and"
+                " serves no call sent with X-Loom-On-Behalf-Of",
             },
         )
     if info.has_ns_roles() or not info.has_role(needed):
@@ -1852,12 +1852,12 @@ async def admin_namespace_adopt(
     request: Request,
     input: NamespaceAdoptInput,
 ) -> dict[str, object]:
-    """Install a new admin on a standard namespace that has no remaining active
-    admin grant: the recovery path for an orphaned one. Refuses if the namespace
-    already has an active admin — use `grants.create` from that session instead.
-    A collection, an unregistered name, a restricted namespace the restricted gate
-    refuses the caller at admin and an unreadable classification get one 404; an
-    orphaned restricted namespace is an operator's to repair."""
+    """Install a new admin on a namespace that has no remaining active admin grant:
+    the recovery path for an orphaned one, a restricted one included, which an org admin
+    of the org may adopt. Refuses if the namespace already has an active admin — use
+    `grants.create` from that session instead. A collection, an unregistered name, a
+    restricted namespace `may_administer` refuses the caller and an unreadable
+    classification get one 404."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
     info = await require_org_admin(request)

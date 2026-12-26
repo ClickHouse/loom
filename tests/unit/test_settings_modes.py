@@ -44,11 +44,9 @@ def test_memory_modes_match_the_request_fields() -> None:
 
 
 def test_platform_modes_match_their_readers() -> None:
-    from server.core.vectors.patch_parts import codes_first_mode
     from server.transport.mcp_schemas import SCHEMA_PROFILES
 
     assert _modes("mcp_schema_profile") == set(SCHEMA_PROFILES)
-    assert all(codes_first_mode(m) == m for m in _modes("memory_search_fact_codes_first"))
     assert all(isinstance(logging.getLevelName(m.upper()), int) for m in _modes("log_level"))
     assert _modes("otel_exporter") == {"", "ch", "otlp"}
     assert _modes("langfuse_capture_io_level") == {"off", "query", "all"}

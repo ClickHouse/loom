@@ -30,6 +30,8 @@ async def run_pass() -> PassResult:
         metrics.set_mining_held(
             notice=result.mining_held_notice, no_entry=result.mining_held_no_entry
         )
+    if result.tier_held is not None:
+        metrics.set_tier_held(result.tier_held)
     if pg.enabled():
         await _read_slack_follow()
         await _read_unshare()

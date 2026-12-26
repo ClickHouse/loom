@@ -13,184 +13,19 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core import pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
-from server.core.vectors import codes_state
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
 from server.knowledge.app import writes as kh
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store.pg_documents import HeadMoved
-from tests.unit.embedder_tokens import CountsTokens
-from tests.unit.source_claims_fake import FakeLeases, from_another_request
+from tests.unit.document_store_fake import DocumentStore
+from tests.unit.source_claims_fake import from_another_request
 
 pytestmark = pytest.mark.overtaken_check
 
 LINK = "https://pages.example.com/page-1"
-
-
-class _Embedder(CountsTokens):
-    model_name = "fake"
-    dim = 4
-
-    def __init__(self) -> None:
-        self.texts: list[str] = []
-
-    async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        self.texts.extend(texts)
-        return [[0.0] * self.dim for _ in texts]
-
-
-class _Store:
-    """Documents and chunks in memory, with the stores' rules: the newest version row of
-    a source is its document, live or a tombstone, a write retires a source's older
-    chunk versions only when asked, and under the Postgres authority a write over a
-    version that is no longer the head is refused. A delete made on another replica
-    reaches a read of the documents only when that read is sequentially consistent or
-    an own write's (`own_write` of `documents.get_many_by_uris`).
-    Source claims are taken in memory (`claims`) and exclude no other writer, as an
-    older build's write takes none."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
-        self.postgres = postgres
-        self.documents: dict[str, documents_repo.DocumentRow] = {}
-        # A source's row on the replica that has not received its delete.
-        self.behind: dict[str, documents_repo.DocumentRow] = {}
-        self.chunks: list[dict[str, Any]] = []
-        self.retired: set[tuple[str, int]] = set()
-        self.own_retirements: list[tuple[str, int]] = []  # what a load retired of its own
-        self.document_inserts = 0
-        self.retirement_fails = False
-        self.embedder = _Embedder()
-
-        async def no_width_check(table: str, dim: int) -> None:
-            return None
-
-        monkeypatch.setattr(pg, "enabled", lambda: postgres)
-        monkeypatch.setattr(kh, "get_embedder", lambda: self.embedder)
-        monkeypatch.setattr(codes_state, "refuse_width", no_width_check)
-        self.claims = FakeLeases.install(monkeypatch, heads=False)
-        monkeypatch.setattr(documents_repo, "get_many_by_uris", self.get_many_by_uris)
-        monkeypatch.setattr(documents_repo, "document_heads", self.document_heads)
-        monkeypatch.setattr(documents_repo, "insert_many", self.insert_many)
-        monkeypatch.setattr(documents_repo, "live_versions", self.document_versions)
-        monkeypatch.setattr(knowledge_repo, "insert_chunks", self.insert_chunks)
-        monkeypatch.setattr(knowledge_repo, "live_versions_by_uri", self.live_versions_by_uri)
-        monkeypatch.setattr(knowledge_repo, "retire_versions", self.retire_versions)
-
-    async def get_many_by_uris(
-        self,
-        org: str,
-        namespace: str,
-        uris: list[str],
-        *,
-        include_superseded: bool = False,
-        own_write: bool = False,
-    ) -> list[documents_repo.DocumentRow]:
-        current = own_write or sequential_reads_active()
-        rows = self.documents if current else {**self.documents, **self.behind}
-        found = [rows[u] for u in uris if u in rows]
-        return [d for d in found if include_superseded or d.superseded_at is None]
-
-    async def document_heads(
-        self,
-        org: str,
-        namespace: str,
-        uris: list[str],
-        *,
-        deleted: bool = False,
-        own_write: bool = False,
-    ) -> dict[str, documents_repo.DocumentHead]:
-        found = await _Store.get_many_by_uris(
-            self, org, namespace, uris, include_superseded=deleted, own_write=own_write
-        )
-        return {
-            d.source_uri: documents_repo.DocumentHead(
-                d.version, d.content_sha256, d.user_id, d.revision, d.superseded_at is not None
-            )
-            for d in found
-        }
-
-    async def insert_many(
-        self,
-        rows: list[Any],
-        *,
-        admission: Any,
-        over: Any,
-        retire_older: Any = frozenset(),
-        built_from: Any = (),
-        chunked: bool = False,
-    ) -> int:
-        self.document_inserts += len(rows)
-        for row in rows:
-            uri = row["source_uri"]
-            held = self.documents.get(uri)
-            if self.postgres and over.get(uri, 0) != (held.version if held else 0):
-                raise HeadMoved(uri)
-            if held is None or held.version < row["version"]:
-                self.documents[uri] = documents_repo.DocumentRow(**row)
-            elif uri in self.behind:  # the replica this write reached lacks the newer row
-                self.behind[uri] = documents_repo.DocumentRow(**row)
-        if self.retirement_fails:
-            raise documents_repo.OlderNotRetired(RuntimeError("the retirement was cut off"))
-        for row in rows:
-            if row["source_uri"] in retire_older:
-                self.retired |= {
-                    (c["source_uri"], c["doc_version"])
-                    for c in self.chunks
-                    if c["source_uri"] == row["source_uri"] and c["doc_version"] < row["version"]
-                }
-        return len(rows)
-
-    async def document_versions(self, org: str, namespace: str, uris: list[str]) -> dict[str, int]:
-        live = await self.get_many_by_uris(org, namespace, uris)
-        return {d.source_uri: d.version for d in live}
-
-    async def insert_chunks(self, rows: list[Any]) -> int:
-        self.chunks.extend(rows)
-        return len(rows)
-
-    async def live_versions_by_uri(
-        self, org: str, namespace: str, uris: list[str], *, embedding_model: str
-    ) -> dict[str, set[int]]:
-        return {u: live for u in uris if (live := self.live(u))}
-
-    async def retire_versions(
-        self, org: str, namespace: str, versions: Any, *, embedding_models: Any, when: Any
-    ) -> None:
-        self.own_retirements += [(u, int(v)) for u, v in versions]
-        self.retired |= set(self.own_retirements)
-
-    def delete(self, uri: str, *, past: int, elsewhere: bool = False) -> None:
-        """A delete of `uri` as it lands under the ClickHouse authority: the chunk
-        versions stored at that moment and older than its tombstone are retired, then
-        the tombstone, newer than `past`, is the source's row. With `elsewhere` it lands
-        on another replica, and the one a load writes to has not received it."""
-        held = self.documents[uri]
-        if elsewhere:
-            self.behind[uri] = held
-        version = max(held.version, past) + 1
-        self.retired |= {
-            (uri, c["doc_version"])
-            for c in self.chunks
-            if c["source_uri"] == uri and c["doc_version"] < version
-        }
-        tombstone = {"version": version, "superseded_at": datetime(2024, 5, 1, 10)}
-        self.documents[uri] = held.model_copy(update=tombstone)
-
-    def live(self, uri: str) -> set[int]:
-        """The versions of `uri` that hold live chunks."""
-        versions = {c["doc_version"] for c in self.chunks if c["source_uri"] == uri}
-        return {v for v in versions if (uri, v) not in self.retired}
-
-    def live_text(self, uri: str) -> set[str]:
-        return {
-            c["content"]
-            for c in self.chunks
-            if c["source_uri"] == uri and (uri, c["doc_version"]) not in self.retired
-        }
 
 
 def _entry(uri: str = "doc-a", content: str = "first text", **over: Any) -> dict[str, Any]:
@@ -207,7 +42,7 @@ def test_a_second_load_replaces_under_the_clickhouse_authority(
 ) -> None:
     """Fails when two versions are live after the second load: it did not retire the
     first."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     _load(_entry(), _entry("doc-b"))
     out = _load(_entry(content="second text"), _entry("doc-b", content="second text"))
     assert [w.source_uri for w in out.written] == ["doc-a", "doc-b"] and out.unchanged == []
@@ -221,7 +56,7 @@ def test_a_second_load_replaces_under_the_postgres_authority(
 ) -> None:
     """Fails when the second load leaves the first version's chunks live, or commits
     over a version other than the one it read (the store refuses that write)."""
-    store = _Store(monkeypatch, postgres=True)
+    store = DocumentStore(monkeypatch, postgres=True)
     _load(_entry())
     _load(_entry(content="second text"))
     assert store.live("doc-a") == {store.documents["doc-a"].version}
@@ -231,7 +66,7 @@ def test_a_second_load_replaces_under_the_postgres_authority(
 def test_an_unchanged_entry_is_not_embedded_or_written(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a reload embeds or writes an entry its live document already matches,
     or answers a batch of only such entries without naming each in `unchanged`."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     same = _entry("doc-b", metadata={"team": "db"}, source_link=LINK)
     _load(_entry(), same)
     store.embedder.texts.clear()
@@ -261,7 +96,7 @@ def test_a_changed_title_alone_rewrites(
 ) -> None:
     """Fails when a reload skips an entry whose text is the same and whose title,
     description or tags differ: the document would keep the old ones."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     _load(_entry())
     out = _load(_entry(**change))
     assert [w.source_uri for w in out.written] == ["doc-a"] and out.unchanged == []
@@ -279,7 +114,7 @@ def test_a_change_the_content_hash_folds_rewrites(
     """Fails when a reload skips an entry whose text differs only in whitespace or in a
     compatibility character, which the content hash folds: the document and its chunks
     would keep the old text."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     _load(_entry())
     out = _load(_entry(content=content))
     assert [w.source_uri for w in out.written] == ["doc-a"] and out.unchanged == []
@@ -302,7 +137,7 @@ def test_a_changed_source_link_alone_rewrites(
 ) -> None:
     """Fails when a reload skips an entry that differs only in its source link, its
     source date or another metadata key."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     first = _entry(
         source_link=LINK, source_modified_at="2024-05-01T10:00:00+00:00", metadata={"team": "db"}
     )
@@ -333,7 +168,7 @@ def test_an_entry_sends_no_original_to_compare(
     """Fails when a reload re-embeds an unguarded entry whose fields its live document
     holds, for the original the document keeps; a guarded entry, whose write would change
     that original, is written."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     _load(_entry())
     store.documents["doc-a"] = store.documents["doc-a"].model_copy(update=original)
     inserts = store.document_inserts
@@ -349,7 +184,7 @@ def test_a_guarded_entry_reads_the_chunks_that_landed(
     """Fails when a guarded entry decides on a chunk read a lagging replica served: one
     its document holds, on a replica the document's chunks have not reached, answers
     `conflict` rather than `unchanged`, before its source's claim or under it."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     _load(_entry())
     live_versions = store.live_versions_by_uri
 
@@ -392,7 +227,7 @@ def test_without_the_flag_every_entry_is_written_and_replaces_its_document(
     """Fails when a load without the flag skips an entry, names one in `unchanged`, or
     leaves the earlier version's chunks live under either authority: an entry replaces
     the document at its address, as an add does."""
-    store = _Store(monkeypatch, postgres=postgres)
+    store = DocumentStore(monkeypatch, postgres=postgres)
     _load(_entry(), replace=False)
     out = _load(_entry(), replace=False)
     assert [w.source_uri for w in out.written] == ["doc-a"] and out.unchanged == []
@@ -405,7 +240,7 @@ def test_a_retry_after_a_lost_answer_leaves_one_live_version(
 ) -> None:
     """Fails when a repeat of a load leaves two versions live: one whose rows landed
     and whose retirement did not is written again, and one that finished is skipped."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     _load(_entry())
     store.retirement_fails = True
     with pytest.raises(documents_repo.OlderNotRetired):
@@ -428,7 +263,7 @@ def test_a_load_another_load_overtook_retires_its_own_chunks(
     """Fails when two loads of one address leave two versions live in the order where
     the later one retires before the earlier one's chunks are in: the later one an older
     build's, which takes no claim."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     insert_chunks = store.insert_chunks
     overtaken = False
 
@@ -451,7 +286,7 @@ def test_a_load_another_load_overtook_retires_its_own_chunks(
 def test_a_metadata_edit_after_a_load_keeps_its_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a load retires its own chunks because a newer row of its document
     exists that holds no chunks of its own: a metadata edit rewrites the row alone."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     insert_many = store.insert_many
 
     async def edited_after(rows: list[Any], **kw: Any) -> int:
@@ -480,7 +315,7 @@ def test_a_delete_that_overtakes_a_load_retires_the_loads_chunks(
     stored before the load's, so search would serve a deleted document. The delete lands
     on another replica, so it also fails when the load reads the address without
     sequential consistency. The batch's other addresses keep their chunks."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     _load(_entry(), _entry("doc-b"))
     insert_chunks = store.insert_chunks
 
@@ -504,7 +339,7 @@ def test_a_delete_after_a_loads_row_is_the_only_retirement_of_its_chunks(
     """Fails when a load retires its chunks again at an address a delete took after the
     load's row: the delete retired them, and a restore removes the delete's retirement
     alone, so a second one would leave the restored document with no searchable chunk."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     insert_many = store.insert_many
 
     async def deleted_after(rows: list[Any], **kw: Any) -> int:
@@ -523,7 +358,7 @@ def test_a_synced_documents_address_is_refused_with_the_flag(
 ) -> None:
     """Fails when the flag lets a load change the `source:*` tags of a document a
     source's sync wrote, or writes any entry of the refused batch."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     _load(_entry(tags=["source:drive"]))
     synced = store.documents["doc-a"].model_copy(update={"actor": SYNC_WORKER_ACTOR})
     store.documents["doc-a"] = synced
@@ -569,7 +404,7 @@ def test_an_entry_with_an_access_list_refuses_the_whole_call_before_any_read(
     """Fails when an entry's access list is dropped and the document written for every
     reader of the namespace, when the other entries are written, or when the refusal
     reads the store first or echoes an entry of the list."""
-    store = _Store(monkeypatch)
+    store = DocumentStore(monkeypatch)
     listed = {"emails": ["pat@example.com"], "checked_at": "2030-05-01T12:00:00+00:00"}
     with pytest.raises(ValidationError) as refused:
         _load(_entry(), _entry("doc-b", access=listed))

@@ -110,7 +110,7 @@ async def test_index_lines_wait_for_every_replica(
     reach: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fleet = AsyncMock(return_value=False)
-    monkeypatch.setattr(h.machines, "fleet_state_cached", fleet)
+    monkeypatch.setattr(h.instances, "fleet_state_cached", fleet)
     assert await h.CompositeCards().index_lines(ORG, "eng") == []
     fleet.assert_awaited_once_with(h.COMPOSITES_MIGRATION)
 

@@ -5,6 +5,7 @@ import { LONG_CALL_MS, post } from "../api";
 import type { CheckSummary, CodeId, RequestOpts, RunDecision, RunSummaryWire } from "../api";
 import type { TierHealth } from "../lib/tierHealth";
 import type { SourceCardSummary } from "./catalog";
+import type { WithheldTarget } from "./grants";
 
 // ---------------------------------------------------------------------------
 // Code plane (server/code/api/). Every input extends _CodeIdentity:
@@ -59,7 +60,7 @@ export interface CodeRepoSummary {
    *  exists on the branch namespace (fail-open true on a grants read failure, so adopt is
    *  never offered by mistake). `unreadable_reason`: why `readable` is false for this
    *  caller; `token_scope` = a restricted namespace where the caller holds a live grant
-   *  reaching viewer but the sign-in does not name it. */
+   *  reaching viewer but the token, no sign-in of theirs, does not name it. */
   /** The namespace's classification as resolved for this row ("restricted" | "standard");
    *  the card's pill reads it, never the viewer's own standing. */
   classification?: "standard" | "restricted";
@@ -82,6 +83,13 @@ export interface CodeRepoSummary {
   /** The trackers this branch links, primary first ([] = none), on a row the caller
    *  maintains; null/absent for a reader. */
   bound_trackers?: string[] | null;
+  /** The groups (`group:<id>`), or `public`, that read the repository under an audience: its
+   *  trunk's on a branch that takes the trunk's readers; [] when none and on a row the
+   *  caller may not read, and absent from a server without audience grants. */
+  audience_grants?: string[];
+  /** Who set them: `op` its maintainers, `config` the deployment's repository configuration,
+   *  which they cannot change; "" never set. */
+  audience_grants_source?: AudienceGrantsSource;
   /** The repository's Markdown files as documents, the same on every branch row; absent on
    *  a row the caller may not read and from a server without the option. */
   documents?: CodeRepoDocuments | null;
@@ -107,6 +115,9 @@ export interface CodeRepoSummary {
    *  row the caller may not read; absent from an older server. */
   trunk_namespace?: string;
 }
+
+/** Who set a repository's audience grants. */
+export type AudienceGrantsSource = "" | "op" | "config";
 
 /** How a repository branch stands toward its trunk's readers. */
 export type BranchInheritance = "" | "inherits" | "from_upgrade" | "off";
@@ -396,6 +407,58 @@ export async function setCodeRepoSource(
   tracker_namespaces: string[],
 ): Promise<CodeRepoSetSourceResult> {
   return post<CodeRepoSetSourceResult>("/v1/code.repo.set_source", { org, namespace, tracker_namespaces });
+}
+
+/** What a repository's audience grants reach: its namespace and the branches that take its
+ *  readers which `code.repos` lists to the caller, their code chunks and files, and the rows
+ *  written there for no one user. */
+export interface RepoAudienceCounts {
+  namespaces: string[];
+  chunks: number;
+  files: number;
+  rows: number;
+}
+
+/** A dry run of an audience grants change: its counts, the hash its confirm sends and, for a
+ *  change that adds or drops `public`, each place the caller reads whose rows it withholds
+ *  (`withheld`, cut at its first 200 places when `withheld_truncated`). */
+export type RepoAudiencePreview = RepoAudienceCounts & {
+  preview_sha256: string;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
+};
+
+/** An audience grants change, as `code.repo.set_access` answers it: the list before and
+ *  after (unchanged by a dry run), who set it, a dry run's preview, or a confirmed `public`
+ *  addition's counts as it applied. */
+export interface CodeRepoSetAudienceResult {
+  org: string;
+  namespace: string;
+  audience_grants: string[];
+  previous_audience_grants: string[];
+  audience_grants_source: AudienceGrantsSource;
+  audience_preview?: RepoAudiencePreview | null;
+  audience_applied?: RepoAudienceCounts | null;
+  ignored_args?: string[] | null;
+}
+
+/** A maintainer sets the repository's audience grants on its trunk, the whole list in a call
+ *  of its own, as the server takes it, answered with fields no other access change carries:
+ *  hence a function apart from `setCodeRepoAccess`. Adding `public` takes `dryRun` first,
+ *  which stores nothing and answers the preview, then `previewSha256`, the preview's hash. */
+export async function setCodeRepoAudienceGrants(
+  org: string,
+  namespace: string,
+  audience_grants: readonly string[],
+  opts: { dryRun?: boolean; previewSha256?: string } = {},
+): Promise<CodeRepoSetAudienceResult> {
+  return post<CodeRepoSetAudienceResult>("/v1/code.repo.set_access", {
+    org,
+    namespace,
+    audience_grants,
+    ...(opts.dryRun ? { dry_run: true } : {}),
+    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
+  });
 }
 
 /** The option as stored: the server trims the globs, and stores its default glob (every

@@ -77,6 +77,14 @@ def row_text(row: Sequence[JsonValue]) -> str:
     return json.dumps(list(row))
 
 
+def value_text(value: JsonValue) -> str:
+    """A row value as text, as a hit or an item names it: a string as it is, null as "",
+    any other as JSON."""
+    if isinstance(value, str):
+        return value
+    return "" if value is None else json.dumps(value, ensure_ascii=False)
+
+
 def rows_sha256(rows: Iterable[Sequence[JsonValue]]) -> str:
     """The sha256 hex of each row's text and a newline, in order."""
     return _texts_sha256(row_text(row) for row in rows)

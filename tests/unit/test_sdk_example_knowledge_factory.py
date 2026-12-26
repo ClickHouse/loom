@@ -3073,7 +3073,8 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
     ),
     (
         "the personal request is not stored active",
-        answers("memory.set", 2, status="proposed"),
+        # The reporter's write declares `labels`, which a server that applied them confirms.
+        answers("memory.set", 2, status="proposed", label_checked=True),
         {"personal_request_written"},
     ),
     (

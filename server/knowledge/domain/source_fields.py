@@ -27,7 +27,8 @@ MAX_DATE_CHARS = 40  # not a setting: the wire's bound on an ISO 8601 time with 
 CREATED_KEY = "source_created_at"
 AUTHOR_KEY = "source_author"
 ITEM_TYPE_KEY = "source_item_type"
-# The SHA-256 of the bytes a source worker's copy of a document type was extracted from.
+# The SHA-256 of the file a source worker's copy was read from (a batch's document type,
+# a put's original): the same bytes put again are not read again.
 BYTES_KEY = "source_bytes_sha256"
 # What a native write may also stamp of an item (`stamped`).
 STATUS_KEY = "source_status"  # `current` or `archived`

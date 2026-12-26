@@ -265,7 +265,8 @@
               "applicable": false
             }
           ]
-        }
+        },
+        "progress": null
       },
       {
         "type": "source",
@@ -425,7 +426,8 @@
         "cost_30d": null,
         "live": null,
         "composite": null,
-        "mode_advice": null
+        "mode_advice": null,
+        "progress": null
       }
     ],
     "repository_sets": [
@@ -461,7 +463,8 @@
         "cost_30d": null,
         "live": null,
         "composite": null,
-        "mode_advice": null
+        "mode_advice": null,
+        "progress": null
       }
     ],
     "pushed_sets": [
@@ -804,7 +807,8 @@
               "applicable": true
             }
           ]
-        }
+        },
+        "progress": null
       },
       {
         "type": "source",
@@ -1013,7 +1017,8 @@
         },
         "live": null,
         "composite": null,
-        "mode_advice": null
+        "mode_advice": null,
+        "progress": null
       }
     ],
     "repository_sets": [
@@ -1049,7 +1054,8 @@
         "cost_30d": null,
         "live": null,
         "composite": null,
-        "mode_advice": null
+        "mode_advice": null,
+        "progress": null
       }
     ],
     "pushed_sets": [
@@ -1146,6 +1152,7 @@
           "probe_state": "failing",
           "probed_at": "2026-12-01T09:30:00Z",
           "probe_reason": "TimeoutError",
+          "credential_mode": "service",
           "example": {
             "op": "live.query",
             "arguments": {
@@ -1165,7 +1172,8 @@
       "ad_hoc_sql": false
     },
     "composite": null,
-    "mode_advice": null
+    "mode_advice": null,
+    "progress": null
   },
   "composite": {
     "type": "composite",
@@ -1237,6 +1245,7 @@
         }
       ]
     },
-    "mode_advice": null
+    "mode_advice": null,
+    "progress": null
   }
 }

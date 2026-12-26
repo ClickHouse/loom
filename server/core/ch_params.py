@@ -8,8 +8,8 @@ does it); an `execute` keeps them in the URL, which holds 1 MiB at most
 statement that binds a list whole (keys to read, groups to order last) takes it in chunks
 that each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
-needs, one term each (`none_of`, `one_of`, `has_one_of`), and so is a string longer than one
-field (`text`) and a tuple of such strings (`text_tuple`).
+needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`), and so is a string
+longer than one field (`text`) and a tuple of such strings (`text_tuple`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
@@ -18,7 +18,7 @@ that refuses it, with 422.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 from urllib.parse import quote
 
@@ -92,7 +92,22 @@ def chunks[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> Iterator[list
     """`values` in order, in lists whose rendered parameter (`[v1, v2, ...]`) is at
     most `limit` bytes of UTF-8; a value longer than `limit` on its own is a chunk
     alone."""
-    return chunks_multi(values, widths=lambda value: (rendered_width(value),), limit=limit)
+    return _cut(values, map(rendered_width, values), limit)
+
+
+def _cut[T](values: Iterable[T], widths: Iterable[int], limit: int) -> Iterator[list[T]]:
+    """`chunks_multi` for one parameter, by each value's width (`rendered_width`) in
+    `widths`: a loop of additions, where the general one builds lists for every value."""
+    chunk: list[T] = []
+    size = 2  # the brackets
+    for value, width in zip(values, widths, strict=True):
+        if chunk and size + width > limit:
+            yield chunk
+            chunk, size = [], 2
+        chunk.append(value)
+        size += width
+    if chunk:
+        yield chunk
 
 
 def bound_rows(
@@ -132,8 +147,11 @@ def _terms[T](
     """`{before}{parameter}{after}` for each parameter's worth of `values`, and the
     parameters: `name`, then `name_1`, `name_2`, ... A list that fits one parameter
     (`fits`) is bound whole, the empty list included; a longer one is cut by `chunks`. One
-    list is bound the same way on every call."""
-    parts = [list(values)] if fits(values) else list(chunks(values))
+    list is bound the same way on every call. Each value is rendered once: a list renders
+    as wide as its values' widths summed, so their sum says whether it fits."""
+    widths = [rendered_width(value) for value in values]
+    fit = sum(widths) <= FIELD_BYTES
+    parts = [list(values)] if fit else list(_cut(values, widths, FIELD_BYTES))
     names = [name, *(f"{name}_{i}" for i in range(1, len(parts)))]
     terms = [f"{before}{{{n}:Array({of})}}{after}" for n in names]
     return terms, dict(zip(names, parts, strict=True))
@@ -186,6 +204,19 @@ def has_one_of[T](
     """SQL that holds where the array `array` holds one of `values`, and its parameters:
     `one_of` with `hasAny(array, {name:Array(of)})` terms, over the same parameters."""
     terms, params = _terms(values, name, of, f"hasAny({array}, ", ")")
+    return _joined(terms, "OR"), params
+
+
+def any_one_of[T](
+    array: str, values: Sequence[T], name: str, *, of: str = "String"
+) -> tuple[str, dict[str, list[T]]]:
+    """`has_one_of` for a list of thousands: `arrayExists(v -> v IN {name:Array(of)}, array)`
+    terms, over the same parameters. `hasAny` compares each element a row holds with its
+    list value by value, so a row that holds none of 10,000 values costs 10,000 compares an
+    element, where `IN` builds one set from its list for the statement. A bloom filter
+    index on `array` prunes for `hasAny` alone, and a list this long passes nearly every
+    granule anyway."""
+    terms, params = _terms(values, name, of, "arrayExists(v -> v IN ", f", {array})")
     return _joined(terms, "OR"), params
 
 

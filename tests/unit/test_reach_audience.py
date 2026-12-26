@@ -12,12 +12,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import aliases, bot_flags, machines, reach, sharing
+from server.auth import aliases, bot_flags, reach, sharing
 from server.auth.bot_flags import BotFlags
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
-from server.core import grant_cache
+from server.core import grant_cache, instances
 from server.core.errors import (
     AudienceRequestError,
     AuthInsufficientError,
@@ -390,7 +390,7 @@ def members(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(sharing, "groups_with_members", _groups)
     monkeypatch.setattr(aliases, "verified_owner", _owner)
     monkeypatch.setattr(aliases, "canonical_subject", _canonical)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", _fleet)
     return state
 
 
@@ -669,6 +669,76 @@ def test_two_requests_never_share_a_cut_and_a_request_s_tasks_do() -> None:
         return list(await asyncio.gather(request(True), request(False)))
 
     assert asyncio.run(both()) == [True, False]
+
+
+def _ticks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from server.observability import metrics
+
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    return ticks
+
+
+def _read_in(reached: reach.Reach, *, metered: bool) -> None:
+    """The bound block's shared read of its audience's namespaces, in a task of its own
+    (`audience_namespaces`), whose refusal is swallowed here."""
+
+    async def request() -> None:
+        with reach.bound(reached, metered=metered):
+            try:
+                await reach.audience_namespaces(ORG, reached.audience)
+            except BackendUnavailableError:
+                pass
+
+    asyncio.run(request())
+
+
+def test_an_unmetered_block_ticks_no_unreadable_directory(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the server's own read under an audience (`metered=False`) ticks
+    `unreadable` for a directory it could not read: the shared read runs in a task whose
+    context is copied as it starts."""
+    ticks = _ticks(monkeypatch)
+    org["restricted"] = None
+    _read_in(_group(), metered=False)
+    assert ticks == []
+    _read_in(_group(), metered=True)
+    assert ticks == ["unreadable"]
+
+
+def test_an_unmetered_block_ticks_no_groups_capped(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the server's own read for a person past the group cap ticks
+    `groups_capped`."""
+    ticks = _ticks(monkeypatch)
+    org["groups"] = {"alice": ["group:g", "group:h"]}
+    monkeypatch.setattr(settings, "knowledge_identity_max_groups_per_reader", 1)
+    alice = reach.Reach(org=ORG, audience=reach.parse_audience("user:alice"))
+    _read_in(alice, metered=False)
+    assert ticks == []
+    _read_in(alice, metered=True)
+    assert ticks == ["groups_capped"]
+
+
+def test_a_block_bound_inside_an_unmetered_one_is_unmetered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a block bound inside the server's own read, metered by default, ticks
+    `loom.read.audience`, or when the unmetered block leaves the request it ran in
+    unmetered."""
+    ticks = _ticks(monkeypatch)
+    with reach.bound(_group(), metered=False):
+        with reach.bound(_group()):
+            reach.note_withheld("col-k")
+        reach.note_withheld("col-k")
+    assert ticks == []
+    with reach.bound(_group()):
+        with reach.bound(_group(), metered=False):
+            pass
+        reach.note_withheld("col-k")
+    assert ticks == ["withheld"]
 
 
 def test_a_shared_read_s_failure_is_retrieved_once_its_awaiter_was_cancelled(

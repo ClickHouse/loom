@@ -16,7 +16,10 @@ from server.code.app.search import handler
 from server.code.app.search.rerank import _rerank_stage
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
+from server.code.domain.connectivity import connections, support
 from server.code.domain.deadline import Budget
+from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
+from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_KEYS, SHIPMENT_UNFINISHED_KEY
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.settings import settings
 from tests.unit.code_search_world import PickModel
@@ -55,6 +58,10 @@ def _site(u: str, v: str, tier: str = "treesitter") -> dict[str, Any]:
     }
 
 
+def _state_read(head=_HEAD, **entries):
+    return {"ns": {"git_head": {"value": head, "version": 1}, **entries}}, 99
+
+
 class _Repo:
     def __init__(self) -> None:
         self.stats_calls: list[list[str]] = []
@@ -66,9 +73,9 @@ class _Repo:
         self.pause = False
         self.cancelled = False
 
-    async def get_state(self, org, ns, key):
-        assert (org, ns, key) == ("org", "ns", "git_head")
-        return _HEAD
+    async def state_with_clock(self, org, namespaces):
+        assert (org, namespaces) == ("org", ["ns"])
+        return _state_read()
 
     async def edges_for_symbols(self, org, ns, ids, **kw):
         assert (org, ns) == ("org", "ns")
@@ -184,6 +191,271 @@ async def test_shared_sink_and_duplicate_sites_cannot_outvote_a_directed_bridge(
     assert repo.stats_calls == [[*(f"caller{i}" for i in range(8)), "check", "logger"]]
     assert st.work["connectivity_compiler"] == 0
     assert st.work["connectivity_nodes"] == 12
+
+
+@pytest.mark.asyncio
+async def test_three_calls_beat_an_immediate_shared_sink_but_do_not_change_plain_pagerank() -> None:
+    repo = _Repo()
+    repo.sites = [
+        _site("handler", "check"),
+        _site("check", "commit"),
+        _site("commit", "writer"),
+        _site("handler", "logger", "scip"),
+        _site("writer", "logger", "scip"),
+    ]
+    for _ in range(2):
+        units = await _run(repo, _state())
+        assert [u.symbol for u in units[:4]] == ["handler", "writer", "check", "commit"]
+        assert (await _run(repo, _state(), method="pagerank"))[2].symbol == "logger"
+        repo.sites.reverse()
+
+
+def test_shortest_route_can_pass_through_a_third_seed() -> None:
+    edges = dict.fromkeys([("a", "b"), ("b", "c"), ("a", "x"), ("x", "y"), ("y", "c")], "scip")
+    assert connections(["a", "b", "c"], edges, limit=32).bridges == set()
+
+
+def test_only_shortest_simple_directed_connectors_get_priority() -> None:
+    pairs = [
+        ("a", "x"),
+        ("a", "y"),
+        ("x", "z"),
+        ("y", "z"),
+        ("z", "b"),
+        ("x", "c"),
+        ("c", "x"),
+        ("c", "a"),
+        ("y", "w"),
+        ("w", "z"),
+        ("a", "sink"),
+        ("b", "sink"),
+        ("source", "a"),
+        ("source", "b"),
+    ]
+    edges = dict.fromkeys(pairs, "treesitter")
+    graph = connections(["a", "b"], edges, limit=32)
+    assert graph.bridges == {"x", "y", "z"}
+    values = support(graph)
+    assert min(values[x] for x in graph.bridges) > max(values["sink"], values["source"])
+    edges["a", "b"] = "scip"
+    assert not connections(["a", "b"], edges, limit=32).bridges
+    del edges["a", "b"], edges["z", "b"]
+    assert not connections(["a", "b"], edges, limit=32).bridges
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room,peak", [(132, 2), (131, 1)])
+async def test_edge_reads_overlap_only_if_both_fit_the_remaining_budget(
+    monkeypatch, room, peak
+) -> None:
+    repo = _Repo()
+    fetch = repo.edges_for_symbols
+    active = maximum = 0
+    limits = []
+
+    async def count(*args, **kwargs):
+        nonlocal active, maximum
+        limits.append(kwargs["limit"])
+        active += 1
+        maximum = max(active, maximum)
+        try:
+            await asyncio.sleep(0)
+            return await fetch(*args, **kwargs)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(repo, "edges_for_symbols", count)
+    rows = await graph._edges(repo, "org", "ns", ["handler", "writer"], room)
+    assert [r["from_symbol_id"] for r in rows] == ["check", "handler"]
+    assert maximum == peak and active == 0
+    assert limits == ([67, 67] if peak == 2 else [132, 131])
+
+
+@pytest.mark.asyncio
+async def test_failed_edge_read_cancels_its_peer_before_returning(monkeypatch) -> None:
+    repo, st = _Repo(), _state()
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def fail(*args, direction, **kwargs):
+        if direction == "callees":
+            await started.wait()
+            raise OSError()
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(repo, "edges_for_symbols", fail)
+    units = await _run(repo, st)
+    assert stopped.is_set() and [u.symbol for u in units] == _ORDER
+    assert st.result.partial_reason == "connectivity: unavailable"
+
+
+@pytest.mark.asyncio
+async def test_named_functions_start_the_walk_even_when_partial_matches_rank_first(monkeypatch):
+    repo = _Repo()
+    repo.sites = [_site("handler", "join"), _site("join", "writer")]
+    monkeypatch.setitem(
+        globals(), "_ORDER", ["handlerFactory", "writerFactory", "handler", "writer"]
+    )
+    units = await _run(repo, _state())
+    assert repo.calls[0] == ["handler", "writer"]
+    assert [u.symbol for u in units[:3]] == ["handler", "writer", "join"]
+
+
+@pytest.mark.parametrize(
+    ("query", "exact", "partial"),
+    [
+        ("handler", "handlerFactory", "handlerOnly"),
+        ("factory", "readerFactory", "writerFactory"),
+    ],
+)
+def test_whole_name_keeps_an_independent_term_that_shares_a_subtoken(query, exact, partial):
+    units = [unit_from_chunk(_row(name)) for name in (partial, exact)]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    for terms in (f"{query} {exact}", f"{exact} {query}"):
+        seeds, _ = graph._roots(terms, units, ids, lambda _: True)
+        assert list(seeds) == [exact, partial]
+
+
+@pytest.mark.parametrize(
+    ("name", "phrase"),
+    [("GZipDecoder", "gzip decoder"), ("HTTPClient", "http client"), ("row_limit", "row limit")],
+)
+def test_a_full_phrase_keeps_one_eligible_type_in_the_head_without_starting_a_walk(name, phrase):
+    rows = [
+        _row(f"Tests::{name}", "tests/test_type.py"),
+        _row(f"Ambiguous::{name}"),
+        _row(f"One::{name}"),
+        _row(f"Two::{name}"),
+        _row("DataModel"),
+        _row("LimitRow"),
+    ]
+    rows.extend(_row(f"Plain{i}") for i in range(graph._MAX_SEEDS))
+    rows.append(_row("DeepRecord"))
+    units = [unit_from_chunk(row | {"kind": "class_skeleton"}) for row in rows]
+    ids = {row["chunk_id"]: row["symbol_ids"][0] for row in rows if "Ambiguous" not in row["scope"]}
+    seeds, exact = graph._roots(
+        f"where is {phrase} in the data for the model and deep record",
+        units,
+        ids,
+        lambda path: path.startswith("src/"),
+    )
+    assert not seeds
+    assert exact == {f"chunk-One::{name}"}
+
+
+def test_only_a_selected_whole_function_name_gets_a_reserved_slot():
+    rows = [
+        _row("Content", "tests/test_payload.py") | {"kind": "class_skeleton"},
+        _row("Test::content", "tests/test_payload.py"),
+        _row("Unknown::content"),
+        _row("Envelope::content"),
+        _row("Message::content"),
+        _row("decode_body"),
+    ]
+    units = [unit_from_chunk(row) for row in rows]
+    ids = {
+        row["chunk_id"]: row["symbol_ids"][0] for row in rows if row["scope"] != "Unknown::content"
+    }
+    seeds, exact = graph._roots(
+        "how does content reach decode", units, ids, lambda path: path.startswith("src/")
+    )
+    assert list(seeds) == ["Envelope::content", "decode_body"]
+    assert exact == {"chunk-Envelope::content"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+async def test_homonyms_cannot_crowd_out_a_connector_or_a_named_class(method: str) -> None:
+    repo, st = _Repo(), _state()
+    st.definition_rows = [_row("DataFrame") | {"kind": "class_skeleton"}]
+    rows = [_row("handler"), *st.definition_rows, _row("writer")]
+    rows.extend(
+        [
+            _row("Handler", "tests/test_handler.py") | {"kind": "class_skeleton"},
+            _row("Other::writer"),
+            _row("Tests::handler", "tests/test_handler.py"),
+        ]
+    )
+    units = await graph.rank_connected(
+        repo,
+        "org",
+        "ns",
+        st,
+        [unit_from_chunk(row) for row in rows],
+        {row["chunk_id"]: row["symbol_ids"] for row in rows},
+        query="how does handler reach writer in DataFrame",
+        method=method,
+        path_prefix="",
+    )
+    assert [u.symbol for u in units[:4]] == ["handler", "DataFrame", "writer", "check"]
+    assert {u.symbol for u in units[4:]} == {"Handler", "Other::writer", "Tests::handler"}
+    assert not st.reranked.intersection(u.unit_id for u in units[4:])
+
+
+@pytest.mark.parametrize("phrase", ["for", "from", "with", "the", "how", "files"])
+def test_a_stopword_alone_cannot_connect_an_unrelated_partial_match(phrase):
+    names = ["read_headers", f"build_{phrase}", "parse_encoding"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: name for unit, name in zip(units, names, strict=True)}
+    seeds, _ = graph._roots(f"headers {phrase} encoding", units, ids, lambda _: True)
+    assert list(seeds) == ["read_headers", "parse_encoding"]
+    seeds, exact = graph._roots(f"headers {names[1]}", units, ids, lambda _: True)
+    assert list(seeds) == [names[1], "read_headers"]
+    assert exact == {units[1].unit_id}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "query", "expected"),
+    [
+        ("PACKET_READER", "PacketReader", "PacketReader", "PacketReader"),
+        ("PACKET_READER", "PacketReader", "packet reader", "PACKET_READER"),
+        ("RowLimit", "row_limit", "row_limit", "row_limit"),
+        ("RowLimit", "row_limit", "ROW_LIMIT", "row_limit"),
+    ],
+)
+def test_skeletons_share_a_slot_and_the_literal_spelling_wins(first, second, query, expected):
+    units = [unit_from_chunk(_row(name) | {"kind": "class_skeleton"}) for name in (first, second)]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    _, exact = graph._roots(query, units, ids, lambda _: True)
+    assert exact == {f"chunk-{expected}"}
+
+
+@pytest.mark.parametrize("phrase", ["encoding and headers", "headers for encoding"])
+def test_another_partial_match_needs_a_word_the_first_function_did_not_cover(phrase):
+    names = ["get_encoding_from_headers", "default_headers", "adapter_for", "cookies_for_session"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    seeds, _ = graph._roots(phrase, units, ids, lambda _: True)
+    assert list(seeds) == names[:1]
+    seeds, _ = graph._roots(f"{phrase} in session", units, ids, lambda _: True)
+    assert list(seeds) == [names[0], names[-1]]
+    seeds, _ = graph._roots(f"{phrase} and default_headers", units, ids, lambda _: True)
+    assert list(seeds) == [names[1], names[0]]
+
+
+def test_partial_seeds_cannot_reuse_a_part_shared_by_two_query_identifiers():
+    names = ["default_headers", "merge_headers", "write_values"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    for count in (2, 3):
+        seeds, _ = graph._roots("read_headers write_headers", units[:count], ids, lambda _: True)
+        assert list(seeds) == names[:count:2]
+
+
+def test_partial_seeds_fill_only_missing_allowed_concepts():
+    names = ["handlerFactory", "writerFactory", "handler", "writer"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    seeds, _ = graph._roots(_QUERY, units, ids, lambda path: path != "src/handler.py")
+    assert list(seeds) == ["writer", "handlerFactory"]
+    seeds, _ = graph._roots("handlerFactory", units, ids, lambda _: True)
+    assert list(seeds) == ["handlerFactory"]
+    seeds, _ = graph._roots(_QUERY, units[:2], ids, lambda _: True)
+    assert list(seeds) == names[:2]
 
 
 @pytest.mark.asyncio
@@ -398,13 +670,58 @@ async def test_a_moving_head_drops_the_walk_before_rereading_edges(
     repo, st = _Repo(), _state()
     monkeypatch.setattr(settings, "code_map_render_attempts", 2)
     monkeypatch.setattr(
-        repo, "get_state", AsyncMock(side_effect=[_HEAD, "c" * 40, "c" * 40, "c" * 40])
+        repo, "state_with_clock", AsyncMock(side_effect=[_state_read(), _state_read("c" * 40)])
     )
     units = await _run(repo, st)
     assert [u.symbol for u in units] == _ORDER
     assert st.result.partial_reason == "connectivity: index changed"
     assert len(repo.calls) == 4
     assert "connectivity_support" not in st.work
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key", [NAME_TABLE_KEY, *REPAIR_KEYS, *WATERMARK_KEYS, "git_head", "clone_head"]
+)
+async def test_publication_can_move_without_a_new_commit(monkeypatch, key) -> None:
+    repo, st = _Repo(), _state()
+    value = "0" if key in REPAIR_KEYS else _HEAD
+    reads = [_state_read(**{key: {"value": value, "version": v}}) for v in (1, 2)]
+    read = AsyncMock(side_effect=reads)
+    monkeypatch.setattr(repo, "state_with_clock", read)
+    units = await _run(repo, st)
+    assert read.await_count == 2 and len(repo.calls) == 4
+    if key == "clone_head":
+        assert units[2].symbol == "check" and not st.result.partial
+    else:
+        assert [u.symbol for u in units] == _ORDER
+        assert st.result.partial_reason == "connectivity: index changed"
+        assert not st.reranked and "connectivity_support" not in st.work
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", REPAIR_KEYS)
+@pytest.mark.parametrize("before", [True, False])
+async def test_repairs_withhold_connections(monkeypatch, key, before) -> None:
+    repo, st = _Repo(), _state()
+    pending = _state_read(**{key: {"value": "1", "version": 2}})
+    reads = [pending] if before else [_state_read(), pending]
+    monkeypatch.setattr(repo, "state_with_clock", AsyncMock(side_effect=reads))
+    assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert st.result.partial_reason == "connectivity: repair pending"
+    assert len(repo.calls) == (0 if before else 4)
+
+
+@pytest.mark.asyncio
+async def test_shipment_starts_during_a_walk(monkeypatch) -> None:
+    repo, st = _Repo(), _state()
+    monkeypatch.setattr(graph.shipments, "external", lambda *_: True)
+    during = _state_read(**{SHIPMENT_UNFINISHED_KEY: {"value": "sending"}})
+    monkeypatch.setattr(repo, "state_with_clock", AsyncMock(side_effect=[_state_read(), during]))
+    async with graph.shipments.fan_out_round(repo, "org", ["ns"]):
+        assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert st.result.partial_reason == "connectivity: index changed"
+    assert len(repo.calls) == 4
 
 
 @pytest.mark.asyncio
@@ -422,3 +739,70 @@ async def test_mixed_callers_and_callees_share_a_stable_neighbor_sample() -> Non
     again = await _run(repo, _state())
     assert [u.symbol for u in again] == [u.symbol for u in units]
     assert repo.calls[6] == frontier
+
+
+class _DecoratedRepo(_Repo):
+    def __init__(self, first: int | None = 1) -> None:
+        super().__init__()
+        self.first = first
+        self.lookups: list[set[str]] = []
+
+    async def function_chunk_starts(self, org, ns, model, keys, *, revisions=None):
+        assert (org, ns, model) == ("org", "ns", "model")
+        assert revisions == {path: _HEAD for path, _, _ in keys}
+        self.lookups.append({s for _, s, _ in keys})
+        return {key: self.first for key in keys} if self.first else {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+async def test_decorated_seeds_share_one_lookup_at_the_file_revision(method):
+    repo, st = _DecoratedRepo(), _state()
+    repo.rows = {
+        name: _row(name) | {"start_line": line} for name, line in (("handler", 2), ("writer", 3))
+    }
+    units = await _run(repo, st, method=method)
+    assert [u.symbol for u in units] == ["handler", "writer", "check", "noise"]
+    assert repo.lookups == [{"handler", "writer"}]
+    assert not st.result.partial
+
+
+@pytest.mark.asyncio
+async def test_a_connector_can_start_at_its_own_verified_decorator():
+    repo, st = _DecoratedRepo(), _state()
+    repo.rows["check"] = _row("check") | {"start_line": 2}
+    units = await _run(repo, st)
+    assert [u.symbol for u in units] == ["handler", "writer", "check", "noise"]
+    assert units[2].via == "connectivity"
+    assert repo.lookups == [{"check"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, 2])
+async def test_unproved_or_shifted_decorator_preserves_the_baseline(first):
+    repo, st = _DecoratedRepo(first), _state()
+    repo.rows["handler"] = _row("handler") | {"start_line": 3}
+    units = await _run(repo, st)
+    assert [u.symbol for u in units] == _ORDER
+    assert st.result.partial_reason == "connectivity: stale seed"
+    assert repo.lookups == [{"handler"}]
+
+
+@pytest.mark.asyncio
+async def test_a_decorator_does_not_expand_the_range_of_call_sites():
+    repo, st = _DecoratedRepo(), _state()
+    repo.rows["handler"] = _row("handler") | {"start_line": 2}
+    repo.sites[0]["line"] = 1
+    assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert not st.result.partial
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"path": "other.py"}, {"end_line": 3}])
+async def test_decorator_cannot_explain_a_different_owner_or_shorter_span(change):
+    repo, st = _DecoratedRepo(), _state()
+    row = _row("handler") | {"start_line": 2} | change
+    repo.rows["handler"] = row
+    assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert st.result.partial_reason == "connectivity: stale seed"
+    assert repo.lookups == []

@@ -146,6 +146,30 @@ describe("who sees the Reads tab", () => {
     expect(screen.getByRole("tab", { name: /Exposure/ })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("opens filtered by the run the address names, which the address then follows", async () => {
+    window.history.replaceState(null, "", "/admin/activity?tab=reads&run_id=r%201");
+    reads.mockImplementation(serve([receipt(1)]));
+    render(<Audit />);
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    expect(sent().run).toBe("r 1");
+    expect(screen.getByLabelText(words.RUN_ID)).toHaveValue("r 1");
+    expect(screen.queryByText(words.RUN_FILTER_IGNORED)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: words.CLEAR_FILTERS }));
+    await waitFor(() => expect(sent().run).toBeUndefined());
+    expect(new URLSearchParams(window.location.search).has("run_id")).toBe(false);
+  });
+
+  // Fails if a server a release behind, which reads no run and answers every run's receipts,
+  // leaves them shown as the reads of the run the field names.
+  it("says the run filter was not applied when the server ignored it", async () => {
+    window.history.replaceState(null, "", "/admin/activity?tab=reads&run_id=r1");
+    const all = serve([receipt(1)]);
+    reads.mockImplementation(async (input) => ({ ...(await all(input)), ignored_args: ["run"] }));
+    render(<Audit />);
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    expect(screen.getByText(words.RUN_FILTER_IGNORED)).toBeInTheDocument();
+  });
+
   it("drops a tab another page left in the address", async () => {
     window.history.replaceState(null, "", "/admin/activity?tab=queue");
     render(<Audit />);
@@ -183,6 +207,7 @@ describe("what the tab sends", () => {
     await pick(words.ITEM_KIND, "document");
     await userEvent.type(screen.getByLabelText(words.ITEM_KEY), "https://example.com/a");
     await userEvent.type(screen.getByLabelText(words.REQUEST_ID), "req-9");
+    await userEvent.type(screen.getByLabelText(words.RUN_ID), "run-3");
     await userEvent.click(screen.getByRole("button", { name: words.APPLY_FILTERS }));
     await waitFor(() => expect(sent().namespace).toBe("ops"));
     expect(sent()).toMatchObject({
@@ -192,8 +217,10 @@ describe("what the tab sends", () => {
       source_id: "src-1",
       item: { kind: "document", key: "https://example.com/a" },
       request_id: "req-9",
+      run: "run-3",
     });
     expect(sent().cursor).toBeUndefined();
+    expect(new URLSearchParams(window.location.search).get("run_id")).toBe("run-3");
   });
 
   it("offers every active row while list_mine could not read a scoped token's roles", async () => {

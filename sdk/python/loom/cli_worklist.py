@@ -193,6 +193,13 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # A row's first cell is the labeler; the run is its target key, which the list reads.
+    "answer_report": (
+        "call assistant.feedback.list run_id=RUN include_notes:=true --namespace {ns}",
+        "RUN: a row's target key, listed with `--kind answer_report`; it lists the run's"
+        " labels with their notes, and `assistant.feedback.close` takes the run and the"
+        " labeler, the row's first cell",
+    ),
 }
 
 # The command that settles one row of a kind, when `loom call` on its settling op is not
@@ -237,16 +244,18 @@ PAUSED_LINES: Mapping[str, str] = {
 PAUSED_ANY = "Suggestions are paused."
 
 
-def _between(low: int, high: int) -> Callable[[str], int]:
-    """An argparse type: a whole number from `low` to `high`, the operation's bounds."""
+def _between(low: int, high: int | None = None) -> Callable[[str], int]:
+    """An argparse type: a whole number from `low` to `high`, the operation's bounds, or
+    of `low` or more when the operation sets no `high`."""
 
     def whole(text: str) -> int:
         try:
             number = int(text)
         except ValueError:
             number = low - 1
-        if not low <= number <= high:
-            raise argparse.ArgumentTypeError(f"takes a whole number from {low} to {high}")
+        if number < low or (high is not None and number > high):
+            bounds = f"of {low} or more" if high is None else f"from {low} to {high}"
+            raise argparse.ArgumentTypeError(f"takes a whole number {bounds}")
         return number
 
     return whole

@@ -54,6 +54,20 @@ class _ProfileFile(BaseModel):
     # The operator's statement of the profile's field profile, as the worker's
     # `profile_fields` prints it: shown to an administrator, never enforced here.
     fields: _FieldsFile | None = None
+    # The digest is a live profile's, whose mapped live operations a live registration
+    # runs: it serves live reads alone and no document source.
+    live_ops: bool = False
+
+    @model_validator(mode="after")
+    def _live_profile_serves_live_reads(self) -> _ProfileFile:
+        if self.live_ops and (
+            self.modes != ["live"]
+            or self.team_access
+            or self.person_authorization
+            or self.fields is not None
+        ):
+            raise ValueError("a live profile serves live reads alone")
+        return self
 
 
 _Profiles = Annotated[list[_ProfileFile], Field(min_length=1, max_length=4096)]
@@ -142,6 +156,7 @@ def _build(root: Path, worker: _WorkerFile) -> WorkerRoute:
                 ProfileFields(tuple(profile.fields.keep), tuple(profile.fields.redact))
                 if profile.fields is not None
                 else None,
+                profile.live_ops,
             )
             for org, profiles in worker.profiles.items()
             for profile in profiles

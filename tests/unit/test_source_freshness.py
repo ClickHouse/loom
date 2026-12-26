@@ -1,13 +1,14 @@
 """Source freshness for the alert (`source_freshness.publish`, the gauges
 `loom.knowledge.source.success_age_seconds` and `loom.knowledge.source.behind`): each
 counted source is dated by its last successful turn, or its registration before any, and
-measured against its freshness bound; paused sources and statuses this build does not know
-are left out; the count is read at scrape, by kind alone; and the snapshot is cleared when
-this process stops running the sync worker."""
+measured against its freshness bound; paused sources, those their environment tier holds
+and statuses this build does not know are left out; the count is read at scrape, by kind
+alone; and the snapshot is cleared when this process stops running the sync worker."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -96,6 +97,22 @@ def test_paused_sources_and_unknown_statuses_are_left_out() -> None:
     }
     snapshot = _publish([paused, mystery, late], states)
     assert set(snapshot.oldest_by_kind) == set(snapshot.deadlines_by_kind) == {"gdrive"}
+    assert _behind() == {"gdrive": 1}
+
+
+def test_a_source_held_for_its_tier_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a source its environment tier holds, which no turn syncs until a person
+    acts, raises the behind alert: `loom.knowledge.source.tier_held` counts it."""
+    monkeypatch.setattr(settings, "environment_tier", "production")
+    held = dataclasses.replace(_src("held"), tier="staging")
+    late = _src("late")
+    states = {
+        name: _state(status="blocked", last_synced_at=_ago(10), last_ok_at=_ago(BOUND + 60))
+        for name in (held.name, late.name)
+    }
+    snapshot = _publish([held, late], states)
+    assert snapshot.oldest_by_kind == {"gdrive": _ago(BOUND + 60).timestamp()}
+    assert len(snapshot.deadlines_by_kind["gdrive"]) == 1
     assert _behind() == {"gdrive": 1}
 
 

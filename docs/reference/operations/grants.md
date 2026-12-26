@@ -81,16 +81,22 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `field_classes` | `list[str] \| None` | `None` | The field classes this grant lets its subject read unmasked: contact, customer_id, security_posture or a class the deployment defines. |
 | `expires_at` | `datetime \| None` | `None` | When the grant ends (UTC, kept to the second), in the future and before 2100; unset, it never ends, or over a live grant keeps that grant's (not with `replace`). |
 | `reason` | `str` | `''` | Why the grant is given, shown in grants.list: at most 500 characters, no NUL; empty over a live grant, it keeps that grant's (not with `replace`). |
+| `dry_run` | `bool` | `False` | For the subject `public`: answer what the grant would open (`preview`) and grant nothing. |
+| `preview_sha256` | `str` | `''` | For the subject `public`: the `preview.preview_sha256` of the caller's own dry run within the last 24 hours, which grants once the collection's grants, label settings and lapsing removals are still what that dry run saw. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `subject` | `str` | The subject as the request spelled it (the row is stored under the login handle of the account whose verified email it is, else as spelled). |
-| `role` | `Literal['viewer', 'writer', 'admin']` | The role now active for the subject. |
-| `granted_at` | `datetime` | When the grant row was written (UTC). |
+| `subject` | `str` | The subject as the request spelled it (the row is stored under the login handle of the account whose verified email it is, else as spelled); `public` for a grant to the public, however spelled. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | The role now active for the subject, or on a dry run the role it would get. |
+| `granted` | `bool` | False for a dry run's answer: nothing was granted. |
+| `granted_at` | `datetime \| None` | When the grant row was written (UTC); None on a dry run. |
 | `field_classes` | `list[str]` | The field classes the grant now lists. |
 | `expires_at` | `datetime \| None` | When the grant ends (UTC), as written; None when it never ends. |
+| `preview` | `PublicGrantPreview \| None` | A dry run of a grant to `public`: what it would open, and its hash. |
+| `previewed` | `PublicGrantOpened \| None` | A confirmed grant to `public`: what the dry run it confirmed counted as opened, as its record keeps it. |
+| `applied` | `PublicGrantCounts \| None` | A confirmed grant to `public`: the counts taken again as it was granted. |
 
 ## `grants.invite`
 
@@ -208,11 +214,15 @@ Remove a subject's grant on a namespace.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `subject` | `str` | required | Whose grant to revoke: a login handle, an email or a service-account `sub`; the person's row under each verified spelling goes, and a pending request is rejected. |
+| `dry_run` | `bool` | `False` | List the places the revoke would hide rows in, with their estimated rows, and change nothing; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `revoked` | `bool` | True when any of the subject's grant rows was found and revoked; false when it had none. |
 | `revoked_at` | `datetime \| None` | When the revoke was written (UTC); None when nothing was revoked. |
+| `dry_run` | `bool` | True for a dry run's answer: nothing was revoked. |
+| `withheld` | `list[WithheldTarget]` | A dry run of a revoke of `everyone` or `public`: each place the caller reads whose rows would be withheld, with their estimated count; empty for another subject. |
+| `withheld_truncated` | `bool` | True when `withheld` was cut at its first 200 places. |
 
 ## `grants.share_agent`
 

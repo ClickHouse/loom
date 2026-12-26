@@ -130,6 +130,7 @@ async def _remember(namespace: str, key: str, value: str, **kw: Any) -> str:
             memory_key=key,
             value=value,
             tags=[repo_tag(REMOTE), *kw.pop("tags", [])],
+            wait_for_verdict=True,  # the searches below read it
             **kw,
         )
     )

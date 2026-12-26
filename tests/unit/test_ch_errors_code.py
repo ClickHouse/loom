@@ -13,7 +13,9 @@ from server.core.ch_errors import (
     error_name,
     refused_a_row,
     refused_before_it_ran,
+    timed_out,
 )
+from server.core.errors import BackendTimeoutError
 from tests.unit.ch_fake import chdb_error, server_error
 
 
@@ -22,6 +24,12 @@ def test_error_code_reads_the_server_code_or_none() -> None:
     assert error_code("HTTPDriver received Code: 159. Timeout exceeded") == 159
     assert error_code(RuntimeError("code: 159, no server code")) is None
     assert error_code(ValueError("")) is None
+
+
+def test_a_statement_timed_out_at_clickhouses_limit_or_at_this_processs() -> None:
+    assert timed_out(RuntimeError("Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)"))
+    assert timed_out(BackendTimeoutError("ClickHouse did not answer in time"))
+    assert not timed_out(RuntimeError("Code: 33. DB::Exception: Cannot read all data"))
 
 
 def test_error_name_reads_the_name_before_the_version_or_none() -> None:

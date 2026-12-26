@@ -12,7 +12,7 @@ import pytest
 
 from server.clients import slack, upstream_draw
 from server.knowledge.domain import sources as domain
-from tests.unit.slack_fake import OTHER_TOKEN, TOKEN, FakeSlack, refused
+from tests.unit.slack_fake import OTHER_TOKEN, SCOPES, TOKEN, FakeSlack, refused
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 CHANNEL = "C0123ABCD"
@@ -77,6 +77,43 @@ async def test_a_token_without_its_scopes_or_installed_for_an_org_is_refused(
     with pytest.raises(slack.TokenRefused) as refused_:
         await slack.auth_test(TOKEN)
     assert (refused_.value.reason, refused_.value.scope) == (reason, scope)
+
+
+# What auth.test answers about a workspace install.
+_WORKSPACE = {"team_id": "T0123ABCD", "url": "https://acme.slack.com/", "user": "loom"}
+
+
+def _auth_answer(scopes: str, **body: object) -> httpx.Response:
+    """An auth.test answer naming `scopes` in its header, as Slack sends it."""
+    return httpx.Response(
+        200, json={"ok": True, "bot_id": "B0123ABCD", **body}, headers={"X-OAuth-Scopes": scopes}
+    )
+
+
+async def test_the_scopes_header_is_read_whatever_its_spacing(fake: FakeSlack) -> None:
+    fake.queue("auth.test", _auth_answer(" channels:history, channels:read ,", **_WORKSPACE))
+    assert (await slack.auth_test(TOKEN)).scopes == {"channels:history", "channels:read"}
+
+
+async def test_an_org_wide_install_is_refused_though_its_answer_names_no_workspace(
+    fake: FakeSlack,
+) -> None:
+    """Fails when an app installed for a whole Enterprise org is refused as an unexpected
+    answer instead of `org_install`: Slack's answer for one names the org and no
+    workspace."""
+    org = {"url": "https://acme.enterprise.slack.com/", "enterprise_id": "E0123ABCD"}
+    fake.queue("auth.test", _auth_answer(SCOPES, **org, is_enterprise_install=True))
+    with pytest.raises(slack.TokenRefused) as refused_:
+        await slack.auth_test(TOKEN)
+    assert refused_.value.reason == "org_install"
+
+
+async def test_an_app_installed_in_one_workspace_of_an_enterprise_org_is_accepted(
+    fake: FakeSlack,
+) -> None:
+    grid = {**_WORKSPACE, "enterprise_id": "E0123ABCD", "is_enterprise_install": False}
+    fake.queue("auth.test", _auth_answer(SCOPES, **grid))
+    assert (await slack.auth_test(TOKEN)).team_id == "T0123ABCD"
 
 
 def test_the_client_checks_a_channel_id_as_a_private_source_reads_it() -> None:
@@ -177,6 +214,62 @@ async def test_a_method_waits_its_tier_and_another_method_does_not(
     assert budget_waits == [pytest.approx(1.2)]
     await slack.auth_test(TOKEN)
     assert len(budget_waits) == 1
+
+
+async def test_a_tier_4_method_waits_its_own_tier(
+    fake: FakeSlack, budget_waits: list[float]
+) -> None:
+    """Fails when users.info or conversations.members, Slack's Tier 4 (100 a minute), is
+    paced as a Tier 3 method: a sync turn's name and member reads would take twice as
+    long as Slack allows."""
+    fake.channel(CHANNEL, "design")
+    fake.users["U0123ABCD"] = {"id": "U0123ABCD", "name": "ada", "profile": {}}
+    for _ in range(2):
+        await slack.user_info(TOKEN, "U0123ABCD")
+    for _ in range(2):
+        await slack.channel_members(TOKEN, CHANNEL)
+    assert budget_waits == [pytest.approx(0.6)] * 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "wait"),
+    [
+        (httpx.Response(429, headers={"Retry-After": "17"}), 17),
+        (httpx.Response(429), 60),
+        (httpx.Response(429, headers={"Retry-After": "soon"}), 60),
+        (httpx.Response(429, headers={"Retry-After": "0"}), 1),
+        (httpx.Response(429, headers={"Retry-After": "86400"}), 3600),
+        (refused("ratelimited"), 60),
+        (
+            httpx.Response(
+                200, json={"ok": False, "error": "ratelimited"}, headers={"Retry-After": "5"}
+            ),
+            5,
+        ),
+    ],
+)
+async def test_a_rate_limit_pauses_its_method_for_the_wait_slack_names_or_a_minute(
+    fake: FakeSlack,
+    draw_scope: upstream_draw.DrawScope,
+    upstream_budgets: FakeBudgets,
+    answer: httpx.Response,
+    wait: int,
+) -> None:
+    """Fails when a rate limit, as a 429 or inside a 200 answer, is waited out for another
+    time than its `Retry-After` (at least a second, at most an hour), or Slack's advised
+    minute when it names none, or when a request goes out before the pause ends."""
+    fake.channel(CHANNEL, "design")
+    draw_scope.max_wait_s = 0.5
+    fake.queue("conversations.history", answer)
+    with pytest.raises(slack.Throttled) as throttled:
+        await slack.history(TOKEN, CHANNEL, oldest=TS)
+    assert throttled.value.retry_after_s == wait
+    upstream_budgets.advance(wait - 1)
+    with pytest.raises(slack.Throttled):
+        await slack.history(TOKEN, CHANNEL, oldest=TS)
+    upstream_budgets.advance(1)
+    await slack.history(TOKEN, CHANNEL, oldest=TS)
+    assert fake.methods() == ["conversations.history"] * 2
 
 
 async def test_an_id_or_time_that_is_no_slack_value_is_refused_before_any_request(

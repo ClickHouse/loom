@@ -26,6 +26,7 @@ from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo, build_row
+from server.core.numbers import float32
 
 logger = logging.getLogger("loom.code_index.ingest")
 
@@ -395,11 +396,10 @@ async def _reconcile_edges_and_misses(
 
 
 def _edge_as_shipped(row: dict[str, Any], e: Any) -> bool:
-    """Snapshot mode: the live edge row holds every column of the record."""
+    """Snapshot mode also checks the endpoint names and the original commit."""
     return (
         _text(row, "from_qualified_name") == e.from_qualified_name
         and _text(row, "to_qualified_name") == e.to_qualified_name
-        and abs(float(row.get("confidence") or 0.0) - e.confidence) < 1e-6
         and not _at_other_commit(row, e)
     )
 
@@ -416,8 +416,9 @@ async def write_edge_diff(
     snapshot: bool = False,
 ) -> None:
     """Key-diff the edges `path` should hold against its live parser-tier rows: an
-    existing key is refreshed when its site ranges move, a new one is inserted,
-    one the file no longer holds is tombstoned. Of each edge it reads `edge_kind`, `from_symbol_id`,
+    existing key is refreshed when its site ranges or stored confidence change.
+    A new key is inserted and one the file no longer holds is tombstoned.
+    Of each edge it reads `edge_kind`, `from_symbol_id`,
     `to_symbol_id`, `path`, `line`, `from_qualified_name`, `to_qualified_name` and
     `confidence` and optional `site_ranges`.
 
@@ -445,6 +446,7 @@ async def write_edge_diff(
         if (
             held is not None
             and ranges == held.get("site_ranges", [])
+            and float32(held["confidence"]) == float32(e.confidence)
             and (not snapshot or _edge_as_shipped(held, e))
         ):
             continue

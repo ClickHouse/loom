@@ -300,9 +300,11 @@ leaves the words out too. The
 first session start in a namespace that counts corrections shows the notice that Loom
 counts them, who sees them, and how to stop it on that machine.
 
-The plugin's file-context lookups and its recalls send the session's run in
-`X-Loom-Run-Id`, so the memories they serve are filed under the session's run ([read
-receipts](../../architecture/read-receipts.md)) and a declared capture can name them.
+The plugin's file-context lookups and its recalls send in `X-Loom-Run-Id` the run the
+session's hook writes cite, else the session's own, so the memories they serve are filed
+under that run ([read receipts](../../architecture/read-receipts.md)). Its memory windows
+name the same run, so a declared capture can name them, also after a `/clear`, when that
+run is the cleared session's.
 
 ## From the command line
 

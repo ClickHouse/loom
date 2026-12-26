@@ -316,7 +316,7 @@ async def _reread(
     )
     (res,) = await broker.run([leg], deadline, reach)
     if res.state != "searched" or not box:
-        return _done(item, _unavailable(res))
+        return _done(item, unavailable_of(res))
     return _done(item, await _fresh(item, src, box[0]), src=src)
 
 
@@ -375,12 +375,20 @@ async def _admitted(
     return read if admits else read_item.ItemRead(state="no_access")
 
 
-def _unavailable(res: LegResult) -> FreshUnavailable:
+# Why the broker skips a leg that no retry runs: whom it would run as, or the audience.
+_NOT_PERMITTED_SKIPS: Final = frozenset({"identity", "owner", "audience"})
+
+
+def unavailable_of(res: LegResult) -> FreshUnavailable:
+    """Why a fresh read whose leg ended `res` without an answer read nothing:
+    `rate_limited` with the wait, `deadline` for a leg cut off, `not_permitted` for one
+    the caller's reach refused or skipped for whom it runs as or the audience, and
+    `unavailable` for any other."""
     if res.state == "rate_limited":
         return FreshUnavailable(reason="rate_limited", retry_after_s=res.retry_after_s)
     if res.state == "cut_off":
         return FreshUnavailable(reason="deadline")
-    if res.state == "not_found" or (res.state == "skipped" and res.reason in ("identity", "owner")):
+    if res.state == "not_found" or (res.state == "skipped" and res.reason in _NOT_PERMITTED_SKIPS):
         return FreshUnavailable(reason="not_permitted")
     return FreshUnavailable(reason="unavailable")
 

@@ -38,10 +38,9 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from server.auth import machines
 from server.clients import recording
 from server.code.app.index.pass_budget import rotate_to
-from server.core import leases, org_registry, upstream_budget
+from server.core import instances, leases, org_registry, upstream_budget
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
 from server.knowledge.app import (
@@ -537,7 +536,7 @@ async def _zoom_maps(
         recording_links=await _links(src),
         # A meeting transcript is read as the sync turn reads it: not while a process
         # older than the option runs.
-        fleet_reads_options=await machines.fleet_at_cached(
+        fleet_reads_options=await instances.fleet_at_cached(
             recording_scope.RECORDING_CONTENT_MIGRATION
         ),
     )

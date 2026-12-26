@@ -91,6 +91,18 @@ The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total
 | `related`     | Facet overlap (tags and `entity_filter`).        |
 | `temporal`    | Date-aware ordering.                             |
 
+The lexical arm (`lexical`, `hybrid`, `rrf`) scores the lemmas of the query's words in
+ASCII letters and, as written, its words with a letter or digit outside ASCII, such as
+Korean or Cyrillic words. Chinese, Japanese, Thai, Lao, Khmer and Myanmar text is split
+into words with ICU's dictionaries, as the term statistics split the stored text, and
+every word of such a run is scored, a Latin word written against it (`使用ClickHouse`)
+included; `bm25_hybrid` and the lexical candidate pool take those words too. A word
+written inside a sentence of these scripts is matched inside the memory's text, so `研究`
+finds `这项研究将在明年发表。` ([the word split](../../architecture/clickhouse.md#the-word-split)).
+A Latin word alone is not matched as a word of a memory that writes it against such text
+with no space: `ClickHouse` does not find `使用ClickHouse存储` in `lexical` mode. A query
+with none of those words is matched as one phrase.
+
 A request that sets neither `search_mode` nor `recipe` gets the namespace's
 `retrieval_defaults.search_mode`, else `LOOM_MEMORY_SEARCH_DEFAULT_MODE` (`semantic`).
 The Python SDK's `search` always sends `search_mode` (default `rrf`), so the server
@@ -157,6 +169,7 @@ and any reranker that is not an LLM.
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides ([replaced facts](#replaced-facts)).                                                                                                  |
 | `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                                   |
 | `since`, `until`                                               | Only rows dated inside the window: when what they state happened, else when they were written ([a date window](#a-date-window)).                                   |
+| `entity_type`                                                  | Only memory rows naming an entity of this accepted type or a subtype ([memories of one entity type](#memories-of-one-entity-type)).                                |
 | `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).                       |
 | `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                                                 |
 | `top_k`                                                        | Window size, default 5, at most 500.                                                                                                                               |
@@ -235,10 +248,12 @@ says what taking a namespace up is).
   read of which namespaces were taken up, the namespaces' reads and the read of the
   current rows of the hits. A namespace whose read fails, or has not answered when its
   share of the bound ends, is left out of that answer, and `degraded` names it:
-  `memory.search: taken_up_namespace_dropped (<namespace>)`. When the read of which
-  namespaces were taken up fails or has not answered by then (`taken_up_unread`), or the
-  read of the current rows of the hits fails or does not answer inside what is left of
-  the bound (`taken_up_rows_unread`), no taken-up hit is answered. The search itself
+  `memory.search: taken_up_namespace_dropped (<namespace>)`. A page of the hits a reply
+  budget cut from that answer repeats the note only to a reader who still reads the
+  namespace. When the read of which namespaces were taken up fails or has not answered
+  by then (`taken_up_unread`), or the read of the current rows of the hits fails or does
+  not answer inside what is left of the bound (`taken_up_rows_unread`), no taken-up hit
+  is answered. The search itself
   answers in each case.
 - **What a read costs.** A namespace's read scans that namespace's vectors, and a
   [codes-first read](../../architecture/clickhouse.md#vector-storage) rescores its
@@ -391,6 +406,59 @@ such an answer, and `loom memory-search --since <time> --until <time>` prints no
 exits 1. `search.query` passes both to its memory and knowledge legs
 ([`loom_search`](../unified-search.md#a-date-window)).
 
+#### Memories of one entity type
+
+`entity_type` keeps a memory row only when one of the entities it names (its
+`entities`, not an entity named only as a relation end) is of that accepted type or
+of a subtype at any depth, as the [entity-type filters](../entity-graph.md#entity-type-filters)
+of the facts reads do. It takes a type's name or an alias. Each namespace the search
+reads resolves the type in its own vocabulary: one where it names no accepted type is
+not searched and `type_check.skipped` names it, and the request answers 422
+`entity_type_unknown` or `entity_type_pending` only when the type resolves in none of
+them. `loom memory-search --entity-type` prints either refusal as the server words it,
+the accepted types included, with each way out it names as a `loom ontology` command:
+`loom ontology list --kind entity_type` lists the namespace's entity types,
+`loom ontology set NAME --kind entity_type --apply` adds one, and
+`loom ontology accept <type> --kind entity_type --apply` accepts the pending one.
+
+The legs read only the rows naming an entity the type rows give the type, under the
+request's agent, user and session. The namespaces the search reads share one read of the
+type rows, made while the query is embedded; the taken-up namespaces and the caller's
+home are each read beside it, the home across the caller's agents as its notes are.
+Where the type covers more than 10,000 entities, or that read passes its row cap, the
+legs read every row and the check below decides alone: `type_check.ranked_only` names
+the namespace, and fewer hits may show. Every hit is then checked on the ranked pool
+before the page is cut: the entities of each row are labelled by the type rows' vote,
+and a row with no entity of the type is dropped and counted in
+`retrieval_work.entity_type_dropped`. Hits that are not memory rows are not served:
+chunks, records, session digests, entity summaries, observations, computed rows,
+governed definitions and promoted shared rows. A search under the filter records no
+[knowledge gap](../../architecture/knowledge-gaps.md).
+
+The check fails closed. When the vote of a namespace passes its row cap, that
+namespace's hits are left out, `type_check.partial` is true and `degraded` names
+`entity_types_capped`; a vocabulary or type read that fails answers 503
+(`ontology_unread`, `entity_types_unread`). The match is on the names a row stores, so
+an entity typed only under another name of its identity cluster is missed here and found
+by a facts read that names it.
+
+`type_check` is in the answer only with the field: `{ranked_only, skipped, partial}`,
+and `explain=true` says the same in `score_explanation`. `taken_up_results` and
+`private_results` hold rows of the type only, each namespace resolving the type for
+itself, and `type_check` names those of them not searched or checked on their ranked
+hits alone; the caller's home is named only to its owner, as their private notes are. A
+request that combines the field with `scope: "shared"` answers 422 `entity_type_scope`
+(a shared row carries no type rows), and one with `recent_first`, `anchor_first`,
+`as_of` or `known_as_of` answers 422 naming the field. Every page of a typed search
+serves the rows its first call kept, with the `type_check` of the search's own pass, not
+of the taken-up or private-note reads beside it, less any namespace the caller no longer
+reads; a page call that sends another `entity_type` answers 422. A server that does not
+know the field answers hits of every type and names it in `ignored_args`: the Python and TypeScript SDKs raise
+`NotAppliedError`, and `loom memory-search --entity-type <type>` prints no hit and exits
+with status 1.
+`search.query` takes the field too and answers its memory section alone
+([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
+
 #### Memories kept for one session, branch or person
 
 A memory tagged `scope:session`, `scope:branch` (with its `branch:<b>` and
@@ -484,6 +552,16 @@ under another key is served too, with `status: superseded`. A hit of `loom_searc
 it in `superseded_by` and when in `superseded_at`; an entry of `memory.list` carries the
 status alone. In a search or an ask with a time field no hit names a successor, and
 `superseded_at` is when the key's next version was committed.
+
+With no time field, `memory.search` and `loom_search` also follow the stored link from the
+facts they found to the ones those replaced, one step back and for at most half of `top_k`:
+"what did we use before chDB?" returns the engine that chDB replaced
+([how they rank](../unified-search.md#replaced-facts)). One that moves up has a
+`rank_score` just below that of the fact that replaced it, and under `explain: true`
+`score_components.replaced_lift` is how far that is above its own. One under a
+`min_similarity` that the request or the namespace's `retrieval_defaults` set does not move
+up. `retrieval_confidence` compares the first hit with the next one that did not move up.
+`memory.ask` serves the replaced facts its own search finds.
 
 A value its writer rewrote under the same key leaves no such row:
 [`memory.history`](./history-and-provenance.md#versions-memoryhistory) lists each version
@@ -750,8 +828,8 @@ from a terminal, `loom memory-search --namespace support --query "deploy window"
 cosine `distance` and `similarity`, `entity_boost`, `rank_score` and `rank`. It scores the
 vector leg alone: no fusion, assembly or reranker, so use it to inspect what the vector
 leg found. It scores today's vectors and refuses a time field (`PAST_TIME_UNSUPPORTED`).
-It runs no review or date check and refuses `reviewed_only: true`, `since` and `until`
-with 422.
+It runs no review, date or type check and refuses `reviewed_only: true`, `since`,
+`until` and `entity_type` with 422.
 When a hit you expected ranks below one you did not, run the search with
 `explain=true`: its `score_components` carry the ranking signals and, after a reranker,
 each row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when it changed the
@@ -759,7 +837,9 @@ order, the row's own fused score (`rank_score_pre_rerank`). A row moved down bec
 linked code changed carries the places it moved (`code_changed_places`), and one moved down
 because it is undecided or applies elsewhere carries `not_here_places`. A key's newest
 row served in the place of a better-ranked row of that key carries `newest_of_key` and,
-in `newest_of_key_lift`, how far the place's score is above its own.
+in `newest_of_key_lift`, how far the place's score is above its own. A replaced fact served
+directly behind the fact that replaced it carries `replaced_lift`, how far that place's
+score is above its own.
 
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
 `loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,
@@ -832,11 +912,11 @@ completion. No later leg reads a held row for what to fetch next, and the answer
 `identifier_chase_added` and `facet_memories_added` count only the rows that stay.
 `memory.ask` drops a held row from both the answer's `results` and its receipt; a read
 outside `memory.ask` still lists it, and an answer as of a past time keeps it in
-`results`. An injected chunk whose parent rows could not be read is held. An answer as of
-a past time holds out of synthesis an `external` hit whose version no attestation of that
-version covers; a shared copy at another time names `imported`, so it is never held
-there. The rows the legs inject by identifier, complete by facet or key prefix and follow
-by key name the class their row stores and whether an attestation binds their text, as a
+`results`. A chunk a leg added whose parent rows could not be read is held. An answer as
+of a past time holds out of synthesis an `external` hit whose version no attestation of
+that version covers; a shared copy at another time names `imported`, so it is never held
+there. The rows the legs add by identifier, complete by facet or key prefix and follow by
+key name the class their row stores and whether an attestation binds their text, as a
 search's fact hits do. A held row still takes one of the slots its leg's read is limited
 to. A stored answer whose window holds a key one of whose rows probation holds is not
 served again.

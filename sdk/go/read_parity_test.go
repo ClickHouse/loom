@@ -58,6 +58,12 @@ var parityCalls = map[string]parityCall{
 	"compliance.export": typedCall(func(ctx context.Context, c *Client, in ComplianceExportInput) (*ComplianceExportOutput, error) {
 		return c.Compliance.Export(ctx, in)
 	}),
+	"content.screen": typedCall(func(ctx context.Context, c *Client, in ContentScreenInput) (*ContentScreenOutput, error) {
+		return c.Content.Screen(ctx, in.Text, WithInput(in))
+	}),
+	"content.screen_terms.list": typedCall(func(ctx context.Context, c *Client, in ContentScreenTermsListInput) (*ContentScreenTermsListOutput, error) {
+		return c.Content.ScreenTermsList(ctx, WithInput(in))
+	}),
 	"context.pack": typedCall(func(ctx context.Context, c *Client, in ContextPackInput) (*ContextPackOutput, error) {
 		return c.Context.Pack(ctx, "", WithInput(in))
 	}),
@@ -87,6 +93,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"erasure.status": typedCall(func(ctx context.Context, c *Client, in ErasureStatusInput) (*ErasureStatusOutput, error) {
 		return c.Erasure.Status(ctx, in.ErasureID, WithInput(in))
+	}),
+	"governance.labelled_list": typedCall(func(ctx context.Context, c *Client, in GovernanceLabelledListInput) (*GovernanceLabelledListOutput, error) {
+		return c.Governance.LabelledList(ctx, in.View, WithInput(in))
 	}),
 	"identity.members_in": typedCall(func(ctx context.Context, c *Client, in IdentityMembersInInput) (*IdentityMembersInOutput, error) {
 		return c.Identity.MembersIn(ctx, in)
@@ -126,6 +135,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"knowledge.source.list_org": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceListOrgInput) (*KnowledgeSourceListOrgOutput, error) {
 		return c.Knowledge.SourceListOrg(ctx, WithInput(in))
+	}),
+	"knowledge.source.locate": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceLocateInput) (*KnowledgeSourceLocateOutput, error) {
+		return c.Knowledge.SourceLocate(ctx, in)
 	}),
 	"knowledge.vector_search_status": typedCall(func(ctx context.Context, c *Client, in KnowledgeVectorSearchStatusInput) (*KnowledgeVectorSearchStatusOutput, error) {
 		return c.Knowledge.VectorSearchStatus(ctx, WithInput(in))

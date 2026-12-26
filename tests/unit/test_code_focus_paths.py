@@ -50,11 +50,11 @@ def test_exact_directory_no_prefix_siblings_and_no_root_boost() -> None:
         focus.priority(p) for p in [_PATH, "src/cart/write.py", "src/cart2/foo.py", "other.py"]
     ] == [0, 1, 2, 2]
     head = [_unit("src/cart2/log.py", 1), _unit(_PATH, 0.95)]
-    assert focus.near_ties(head) == (head, 0)
+    assert focus.near_ties(head) == (head, 0, 0)
     head[1].score = 0.96
-    assert focus.near_ties(head) == (head[::-1], 1)
+    assert focus.near_ties(head) == (head[::-1], 1, 0)
     head.append(_unit("root.py", 0.96))
-    assert focus.near_ties(head) == ([head[1], head[0], head[2]], 1)
+    assert focus.near_ties(head) == ([head[1], head[0], head[2]], 1, 0)
 
 
 @pytest.mark.asyncio

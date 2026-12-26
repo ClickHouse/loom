@@ -4,9 +4,9 @@ reviews and comments, its older comments read a page at a time as an issue's are
 the bodies read, its reviews' included, reach the byte bound; a repository GitHub answers
 null for is no missing pull request, and a query that fails with a server error is asked
 again smaller as the policy allows, the reviews a smaller answer left out asked again by
-themselves at the size asked. Every request goes through
-`tests.unit.github_issues_fake.FakeGitHub`, inside the unit suite's draw scope. Every pull
-request is made up here."""
+themselves at the size asked, and smaller only while that reads more of them. Every
+request goes through `tests.unit.github_issues_fake.FakeGitHub`, inside the unit suite's
+draw scope. Every pull request is made up here."""
 
 from __future__ import annotations
 
@@ -169,3 +169,46 @@ async def test_reviews_a_smaller_answer_left_out_are_asked_again_at_the_size_ask
         fake.queue("/graphql", answer)
     with pytest.raises(page_step.PageStuck, match="pull request reviews at size 100"):
         await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=10**6, policy=stuck)
+
+
+async def test_reviews_past_the_byte_bound_by_themselves_keep_the_detail_s_own(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the reviews' own query passing PAGE_MAX_BYTES gives the pull request up
+    as too large, although its detail query answered smaller with its latest reviews."""
+    clock = ManualClock()
+    monkeypatch.setattr(page_step, "_sleep", clock.async_sleep)
+    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 75_000)
+    fake.issue(REPO, 12, updated=40, pull_request=True)
+    for n in range(70):
+        fake.review(REPO, 12, state="COMMENTED", body=f"{n:03d}" + "x" * 997, minute=n)
+    fake.queue("/graphql", httpx.Response(502))
+    policy = page_step.StepPolicy(floor=1, retries=6)
+    node = await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=10**6, policy=policy)
+    bodies = [r["body"][:3] for r in node["reviews"]["nodes"]]
+    assert bodies == [f"{n:03d}" for n in range(20, 70)]
+    sizes = [json.loads(r.content)["variables"]["last"] for r in fake.requests]
+    # 25, the next size down, would read fewer than the detail did: it is not asked.
+    assert sizes == [100, 50, 100]
+
+
+async def test_reviews_past_the_byte_bound_step_down_while_that_reads_more_than_the_detail(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the reviews' own query passing PAGE_MAX_BYTES keeps the detail's
+    reviews although a smaller size still reads more: the detail answered only at 12, so
+    the reviews asked at 100 by themselves step down to 25 and store those."""
+    clock = ManualClock()
+    monkeypatch.setattr(page_step, "_sleep", clock.async_sleep)
+    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 40_000)
+    fake.issue(REPO, 12, updated=40, pull_request=True)
+    for n in range(70):
+        fake.review(REPO, 12, state="COMMENTED", body=f"{n:03d}" + "x" * 997, minute=n)
+    for _ in range(3):
+        fake.queue("/graphql", httpx.Response(502))
+    policy = page_step.StepPolicy(floor=1, retries=6)
+    node = await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=10**6, policy=policy)
+    bodies = [r["body"][:3] for r in node["reviews"]["nodes"]]
+    assert bodies == [f"{n:03d}" for n in range(45, 70)]
+    sizes = [json.loads(r.content)["variables"]["last"] for r in fake.requests]
+    assert sizes == [100, 50, 25, 12, 100, 25]

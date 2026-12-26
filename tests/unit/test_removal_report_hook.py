@@ -57,7 +57,7 @@ async def test_deleted_for_good_on_a_removed_item_resolves_at_once(world: _World
         "ref": "r_7",
         "reason": "",
         "address": ADDRESS,
-        "discussion": "meeting",
+        "item": "meeting",
     }
     served = reports_app.served_action(world.rows["rep-1"]["resolution_action"])
     assert served is not None and served.model_dump() == {

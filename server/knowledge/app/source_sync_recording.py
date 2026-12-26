@@ -64,10 +64,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
 
-from server.auth import machines
 from server.clients import recording
+from server.core import instances
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.errors import ChecksRequiredError, QuotaExceededError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    QuotaExceededError,
+    SecretRefusedError,
+    ValidationError,
+)
 from server.knowledge.app import (
     discussion_writes,
     document_removals,
@@ -105,6 +110,7 @@ from server.knowledge.domain.sources import (
     json_object,
     mirror_uri_suffix,
     recording_mirrored,
+    source_key,
     source_tag,
     stored_uri,
 )
@@ -134,6 +140,8 @@ LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn 
 _STORE_STOPPED = ("rate_limited", "credential_invalid")
 # The sync-state key naming the full listing `store_deleted` counts from (`_store_deleted`).
 _STORE_DELETED_IN = "store_deleted_in"
+# What `gone` answers for each `recording.recording_state`; None for any other.
+_GONE = {"deleted": True, "not_found": True, "present": False, "no_transcript": False}
 # The statuses after which a mirrored turn records no listing: each stops the source until
 # an admin acts (its credential, the account's user bound), and its copies lapse with it.
 _NO_VOUCH = ("credential_invalid", "too_many_users")
@@ -477,6 +485,7 @@ class ZoomDiscussionSource:
         recording_links: bool,
         fleet_reads_options: bool,
         follows_store: bool = False,
+        scope: recording_scope.RecordingScope | None = None,
     ) -> None:
         self.src = src
         self.session = session
@@ -487,10 +496,13 @@ class ZoomDiscussionSource:
         self.follows_store = follows_store
         self.deleted_to_record: set[str] = set()
         self.store_deleted_count = 0
-        # The source's options; a config this build does not read (one the turn backfill
-        # reads a stored transcript of) takes the defaults.
-        self.scope = recording_scope.stored_or_none(src.config) or recording_scope.RecordingScope(
-            "zoom"
+        # The source's options, `scope` when the caller parsed them already; a config this
+        # build does not read (one the turn backfill reads a stored transcript of) takes the
+        # defaults.
+        self.scope = (
+            scope
+            or recording_scope.stored_or_none(src.config)
+            or recording_scope.RecordingScope("zoom")
         )
         # The options the credential cannot serve, each with the scope it lacks: such an
         # option asks the store nothing. Neither asks it anything either while a process
@@ -691,16 +703,19 @@ class ZoomDiscussionSource:
         return self.render(described, rec, await self.download(rec), new=new)
 
     async def gone(self, address: str) -> bool | None:
-        """True when the store answers that the stored instance is gone (404, code
-        3301); False when it answers with the recording; None when it cannot tell."""
+        """True when the store answers that the stored instance's recording is deleted or
+        in the trash (`recording.recording_answer`: a 404 with code 3301, or its files
+        marked deleted); False when it answers with the recording; None when it cannot
+        tell."""
         uuid = _uuid_of(address)
         if uuid is None:
             return None
+        source = source_key(self.src.org, self.src.namespace, self.src.name)
         try:
-            found = await recording.zoom_recording(self.session.token, uuid)
+            answer = await recording.recording_state(self.session.token, uuid, source=source)
         except recording.VendorError:
             return None
-        return found is None
+        return _GONE.get(answer)
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
@@ -762,8 +777,8 @@ async def _vouch(
     groups the last rewrite of every list left (`_vouched_or_cleared`), is not of `groups`:
     otherwise every list names them already, those this turn wrote included. A list left
     unwritten, or a publication owed, holds the listing back
-    (`source_sync_mirror.write_listing`), and the note that says why leads what the turn's
-    state shows."""
+    (`source_sync_mirror.write_listing`), and the note that says why comes ahead of the
+    turn's error and its other notes (`source_sync_mirror.lead`)."""
     digest = _groups_digest(groups)
     if vouched == digest:
         await source_sync_mirror.write_listing(src, None, result, owed="", vouched=started)
@@ -834,10 +849,11 @@ async def _turn(
         src,
         session,
         recording_links=links,
-        fleet_reads_options=await machines.fleet_at_cached(
+        fleet_reads_options=await instances.fleet_at_cached(
             recording_scope.RECORDING_CONTENT_MIGRATION
         ),
         follows_store=follows_store,
+        scope=rs,
     )
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
@@ -1146,7 +1162,10 @@ async def _without_transcript(
     up as before), none with no route for its format (counted `no_extractor`, with
     nothing fetched), none for a file the listing says is past
     knowledge_stt_max_media_bytes (given up `too_large`, as a Drive file is), and none
-    for an instance the gate's rules keep out (`_kept_out`)."""
+    for an instance the gate's rules keep out (`_kept_out`). An instance whose job failed
+    at its start with a code never submitted again is given up again before anything is
+    read (`media_sources.given_up_for_good`), so a failed read that waits it cannot
+    replace that code and let a later listing pay for its media again."""
     wants_job = source.scope.transcribe and bool(e.media)
     if meta.starts_at is None:  # a start that did not parse: never a job
         return sync.give_up(f, result, "no_transcript")
@@ -1164,6 +1183,8 @@ async def _without_transcript(
             return "unchanged"  # the machine copy stands until the store's transcript comes
         if not media.is_machine(prior["source_revision"]):
             return sync.give_up(f, result, "no_transcript")  # the store's copy stands
+    if reason := media_sources.given_up_for_good(f, result):
+        return sync.give_up(f, result, reason)
     found = e.media[0]
     fmt, media_type = recording.MEDIA_FILE_TYPES[found.file_type]
     try:
@@ -1315,10 +1336,10 @@ async def summary_step(
     summary is read once the store's own transcript replaces the copy. A meeting judged
     with nothing to write in the turn's listing (`judge_in`), at the same transcript and
     listed summary (`recording_summaries.judged_key`), is not judged again, and a new
-    summary past the source's bound waits for room before any of the pass bound is spent,
-    so neither keeps a full listing from completing. Either step costs one of the pass
-    bound, and a store that stopped the turn (its rate limit, a refused token) stops it
-    too."""
+    summary past the source's bound or the org's limit waits for room with none of the
+    pass bound spent, so neither keeps a full listing from completing. Either step costs
+    one of the pass bound, and a store that stopped the turn (its rate limit, a refused
+    token) stops it too."""
     if not source.summaries:
         return True
     written_map = source.written_maps.pop(f["id"], None)
@@ -1354,10 +1375,11 @@ async def summary_step(
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             return False
         copies = {d["source_uri"]: d for d in (prior, kept) if d is not None}
-    run.left -= 1
     judged = await _write_summary(
         src, source, f, meta, result, turn_map=written_map, copies=copies, permissions=permissions
     )
+    if judged != "held":
+        run.left -= 1
     if judged == "settled":
         source.judged[f["id"]] = key
     else:
@@ -1383,9 +1405,11 @@ async def _write_summary(
     transcript was just written with; None takes the stored one, which only a mirrored
     source's copy holds. A summary never undoes its transcript's write: a rate limit or a
     refused token fails the turn, so the next request is not sent; the org's documents
-    limit, reached since its room was read, holds it back as `sync.room_for_new` does; any
-    other failure, participants that cannot be read included, is logged and read again on
-    a later turn."""
+    limit, reached since its room was read, holds it back as `sync.room_for_new` does; a
+    secret policy that refuses its text settles the meeting, as a refused transcript is
+    given up; any other failure, participants that cannot be read included, is logged and
+    read again on a later turn (a `derived_from` refused by a replica the transcript's
+    write has not reached yet among them)."""
     if meta.starts_at is None:
         return ""  # no start to date or title the summary by
     if permissions is None and not recording_mirrored(src):
@@ -1408,8 +1432,10 @@ async def _write_summary(
     except recording.RateLimited:
         result.fail("rate_limited", "rate_limited")
     except QuotaExceededError:  # the org reached its limit since its room was read
-        result.quota_held += 1
-        result.org_room = 0
+        sync.hold_for_quota(result)
+    except SecretRefusedError as e:  # the same text is refused on every turn
+        _summary_failed(f, e)
+        return "settled"
     except recording.VendorError as e:
         if e.status == 401:
             result.fail("credential_invalid", sync.client_error(e))

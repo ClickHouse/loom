@@ -21,6 +21,7 @@ import pytest
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
+from server.core.hashing import sha256_value
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.domain.catalog_card import CardType
 from server.memory.app import after_write, read_batch, served_reads
@@ -93,6 +94,10 @@ RECEIPTED_BEFORE = {
     "memory.list",
     "skill.get",
     "knowledge.links.audit",
+    # Reads every release that serves them receipts: a release a migration behind answers
+    # them as unknown ops.
+    "governance.declassify",
+    "governance.labelled_list",
 }
 # The reads receipted from the coverage migration on (`RECEIPT_COVERAGE_MIGRATION`), which
 # an older release serves with no receipt.
@@ -242,6 +247,63 @@ def test_a_passage_of_a_row_is_left_out_beside_the_row() -> None:
     # alone, the passage is a receipt with no revision, whether its row was noted or not
     assert receipts([passage], notes) == [(passage, NOT_RECORDED)]
     assert receipts([passage], {}) == [(passage, NOT_RECORDED)]
+
+
+def test_a_row_named_by_key_is_left_out_beside_a_version_with_its_hash() -> None:
+    """A row read through both tables, which one part of the answer carries at a version
+    and another names by key. Fails when the answer writes a second receipt for the one
+    revision, or when a receipt that says something else goes with it."""
+    # The same notes stand for two writers' rows of one text under one key: a note names no
+    # writer, so they count as one revision.
+    notes = _notes((MEMORY, "n", "k", Noted(3, SHA)), (MEMORY, "n", "k", Noted(8, SHA)))
+    hit, named = Item(MEMORY, "n", "k", 3), Item(MEMORY, "n", "k")
+    assert receipts([hit, named], notes) == receipts([named, hit], notes) == [(hit, Noted(3, SHA))]
+    # the hit's version is noted as the answer's own: the entry's is the one other note
+    marked = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA, by_version=True)), (MEMORY, "n", "k", Noted(8, SHA))
+    )
+    assert revision_of(named, marked) == Noted(8, SHA)
+    assert receipts([hit, named], marked) == [(hit, Noted(3, SHA))]
+    assert receipts([named, hit], marked) == [(hit, Noted(3, SHA))]
+    # another writer's text under the key: the entry keeps its own revision
+    peer = _notes(
+        (MEMORY, "n", "k", Noted(3, OTHER_SHA, by_version=True)),
+        (MEMORY, "n", "k", Noted(8, SHA)),
+    )
+    assert receipts([hit, named], peer) == [(hit, Noted(3, OTHER_SHA)), (named, Noted(8, SHA))]
+    # no part of the answer carries a version: the hash is all it knows
+    assert receipts([named, named], notes) == [(named, Noted(0, SHA))]
+    # two versions the answer carries are two receipts
+    row = Item(MEMORY, "n", "k", 8)
+    assert receipts([hit, row, named], notes) == [(hit, Noted(3, SHA)), (row, Noted(8, SHA))]
+    # a version of another content, or whose hash no read held, does not say this hash
+    other = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA)),
+        (MEMORY, "n", "k", Noted(8, SHA)),
+        (MEMORY, "n", "k", Noted(9, OTHER_SHA, by_version=True)),
+    )
+    claim, unnoted = Item(MEMORY, "n", "k", 9), Item(MEMORY, "n", "k", 5)
+    assert receipts([claim, unnoted, named], other) == [
+        (claim, Noted(9, OTHER_SHA)),
+        (unnoted, Noted(5)),
+        (named, Noted(0, SHA)),
+    ]
+    # nor does the same hash under another key or namespace
+    elsewhere = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA)),
+        (MEMORY, "n", "k", Noted(8, SHA)),
+        (MEMORY, "n", "copy", Noted(4, SHA)),
+        (MEMORY, "m", "k", Noted(4, SHA)),
+    )
+    copies = [Item(MEMORY, "n", "copy", 4), Item(MEMORY, "m", "k", 4)]
+    assert receipts([*copies, named], elsewhere) == [
+        *((copy, Noted(4, SHA)) for copy in copies),
+        (named, Noted(0, SHA)),
+    ]
+    # a document's stored version with no revision has no hash to be said by another
+    stored = _notes((DOCUMENT, "n", "doc", Noted(0, "", 9)))
+    first, second = Item(DOCUMENT, "n", "doc", 2), Item(DOCUMENT, "n", "doc", 0)
+    assert receipts([first, second], stored) == [(first, Noted(2)), (second, Noted(0, "", 9))]
 
 
 def test_one_receipt_for_each_revision_and_chunk() -> None:
@@ -827,7 +889,8 @@ def test_a_continued_call_with_no_budget_records_only_the_items_its_page_serves(
     """A call that sends `reply_offset` and no `reply_chars` is served whole from its
     position: its answer is held as one under a budget is, so the items earlier pages
     served get no second receipt."""
-    from server.transport.reply_budget import DEFAULT_SHAPE, HTTP_MEASURE, ResumeAt, fit_reply
+    from server.operations.reply_shape import DEFAULT_SHAPE
+    from server.transport.reply_budget import HTTP_MEASURE, ResumeAt, fit_reply
 
     keys = [f"k{i}" for i in range(6)]
 
@@ -1104,6 +1167,8 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page
         "decision.pr_block",
         "memory.inspect",
         "run.get",
+        "governance.declassify",
+        "governance.labelled_list",
         *_CODE_READS,
     }
     assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query", *_CODE_READS}
@@ -2348,7 +2413,8 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     written: list[list[dict[str, Any]]],
 ) -> None:
     """A context pack names a row of its memory stack by key. One read noted the row's
-    search document, at that document's version, and another the memory row."""
+    search document, at that document's version, and another the memory row. The same row
+    printed from a search hit too has one receipt, at the hit's version."""
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 
     def note() -> None:
@@ -2360,6 +2426,9 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     input = ContextPackInput(org="o", namespace="n", agent="a", query="q")
     _run(_op(note, pack, rr.pack_items), input)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 0, SHA)]
+    pack._served_items = [Item(MEMORY, "n", "k"), Item(MEMORY, "n", "k", 8)]
+    _run(_op(note, pack, rr.pack_items), input)
+    assert _receipts(written)[1:] == [_receipt(MEMORY, "n", "k", 8, SHA)]
 
 
 class _Selected:
@@ -2544,6 +2613,160 @@ def test_a_search_hit_its_head_no_longer_serves_leaves_no_receipt(
     ] == [("served", 7, SHA, True), ("copied", 9, SHA, True)]
 
 
+def test_a_hit_whose_leg_noted_nothing_takes_the_hash_its_head_confirms(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row only the lexical leg found, or a page parked: no leg of the op noted it, and
+    the head read confirms the hash of the version its receipt names, the row's own where a
+    whole body was read before the page was parked. A context pack that prints it from that
+    hit and again from its stack has one receipt for it, and keeps the receipt of a stack
+    row whose key a hit of another writer's text shares. Fails when the pack stores a second
+    receipt for one revision, or loses the stack row's."""
+    from server.memory.api.models_context import ContextPackInput, ContextPackOutput
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search_pages
+    from server.memory.app.search import guidance
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        head = {"status": "active", "source_class": "asserted", "tags": [], "files": []}
+        return {key: head | {"version": 9, "content_sha256": SHA} for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    search = MemorySearchInput(org="o", namespace="n", query="q")
+
+    async def handler(_input: ContextPackInput) -> ContextPackOutput:
+        hits = [_fact_hit(key, version=7) for key in ("locked", "shared_key")]
+        first = await guidance.attach_search_guidance(search, hits)
+        cut = [_fact_hit(key, version=7) for key in ("paged", "paged_body")]
+        cut[1]._row_version = 8
+        parked = [search_pages.unparked(search_pages.parked_row(hit)) for hit in cut]
+        page = await guidance.attach_search_guidance(search, parked, parked=True)  # type: ignore[arg-type]
+        stacked = {"locked": SHA, "shared_key": OTHER_SHA, "paged": SHA, "paged_body": SHA}
+        for key, sha256 in stacked.items():
+            rr.note_selected("n", [{"memory_key": key, "version": 9, "content_sha256": sha256}])
+        pack = ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=1)
+        pack._served_items = [rr.hit_item(hit, "n") for hit in (*first, *page)] + [
+            Item(MEMORY, "n", key) for key in stacked
+        ]
+        return pack
+
+    input = ContextPackInput(org="o", namespace="n", agent="a", query="q")
+    _run(rr.records_receipts(rr.pack_items)(handler), input)
+    assert _receipts(written) == [
+        _receipt(MEMORY, "n", "locked", 7, SHA),
+        _receipt(MEMORY, "n", "shared_key", 7, SHA),
+        _receipt(MEMORY, "n", "paged", 7, SHA),
+        _receipt(MEMORY, "n", "paged_body", 8, SHA),
+        _receipt(MEMORY, "n", "shared_key", 9, OTHER_SHA),
+    ]
+
+
+@pytest.mark.parametrize("agent", ["a", "_shared"], ids=["row", "copy"])
+def test_a_later_page_pairs_a_whole_body_with_the_hash_of_its_own_revision(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    """The row was edited between the head read of its guidance and the read of its whole
+    body, and a reply budget then cut the hit. Its later page serves the body while the head
+    holds that text, under the version and hash of the row it was read from. Fails when the
+    receipt pairs that version with the hash of the text before the edit, as a head edited
+    back to it would confirm."""
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app import search_pages
+    from server.memory.app.search import guidance
+
+    edited = sha256_value("edited")
+    head: dict[str, Any] = {"status": "active", "source_class": "asserted", "tags": [], "files": []}
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {key: dict(head) for key in keys}
+
+    async def copy_heads(_org: str, keys: list[tuple[str, str]]) -> Any:
+        return await heads(keys)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "shared_guidance_heads", copy_heads)
+    hit = _fact_hit("k", version=7)
+    hit._row_identity = (agent, "-", "-")
+    hit._guidance_content_sha256, hit._guidance_head_version = SHA, 7
+    row = _row(version=8, value="edited", content_sha256=edited)
+    _serve_whole_bodies(
+        monkeypatch, [hit], {}, rows={"k": row}, copies={"k": (json.dumps("edited"), 8)}
+    )
+    first = [_receipt(MEMORY, "n", "k", 8, edited)]
+    assert _receipts(written) == first
+
+    async def page(input: MemorySearchInput) -> MemorySearchOutput:
+        parked = [search_pages.unparked(search_pages.parked_row(hit))]
+        served = await guidance.attach_search_guidance(input, parked, parked=True)  # type: ignore[arg-type]
+        return MemorySearchOutput(results=served, embedding_model="e")
+
+    handler = rr.records_receipts(rr.search_items)(page)
+    input = MemorySearchInput(org="o", namespace="n", query="q")
+    head.update(version=9, content_sha256=edited)
+    assert [h.content_excerpt for h in _run(handler, input).results] == ["edited"]
+    assert _receipts(written) == first * 2
+    head.update(version=10, content_sha256=SHA)
+    assert _run(handler, input).results == [] and _receipts(written) == first * 2
+
+
+async def test_the_head_read_of_a_hit_notes_its_rows_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit no other read noted, which the answer may then leave out: the run's record
+    takes the label set and removals of its row. Fails when it takes every set the request
+    may read in the shadow, or every removal of the target."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import guidance
+
+    labels = {"n~derived": (41, []), "n": (0, ["e1#4:everyone"])}
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        head = {"status": "active", "tags": [], "files": [], "version": 7, "content_sha256": SHA}
+        columns = ("label_set_id", "reach_removed")
+        return {key: head | dict(zip(columns, labels[key[1]], strict=True)) for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hits = [_fact_hit(namespace, version=7) for namespace in labels]
+    for hit in hits:
+        hit._row_namespace = hit.memory_key
+    with request_work.collect_served() as served:
+        await guidance.attach_search_guidance(
+            MemorySearchInput(org="o", namespace="n", query="q"), hits
+        )
+    assert served.label_sets == {("n~derived", 41)} and served.removals == {"e1#4"}
+    assert served.fallback_shadows == set() and served.fallback_targets == set()
+
+
+async def test_the_head_read_of_a_shared_copy_notes_the_default_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom.shared` holds no label columns and takes no labelled copy, so the run's record
+    takes a shared copy's row as one with no label set and no removal. Fails when it notes
+    the copy as a row whose label columns it has not seen, which makes the record judge its
+    namespace on the fallback."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import guidance
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {}
+
+    async def copy_heads(_org: str, keys: list[tuple[str, str]]) -> Any:
+        head = {"status": "active", "tags": [], "files": [], "version": 7, "content_sha256": SHA}
+        return {key: dict(head) for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "shared_guidance_heads", copy_heads)
+    hit = _fact_hit("k", version=7)
+    hit._row_identity = ("_shared", "-", "-")
+    with request_work.collect_served() as served:
+        kept = await guidance.attach_search_guidance(
+            MemorySearchInput(org="o", namespace="n", query="q"), [hit]
+        )
+    assert kept == [hit] and served.namespaces == {"n"}
+    assert served.label_sets == set() and served.removals == set()
+    assert served.fallback_shadows == set() and served.fallback_targets == set()
+
+
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(
     written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2588,6 +2811,10 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
     from server.memory.api.models_crud import MemoryListInput, MemoryListOutput
+    from server.memory.api.models_declassify import (
+        GovernanceDeclassifyInput,
+        GovernanceLabelledListInput,
+    )
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
     from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput
     from server.memory.api.models_loom_search import SearchInput, SearchOutput
@@ -2776,6 +3003,19 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             [_receipt(LIST_ENTRY, "n", "k", 7)],
         ),
         "skill.get": (lookup, object(), note_skill, [_receipt(SKILL, "n", "deploy-notes", 2, SHA)]),
+        # A dry run and a list note each row whose title they serve, and only those.
+        "governance.declassify": (
+            GovernanceDeclassifyInput(org="o", namespace="n", run="r", drop_namespaces=["legal"]),
+            object(),
+            note_both,
+            row + document,
+        ),
+        "governance.labelled_list": (
+            GovernanceLabelledListInput(org="o", namespace="n", view="rows"),
+            object(),
+            note_both,
+            row + document,
+        ),
         # Each version the page lists, at its version: the history read notes no hash.
         "memory.history": (
             MemoryHistoryInput(**ident, memory_key="k"),
@@ -3033,7 +3273,18 @@ def _record_answers(
             _no_note,
             [_receipt(MEMORY, "n", "k", 7)],
         ),
-        "memory.set": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
+        # An earlier memory listed beside the write, at the version its read noted; the check
+        # that found a peer read no version.
+        "memory.set": (
+            write,
+            MemorySetOutput(
+                version=1,
+                peers=[peer | {"memory_key": "e"}],
+                older=[{"memory_key": "k", "excerpt": "x", "stated": "2026-01-01"}],
+            ),
+            note_row,
+            [_receipt(MEMORY, "n", "e", 0), *row],
+        ),
         # A document resting on the decision the call changed, named by title, at the
         # revision of the row its title was read from.
         "decision.record": (
@@ -3116,9 +3367,11 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
     ops = OPERATIONS_BY_NAME
-    # MCP keeps the extractor audit off, so no session calls it.
-    assert is_hidden("knowledge.links.audit")
-    served = RECEIPTED - {"knowledge.links.audit"}
+    # MCP keeps the extractor audit and a person's labelled output review off, so no
+    # session calls them.
+    hidden = {"knowledge.links.audit", "governance.declassify", "governance.labelled_list"}
+    assert all(is_hidden(name) for name in hidden)
+    served = RECEIPTED - hidden
     assert {name for name in served if not takes_run(ops[name])} == set()
     assert {name for name in served if stamps_run(ops[name])} == _WRITES
     assert {name for name in served if not ops[name].read_only} == _WRITES
@@ -3168,6 +3421,8 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
             "knowledge.get",
             "skill.get",
             "knowledge.links.audit",
+            "governance.declassify",
+            "governance.labelled_list",
         }
         if name not in lookups:
             rr.note_memory("n", "not_served", version=2, sha256=OTHER_SHA)

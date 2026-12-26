@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any, Literal
 
 from server.core import label_scope, pg
@@ -290,6 +291,36 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
     )
 
 
+async def duplicate_rings(
+    org: str, label: label_scope.LabelScope, *, limit: int | None = None, ch: Any = None
+) -> list[str]:
+    """The memory_ids of the live duplicates `label` admits whose chain of canonicals comes
+    back to them (a names b, b names a), ring after ring. Updates that exchange texts at
+    once leave one, each judged against the text the other is replacing, and so does a
+    rollback of one key of a move and its way back. No row of a ring is served and none is
+    gone, so a test of each row's canonical alone does not find it. `limit` stops before the
+    ring that would pass it, the first one excepted: once a part of a ring is served, the
+    rest is no ring and stays hidden behind another fact."""
+    import server.memory.store as memory_repo
+
+    canonical_of = await memory_repo.chained_duplicates(org, label, ch=ch)
+    rings: list[str] = []
+    walked: set[str] = set()
+    for start in canonical_of:
+        path: list[str] = []
+        at = start
+        while at in canonical_of and at not in walked:
+            walked.add(at)
+            path.append(at)
+            at = canonical_of[at]
+        if at in path:
+            ring = path[path.index(at) :]  # what comes before it leads into the ring
+            if limit is not None and rings and len(rings) + len(ring) > limit:
+                break
+            rings += ring
+    return rings
+
+
 async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupListOutput:
     """List status='duplicate' clusters under a namespace.
 
@@ -448,7 +479,7 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
 
         def _leave(head: MemoryRow) -> bool:
             if still is not None and not still(head):
-                return True  # no longer the pair: a 404, whatever its lock
+                return True  # no longer the row the decision names, whatever its lock
             _lock.assert_unlocked(head, "delete", op="memory.dedup_resolve")
             return False
 
@@ -460,6 +491,9 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
 
     def _this_pair(head: MemoryRow) -> bool:
         return head.status == "duplicate" and head.duplicate_of == canon_row.memory_id
+
+    def _same_text(head: MemoryRow) -> bool:
+        return head.content_sha256 == canon_row.content_sha256
 
     async def _clear_flag() -> None:
         if not await memory_repo.clear_duplicate_tag(
@@ -481,7 +515,10 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
         _lock.assert_unlocked(canon_row, "delete", op="memory.dedup_resolve")
         await protection_gate.refuse_early([canon_row], "delete")
         await _clear_flag()
-        canonical_tombstoned = await _tombstone(canon_row)  # False: deleted since
+        # False for a canonical deleted or rewritten since, and for one that kept changing:
+        # with the flag cleared, the request sent again would find no pair.
+        with suppress(pg_memory.AdmissionContendedError):
+            canonical_tombstoned = await _tombstone(canon_row, still=_same_text)
     elif input.decision == "keep_both":
         await _clear_flag()
 
@@ -598,9 +635,9 @@ async def handle_memory_dedup_collapse(
     vector sort. Re-emitting those mirror rows with `status='duplicate'` (a
     versioned insert, the `supersede_duplicates` pattern) lets the leg's own
     predicate skip them before the sort. `dry_run` (the default) reports the
-    pairs, the orphans (canonical no longer active — see
-    `memory.resolve_orphan_duplicates`) and the stale mirror rows without
-    writing. WRITER-callable: it changes no value, key or lifecycle state.
+    pairs, the orphans (canonical not active: gone, conflicted or itself a duplicate)
+    and the stale mirror rows without writing. WRITER-callable: it changes no value,
+    key or lifecycle state.
     """
     import server.memory.store as memory_repo
 

@@ -107,6 +107,9 @@ _CALLERS = {
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
     "through a claim",
+    "server/knowledge/app/pg_delivery.py": "reads a claimed delivery's key again to open "
+    "the row its claim locked, which is all it sends: the rotation that sealed that row "
+    "committed before the claim did",
     "server/knowledge/app/pg_serving.py": "filters what a knowledge search serves; sends nothing",
     "server/knowledge/app/texts_boot.py": "the upgrade's copy step pages the heads by key; "
     "each page's copy and strip run in their own transaction; sends nothing",
@@ -162,6 +165,9 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
+    "server/memory/app/proposals_ops.py": "the barrier only holds memory.proposals until "
+    "ClickHouse has the queue's rows and refuses it while a delivery is parked; a list to "
+    "the caller, sends nothing",
     "server/memory/app/records.py": "the heads `memory.record.query` serves (sends nothing); "
     "a record rewrite's Postgres step only leaves records out of its ClickHouse insert, whose "
     "rows were read from ClickHouse, and commits the head it rewrites first",
@@ -172,7 +178,7 @@ _CALLERS = {
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
     "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
-    "not serve, and dates the rest; sends nothing",
+    "not serve, and dates and classes the rest for the hit; sends nothing",
     "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
     "against; sends nothing",
     "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
@@ -199,6 +205,8 @@ _CALLERS = {
     "copy's head check reads durably before it tombstones the copy",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
+    "server/memory/store/lookups.py": "the classes of a chunk's parent rows: the class a "
+    "served chunk names, and whether memory.ask holds it out of its answer; sends nothing",
     "server/memory/store/past_time.py": "the heads decide whether a read at another time "
     "serves a key's history; sends nothing",
     "server/memory/store/pg_publish.py": "the policy generations a commit holds, which it "

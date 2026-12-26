@@ -207,7 +207,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
     org = unique_org("labels")
     await _read(org, "tok:jti-p::", PERSON, *(f"repo{i:02}" for i in range(20)))
     ctx = labels.WriteContext(org, "c", OPERATIONS_BY_NAME["memory.set"], None, PERSON, "")
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_: ctx))
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_, **__: ctx))
     body = MemorySetInput(
         org=org,
         namespace="c",
@@ -222,7 +222,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
         source_resource_id="ticket-7",
     )
     out = await write.handle_memory_set_op(body)
-    assert (out.label_checked, out.label_unchecked_reason) == (True, "")
+    assert out.label_checked is True
     identity = memory_repo.Identity(
         org=org, namespace="c", agent="a", user_id="u1", session_id="s1"
     )

@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._item_links import Link, write_links
@@ -217,7 +218,6 @@ async def _delivered(ch_client: Any, corpus: Corpus) -> None:
 async def synced_issues_corpus(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Any]:
-    from server.auth import machines
     from server.auth.context import current_auth, set_current_auth
     from server.core.ch import set_query_tag
     from server.settings import settings
@@ -264,7 +264,7 @@ async def synced_issues_corpus(
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     monkeypatch.setattr(settings, "tracker_live_serve", True)
     before = current_auth()

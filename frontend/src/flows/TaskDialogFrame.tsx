@@ -72,19 +72,22 @@ export function CancelButton({ label = "Cancel", disabled = false }: { label?: s
   );
 }
 
-/** Click UI has no date-time field (its DatePicker picks a date only), so this one is native. */
+/** Click UI has no date-time field (its DatePicker picks a date only), so this one is native.
+ *  `step` is in seconds: 1 picks seconds too, the browser's default picks minutes. */
 export function DateTimeField({
   id,
   label,
   value,
   onChange,
   disabled = false,
+  step,
 }: {
   id: string;
   label: ReactNode;
   value: string;
   onChange: (v: string) => void;
   disabled?: boolean;
+  step?: number;
 }) {
   return (
     <div>
@@ -95,6 +98,7 @@ export function DateTimeField({
         id={id}
         type="datetime-local"
         value={value}
+        step={step}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
       />

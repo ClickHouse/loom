@@ -5,12 +5,16 @@ After the user's saga steps for the documents' chunks, their vector copies, thei
 rows and the documents themselves, the census counts no row of the user; the `ivf`
 namespace holds one generation, with the ids it had, each centroid the mean of the rows
 its cluster holds now and the clusters only the erased user filled emptied; and a search
-of each namespace ranks the other user's documents as before.
+of each namespace ranks the other user's documents as before. A user erased while an
+`hnsw` build waits for its graphs in the staging table, or right before or after the
+build swaps its staging partition into the index table, leaves no row of the user in
+either table, and the build begun again is ready with the other user's chunks alone.
 
 A defect these fail on: a statement ClickHouse refuses (the namespaces and clusters that
 hold the user's copy rows, the means of the rows left, the generations held, the
-deletes, the drops); a copy or index row of the user left in a namespace of any method;
-a centroid that still counts an erased vector, or one moved off the mean of the rows its
+deletes, the drops); a copy, staging or index row of the user left in a namespace of any
+method; a swap that moves the user's staged rows into the index table after the drop; a
+centroid that still counts an erased vector, or one moved off the mean of the rows its
 cluster holds; an older generation left stored; and a row of the other user deleted.
 
 The documents are written in the test's process with their copy, under a model name of
@@ -23,13 +27,15 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from typing import Any
 
 import numpy as np
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import get_client
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import ivf, methods
+from server.core.vectors.index import ivf, methods, staging
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
@@ -56,6 +62,7 @@ ERASED, KEPT = "alice", "bob"
 # Each user's subjects, and documents a subject.
 WRITTEN = {ERASED: (len(SUBJECTS), 4), KEPT: (len(SUBJECTS) - 1, 6)}
 DOCUMENTS = sum(subjects * each for subjects, each in WRITTEN.values())
+KEPT_DOCUMENTS = WRITTEN[KEPT][0] * WRITTEN[KEPT][1]
 STEPS = (
     "chunks.supersede",
     "chunk_terms.erase",
@@ -155,7 +162,7 @@ async def _cluster(org: str, namespace: str, written: Written) -> None:
     )
     cents = await ivf_routers.load_generation(org, namespace, model, "2:a1")
     assert cents is not None
-    await _vector_index.copy_until_ready(org, namespace, model=model, cents=cents)
+    await _vector_index.copy_counted(org, namespace, model=model)
     built = json.dumps({"method": vi.IVF})
     await index_state.write_build(
         DOCUMENT_INDEX, org, namespace, vi.READY, detail=built, actor=ACTOR
@@ -172,7 +179,7 @@ async def _scope(org: str) -> None:
         if method == vi.IVF:
             await _cluster(org, method, written)
             continue
-        await _vector_index.copy_until_ready(org, method, model=model)
+        await _vector_index.copy_counted(org, method, model=model)
         if method == vi.HNSW:
             state = await _vector_index.build_until_ready(org, method, model=model)
             assert state.detail["rows"] == DOCUMENTS, state.detail
@@ -230,6 +237,16 @@ async def _residue(org: str) -> dict[str, int]:
     return {table: n for table, n in found.items() if n}
 
 
+async def _erase(org: str) -> None:
+    """The saga's steps for these tables, in its order."""
+    assert [name for name, _step in saga_steps.USER_STEPS if name in STEPS] == list(STEPS)
+    await memory_steps.delete_chunks_by_user(org, ERASED)
+    await saga_steps._step_erase_chunk_terms_by_user(org, ERASED, sleep=_no_wait)
+    await saga_steps._step_delete_chunk_ivf_by_user(org, ERASED, sleep=_no_wait)
+    await saga_steps._step_drop_chunk_vectors_by_user(org, ERASED, sleep=_no_wait)
+    await saga_steps._step_delete_documents_by_user(org, ERASED)
+
+
 async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_method(
     model: str,
 ) -> None:
@@ -246,13 +263,7 @@ async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_m
     }
     assert alone, "no cluster holds the erased user's rows alone"
 
-    # the saga's steps for these tables, in its order
-    assert [name for name, _step in saga_steps.USER_STEPS if name in STEPS] == list(STEPS)
-    await memory_steps.delete_chunks_by_user(org, ERASED)
-    await saga_steps._step_erase_chunk_terms_by_user(org, ERASED, sleep=_no_wait)
-    await saga_steps._step_delete_chunk_ivf_by_user(org, ERASED, sleep=_no_wait)
-    await saga_steps._step_drop_chunk_vectors_by_user(org, ERASED, sleep=_no_wait)
-    await saga_steps._step_delete_documents_by_user(org, ERASED, sleep=_no_wait)
+    await _erase(org)
 
     assert await _residue(org) == {}
     assert await _kept_rows(org) == kept
@@ -283,3 +294,73 @@ async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_m
             assert cid in alone and not generation.matrix[at].any(), cid
         else:
             assert float(generation.matrix[at] @ _unit_mean(left)) > 1 - 1e-3, cid
+
+
+async def _graph_namespace(org: str) -> None:
+    """One namespace whose method is `hnsw`, holding both users' documents."""
+    await index_state.write_method(DOCUMENT_INDEX, org, vi.HNSW, vi.HNSW, actor=ACTOR)
+    await _write(org, vi.HNSW)
+
+
+async def _rebuilt_without_the_user(org: str, model: str) -> None:
+    """The build the erasure began again reaches `ready` with the other user's chunks
+    alone, and the census still counts no row of the erased user."""
+    ready = await _vector_index.build_until_ready(org, vi.HNSW, model=model)
+    assert ready.detail["rows"] == KEPT_DOCUMENTS, ready.detail
+    assert await _residue(org) == {}
+
+
+async def test_a_user_erased_while_the_graphs_build_leaves_no_row_of_the_user(
+    model: str,
+) -> None:
+    """The user is erased while the namespace's build waits for the mutation that builds
+    its graphs in the staging table: the step finds the namespace by its staging rows and
+    drops them before the index rows, so no row of the user is left in either table."""
+    org = unique_org("erase-staged")
+    await _graph_namespace(org)
+    await _vector_index.build_until(
+        org, vi.HNSW, model=model, done=lambda s: s.detail.get("phase") == vi.PHASE_MATERIALIZE
+    )
+    assert "loom.chunk_vectors_staging" in await _residue(org)
+
+    await _erase(org)
+
+    assert await _residue(org) == {}
+    await _rebuilt_without_the_user(org, model)
+
+
+@pytest.mark.parametrize("swap", ["after the drop", "before the drop"])
+async def test_a_swap_racing_a_user_erasure_leaves_no_row_of_the_user(
+    model: str, monkeypatch: pytest.MonkeyPatch, swap: str
+) -> None:
+    """The erasure lands after the build last read that the state still asks for it,
+    with the build's staging rows filled before the user's chunks were removed: right
+    before the build swaps its staging partition into the index table, or right after.
+    The step drops the staging partition first, so a swap after the drop moves no row,
+    and one before it moves rows the index table's drop then removes."""
+    org = unique_org("erase-swap")
+    await _graph_namespace(org)
+    replace = staging.replace
+    erased: list[str] = []
+
+    async def racing(spec: vi.IndexSpec, pid: str, **kw: Any) -> None:
+        if erased:
+            await replace(spec, pid, **kw)
+            return
+        erased.append(pid)
+        if swap == "before the drop":
+            await replace(spec, pid, **kw)
+        await _erase(org)
+        if swap == "after the drop":
+            await replace(spec, pid, **kw)
+
+    monkeypatch.setattr(staging, "replace", racing)
+    try:
+        await _vector_index.build_until(org, vi.HNSW, model=model, done=lambda _s: bool(erased))
+    except DatabaseError:
+        # A ClickHouse that refuses to swap in a partition the drop emptied stops the
+        # turn there, as it stops a pass.
+        assert erased and swap == "after the drop"
+
+    assert await _residue(org) == {}
+    await _rebuilt_without_the_user(org, model)

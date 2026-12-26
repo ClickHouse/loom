@@ -2,7 +2,7 @@
 // OpenAI's chat request and its streamed chunks. Loom stores no conversation, so each turn
 // sends every earlier message. A refusal before the stream starts is the request's ApiError;
 // one after it starts is an error event, thrown here as an ApiError too.
-import { request } from "../api";
+import { post, request } from "../api";
 import type { ReadCoverage } from "./knowledge";
 import { ApiError } from "../lib/errors";
 import { isRecord } from "../lib/guards";
@@ -32,7 +32,7 @@ export interface ChatMessage {
 }
 
 /** One citation of a finished answer, as the server checked it against Loom: `ref` is the
- *  memory key, document source, documentation page or code path it names. */
+ *  memory key, document source, documentation page, code path or live operation it names. */
 export interface Citation {
   kind: string;
   text: string;
@@ -52,6 +52,14 @@ export interface Citation {
   dateKind?: "created" | "modified" | "";
   /** The namespace the read found it in. */
   namespace?: string;
+  /** A verified live citation's call: its operation (`<namespace>/<live source>/<operation>`)
+   *  and that operation's title ("" when the answer did not offer it), when the rows were
+   *  read, how many its reply carried, and whether it answered every row. */
+  operation?: string;
+  operationTitle?: string;
+  fetchedAt?: string;
+  rowCount?: number | null;
+  complete?: boolean;
 }
 
 /** One leg of an answer's coverage (server/core/read_envelope.py): a state or reason this
@@ -180,11 +188,34 @@ export interface Completion {
   costUsd: number | null;
   costStatus: "reported" | "estimated" | "unknown";
   durationMs: number;
+  /** The run a label names; absent from a completion that carries none. */
+  runId?: string;
+  /** Whether the answer's run takes a label (`submitAnswerFeedback`); absent from a server
+   *  that does not say, which predates answer feedback. */
+  feedbackRecorded?: boolean;
+  /** The characters a label's note may hold then, 0 when the run takes none; absent with
+   *  `feedbackRecorded`. */
+  feedbackNoteChars?: number;
 }
 
 /** `v` when it is a finite number of zero or more, else null. */
 export const amountOf = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+
+/** A completion's run: its id when it is a non-empty string, and whether it takes a label,
+ *  with the characters a note may hold, when that is a boolean; each absent otherwise. */
+export function runOf(
+  runId: unknown,
+  recorded: unknown,
+  noteChars: unknown,
+): Pick<Completion, "runId" | "feedbackRecorded" | "feedbackNoteChars"> {
+  return {
+    ...(typeof runId === "string" && runId ? { runId } : {}),
+    ...(typeof recorded === "boolean"
+      ? { feedbackRecorded: recorded, feedbackNoteChars: amountOf(noteChars) ?? 0 }
+      : {}),
+  };
+}
 
 /** The completion `loom.done` carried; null when it holds no time. A cost with a status this
  *  dashboard does not know, or none, reads as unknown. */
@@ -194,24 +225,58 @@ export function completionOf(raw: unknown): Completion | null {
   if (durationMs === null) return null;
   const cost = amountOf(raw.cost_usd);
   const status = raw.cost_status === "reported" || raw.cost_status === "estimated" ? raw.cost_status : null;
+  const run = runOf(raw.run_id, raw.feedback_recorded, raw.feedback_note_chars);
   return cost !== null && status
-    ? { costUsd: cost, costStatus: status, durationMs }
-    : { costUsd: null, costStatus: "unknown", durationMs };
+    ? { costUsd: cost, costStatus: status, durationMs, ...run }
+    : { costUsd: null, costStatus: "unknown", durationMs, ...run };
+}
+
+/** The labels an answer's run can hold; a submit also takes `retracted`, which withdraws
+ *  the caller's label. */
+export const ANSWER_LABELS = ["correct", "partly_correct", "wrong", "unsure"] as const;
+export type AnswerLabel = (typeof ANSWER_LABELS)[number];
+
+/** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
+ *  label with `retracted`. The label is stored under the person the session stands for and
+ *  replaces their earlier one; a run the caller cannot read answers as missing.
+ *  `drafts_opened` counts the review drafts a person's `wrong` holds on the items the
+ *  answer cited; a server a release behind sends none. */
+export async function submitAnswerFeedback(
+  body: { org: string; run_id: string; label: AnswerLabel | "retracted"; note?: string },
+  signal?: AbortSignal,
+): Promise<{
+  run_id: string;
+  label: AnswerLabel | "retracted";
+  labeler_kind: string;
+  recorded_at: string;
+  drafts_opened?: number;
+}> {
+  return post("/v1/assistant.feedback.submit", body, signal);
+}
+
+/** What an answer read of its namespace set: the namespaces, home first, and how many of
+ *  the set it left out, never named. `read` is null from a server that sends neither, a
+ *  release behind, which reads the home namespace only. */
+export interface SetRead {
+  read: string[] | null;
+  unread: number;
 }
 
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
-   *  the server neither serves nor documents, what it read, what its searches covered, and
-   *  what its reads covered (null from a server that sends none), once its text is complete. */
+   *  the server neither serves nor documents, what it read, what its searches covered,
+   *  what its reads covered (null from a server that sends none), and what it read of its
+   *  namespace set, once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
     unknownNames: string[],
     read: { steps: Step[]; cut: boolean; listed: boolean },
     scope: AnswerScope,
-    coverage?: ReadCoverage | null,
+    coverage: ReadCoverage | null,
+    set: SetRead,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
@@ -221,6 +286,72 @@ export interface ChatHandlers {
   /** How the answer ran, once its checks passed (`loom.done`; a server that sends none
    *  never calls it). */
   onDone?: (completion: Completion) => void;
+  /** Each chart of the answer, in order, once its checks passed (`loom.chart`; a server
+   *  that sends none never calls it). */
+  onChart?: (chart: Chart) => void;
+  /** The charts the answer declared and left out, before `onCitations`; called only when
+   *  there are some. */
+  onChartsDropped?: (dropped: ChartDropped[]) => void;
+}
+
+/** The marks a chart may take (server/assistant/api/models.py). */
+export const CHART_MARKS = ["bar", "line", "point", "arc"] as const;
+export type ChartMark = (typeof CHART_MARKS)[number];
+export const isChartMark = (v: unknown): v is ChartMark => (CHART_MARKS as readonly unknown[]).includes(v);
+
+/** One chart an answer declared over the rows of its own query result: its title, its mark,
+ *  the result columns it plots on x and y and splits into series by (`color`), the digest of
+ *  the result, how many rows it plots, whether a count is at least the one shown, and its
+ *  Vega-Lite spec, which `chartModel` checks before anything is drawn. */
+export interface Chart {
+  title: string;
+  mark: ChartMark;
+  x: string;
+  y: string;
+  color: string | null;
+  receipt: string;
+  points: number;
+  lowerBound: boolean;
+  spec: unknown;
+}
+
+/** A chart the answer declared and left out, and the server's reason. */
+export interface ChartDropped {
+  title: string;
+  reason: string;
+}
+
+/** The chart a `loom.chart` event carries, its spec untouched; null when a field is missing
+ *  or of the wrong type. */
+export function chartOf(raw: unknown): Chart | null {
+  if (!isRecord(raw)) return null;
+  const { title, mark, x, y, color, receipt, points, lower_bound } = raw;
+  if (typeof title !== "string" || !isChartMark(mark)) return null;
+  if (typeof x !== "string" || typeof y !== "string" || typeof receipt !== "string") return null;
+  if (!(color === undefined || color === null || typeof color === "string")) return null;
+  if (typeof points !== "number" || !Number.isInteger(points) || points < 0 || typeof lower_bound !== "boolean")
+    return null;
+  return {
+    title,
+    mark,
+    x,
+    y,
+    color: color ?? null,
+    receipt,
+    points,
+    lowerBound: lower_bound,
+    spec: raw.spec,
+  };
+}
+
+/** The entries of a `charts_dropped` list whose title and reason are text; [] for any other
+ *  value. */
+export function droppedOf(raw: unknown): ChartDropped[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((d) =>
+    isRecord(d) && typeof d.title === "string" && typeof d.reason === "string"
+      ? [{ title: d.title, reason: d.reason }]
+      : [],
+  );
 }
 
 function citationOf(raw: unknown): Citation | null {
@@ -237,7 +368,22 @@ function citationOf(raw: unknown): Citation | null {
     date: textOf(raw.date),
     dateKind: raw.date_kind === "created" || raw.date_kind === "modified" ? raw.date_kind : "",
     namespace: textOf(raw.namespace),
+    ...(raw.kind === "live" && {
+      operation: textOf(raw.operation),
+      operationTitle: textOf(raw.operation_title),
+      fetchedAt: textOf(raw.fetched_at),
+      rowCount: typeof raw.row_count === "number" ? raw.row_count : null,
+      complete: raw.complete === true,
+    }),
   };
+}
+
+function setReadOf(chunk: Record<string, unknown>): SetRead {
+  const read = Array.isArray(chunk.namespaces_read)
+    ? chunk.namespaces_read.filter((n): n is string => typeof n === "string")
+    : null;
+  const unread = chunk.namespaces_unread_count;
+  return { read, unread: typeof unread === "number" && unread > 0 ? unread : 0 };
 }
 
 /** An error event's payload as an ApiError; `status` 0 says it came inside the stream. */
@@ -266,6 +412,8 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
   if (!isRecord(chunk)) return false;
   if (chunk.error) throw streamError(chunk.error, requestId);
   if (chunk.object === "loom.citations") {
+    const dropped = droppedOf(chunk.charts_dropped);
+    if (dropped.length > 0) on.onChartsDropped?.(dropped);
     const all = Array.isArray(chunk.citations) ? chunk.citations : [];
     on.onCitations?.(
       all.map(citationOf).filter((c): c is Citation => c !== null),
@@ -279,7 +427,13 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
         chunk.not_checked,
       ),
       coverageOf(chunk.coverage),
+      setReadOf(chunk),
     );
+    return false;
+  }
+  if (chunk.object === "loom.chart") {
+    const chart = chartOf(chunk.chart);
+    if (chart) on.onChart?.(chart);
     return false;
   }
   if (chunk.object === "loom.step") {
@@ -304,17 +458,20 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
 }
 
 /** Ask the assistant in `namespace`, with the whole conversation in `messages` (its last is
- *  the question). Resolves when the answer ends; an abort of `signal` closes the request
- *  and rejects with the abort. */
+ *  the question). `namespaces`: the namespaces it reads besides `namespace`, sent in the
+ *  body's `loom` object ([] reads `namespace` alone); omitted, the server reads the
+ *  namespace's default set. Resolves when the answer ends; an abort of `signal` closes the
+ *  request and rejects with the abort. */
 export async function streamAssistantChat(
   namespace: string,
   messages: ChatMessage[],
   on: ChatHandlers,
   signal: AbortSignal,
+  { namespaces }: { namespaces?: string[] } = {},
 ): Promise<void> {
   const r = await postStreaming(
     CHAT_PATH,
-    { stream: true, messages },
+    { stream: true, messages, ...(namespaces && { loom: { namespaces } }) },
     { "X-Loom-Namespace": namespace, Accept: "text/event-stream" },
     signal,
   );

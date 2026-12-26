@@ -70,7 +70,8 @@ def copied_of(*stored: str) -> str:
 # digest, an entity summary and a current-state observation (`chunk_class`,
 # `summary_sources._classed`), and a governed definition (`definitions._name_class`),
 # which no `source` marks. Any other hit's '' names no class (a row that stores none, a
-# record, a computed date interval) and is read as copied text.
+# computed date interval) and is read as copied text; a record hit names the class its
+# typed record is read by (`fenced_class`).
 COPIED_FORM_SOURCES: Final[frozenset[str]] = frozenset(
     {"chunk", "summary", "entity_summary", "observation"}
 )
@@ -283,6 +284,9 @@ EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
 CURATOR_ACTOR: Final = "process:curator"
 # The suggestion pass's own principal when a job names no enqueuer.
 LINK_SUGGESTIONS_ACTOR: Final = "process:link-suggestions-worker"
+# The writer of the review drafts a person's `wrong` label on an assistant answer files;
+# each draft names the labeler as its reporter.
+ANSWER_FEEDBACK_ACTOR: Final = "process:answer-feedback"
 
 
 @contextmanager
@@ -319,25 +323,34 @@ def cli_actor(command: str) -> str:
 # server/ is one of these, or a `loom` command's (tests/unit/test_model_call_writers.py).
 # A source's identity stream, which records the source's users as entity records.
 IDENTITY_STREAM_ACTOR: Final = "process:identity-stream"
+# An entity catalogue's refresh, which records a live operation's rows as entity records.
+ENTITY_CATALOG_ACTOR: Final = "process:entity-catalog"
 PIPELINE_ACTORS: Final = frozenset(
     {
         IDENTITY_STREAM_ACTOR,
+        ENTITY_CATALOG_ACTOR,
         "process:memory_refusal",
         "process:session_contrast",
         # The rewrite of the stored meeting maps a namespace's attribution opt-out names.
         "process:attribution-opt-out",
+        # The online answer judge's rows (`answer_judge.JUDGE_ACTOR`).
+        "process:answer-judge",
+        ANSWER_FEEDBACK_ACTOR,
         EXTRACTION_WORKER_ACTOR,
         "process:boot-copy",
         "process:budget_warning",
         "process:capture_review",
+        "process:code-vector-index",
         "process:code_coverage_notify",
         # The code-repos refresher's decision of a branch's inheritance.
         "process:code_inheritance",
         "process:code_rename",
         "process:consolidation",
+        "process:conversations-vector-index",
         "process:copy-rule-runs",
         CURATOR_ACTOR,
         "process:embedding-rebuild",
+        "process:entities-vector-index",
         # The alias rows an entity address decision owns, and the suggestion rows it settles.
         "process:entity-decision",
         # The entity suggestion pass's suggestion rows.
@@ -348,6 +361,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        # The label upkeep worker's summary entries (`label_upkeep.ACTOR`).
+        "process:label-upkeep",
         LINK_SUGGESTIONS_ACTOR,
         # The live_registration_check worker's notice of a refused live source.
         "process:live_check",
@@ -358,6 +373,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:memory-refusals",
         "process:memory-vector-index",
         "process:namespace_reminder",
+        "process:other-vector-index",
         "process:period_digest",
         "process:proposal_policy",
         "process:session_brief",
@@ -365,6 +381,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:task_lease_sweep",
         "process:tracker-github-feed",
         "process:tracker-linear-feed",
+        "process:tracker-vector-index",
         "process:user_corrections",
     }
 )

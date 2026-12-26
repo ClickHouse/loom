@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, machines
-from server.core import keyed_hash
+from server.auth import aliases
+from server.core import instances, keyed_hash
 from server.memory.app import entity_key, person_identity
 
 # Taken at import, before the conftest's autouse fixture replaces the module attribute.
@@ -193,9 +193,9 @@ async def test_a_store_id_that_is_no_upstream_author_id_links_nothing(world: Wor
 
 async def test_a_name_never_identifies_anyone(world: World) -> None:
     """A participant known only by the name `Ada Ruiz` hands identification no
-    identifier, and a store id whose record holds only that name links nothing, though
-    another record named `Ada Ruiz` holds a verified email: the store answers no keys for
-    a record with names only."""
+    identifier, and a store id the store answers no keys for links nothing, though another
+    store id's record holds a verified email. That the store answers none for a record
+    with names only is test_entity_records_store_ids.py's."""
     world.records["U02ADA"] = (_key("ada@example.com"),)
     by_name, named_only = await person_identity.identify(
         ORG, [ParticipantRef(), member("U01ADA")], scope=SCOPE
@@ -267,19 +267,23 @@ async def test_before_the_fleet_runs_the_mark_nothing_is_identified_or_read(
 
 
 async def test_an_unloaded_entity_key_identifies_no_one_and_raises_nothing(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The call logs one warning, and no counts line besides it."""
+
     async def unavailable() -> None:
         raise keyed_hash.EntityKeyUnavailable("drawing", retry_after_s=5)
 
     monkeypatch.setattr(entity_key, "ensure", unavailable)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
-    found = await person_identity.identify(
-        ORG, [ana(email_verified=True), member("U01ADA")], scope=SCOPE
-    )
+    with caplog.at_level(logging.INFO, logger=person_identity.log.name):
+        found = await person_identity.identify(
+            ORG, [ana(email_verified=True), member("U01ADA")], scope=SCOPE
+        )
     assert found == [PersonIdentity()] * 2
     assert world.reads == []
     assert world.counter.by_basis() == {"unavailable": 2}
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
 
 
 async def test_a_failed_record_read_keeps_the_own_emails_key(
@@ -295,7 +299,9 @@ async def test_a_failed_record_read_keeps_the_own_emails_key(
     assert with_email == PersonIdentity((_key("ada@example.com"),), frozenset({"email"}))
     assert without == PersonIdentity()
     assert world.counter.by_basis() == {"email": 1, "unavailable": 2}
-    assert "unavailable=2" in caplog.text and "example.com" not in caplog.text
+    # the read's own warning, and no counts line besides it: the metric counts the ids
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "example.com" not in caplog.text
 
 
 async def test_calls_that_share_their_records_read_each_store_id_once(world: World) -> None:
@@ -327,6 +333,22 @@ async def test_a_failed_record_read_is_not_kept(world: World) -> None:
     assert len(world.reads) == 2
 
 
+async def test_the_linked_keys_read_is_the_one_identify_makes_and_raises_when_it_fails(
+    world: World,
+) -> None:
+    """The person erasure's preview reads the keys of the records the person's ids name
+    as a participant is linked, but a failed read raises there, never answering no link."""
+    world.records["U01ADA"] = (_key("ada@example.com"),)
+    found = await person_identity.linked_keys(ORG, SCOPE, ["U01ADA", "U02BO"])
+    assert found == {"U01ADA": (_key("ada@example.com"),)}
+    assert [(r["namespace"], r["kinds"], r["origin"]) for r in world.reads] == [
+        (SCOPE.namespace, ["employee"], SCOPE.origin)
+    ]
+    world.fail_read = True
+    with pytest.raises(RuntimeError):
+        await person_identity.linked_keys(ORG, SCOPE, ["U01ADA"])
+
+
 async def test_one_call_takes_at_most_its_bound(world: World) -> None:
     refs = [ParticipantRef()] * (IDENTITIES_MAX + 1)
     with pytest.raises(ValueError, match=str(IDENTITIES_MAX)):
@@ -343,6 +365,6 @@ async def test_the_gate_waits_for_the_person_identity_mark(monkeypatch: pytest.M
         asked.append(migration)
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     assert await real_identities_open() is False
     assert asked == [PERSON_IDENTITY_MIGRATION]

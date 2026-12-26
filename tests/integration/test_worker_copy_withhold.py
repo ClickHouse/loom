@@ -38,7 +38,13 @@ from tests.integration.test_knowledge_source_expiry import (
     connected,  # noqa: F401 — the fixture of a pass run in the test process
 )
 from tests.integration.test_knowledge_source_expiry import _listed as _source_list
-from tests.integration.test_source_worker_turn_ch import HOME, _assigned, _claimed, _post
+from tests.integration.test_source_worker_turn_ch import (
+    HOME,
+    NONE_LEFT_OUT,
+    _assigned,
+    _claimed,
+    _post,
+)
 
 TWO_DAYS = timedelta(days=2)
 QUERY = "kiln firing log shelves before dusk"
@@ -149,11 +155,11 @@ LEGS: dict[str, Any] = {
 async def _legs(ch_client: Any, org: str, *namespaces: str) -> dict[str, set[str]]:
     """The addresses each leg over `loom.chunks` returns for the org's home and
     `namespaces`, run in the test process: the vector leg asked with a stored chunk's
-    own vector, the lexical leg and the exact-key leg."""
+    own vector, which its copy row holds, the lexical leg and the exact-key leg."""
     from server.knowledge.app import search
 
     ((model, vector),) = ch_client.query(
-        "SELECT embedding_model, embedding FROM loom.chunks WHERE org = {org:String}"
+        "SELECT embedding_model, embedding FROM loom.chunk_ivf WHERE org = {org:String}"
         " AND namespace = {ns:String} LIMIT 1",
         parameters={"org": org, "ns": HOME},
     ).result_rows
@@ -457,7 +463,9 @@ async def test_auth_off_a_reserved_namespace_and_an_answer_token_that_does_not_m
             session_id=str(uuid.uuid4()),
             consumer="loom-assistant",
             jti="assistant-answer-" + str(uuid.uuid4()),
-            session_protection=False,
+            # Its caller declared, as the suite's clients do: a deployment with a mirror
+            # refuses session content to an answer whose caller did not.
+            session_protection=True,
             answer_mirrors=False,
         )
         reads = {
@@ -925,7 +933,7 @@ async def _asked(base: str, mint_test_token: Any, org: str) -> list[str]:
 
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     fact = {"agent": "reader", "memory_key": "kiln/shelves", "value": "The kiln cools overnight."}
-    code, stored = _op(base, writer, "memory.set", org, **fact)
+    code, stored = _op(base, writer, "memory.set", org, **fact, wait_for_verdict=True)
     assert code == 200, stored
     handed: list[str] = []
     complete = FakeLLMClient.complete
@@ -1035,7 +1043,7 @@ async def test_the_workers_own_stored_page_and_its_turn_still_see_it(
     text = "Kiln firing log of notes. " + "Stack the shelves before dusk. " * 6
     put = _post(base, worker, "knowledge.source.worker.put", {**mine, **_upload("page-1", text)})
     assert put.status_code == 200, put.text[:300]
-    assert put.json() == {"status": "unchanged", "source_uri": uri}
+    assert put.json() == {"status": "unchanged", "source_uri": uri, **NONE_LEFT_OUT}
     done = _post(
         base,
         worker,
@@ -1160,8 +1168,8 @@ async def test_verified_again_every_reader_serves_it(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when a read of one document does not answer a copy as it did before its
-    source was withheld, once a turn of the worker ended without an error, or when
-    serving it again moved a chunk row."""
+    source was withheld, but for the time its source last verified it, once a turn of
+    the worker ended without an error, or when serving it again moved a chunk row."""
     base = control_plane_url
     org, worker, uri, source_id = _withheld_copy(
         base, mint_test_token, ch_client, worker_source_org, "withhold-again"
@@ -1175,9 +1183,18 @@ async def test_verified_again_every_reader_serves_it(
     await _withhold(ch_client, base, reader, org, uri)
     assert not _point_reads(base, reader, org, uri, revision)["outline"][1]["found"]
     assert _verified_again(base, worker, org)["status"] == "ok"
+    stamp = served["get"][1]["synced_from"]["synced_at"]
+    verified = _sources(base, worker, org)[0]["notes"]["verified_at"]
+    assert datetime.fromisoformat(verified) > datetime.fromisoformat(stamp)
 
     def served_again() -> bool:
-        return _point_reads(base, reader, org, uri, revision) == served
+        again = _point_reads(base, reader, org, uri, revision)
+        origin = again["get"][1].get("synced_from")
+        # The verified turn moved one value: when the source last verified the copy.
+        if not origin or origin["synced_at"] != verified:
+            return False
+        origin["synced_at"] = stamp
+        return again == served
 
     assert await within_cache_life(served_again)
     assert _stored(ch_client, org, f"source-doc:{source_id}:") == before

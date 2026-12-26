@@ -233,7 +233,7 @@ async def test_nothing_the_profile_keeps_out_reaches_a_put() -> None:
         "profile_refused": 0,
     }
     assert report.counts == counts
-    assert server.commits[-1]["counts"] == counts
+    assert server.commits[-1]["counts"] == {**counts, "pages": 1, "passed": 2}
     # Each copy's revision names the profile it was read through.
     tail = "~f" + reader.fields_digest[:16]
     assert all(put["revision"].endswith(tail) for put in puts)

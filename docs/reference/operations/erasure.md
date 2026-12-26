@@ -95,7 +95,7 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 | `purge` | `bool` | `False` | Removed, as every erasure deletes its scope's rows and none tombstones them: accepted, unused and named in `ignored_args`, as is a `purge` key of a namespace list's object. |
 | `external` | `bool` | `True` | External backends (Langfuse traces by tag, ClickStack OTel rows, …) run for every namespace of the scope and fail the saga closed. |
 | `preview_sha256` | `str` | `''` | For scope_type speaker: the preview_sha256 erasure.speaker_preview answered for this selection; required there, refused for every other scope. |
-| `reference` | `str` | `''` | The request's ticket id, shown in erasure.list; never a name or an email. |
+| `reference` | `str` | `''` | The request's ticket id, never a name or an email: erasure.list shows it, and a legal hold that keeps a document of the erasure shows it to its admins. |
 | `report_id` | `str` | `''` | For scope_type speaker: the removal request this erasure answers; it reads taken until the erasure finishes. |
 
 | Output field | Type | Meaning |
@@ -218,6 +218,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `titles_kept` | `int \| None` |  |
 | `decisions_purged` | `int \| None` |  |
 | `decisions_outside_scope` | `int \| None` |  |
+| `decisions_person_removed` | `int \| None` | kept decisions this erasure removed the person from (an earlier version scrubbed, a proposal deleted or the person's keys cleared), each counted once |
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
@@ -226,14 +227,14 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `left_out` | `int \| None` |  |
 | `code_rows_stripped` | `int \| None` |  |
 | `matched_ids` | `list[SpeakerReceiptId] \| None` | The upstream ids the preview matched, each as its hash, never in clear. |
-| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | One line per mirror the request named, included or left. |
+| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | One line per mirror the request named, included or left; for a platform admin, also one `leave` line for each mirror it did not name whose line counts a derived row. |
 | `upstream_holders` | `list[str] \| None` | The kinds of the sources the erasure covered, whose upstream system keeps its own original of what Loom erased. |
 | `held_outside` | `list[str] \| None` | The copies of the person's words Loom keeps no record of, which no erasure reaches: a table source owner's raw copy, a chat app's posted answers, conversations a browser assistant keeps, results a caller kept. |
 | `unattributed` | `str \| None` | What the erasure leaves inside a message, comment or block credited to another author; the same words on every receipt. |
 | `scope_sentence` | `str \| None` | What the erasure covered, worded for the kind of view its requester confirmed it from; the same words on every receipt of that kind. |
 | `derived_erased` | `dict[str, int] \| None` | A `speaker` erasure's documents, memories and shadow rows built from the person's items that it erased with every version, by kind; a held document counts once its hold is released, in a namespace you administer. |
 | `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
-| `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place. |
+| `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place; a `namespace` or `namespace_list` erasure's rows of other namespaces labelled with an erased name, or carrying a removal of one, that it… |
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
 | `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): the first 500 it kept that you read, in (namespace, key) order, with no cursor. |
 | `added_rows_total` | `int \| None` | Every added row it kept, listed or not: the CLI and the dashboard print how many added_rows does not list. |
@@ -246,6 +247,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
 | `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
 | `user_erasure_sentence` | `str \| None` | A `speaker` erasure's words for what a user erasure erases, which no person erasure does: the same bytes on every person receipt and export, and on `erasure.list`. |
+| `owner_notices` | `list[OwnerNotice]` | The owners of the table and push sources whose copies a `namespace`, `namespace_list` or `speaker` erasure reached, one entry a source, each told the raw records it keeps are its own to erase; [] when it reached none. |
+| `owner_notices_cut` | `int` | The sources it reached past the 1000 an erasure tells, whose owners were not told; 0 for none. |
 
 ## `erasure.suppressions_list`
 
@@ -268,7 +271,7 @@ The words kept out after speaker erasures in one namespace: one entry per erased
 
 ## `erasure.suppressions_remove`
 
-Stop keeping one erased person's words out of later syncs.
+Let one erased person's words back into later syncs, or, with `address`, one document.
 
 `POST /v1/erasure.suppressions_remove` · not served over MCP · role `admin` · idempotent · audited · experimental
 
@@ -277,11 +280,13 @@ Stop keeping one erased person's words out of later syncs.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entry_id` | `str` | required | The entry id from erasure.suppressions_list. |
-| `confirm` | `str` | `''` | The entry id again; required. |
+| `address` | `str \| None` | `None` | A link or a stored address: let only this document back, resolved as Check a link resolves it; omitted, the whole entry is removed. |
+| `confirm` | `str` | `''` | The entry id again; with address, the address again, never the entry id: a server a release behind ignores address and would remove the whole entry. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `removed` | `bool` | False: the entry was already removed |
-| `returns` | `str` | What removal changes: documents already rewritten stay as they are; later syncs and uploads include the person's turns again. |
+| `returns` | `str` | What comes back: after removal, later syncs and uploads include the person's turns again and documents already rewritten stay as they are; with `address`, that one document is stored again at its next sync. |
+| `address` | `str` | With `address`: the document's address as Loom stores it, which the link resolved to and the entry no longer holds; '' otherwise. |
 
 <!-- prettier-ignore-end -->

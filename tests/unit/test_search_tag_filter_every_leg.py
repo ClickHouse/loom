@@ -65,6 +65,7 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "exclude_tags": [],
         "include_duplicates": None,
         "_serve_line": None,
+        "_follow_replaced": False,
         "_repo_tags": (),
     }
     base.update(kw)

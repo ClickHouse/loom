@@ -746,3 +746,161 @@ async def test_a_confirm_at_the_current_content_reviews_every_flag(reads):
     t = await _one(row, want=frozenset({"check_flags"}))
     assert [f.reviewed for f in t.check_flags] == [True, True]
     assert not decision_trust.facts_of(t).flags_open
+
+
+def _people_record(row: dict[str, Any], **fields: Any) -> Any:
+    """The active record of `row`'s writer, holding `fields`."""
+    import json
+
+    from server.memory.store.records import DecisionRecord
+
+    return DecisionRecord(
+        row["memory_key"],
+        json.dumps({"outcome": "ship", **fields}),
+        SAID,
+        False,
+        f"r-{row['memory_key']}",
+        (row["agent"], row["user_id"], row["session_id"]),
+    )
+
+
+@pytest.fixture
+def records(monkeypatch):
+    """The active decision records the people read finds, by namespace; each read's
+    namespace and keys kept in `calls`."""
+    state = SimpleNamespace(by_ns={}, calls=[], error=None)
+
+    async def active_decision_records(org, namespace, keys, **kw):
+        state.calls.append((namespace, list(keys)))
+        if state.error:
+            raise state.error
+        return [r for r in state.by_ns.get(namespace, []) if r.memory_key in keys]
+
+    monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_wants_a_people_field_reads_each_namespace_once(reads, records):
+    """Fails when the people fields are read per row rather than once per namespace, or
+    taken from another writer's record of the same key."""
+    mine = _row("beta-date", agent="claude")
+    theirs = {**_row("beta-date", agent="other"), "memory_id": "id-theirs"}
+    away = _row("launch", agent="claude", ns=OTHER)
+    records.by_ns = {
+        NS: [_people_record(mine, owner="Ana Ruiz", owner_basis="stated")],
+        OTHER: [_people_record(away, decision_maker="claude")],
+    }
+    with degradations.scoped():
+        found = await trust_fields(ORG, [mine, theirs, away], want=frozenset({"owner"}))
+        assert degradations.current() == []
+    assert sorted(records.calls) == [(OTHER, ["launch"]), (NS, ["beta-date"])]
+    people = found[mine["memory_id"]].people
+    assert people is not None and people.owner is not None
+    assert (people.owner.name, people.owner_basis) == ("Ana Ruiz", "stated")
+    assert found[theirs["memory_id"]].people is None
+    maker = found[away["memory_id"]].people
+    assert maker is not None and maker.decision_maker_basis == "self"
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_wants_an_address_looks_up_the_page_s_people_once(
+    reads, records, monkeypatch
+):
+    """Fails when the persons' addresses are looked up per row or per namespace, or for a
+    read that serves no address field."""
+    import json
+
+    from server.memory.domain.decision_people import PeopleAddresses
+
+    pages: list[list[Any]] = []
+
+    async def served_addresses(org, people):
+        pages.append(list(people))
+        return [PeopleAddresses(owner=f"entity:person/{i}") for i, _ in enumerate(people)]
+
+    monkeypatch.setattr(decision_trust, "served_addresses", served_addresses)
+    mine = _row("beta-date", agent="claude")
+    away = _row("launch", agent="claude", ns=OTHER)
+    ref = json.dumps({"name": "Ana Ruiz", "keys": ["ka"], "group": ""})
+    records.by_ns = {
+        NS: [_people_record(mine, owner="Ana Ruiz", owner_ref=ref)],
+        OTHER: [_people_record(away, owner="Bob Lee")],
+    }
+    found = await trust_fields(ORG, [mine, away], want=frozenset({"owner", "owner_address"}))
+    (page,) = pages
+    assert sorted(p.owner.name for p in page) == ["Ana Ruiz", "Bob Lee"]
+    served = {found[r["memory_id"]].people_addresses for r in (mine, away)}
+    assert served == {
+        PeopleAddresses(owner="entity:person/0"),
+        PeopleAddresses(owner="entity:person/1"),
+    }
+    names = await trust_fields(ORG, [mine], want=frozenset({"owner"}))
+    assert len(pages) == 1 and names[mine["memory_id"]].people_addresses is None
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_every_trust_field_reads_no_record(reads, records):
+    """Fails when a page read that serves no people field pays a record read for them."""
+    await trust_fields(ORG, [_row("beta-date", agent="claude")])
+    assert records.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_people_read_leaves_them_unset_and_says_so(reads, records):
+    row = _row("beta-date", agent="claude")
+    records.error = ConnectionError("records")
+    with degradations.scoped():
+        found = await trust_fields(ORG, [row], want=frozenset({"owner", "origin"}))
+        notes = degradations.current()
+    assert found[row["memory_id"]].people is None and found[row["memory_id"]].origin == "recorded"
+    assert notes == ["decision_trust: people_unread (ConnectionError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_decision_read_alone_asks_for_its_people_fields(monkeypatch):
+    """Fails when memory.get or memory.get_by_id of a decision leaves the people fields out
+    of what it reads, or reads them for `fields` that name none."""
+    from server.memory.store import MemoryRow
+
+    wanted: list[frozenset[str] | None] = []
+
+    async def fields_read(org, rows, *, want=None, **kw):
+        wanted.append(want)
+        return {}
+
+    monkeypatch.setattr(decision_trust, "trust_fields", fields_read)
+    row = MemoryRow.model_construct(memory_id="id-beta-date", memory_type="decision")
+    for fields in (None, ["owner"], ["origin"]):
+        await decision_trust.row_trust(ORG, row, fields)
+    every, owner, origin = wanted
+    assert every is not None and decision_trust.PEOPLE_WIRE <= every
+    assert owner == frozenset({"owner"})
+    assert origin is not None and not origin & decision_trust.PEOPLE_WIRE
+
+
+def test_a_decision_read_alone_serves_the_people_fields_its_record_holds():
+    """Fails when a single-row read serves a people field its record does not hold, or
+    serves any on a row that is no decision."""
+    from server.memory.api.models_crud import MemoryGetByIdOutput
+    from server.memory.domain.decision_people import PeopleAddresses, read_people
+
+    def served(out: MemoryGetByIdOutput) -> dict[str, Any]:
+        names = models_trust.PEOPLE_SERVED
+        return models_trust.without_unset_trust({n: getattr(out, n) for n in names}, out)
+
+    people = read_people({"owner": "Ana Ruiz", "owner_basis": "asserted"}, writer_agent="claude")
+    decision = MemoryGetByIdOutput.model_construct()
+    found = PeopleAddresses(decision_maker="entity:person/nobody", owner="entity:person/ana")
+    apply_trust(decision, TrustFields(origin="recorded", people=people, people_addresses=found))
+    # No decision maker is stored, so none has an address.
+    assert served(decision) == {
+        "decision_maker": "",
+        "owner": "Ana Ruiz",
+        "owner_basis": "asserted",
+        "owner_address": "entity:person/ana",
+    }
+    unread = MemoryGetByIdOutput.model_construct()
+    apply_trust(unread, TrustFields(origin="recorded"))
+    assert served(unread) == {}
+    assert served(MemoryGetByIdOutput.model_construct()) == {}

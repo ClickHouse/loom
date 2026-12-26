@@ -18,8 +18,10 @@ from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
@@ -54,6 +56,7 @@ TRANSIENT_TABLES = {
     "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "knowledge_source_stats": "catalogue counts and clocks per refresh generation, rebuilt",
+    "knowledge_source_passes": "per-pass counts, codes and times, no content, kept 90 days",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
@@ -86,6 +89,14 @@ TRANSIENT_TABLES = {
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
     "run_reads": "a run older than run_reads_retention_days can no longer be cited",
+    "answer_feedback": (
+        "answer labels and notes, kept for the retention an admin sets"
+        " (answer_feedback_retention_days)"
+    ),
+    "decision_strata": (
+        "a measurement task's sample and labels (references, never an item's words), kept"
+        " for the task's fixed lifetime"
+    ),
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
@@ -517,6 +528,47 @@ def test_the_journal_files() -> None:
         "417_code_invocation_ranges.sql",
         "418_knowledge_source_card_owner.sql",
         "419_document_removal_version.sql",
+        "420_derived_label_columns.sql",
+        "421_source_controls_backfill.sql",
+        "422_memory_webhook_tag.sql",
+        "423_owner_notice_gate.sql",
+        "424_knowledge_source_tier.sql",
+        "425_worker_originals_gate.sql",
+        "426_knowledge_source_passes.sql",
+        "427_label_item_sets.sql",
+        "428_entity_catalog_gate.sql",
+        "429_live_source_tier.sql",
+        "430_person_erasure_per_item_rows.sql",
+        "431_standard_webhooks_gate.sql",
+        "432_unfurl.sql",
+        "433_person_erasure_mirrored_rows.sql",
+        "434_knowledge_source_unread.sql",
+        "435_run_read_items.sql",
+        "436_deployment_moves.sql",
+        "437_person_address_history.sql",
+        "438_github_boards_gate.sql",
+        "439_person_erasure_copies_gate.sql",
+        "440_documents_source_link_index.sql",
+        "441_chunk_vectors_in_copy.sql",
+        "442_answer_feedback.sql",
+        "443_namespace_answer_defaults.sql",
+        "444_vector_staging_tables.sql",
+        "445_person_decision_versions_gate.sql",
+        "446_idempotency_touched_labelled.sql",
+        "447_entity_type_writes.sql",
+        "448_vector_index_retention.sql",
+        "449_decision_revision_gate.sql",
+        "450_memory_vector_key_leg.sql",
+        "451_decision_strata.sql",
+        "452_namespace_decision_categories.sql",
+        "453_ontology_files.sql",
+        "454_class_index_tables.sql",
+        "455_content_screen_terms.sql",
+        "456_stored_advice.sql",
+        "457_memory_actor_subject_index.sql",
+        "458_memory_chunk_vectors.sql",
+        "459_decision_versions_gate.sql",
+        "460_unspaced_word_split.sql",
     ]
 
 
@@ -547,6 +599,8 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
     assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
+    assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:
@@ -700,9 +754,10 @@ def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:
-    """Exactly two migration statements declare an HNSW index, the CREATEs of
-    loom.chunk_vectors and loom.memory_vectors, one index each, and the schema holds those
-    two alone: every other vector search is an exact cosineDistance scan."""
+    """Exactly sixteen migration statements declare an HNSW index, the CREATEs of
+    loom.chunk_vectors, loom.memory_vectors, loom.memory_chunk_vectors and each vector
+    class's loom.<class>_hnsw and of their staging tables, one index each, and the schema
+    holds those alone: every other vector search is a cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
     from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
@@ -716,7 +771,7 @@ def test_vector_indexes_are_declared_only_on_index_tables() -> None:
         f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
     ]
     assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
-    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 2
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 16
     assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 

@@ -7,7 +7,6 @@ import logging
 
 import pytest
 
-from server.core.vectors.index import domain as vi
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search as ks
 from server.knowledge.app import vector_index_read
@@ -29,9 +28,9 @@ def test_the_default_head_reads_the_index_up_to_the_largest_head() -> None:
     top = ks.index_head_max()
     assert top == 41
     assert settings.__class__.model_fields["knowledge_search_rerank_top"].default == 30
-    assert vector_index_read._request_refusal(_vector_query(30)) == ""
-    assert vector_index_read._request_refusal(_vector_query(top)) == ""
-    assert vector_index_read._request_refusal(_vector_query(top + 1)) == vi.SKIP_PAGE_SIZE
+    assert vector_index_read._graph_count(_vector_query(30)) is not None
+    assert vector_index_read._graph_count(_vector_query(top)) is not None
+    assert vector_index_read._graph_count(_vector_query(top + 1)) is None
 
 
 def test_a_head_past_the_index_path_is_served_as_set_and_logged_once(

@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from dataclasses import replace
 from typing import Any
 
 from pydantic import create_model
 
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.arg_check import ignored_block
 
 
@@ -21,5 +22,7 @@ def test_a_build_without_links_names_them_ignored() -> None:
     before = create_model("KnowledgeGetInputBefore", **fields)  # type: ignore[call-overload]
     args = {"org": "acme", "namespace": "pub", "source_uri": "docs/a.md", "links": {"depth": 1}}
 
-    assert ignored_block(SimpleNamespace(input_model=before), args)["ignored_args"] == ["links"]
-    assert ignored_block(SimpleNamespace(input_model=KnowledgeGetInput), args) == {}
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+
+    assert ignored_block(replace(op, input_model=before), args)["ignored_args"] == ["links"]
+    assert ignored_block(op, args) == {}

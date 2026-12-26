@@ -1027,6 +1027,21 @@ def test_a_rows_definitions_basis_comes_from_its_own_counts(records: Done) -> No
     assert rs.token_parts(a5, MODEL, DefinitionCounts(), spec)[1] is False
 
 
+def test_a_rows_hop_class_is_its_items(records: Done) -> None:
+    items = {it.id: it for it in rs.load_items(records.inputs / "items.jsonl")}
+    cohort = load_plan(records.out / RUN_FILES["plan"]).cohort("framework_agent")
+    setup = rs.arm_setup(rs.load_cohorts(records.inputs / "cohorts.json")["framework_agent"], "a0")
+    record = dataclasses.replace(records.trial("framework_agent", "a0"), calls=())
+    result = LoopResult(ANSWER, [], [], 1, False, 0, [])
+
+    def hop(item_id: str) -> str:
+        trial = rs.Trial(items[item_id], record, result, setup)
+        return rs.build_row(trial, cohort, [], parts={}, exact_definitions=False, label="").hop
+
+    # The linked multi-hop failure rate reads the linked item's row alone.
+    assert (hop("rs-f07"), hop("rs-f01")) == ("linked_multi", "single")
+
+
 # ---------------------------------------------------------------- the records
 
 

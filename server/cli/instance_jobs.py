@@ -1,4 +1,5 @@
-"""Runs the exports, uploads and imports a platform admin queues over the API, one a pass.
+"""Runs the exports, uploads, imports and absorbs a platform admin queues over the API, one
+a pass.
 
 The `instance_transfers` worker takes each transfer `server.identity.app.instance_transfers`
 queues and runs it with the engine the `loom instance` commands run, as the admin who asked
@@ -6,17 +7,22 @@ for it: a ledger transfer under its own lease, and under the Postgres authority,
 every transfer is a job, under the job's claim, whose token each of the run's changes
 names. An export's bundle is stored as a tar in `loom.instance_transfer_parts`, where
 `instance.bundle.put_part` stores an upload's parts as they arrive; the worker checks an
-upload once its last part lands."""
+upload once its last part lands. An absorb runs `loom instance absorb`'s engine in a thread,
+which stops between partitions once the pass is cut off, and saves its report as it goes."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import shutil
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -37,10 +43,12 @@ from server.core.errors import (
     PreconditionFailedError,
     caller_text,
 )
-from server.core.shielded import in_thread
+from server.core.shielded import in_thread, stopped_at_exit
 from server.identity.api.models_instance import BUNDLE_PART_BYTES
 from server.identity.app.instance_transfers import (
     BUNDLES,
+    absorb_egress_refusal,
+    absorb_ready,
     fleet_ready,
     lease_name,
     read,
@@ -60,6 +68,8 @@ _LEASE_S = 120.0  # not a setting: renewed while the transfer runs
 # time) is failed rather than run again; a run a rollback held is not counted.
 _ATTEMPTS = 3  # not a setting: a bound on the runs of one admin's request
 _SCAN = 20  # not a setting: open transfers are a platform admin's few
+_PROGRESS_S = 30.0  # not a setting: how often a running absorb saves its report so far
+_PROGRESS_LINES = 200  # not a setting: the newest report lines a running absorb shows
 
 
 class _Held(Exception):
@@ -67,8 +77,8 @@ class _Held(Exception):
     no run counted, for the rollout."""
 
 
-async def _hold_for_rollout() -> None:
-    if not await fleet_ready():
+async def _hold_for_rollout(kind: str = "") -> None:
+    if not await fleet_ready() or (kind == "absorb" and not await absorb_ready()):
         raise _Held
 
 
@@ -89,7 +99,10 @@ async def _wait_for_orgs(orgs: list[str]) -> None:
 async def _checked_orgs(row: dict[str, Any]) -> tuple[Any, list[str]]:
     """An import's map and the orgs it names, parsed off the event loop, once
     `_wait_for_orgs` passed them; an export's orgs are checked the same way. An upload
-    writes no org's rows and is not checked: the import of its bundle is."""
+    writes no org's rows and is not checked: the import of its bundle is. An absorb waits
+    for the cell gate alone: it lands orgs this deployment does not hold, and its own check
+    refuses one held here in any state (`consolidate_ch.held_orgs`), which a wait on a
+    suspended one would never reach."""
     if row["kind"] == "import":
         rules = await in_thread(load_map, row["map_yaml"])
         named = await in_thread(named_orgs, row["orgs"], rules)
@@ -97,6 +110,8 @@ async def _checked_orgs(row: dict[str, Any]) -> tuple[Any, list[str]]:
         return rules, named
     if row["kind"] == "export":
         await _wait_for_orgs(row["orgs"])
+    elif row["kind"] == "absorb":
+        await _wait_for_orgs([])
     return None, []
 
 
@@ -136,7 +151,7 @@ async def _clear_leftovers() -> None:
         return
     for left in await store.leftovers(_SCAN):
         try:
-            if left["status"] == "deleted" or left["kind"] == "import":
+            if left["status"] == "deleted" or left["kind"] in ("import", "absorb"):
                 await store.drop_older_versions(left["id"], left["version"])
             if left["kind"] in BUNDLES:
                 await store.drop_parts(left["id"])
@@ -194,6 +209,14 @@ def _undone(claimed: dict[str, Any]) -> dict[str, Any]:
     return {"status": "queued", "attempts": claimed["attempts"], "error": claimed["error"]}
 
 
+def _ending(row: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """An absorb that ended, done or failed, keeps no credentials: a new pass is asked for
+    with them again."""
+    if row["kind"] == "absorb" and changes.get("status") in ("done", "failed"):
+        return {**changes, "sealed": ""}
+    return changes
+
+
 class _LedgerRun:
     """How a run changes a ledger transfer, under the transfer's lease."""
 
@@ -211,11 +234,13 @@ class _LedgerRun:
     async def end(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
         """Write the transfer's outcome; a failed one, or one deleted meanwhile (by
         `instance.transfer.delete` or an erasure), keeps no bundle and gets no outcome."""
+        changes = _ending(row, changes)
         current = await store.get(row["id"])
         if current is not None and current["status"] != "deleted":
             written = store.next_row(current, **changes)
             await store.write(written)
-            if changes.get("map_yaml") == "":  # an outcome that keeps no map, nor its versions
+            # An outcome that keeps no map or credentials keeps none in an older version.
+            if changes.get("map_yaml") == "" or changes.get("sealed") == "":
                 await store.drop_older_versions(row["id"], written["version"])
             # An erasure takes no claim: one that ended the transfer since the read finds
             # this version when it drops the older ones, or this read finds its deleted one.
@@ -228,6 +253,12 @@ class _LedgerRun:
 
     async def put_part(self, transfer_id: str, seq: int, chunk: bytes, expires: datetime) -> None:
         await store.put_part(transfer_id, seq, chunk, expires)
+
+    async def progress(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
+        """A running transfer's report so far; one deleted or ended meanwhile is left."""
+        current = await store.get(row["id"])
+        if current is not None and current["status"] == "running":
+            await store.write(store.next_row(current, **changes))
 
 
 class _JobRun:
@@ -247,6 +278,7 @@ class _JobRun:
     async def end(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
         """Write the outcome. One held back (`queued`) is due again a pass later, and one
         an outage stopped at once; a failed one keeps no bundle."""
+        changes = _ending(row, changes)
         ended = {**row, **changes, "updated_at": naive_utc_now()}
         wait = settings.instance_transfer_interval_seconds if ended["status"] == "queued" else 0
         try:
@@ -269,6 +301,10 @@ class _JobRun:
         with rmt_carry.under_lease(self.held.job.deadline):
             await store.put_part(transfer_id, seq, chunk, expires)
 
+    async def progress(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
+        """A running transfer's report so far, under its token."""
+        await pg_transfers.save(self.held.job, {**row, **changes, "updated_at": naive_utc_now()})
+
 
 async def _settle(row: dict[str, Any], run: _LedgerRun | _JobRun) -> bool:
     """Run or end a claimed transfer; False when it was left as it was (deleted, or run by
@@ -282,7 +318,7 @@ async def _settle(row: dict[str, Any], run: _LedgerRun | _JobRun) -> bool:
     claimed = row
     try:
         rules, named = await _checked_orgs(row)
-        await _hold_for_rollout()
+        await _hold_for_rollout(row["kind"])
         if row["attempts"] >= _ATTEMPTS:
             error = f"stopped {_ATTEMPTS} times before it ended"
             if row["error"]:
@@ -297,6 +333,8 @@ async def _settle(row: dict[str, Any], run: _LedgerRun | _JobRun) -> bool:
                     changes = await _import(row, tmp, rules, named)
                 elif row["kind"] == "export":
                     changes = await _export(row, tmp, run)
+                elif row["kind"] == "absorb":
+                    changes = await _absorb(row, run)
                 else:
                     changes = await _upload(row, tmp)
         finally:
@@ -476,6 +514,100 @@ async def _export(row: dict[str, Any], tmp: Path, run: _LedgerRun | _JobRun) -> 
         "result": _summary(manifest),
         "expires_at": expires,
     }
+
+
+async def _absorb(row: dict[str, Any], run: _LedgerRun | _JobRun) -> dict[str, Any]:
+    """One absorb pass, or its plan, with the credentials its row holds sealed; its report
+    lines, the rows it copied and whether the orgs landed are its result."""
+    from server.cli import instance_absorb as ia
+    from server.core.secrets_at_rest import unseal
+    from server.identity.domain.absorb_source import SEALED_PURPOSE
+
+    source = json.loads(row["source"])
+    if source["abandon"]:
+        return await _abandon(row, run, source["abandon"])
+    if refused := absorb_egress_refusal(source["clickhouse"], source["postgres"]):
+        raise TransferRefused(refused)
+    opened = unseal(SEALED_PURPOSE, row["sealed"]) if row["sealed"] else ""
+    if not opened:
+        raise TransferRefused(
+            "its credentials do not open under this deployment's sealing root: ask for it again"
+        )
+    secrets = json.loads(opened)
+    request = ia.Request(
+        clickhouse=source["clickhouse"],
+        clickhouse_password=secrets["clickhouse"],
+        postgres=source["postgres"] or None,
+        postgres_password=secrets["postgres"] or None,
+        orgs=tuple(row["orgs"]),
+        source_root=secrets["source_root"] or None,
+        live=bool(source["live"]),
+        dry_run=not row["apply"],
+        actor=row["requested_by"],
+    )
+    lines: list[str] = []
+    try:
+        orgs = row["orgs"] or await in_thread(ia.source_orgs, request)
+        # Named before a row lands: an erasure of one finds the absorb by the org index.
+        # The request keeps naming none: every org the source holds is one absorb across
+        # its passes, the orgs read again by each.
+        await store.index_orgs(row["id"], orgs, row["expires_at"])
+        async with ia.alone() if row["apply"] else contextlib.nullcontext():
+            out = await _saving(
+                row, run, lines, lambda stop: ia.absorb(request, lines.append, stop)
+            )
+        if appeared := sorted(set(out.orgs) - set(orgs)):
+            await store.index_orgs(row["id"], appeared, row["expires_at"])
+    except ia.AbsorbRefused as e:
+        result = {"lines": lines, "rows": 0, "landed": False, "owed": {}}
+        return {"status": "failed", "error": str(e)[:2000], "result": json.dumps(result)}
+    if out.landed:
+        await ia.announce(out.orgs)
+    result = {"lines": lines, "rows": out.rows, "landed": out.landed, "owed": out.owed}
+    return {"status": "done", "orgs": out.orgs, "result": json.dumps(result)}
+
+
+async def _abandon(
+    row: dict[str, Any], run: _LedgerRun | _JobRun, absorb_id: str
+) -> dict[str, Any]:
+    """The abandon of an absorb begun here, or its report (`instance_absorb.abandon`): it
+    holds no credential, and reads this deployment's stores alone. Its lines are its
+    result."""
+    from server.cli import instance_absorb as ia
+
+    lines: list[str] = []
+    result = {"lines": lines, "rows": 0, "landed": False, "owed": {}}
+    try:
+        async with ia.alone() if row["apply"] else contextlib.nullcontext():
+            out = await _saving(
+                row,
+                run,
+                lines,
+                lambda _stop: ia.abandon(absorb_id, dry_run=not row["apply"], say=lines.append),
+            )
+    except ia.AbsorbRefused as e:
+        return {"status": "failed", "error": str(e)[:2000], "result": json.dumps(result)}
+    return {"status": "done", "orgs": out.orgs, "result": json.dumps(result)}
+
+
+async def _saving[T](
+    row: dict[str, Any],
+    run: _LedgerRun | _JobRun,
+    lines: list[str],
+    work: Callable[[Callable[[], bool]], T],
+) -> T:
+    """`work(stop)` in a thread, its report so far saved every `_PROGRESS_S`. However the
+    wait ends (the pass cut off, its claim lost), `stop` turns true and the thread is waited
+    for, so no claim is let go while it still copies."""
+    stop = threading.Event()
+    step = asyncio.ensure_future(in_thread(work, stop.is_set))
+    async with stopped_at_exit(step, stop):
+        while not step.done():
+            await asyncio.wait({step}, timeout=_PROGRESS_S)
+            if not step.done():
+                report = {"lines": lines[-_PROGRESS_LINES:]}
+                await run.progress(row, {"result": json.dumps(report)})
+        return step.result()
 
 
 def _pack(src: Path, tar: Path) -> None:

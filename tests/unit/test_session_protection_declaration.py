@@ -193,7 +193,9 @@ async def test_the_runtime_fixes_the_callers_declaration_in_the_answer(
     # The answer's class rides in the token too, and a delegation from it drops it.
     set_current_traffic_class("bench", "claim")
     with request_declaration({"headers": [_HEADER] if caller_protected else []}):
-        token = await runtime.answer_token(parent, "example", "notes", mirrored=mirrored)
+        token, _ = await runtime.answer_token(
+            parent, "example", ("notes",), ["notes"], mirrored=mirrored
+        )
     answer = verify_token(token)
     assert answer.traffic_class == "bench"
     assert answer.session_protection is caller_protected

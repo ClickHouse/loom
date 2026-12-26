@@ -1,6 +1,35 @@
-import { NOTHING_TO_SET } from "./tabs";
+import type { NamespaceInfo } from "../../api";
+import type { Hold } from "./fields";
+import { SettingRows } from "./SettingRows";
+import type { SettingsSubject } from "./tabs";
 
-/** How the place's answers are made. No setting fills it yet. */
-export function AnswersTab() {
-  return <p className="m-0 text-sm text-text-muted">{NOTHING_TO_SET}</p>;
+/** How the place's answers are made: the Answers rows of `SETTING_FIELDS`, the namespaces an
+ *  answer here reads when its question names none. */
+export function AnswersTab({
+  subject,
+  info,
+  admin,
+  locked,
+  reread,
+  hold,
+}: {
+  subject: SettingsSubject;
+  info: NamespaceInfo;
+  admin: boolean;
+  locked: boolean;
+  reread: () => Promise<NamespaceInfo | null>;
+  /** Each save runs under it: a namespace's dialog's lock. */
+  hold?: Hold;
+}) {
+  return (
+    <SettingRows
+      tab="answers"
+      subject={subject}
+      info={info}
+      admin={admin}
+      locked={locked}
+      reread={reread}
+      hold={hold}
+    />
+  );
 }

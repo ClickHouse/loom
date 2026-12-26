@@ -87,12 +87,13 @@ def moved(copies: Sequence[Mapping[str, str]], skip: Collection[str]) -> list[di
     revisions = {d["source_uri"]: d["revision"] for d in copies}
     found = []
     for d in copies:
+        if d["ingested_format"] != SUMMARY_FORMAT:
+            continue
         uri = d["source_uri"]
         transcript = transcript_address(uri) or ""
         live = revisions.get(transcript)
         if (
-            d["ingested_format"] == SUMMARY_FORMAT
-            and live not in (None, d["transcript_revision"])
+            live not in (None, d["transcript_revision"])
             and uri not in skip
             and transcript not in skip
         ):

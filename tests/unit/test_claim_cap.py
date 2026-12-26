@@ -476,6 +476,107 @@ def test_another_process_s_grant_write_is_seen_at_the_next_poll(ch: _CH) -> None
     assert not _admits(_flat("team"), "team", Role.WRITER)
 
 
+def test_a_stored_read_sees_another_process_s_write_before_the_poll(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read in a `stored_reads` block serves this process's entry, reads one
+    key more than once in the block or in a block inside it, keeps what it read, or stands
+    a cached entry in for a failed read: a check that decides a change under its claim
+    must see a grant another process committed before this one polls."""
+    _watching(ch)
+    ch.grants["team"] = ("writer", "active", False)
+    asyncio.run(grant_cache.grant_map(ORG, "alice"))
+    tree_reads: list[str] = []
+
+    async def load_tree(org: str) -> str:
+        tree_reads.append(org)
+        return f"tree {len(tree_reads)}"
+
+    assert asyncio.run(grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree)) == "tree 1"
+    ch.grants["team"] = ("writer", "active", True)  # revoked by another process
+    reads = ch.grant_reads
+
+    async def stored() -> list[Any]:
+        with grant_cache.stored_reads():
+            read = [
+                (await grant_cache.grant_map(ORG, "alice")).rank("team"),
+                (await grant_cache.grant_map(ORG, "Alice")).rank("team"),
+                await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree),
+            ]
+            # A block inside the first serves what the first read.
+            with grant_cache.stored_reads():
+                read.append(await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree))
+            return read
+
+    assert asyncio.run(stored()) == [0, 0, "tree 2", "tree 2"]
+    assert (ch.grant_reads, tree_reads) == (reads + 1, [ORG, ORG])
+    # Nothing it read was kept: this process serves its entries until it polls.
+    assert asyncio.run(grant_cache.grant_map(ORG, "alice")).rank("team") == grant_rank("writer")
+    assert asyncio.run(grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree)) == "tree 1"
+
+    async def _down(*_a: Any, **_k: Any) -> dict[str, Any] | None:
+        raise RuntimeError("replica away")
+
+    monkeypatch.setattr(ch, "query_one", _down)
+    with pytest.raises(BackendUnavailableError), grant_cache.stored_reads():
+        asyncio.run(grant_cache.grant_map(ORG, "alice"))
+
+
+def test_concurrent_stored_reads_of_one_key_share_one_read(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when readers of one key in a `stored_reads` block each send the read, when a
+    cancelled reader fails the others, or when a failed read answers the next reader."""
+    _watching(ch)
+    ch.grants["team"] = ("writer", "active", False)
+    answer = ch.query_one
+
+    async def slow(*a: Any, **k: Any) -> dict[str, Any] | None:
+        await asyncio.sleep(0)  # the other readers start while the read is out
+        return await answer(*a, **k)
+
+    monkeypatch.setattr(ch, "query_one", slow)
+    reads = ch.grant_reads
+
+    async def gathered() -> list[int]:
+        with grant_cache.stored_reads():
+            maps = await asyncio.gather(*(grant_cache.grant_map(ORG, "alice") for _ in range(16)))
+            return [m.rank("team") for m in maps]
+
+    assert asyncio.run(gathered()) == [grant_rank("writer")] * 16
+    assert ch.grant_reads == reads + 1
+
+    async def one_cancelled() -> int:
+        with grant_cache.stored_reads():
+            first = asyncio.ensure_future(grant_cache.grant_map(ORG, "alice"))
+            second = asyncio.ensure_future(grant_cache.grant_map(ORG, "alice"))
+            await asyncio.sleep(0)  # both readers await the one read
+            first.cancel()
+            return (await second).rank("team")
+
+    assert asyncio.run(one_cancelled()) == grant_rank("writer")
+    tries: list[str] = []
+
+    async def flaky(org: str) -> str:
+        tries.append(org)
+        await asyncio.sleep(0)
+        if len(tries) == 1:
+            raise RuntimeError("replica away")
+        return "tree"
+
+    async def after_a_failure() -> tuple[list[Any], str]:
+        with grant_cache.stored_reads():
+            failed = await asyncio.gather(
+                *(grant_cache.org_value(grant_cache.COLLECTIONS, ORG, flaky) for _ in range(3)),
+                return_exceptions=True,
+            )
+            return failed, await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, flaky)
+
+    failed, tree = asyncio.run(after_a_failure())
+    assert [type(e) for e in failed] == [RuntimeError] * 3
+    assert (tree, tries) == ("tree", [ORG, ORG])
+
+
 def test_another_org_s_grant_write_keeps_this_org_s_entries(ch: _CH) -> None:
     other_writes = _watching(ch)
     asyncio.run(grant_cache.grant_map(ORG, "alice"))

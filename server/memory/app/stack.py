@@ -574,7 +574,8 @@ def _render(
             value=value,
             tokens=cost,
             use_guidance=document_guidance(source_class, states.get(stored, "")),
-            source_class=copied_class(fenced_class(source_class)),
+            # The hit names the class its text is read by (`search._provenance`).
+            source_class=copied_class(source_class),
         )
         # The stack's hits come from its own search, which notes nothing: the entry is
         # where a hit is known to be shown, so its receipt and its revision start here.

@@ -45,7 +45,15 @@ async def test_a_search_lists_the_same_rows_from_one_vector_text(
     org, ns = unique_org("qvec"), f"qvec-{os.urandom(3).hex()}"
     for key, value in FACTS.items():
         await handle_memory_set(
-            MemorySetInput(org=org, namespace=ns, agent="a", memory_key=key, value=value)
+            MemorySetInput(
+                org=org,
+                namespace=ns,
+                agent="a",
+                memory_key=key,
+                value=value,
+                # a check still running would format its own vector into the count below
+                wait_for_verdict=True,
+            )
         )
     search = MemorySearchInput(
         org=org,

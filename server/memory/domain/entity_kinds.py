@@ -50,6 +50,7 @@ from server.knowledge.domain.addresses import (
     parse_entity,
 )
 from server.knowledge.domain.discussion import normalize_name
+from server.live.domain.model import NAME_PATTERN, OPERATION_PATTERN
 from server.memory.domain.entity_blocking import name_keys
 
 # schemas/migrations/325_entity_records.sql: no record or spec is written until every live
@@ -113,6 +114,32 @@ class TieRule(ClosedModel):
     window_s: int = Field(default=0, ge=0, le=86_400)
 
 
+class LiveBinding(ClosedModel):
+    """The approved live operation that reads a record's current state, called with the
+    record's key as one parameter. A read carries it as a call to make; only a fetch with
+    `fresh` runs it (`server.knowledge.app.entity_fresh`)."""
+
+    # A live source's name in the kind's namespace.
+    registration: str = Field(pattern=NAME_PATTERN)
+    operation: str = Field(pattern=OPERATION_PATTERN)
+    # The operation's parameter the record's key is passed as.
+    key_param: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+
+
+@dataclass(frozen=True, slots=True)
+class LiveCall:
+    """A record's live binding as a call: the operation of `registration` in the record's
+    namespace, with the record's key as its key parameter."""
+
+    registration: str
+    operation: str
+    params: Mapping[str, str]
+
+
+def live_call(binding: LiveBinding, key: str) -> LiveCall:
+    return LiveCall(binding.registration, binding.operation, {binding.key_param: key})
+
+
 class EntitySpec(ClosedModel):
     """An entity kind's identity spec: what a record of the kind holds and how it
     matches."""
@@ -134,6 +161,9 @@ class EntitySpec(ClosedModel):
     suggest_min_score: float = Field(default=0.8, ge=0.5, le=1.0)
     # The kind's records are people: a person's erasure reaches them.
     person: bool = False
+    # The live operation that reads a record's current state; None: none. A register whose
+    # spec leaves it out keeps the stored one, and null clears it.
+    live: LiveBinding | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,7 +252,8 @@ def validate_spec(spec: EntitySpec) -> list[SpecRefusal]:
 
 def stored_spec(raw: str) -> EntitySpec | None:
     """The spec an ontology row stores: None for '' and for one this build cannot read.
-    A field a later build added is ignored, in a match key and the tie rule too."""
+    A field a later build added is ignored, in a match key, the tie rule and the live
+    binding too."""
     if not raw:
         return None
     try:
@@ -233,6 +264,8 @@ def stored_spec(raw: str) -> EntitySpec | None:
             doc["match_keys"] = [_known(MatchKeySpec, m) for m in doc["match_keys"]]
         if "tie_rule" in doc:
             doc["tie_rule"] = _known(TieRule, doc["tie_rule"])
+        if "live" in doc:
+            doc["live"] = _known(LiveBinding, doc["live"])
         return EntitySpec.model_validate(doc)
     except ValueError:  # broken JSON, or a spec the models refuse
         return None
@@ -340,7 +373,7 @@ def record_input(
     stored = record_key(kind, k)
     if stored is None:
         raise RecordRefused("key_invalid", "key")
-    k, own = stored, f"{ENTITY_SCHEME}{kind}/{stored}"  # as its address holds it
+    k, own = stored, address_of(kind, stored)  # as its address holds it
     if _key_matcher(spec.key_pattern).fullmatch(k) is None:
         raise RecordRefused("key_invalid", "key")
     if len(partition) > PARTITION_CHARS_MAX:
@@ -556,6 +589,10 @@ class EntityRecord:
     last_seen: datetime
     version: int
     person_keys: tuple[str, ...] = ()
+    # The writer's class (`server.memory.domain.provenance`): `imported` for a
+    # catalogue's records, `external` for an identity stream's; '' on a suggestion
+    # pool's read, which leaves it unread.
+    source_class: str = ""
 
     @property
     def address(self) -> str:

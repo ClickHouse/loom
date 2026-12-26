@@ -5,7 +5,8 @@ read with now.
 A ref's namespace must still be one the caller reads. A chunk of the namespace's own
 documents is read through the fresh search's statement scope (`search._where`), its filters
 and the copy freshness check included, so a predicate that scope gains holds on a page too:
-the link filters are compiled again, `not_linked` over the documents of those chunks alone.
+the link filters and the facet conditions are compiled again, `not_linked` over the
+documents of those chunks alone, so an item whose facet values no longer pass fails.
 A chunk of the repository a code scope added is read under that leg's filters, and a
 passage the glossary added, with the copies it lists, under its pass's `match`. A mirrored
 copy is admitted to the reader as a search admits one (`ReadPlan.check`), under the
@@ -60,10 +61,13 @@ from server.knowledge.app import (
 from server.knowledge.app.knowledge_search import (
     SearchRequest,
     _as_search_hits,
+    compile_facets,
     compile_links,
+    docset_of,
     dressed_hits,
     link_filtered,
     query_words,
+    resolve_scope,
     scoped_query,
 )
 from server.knowledge.app.readable import readable_subset
@@ -116,11 +120,8 @@ async def serve_parked_chunks(
     own = [(i, r) for i, r in held if not r.get("stored")]
     repo = [(i, r) for i, r in own if repo_namespace and r["ns"] == repo_namespace]
     searched = [(i, r) for i, r in own if r["ns"] != repo_namespace]
-    if searched and link_filtered(input) and input._links is None:
-        # A page rebuilt from the call's arguments carries the filters uncompiled: this
-        # read's copy compiles them, `not_linked` over the documents of its own refs.
-        input = input.model_copy()
-        await compile_links(input, among={(str(r["ns"]), str(r["uri"])) for _, r in searched})
+    if searched:
+        input = await _compiled(input, searched)
     reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in named])]
     if passed := [(i, r) for i, r in searched if i in named]:
         # The glossary's pass wants any of the names' words, not every word of the query.
@@ -236,11 +237,32 @@ def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None
         hit.span_similarity = float(span[2])
 
 
+async def _compiled(input: KnowledgeSearchInput, searched: Sequence[Ref]) -> KnowledgeSearchInput:
+    """`input`, or for a page rebuilt from the call's arguments, which carries its filters
+    uncompiled, a copy with them compiled over the scope it reads now, where a source gone
+    since refuses none: `not_linked` over the documents of the page's own refs
+    `searched`, and the facet conditions without the fields the first page counted. A
+    facet field no source declares any longer still refuses (`unknown_facet`), and the
+    page's knowledge section then reads `unavailable`."""
+    links = link_filtered(input) and input._links is None
+    facets = bool(input.facets) and input._facets is None
+    if not (links or facets):
+        return input
+    input = input.model_copy()
+    scope = await resolve_scope(input, refuse=False)
+    if links:
+        among = {(str(r["ns"]), str(r["uri"])) for _, r in searched}
+        await compile_links(input, scope=scope, among=among)
+    if facets:
+        await compile_facets(input, scope=scope, counts=False)
+    return input
+
+
 async def _own_chunks(
     input: KnowledgeSearchInput, model: str, refs: Sequence[Ref]
 ) -> dict[int, ChunkHit]:
     """The chunks of namespaces' own documents among `refs`, read at their keys under the
-    fresh search's scope, by ref index."""
+    fresh search's scope, its compiled facet conditions included, by ref index."""
     if not refs:
         return {}
     ch = get_client()
@@ -251,6 +273,7 @@ async def _own_chunks(
         query_vec=[],
         top_k=len(refs),
         words=query_words(input),
+        docset=docset_of(input, input._facets.filters if input._facets is not None else ()),
     )
     # A chunk at its parked version keeps its write time, which met `since_seconds` when
     # the search ran: counted back from now again, the window could leave out only hits

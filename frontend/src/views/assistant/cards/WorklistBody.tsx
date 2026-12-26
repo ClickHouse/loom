@@ -10,6 +10,7 @@ import {
   type WorklistKind,
   type WorklistNotListed,
 } from "../../../api";
+import { answerLabelWords } from "../../../api/answerFeedback";
 import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
 import { listTasks } from "../../../api/tasks";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
@@ -250,6 +251,20 @@ const KINDS: Record<string, KindSpec> = {
     },
     stateWords: (state) => (Object.hasOwn(AUDIT_STATE, state) ? AUDIT_STATE[state] : kindWords(state)),
   },
+  // Rows a run derived that stay hidden behind the namespaces it read, or one run's
+  // Declared complete writes: the Review queue's Labelled outputs tab, where the caller
+  // declassifies them or marks the run reviewed.
+  labelled_output: {
+    label: "Labelled outputs",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled" },
+      name: `Open the labelled outputs of ${e.ref ? `run ${e.ref}` : "no run"} in ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => (e.ref ? `run ${e.ref}` : "no run"),
+    fact: (e) => `${e.target_kind === "declared_complete" ? "declared complete" : "labelled rows"} in ${e.target_key}`,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's
@@ -311,6 +326,19 @@ const KINDS: Record<string, KindSpec> = {
     // The Reports tab's words for a report's kind and state.
     labelWords: reportKindLabel,
     stateWords: reportStateLabel,
+  },
+  answer_report: {
+    label: "Answer reports",
+    // The Reports tab's Answers view at the answer, where an admin reads the note and
+    // closes the report. Its key is the answer's run id.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "reports", reports_view: "answers", answer_run: e.target_key },
+      // The name holds the link's visible text, the label in words.
+      name: `Open the ${answerLabelWords(e.label).toLowerCase()} label on this answer in the Review queue`,
+    }),
+    labelWords: answerLabelWords,
+    stateWords: () => "Waiting for an admin",
   },
   review: {
     label: "Reviews",
@@ -623,7 +651,7 @@ function LastCorrection({ read, admin }: { read: LastCorrectionRead; admin: bool
         {admin ? "No correction has run." : "You have opened no correction."}
       </p>
     );
-  const outcome = outcomeWords(row);
+  const outcome = outcomeWords(row, true);
   const applied = row.applied_items ?? 0;
   return (
     <p className="text-xs text-text-muted tabular" data-last-correction>

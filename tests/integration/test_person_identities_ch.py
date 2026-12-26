@@ -33,7 +33,6 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
 from server.core import instances, keyed_hash
 from server.knowledge.app import item_links_write, native_write
 from server.knowledge.domain import slack
@@ -77,7 +76,7 @@ def heartbeats(monkeypatch: pytest.MonkeyPatch) -> Iterator[Beat]:
         rows[:] = [
             {"instance_id": f"replica-{n}", "schema_version": v} for n, v in enumerate(versions)
         ]
-        machines._fleet.clear()
+        instances._fleet.clear()
 
     monkeypatch.setattr(instances, "read_live", read_live)
     monkeypatch.setattr(item_links_write, "links_open", opened)
@@ -85,7 +84,7 @@ def heartbeats(monkeypatch: pytest.MonkeyPatch) -> Iterator[Beat]:
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
     beat(instances.schema_version())
     yield beat
-    machines._fleet.clear()
+    instances._fleet.clear()
 
 
 def _register(ch_client: Any, org: str) -> None:

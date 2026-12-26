@@ -119,13 +119,17 @@ class Transports:
         content = body if isinstance(body, bytes) else json.dumps(body).encode()
         return self.http.post(f"/v1/{op.name}", content=content, headers=headers)
 
-    def call(self, op: Operation, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
-        """The tool call as the MCP dispatcher runs it: the JSON-RPC `result`."""
+    def frame(self, op: Operation, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
+        """The JSON-RPC frame the MCP dispatcher answers the tool call with: its `result`,
+        or the `error` a handler's 5xx is answered as."""
         if key:
             arguments = {**arguments, "_idempotency_key": key}
         params = {"name": tool(op), "arguments": arguments}
-        answer = asyncio.run(mcp_call._call_tool(1, params, auth=self.auth))
-        return answer["result"]  # type: ignore[no-any-return]
+        return asyncio.run(mcp_call._call_tool(1, params, auth=self.auth))
+
+    def call(self, op: Operation, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
+        """The tool call as the MCP dispatcher runs it: the JSON-RPC `result`."""
+        return self.frame(op, arguments, key)["result"]  # type: ignore[no-any-return]
 
     def frames(
         self,

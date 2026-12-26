@@ -1191,6 +1191,7 @@ def test_every_client_command_declares_the_three_flags() -> None:
 _CLIENT_COMMAND_MODULES = (
     "knowledge_source.py",
     "knowledge_source_inspect.py",
+    "knowledge_source_locate.py",
     "knowledge_source_push.py",
     "knowledge_schema_checks.py",
     "knowledge_query_history.py",
@@ -1226,6 +1227,9 @@ _NO_NOTES = {
     "fixed set of ops, not a transfer",
     "doctor.py": "hands the call to the client checks, which grade each probe: a fixed set "
     "of probes, not a transfer",
+    "instance_merge.py": "a transfer from a source that runs this build's release, checked "
+    "before the first op (`_same_release`): no field it is sent goes unapplied, and the "
+    "bundle it answers is checked against its plan",
     "up.py": "prints an example and sends nothing",
 }
 # In a module that prints the notes, the one function that puts an op on the wire.
@@ -1572,6 +1576,25 @@ def test_any_other_detail_reads_as_its_own_line(status: int, detail: Any, line: 
     count, or raises."""
     reason = {422: "Unprocessable Entity", 403: "Forbidden", 502: "Bad Gateway"}[status]
     assert _client.detail_line(status, reason, detail) == line
+
+
+@pytest.mark.parametrize(
+    ("raw", "detail"),
+    [
+        (b'{"detail": {"code": "X", "reason": "y"}}', {"code": "X", "reason": "y"}),
+        (b"", {}),
+        (b"<html>bad gateway</html>", {}),
+        (b"\xff", {}),
+        (b"null", {}),
+        (b"[]", {}),
+        (b'{"detail": "upstream said no"}', {}),
+        (b'{"detail": [{"loc": ["body"], "msg": "Field required"}]}', {}),
+    ],
+)
+def test_a_refusals_detail_is_its_error_object_or_empty(raw: bytes, detail: Any) -> None:
+    """Fails when a body that is not Loom's error envelope (a proxy's page, a body that is
+    not JSON, a plain or listed `detail`) raises or reads as an error object."""
+    assert _client.refusal_detail(raw) == detail
 
 
 def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:

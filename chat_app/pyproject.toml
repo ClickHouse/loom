@@ -8,9 +8,11 @@ dependencies = [
   "asyncpg>=0.30",
   "clickhouse-loom[machine]>=1.4",
   "httpx>=0.27",
+  "markdown-it-py==4.3.0",
   "opentelemetry-api>=1.45.2",
   "opentelemetry-exporter-otlp-proto-http>=1.27",
   "opentelemetry-sdk>=1.45.2",
+  "pillow>13.0.0",
   "pydantic>=2.9",
   "pyyaml>=6.0",
   "uvicorn>=0.34,<1",
@@ -32,6 +34,9 @@ test = [
 
 [tool.uv.sources]
 clickhouse-loom = { path = "../sdk/python" }
+# Pillow with the upstream ImageMath fix: the archive the server's lock builds, verified
+# by its hash in uv.lock. The build needs the JPEG, zlib and FreeType headers.
+pillow = { url = "https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz" }
 
 [build-system]
 requires = ["hatchling==1.33.0"]

@@ -688,8 +688,10 @@ async def unreferenced(
 async def owed_originals(org: str, namespace: str) -> set[str]:
     """Under the Postgres authority, the originals named by live documents of commits
     ClickHouse has not received yet (owed, or parked): needed, though no loom.documents
-    row names them yet. Read before the ClickHouse read it amends, so a row published in
-    between is read there. Filtered in Python: their number is not bounded."""
+    row names them yet; and the originals the namespace's open ingestion jobs name, each
+    the file it was uploaded with, the transcript it reads and the artifact it stored.
+    Read before the ClickHouse read it amends, so a row published in between is read
+    there. Filtered in Python: their number is not bounded."""
     if not pg.enabled():
         return set()
     from server.knowledge.store import pg_documents

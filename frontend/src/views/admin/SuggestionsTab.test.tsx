@@ -300,6 +300,35 @@ describe("the Suggestions tab", () => {
     await waitFor(() => expect(live()).toBe(resultLine("reject", 2, [])));
   });
 
+  it.each(["accept kind", "reject link", "reject all"])(
+    "keeps a scoped link and its prerequisites out of Accept all and can still %s",
+    async (action) => {
+      const a = kind("k1", "decisions/db");
+      const b = link("l1", "decisions/db", { needs_kind: ["k1"] });
+      vi.mocked(listSuggestions).mockResolvedValue(page([a, b]));
+      vi.mocked(decideSuggestions).mockResolvedValue([]);
+      seed("writer");
+      render(<SuggestionsPanel linkReason="Accepting a link needs access to the whole namespace." />);
+      const row = within(await screen.findByRole("region", { name: /^decisions\/db/ }));
+      for (const label of [/^Accept 2 and the kind/, /^Accept all 2/]) {
+        const button = row.getByRole("button", { name: label });
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toHaveAccessibleDescription(/whole namespace/);
+        await userEvent.click(button);
+      }
+      expect(decideSuggestions).not.toHaveBeenCalled();
+      const name = action === "accept kind" ? /^Accept 1:/ : action === "reject link" ? /^Reject 2:/ : /^Reject all 2/;
+      await userEvent.click(row.getByRole("button", { name }));
+      await waitFor(() =>
+        expect(decideSuggestions).toHaveBeenCalledWith(
+          { org: "acme", namespace: "team" },
+          action === "accept kind" ? [a] : action === "reject link" ? [b] : [a, b],
+          action === "accept kind" ? "accept" : "reject",
+        ),
+      );
+    },
+  );
+
   // Fails if a role below writer can press a decision, or is not told why.
   it("keeps the decisions unavailable below writer, with the reason", async () => {
     vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")]));

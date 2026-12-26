@@ -12,11 +12,12 @@ The concurrent reads and writes of a namespace that miss share one load, which r
 the generation in one response under a pool slot, never behind the stream slots that
 downloads hold (`vector_centroids.read_generation`).
 
-With no serving generation, with a `method` row of another method, with every index
-turned off for the deployment (the memory budget at 0) or when the row or the centroids
-cannot be read, there are no centroids: a read scans the whole coded copy as one
-cluster and a writer stores its rows in the fresh tier (`cid` 0), which every read
-probes. Nothing here fails a read or a write.
+With no serving generation, while `ivf` does not serve (a `method` row of another
+method, unless a move from `ivf` to it is still checked, or a move to `ivf` whose check
+has not passed), with every index turned off for the deployment (the memory budget at
+0) or when the row or the centroids cannot be read, there are no centroids: a read
+scans the whole coded copy as one cluster and a writer stores its rows in the fresh
+tier (`cid` 0), which every read probes. Nothing here fails a read or a write.
 """
 
 from __future__ import annotations
@@ -69,11 +70,15 @@ def reset_cache() -> None:
 
 
 async def serving_value(org: str, namespace: str) -> str:
-    """The value of the namespace's `generation` row while its `method` row says `ivf`,
-    from the org's cached state; '' with none, for another method, whose reads route by
-    no cluster, or when the state cannot be read."""
+    """The value of the namespace's `generation` row while `ivf` serves by its `method`
+    row (`methods.method_from`): set, or moved from until the move's check passes; from
+    the org's cached state. '' with none, for another method, whose reads route by no
+    cluster, or when the state cannot be read."""
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
-    if values is None or values.get((namespace, vi.METHOD)) != vi.IVF:
+    if values is None:
+        return ""
+    held = methods.method_from(values, namespace, "documents")
+    if held.source == "default" or held.serving != vi.IVF:
         return ""
     return values.get((namespace, methods.GENERATION_SLOT), "")
 
@@ -114,17 +119,27 @@ async def _cached_load(key: Key) -> ivf.Centroids | None:
 
 async def load_generation(org: str, namespace: str, model: str, value: str) -> ivf.Centroids | None:
     """The centroids of the generation the `generation` row's `value` names, read now,
-    with the band, fresh tier, probes and multiplier the row recorded while it holds that
-    value; with the settings' once it holds another (`centroids_of` of no detail). None
-    when the table holds none of `model`. A generation that is gone was replaced, by an
-    erasure's re-centre or a split, after the org's cached state was read: the generation
-    the row names now is loaded in its place, with the row's detail."""
+    with the fresh tier, probes and multiplier the row recorded while it holds that
+    value; with the settings' once it holds another (`centroids_of` of no detail). The
+    band is the namespace's whichever generation is loaded, from its `table/documents`
+    row, so a writer files its rows in the band's partitions. None when the table holds
+    none of `model`. A generation that is gone was replaced, by an erasure's re-centre
+    or a split, after the org's cached state was read: the generation the row names now
+    is loaded in its place, with the row's detail."""
     generation = methods.generation_of(value)
-    rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
-    )
-    now = str(rows[0]["value"]) if rows else ""
-    named = dict(rows[0]["detail"]) if rows else {}
+    rows = {
+        str(r["slot"]): r
+        for r in await index_state.read_slots(
+            DOCUMENT_INDEX,
+            [methods.GENERATION_SLOT, methods.TABLE_SLOT],
+            org=org,
+            namespace=namespace,
+        )
+    }
+    row = rows.get(methods.GENERATION_SLOT) or {}
+    now = str(row.get("value") or "")
+    named = dict(row.get("detail") or {})
+    table = rows.get(methods.TABLE_SLOT)
     held = await vector_centroids.read_generation(
         org, namespace, "documents", "", model=model, generation=generation
     )
@@ -138,7 +153,10 @@ async def load_generation(org: str, namespace: str, model: str, value: str) -> i
         )
         if held is None:
             return None
-    return centroids_of(held, generation, named if now == value else {})
+    detail = named if now == value else {}
+    if table is not None:
+        detail = {**detail, "band": table["detail"].get("band") or 0}
+    return centroids_of(held, generation, detail)
 
 
 def centroids_of(

@@ -197,13 +197,11 @@ async def test_a_dry_run_below_the_minimum_warns_and_a_refusal_writes_nothing(
 
     # A scope the class does not have, and a method the class does not serve.
     for body, reason in (
-        ({"vector_class": "memory", "scope": "nowhere"}, "invalid_scope"),
-        ({"vector_class": "memory"}, "method_unavailable"),
+        ({"method": "hnsw", "vector_class": "memory", "scope": "nowhere"}, "invalid_scope"),
+        ({"method": "ivf", "vector_class": "memory"}, "method_unavailable"),
     ):
         for dry_run in (True, False):
-            refused = await ns.post(
-                "knowledge.vector_search_set", method="hnsw", dry_run=dry_run, **body
-            )
+            refused = await ns.post("knowledge.vector_search_set", dry_run=dry_run, **body)
             assert refused.status_code == 422, refused.text[:300]
             assert refused.json()["detail"]["reason"] == reason, refused.text[:300]
     unknown = await ns.post("knowledge.vector_search_set", method="graph9")
@@ -223,12 +221,12 @@ async def test_a_call_over_its_budget_lists_no_scope(
     (`events_stream`), which records that the call ran and holds no vector. A namespace
     that holds nothing else lists no scope of any class; fails when a class counts the
     reading as a row of its vectors."""
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
-        ns = Namespace(c, "vs-slow-call", mint_test_token)
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+        ns = Namespace(client, "vs-slow-call", mint_test_token)
         reading = events_stream.to_event(
             events_stream.BUDGET_VIOLATION_KIND,
             {"org": ns.org, "namespace": NS, "operation": "knowledge.search", "budget_ms": 0},
         )
         ch_client.insert("loom.events", [list(reading.values())], column_names=list(reading))
         status = await ns.op("knowledge.vector_search_status")
-    assert [c["scopes"] for c in status["classes"]] == [[]] * len(VECTOR_CLASSES), status
+    assert [block["scopes"] for block in status["classes"]] == [[]] * len(VECTOR_CLASSES), status

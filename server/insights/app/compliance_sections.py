@@ -62,6 +62,7 @@ from server.insights.store import compliance as store
 from server.insights.store import receipts
 from server.insights.store import security_canary as canary_store
 from server.insights.store.receipts import ReadsScope
+from server.knowledge.domain.sources import WORKER_KIND
 from server.llm.client import provider_key_missing
 from server.memory.app import rerank
 from server.operations.base import Role
@@ -78,8 +79,17 @@ PAGE_CANARIES = 1000  # not a setting: canary rows per keyset read
 NAMESPACE_READS = 4
 # The live source fields a governance row is built from, so the listing reads no
 # operation, breaker, rate or pending spec. A field a live row gains reaches the
-# governance file only once it is named here and in `ALLOWLIST["governance"]`.
-LIVE_FIELDS: Final = ("name", "source_id", "engine", "credential_mode", "host")
+# governance file only once it is named here and in `ALLOWLIST["governance"]`. `tier`
+# and `tier_check` as `live.source.list` serves them: an override's reason to a
+# namespace admin alone.
+LIVE_FIELDS: Final = (
+    "name",
+    "engine",
+    "credential_mode",
+    "host",
+    "tier",
+    "tier_check",
+)
 # The transport a restricted namespace's access row names for a read the pack makes.
 PACK_TRANSPORT: Final = "compliance.pack"
 SCOPE_UNREAD: Final = "the namespaces of org {org} the caller reads could not be told"
@@ -203,7 +213,8 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
     ),
     "credentials.uses": frozenset({"kind", "namespace", "name", "role"}),
     # Sources and live registrations with their upstream host, the tracker sources, and
-    # the legal holds; `tier` and `tier_check` as `knowledge.source.list` serves them.
+    # the legal holds; `tier` and `tier_check` as `knowledge.source.list` and
+    # `live.source.list` serve them.
     "governance": frozenset(
         {
             "namespace",
@@ -694,7 +705,8 @@ class _Grants(_Listing):
     name = "grants"
 
     async def estimate(self, org: str, window: Window) -> int:
-        await in_scope(org)  # what the walk could not tell refuses the plan, as the walk
+        # Read for its refusal alone: a scope the walk cannot tell refuses the plan too.
+        await in_scope(org)
         first = await answer(
             "admin.users",
             org,
@@ -758,9 +770,9 @@ class _Credentials(_Listing):
 
 def _source_row(namespace: str, source: Mapping[str, Any]) -> dict[str, Any]:
     """A `knowledge.source.list` row with its namespace and upstream host: its kind's
-    pinned origin, or none for a source a worker holds (the listing's kind `mcp`, whatever
-    marks it), whose endpoint no read shows."""
-    if source.get("kind") == "mcp":
+    pinned origin, or none for a source a worker holds (the listing's kind `WORKER_KIND`,
+    whatever marks it), whose endpoint no read shows."""
+    if source.get("kind") == WORKER_KIND:
         return {**source, "namespace": namespace, "upstream_host": "", "held_by": "source_worker"}
     origin = KIND_ORIGINS.get(str(source.get("kind")), "")
     return {**source, "namespace": namespace, "upstream_host": host_of(origin)}
@@ -836,11 +848,14 @@ class _Governance(_Listing):
                     yield page
 
 
-def _hosted_root_sends(setting: str) -> bool:
+def _endpoint_sends(setting: str, embedder: str) -> bool:
     """Whether a call may go to the model endpoint `setting` names: a hosted API root
     (`HOSTED_ROOTS`) only while its provider's key is set or a workload token stands in for
-    it, since a call to a provider with neither runs on the fake client; any other
-    endpoint while it is set."""
+    it, since a call to a provider with neither runs on the fake client; the embedding
+    endpoint only while `embedder` is `compatible`, the one embedder that sends there; any
+    other endpoint while it is set."""
+    if setting == "embedding_base_url":
+        return embedder == "compatible"
     provider = HOSTED_ROOTS.get(setting)
     return provider is None or not provider_key_missing(provider)
 
@@ -871,16 +886,20 @@ def residency_places() -> list[Place]:
         )
     elif s.document_s3_bucket:
         places.append(Place("store", "document_s3_region", "region", s.document_s3_region))
+    embedder = configured_provider(s.embedding_provider, s.embedding_model)
     endpoints = [
         ("document_extractor_url", s.document_extractor_url),
         *(
             (f"document_extractors_json[{k}]", url)
             for k, url in s.document_extractor_routes().items()
         ),
-        *((setting, url) for setting, url in s.model_endpoints() if _hosted_root_sends(setting)),
+        *(
+            (setting, url)
+            for setting, url in s.model_endpoints()
+            if _endpoint_sends(setting, embedder)
+        ),
     ]
     places += [Place("provider", setting, "host", host_of(url)) for setting, url in endpoints]
-    embedder = configured_provider(s.embedding_provider, s.embedding_model)
     if "bedrock" in {s.llm_provider, s.assistant_provider, embedder} or s.bedrock_region:
         places.append(Place("provider", "bedrock_region", "region", s.bedrock_region))
     if s.vertex_location:  # every Vertex AI call needs it

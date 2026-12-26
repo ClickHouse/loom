@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
 from typing import Any, cast
 
 import pytest
 
-from server.auth import machines
 from server.clients._vendor import CredentialRefused, TooLarge, Unreachable
+from server.core import instances
 from server.knowledge.app import extractors, ingest_run, media_sources
 from server.knowledge.app import media as app_media
 from server.knowledge.domain import media
@@ -30,7 +31,8 @@ from tests.unit.test_media_ingest import AUDIO, Transcriber, _job, _transcribe, 
 
 SOURCE_ID = "src-1"
 ADDRESS = "https://files.example.com/file/abc"
-# The original `write_job`, which the `source` fixture stubs.
+# The original `opened` and `write_job`, which the `source` fixture stubs.
+OPENED = media_sources.opened
 WRITE_JOB = media_sources.write_job
 
 
@@ -66,7 +68,7 @@ def source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Source:
     s = Source()
-    gated = machines.fleet_state
+    gated = instances.fleet_state
 
     async def fleet_state(ch: Any, migration: int) -> bool | None:
         return True if migration == media.SOURCE_MEDIA_MIGRATION else await gated(ch, migration)
@@ -80,7 +82,7 @@ def source(
         s.written.append(await stored())
         return s.write()
 
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     monkeypatch.setattr(media_sources, "opened", opened)
     monkeypatch.setattr(media_sources, "write_job", write_job)
     return s
@@ -339,6 +341,129 @@ def test_a_checkout_that_stays_unanswered_is_asked_ever_less_often(
         waits.append(round((job["next_attempt_at"] - job["updated_at"]).total_seconds() / 60))
     assert waits == [1, 2, 4, 8, 16, 32, 60, 60]
     assert stt.calls == []
+
+
+# Fails when a source whose environment tier holds it still has its media read, its
+# transcriber called or its copy written, or when its job fails or spends an attempt.
+def test_a_job_of_a_source_its_tier_holds_waits_at_each_step_until_the_tiers_agree(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    source: Source,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real `opened` and `write_job` read the source again: a held one sends the job
+    back to wait `source_busy`, its attempt refunded, before its media is opened and
+    before its transcript is written, which is kept. Once the tiers agree it runs on."""
+    monkeypatch.setattr(settings, "environment_tier", "production")
+    tier = {"now": "staging"}
+    entered: list[str] = []
+
+    async def registered(job: dict[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
+        return dataclasses.replace(_source(), tier=tier["now"])
+
+    class Adapter:
+        @contextlib.asynccontextmanager
+        async def open(
+            self, src: KnowledgeSource, ref: MediaSourceRef, *, job: Any
+        ) -> AsyncIterator[Stream]:
+            source.opened.append(ref)
+            yield source.stream()
+
+        async def write(
+            self, src: KnowledgeSource, ref: MediaSourceRef, transcript: Any, *_: Any, **__: Any
+        ) -> str:
+            await transcript()
+            return "written"
+
+    @contextlib.asynccontextmanager
+    async def write_turn(src: KnowledgeSource, job: Any) -> AsyncIterator[None]:
+        entered.append(src.name)
+        yield
+
+    monkeypatch.setattr(media_sources, "opened", OPENED)
+    monkeypatch.setattr(media_sources, "write_job", WRITE_JOB)
+    monkeypatch.setattr(media_sources, "_registered", registered)
+    monkeypatch.setattr(media_sources, "_write_turn", write_turn)
+    monkeypatch.setattr(media_sources, "MEDIA_SOURCES", {"gdrive": Adapter()})
+
+    job_id = _queued()
+    before = int(_job(world, job_id)["attempts"])
+    assert _transcribe(world, job_id) == "pending"
+    job = _job(world, job_id)
+    assert (job["state"], job["error_code"], int(job["attempts"])) == (
+        "pending",
+        "source_busy",
+        before,
+    )
+    assert source.opened == [] and stt.calls == []
+
+    tier["now"] = "production"
+    assert _transcribe(world, job_id) == "pending"  # handed on to the write
+    assert len(source.opened) == len(stt.calls) == 1
+
+    tier["now"] = "staging"
+    before = int(_job(world, job_id)["attempts"])
+    assert _run(world, job_id) == "pending"
+    job = _job(world, job_id)
+    assert (job["error_code"], int(job["attempts"])) == ("source_busy", before)
+    assert entered == [] and job["transcript_sha256"], "the transcript is kept"
+
+    tier["now"] = "production"
+    assert _run(world, job_id) == "ready"
+    assert entered == ["calls"]
+
+
+# Fails when a run that finds its route down turns a stopped source's `source_busy` wait
+# into the route's: the queue's age leaves only the first out, so it would count the job
+# from its queue time, and a short transcriber outage would page `LoomTranscriberQueueOld`.
+# Fails too when a removed source's job waits on the route instead of ending.
+@pytest.mark.parametrize("stop", ["tier", "paused"])
+def test_a_stopped_sources_job_keeps_its_wait_while_its_route_is_down(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    source: Source,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Any,
+    stop: str,
+) -> None:
+    """With its route unreadable, a run reads the job's source again before it waits: one
+    its tier holds or that is paused waits `source_busy`, its attempt refunded, a released
+    one waits on its route, and a removed one cancels the job `source_changed`. No run
+    opens its media or calls the transcriber."""
+    from server.knowledge.app import source_sync
+
+    monkeypatch.setattr(settings, "environment_tier", "production")
+    state = {"now": "stopped"}
+
+    async def registered(job: dict[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
+        if state["now"] == "gone":
+            raise source_sync.SourceGone()
+        if state["now"] == "released":
+            return dataclasses.replace(_source(), tier="production")
+        if stop == "tier":
+            return dataclasses.replace(_source(), tier="staging")
+        return dataclasses.replace(_source(), tier="production", paused=True)
+
+    monkeypatch.setattr(media_sources, "_registered", registered)
+    settings_override(document_extractors_json='{"audio": "http://down"}')
+    extractors._declared.clear()
+    job_id = _queued()
+
+    def waits() -> str:
+        """The code of the wait a run left the job in, in force: the age leaves it out."""
+        assert _transcribe(world, job_id) == "pending"
+        job = _job(world, job_id)
+        assert job["attempts"] == 0 and job["next_attempt_at"] > _now()
+        return str(job["error_code"])
+
+    assert waits() == "source_busy"
+    state["now"] = "released"
+    assert waits() == "extractor_unavailable"
+    state["now"] = "gone"
+    _transcribe(world, job_id)
+    job = _job(world, job_id)
+    assert (job["state"], job["error_code"]) == ("cancelled", "source_changed")
+    assert source.opened == [] and stt.calls == []
 
 
 # Fails when a held source job stores its failure's own text, which

@@ -78,6 +78,7 @@ def test_the_note_is_the_one_sentence_a_chat_app_shows() -> None:
     [
         ({"withheld": {"audience": 3}}, True),
         ({"withheld": {"label": 1, "audience": 0}}, True),
+        ({"withheld": {"audience": True}}, False),
         (
             {
                 "withheld": {},
@@ -184,9 +185,9 @@ def _refused(reason: str) -> httpx.Response:
 
 
 def _streamed_routes(req: httpx.Request) -> httpx.Response:
-    """The two streamed routes as the server answers them: the evidence pack takes no
-    audience and refuses one 403 `audience_unsupported`; the assistant's chat reads it and
-    refuses it 403 `assistant_audience_unsupported` while it cannot keep an answer to one."""
+    """The two streamed routes as a server a release behind answers them: the evidence
+    pack takes no audience and refuses one 403 `audience_unsupported`; the assistant's
+    chat reads it and refuses it 403 `assistant_audience_unsupported`."""
     audience = (req.headers.get("X-Loom-Audience") or "").strip()
     if req.url.path == "/v1/compliance/pack":
         if audience:

@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 from server.core.ch import get_client
 from server.memory.domain import protection
-from server.memory.domain.proposal_review import row_field
+from server.memory.domain.proposal_review import rule_scope
 from server.memory.store import protected_reads
 from server.observability import degradations
 from server.settings import settings
@@ -28,11 +28,7 @@ async def mark_protected(
     protection of its namespace covers, whoever reads it. The rule rests on a server
     without sign-in. No rule is read when nobody stands behind a row, and one that cannot
     be read within `timeout_s` leaves the marks out."""
-    held = [
-        (model, str(row_field(row, "namespace")))
-        for model, row in pairs
-        if protection.is_protected(row)
-    ]
+    held = [(model, rule_scope(row)[1]) for model, row in pairs if protection.is_protected(row)]
     if not held or not settings.auth_actually_required():
         return
     try:

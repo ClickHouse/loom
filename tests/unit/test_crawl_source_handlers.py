@@ -1,11 +1,12 @@
 """Crawl source handlers: remove and sync_now ask the operator check before and under the
 sources lease, a removed or retired crawl row keeps no selection, approval or registrant,
 a listing shows crawl options only to an operator, a provider outage answers retryably,
-an update proves the operator before it compares items, an add stores
-`discover_org_wide` beside its selectors, a malformed add, or an operator's malformed
-update, is a bad config, the mining switch named alone registers nothing again, a check
-names an API the upstream turned off and releases no source held for it, an add, rotate
-or update refuses that API as such, and an approved key is stored sealed under the
+a refused authority check answers as a refused credential and one made after a failed
+read retryably, an update proves the operator before it compares items, an add stores
+`discover_org_wide` and its tier beside its selectors, a malformed add, or an operator's
+malformed update, is a bad config, the mining switch named alone registers nothing again,
+a check names an API the upstream turned off and releases no source held for it, an add,
+rotate or update refuses that API as such, and an approved key is stored sealed under the
 sealing root."""
 
 from __future__ import annotations
@@ -23,9 +24,17 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from server.auth import authz, source_registration
+from server.auth.fail_closed import marks_unverified, note_unreadable
 from server.clients import _vendor
-from server.core import request_work
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core import environment_tier, request_work
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    ValidationError,
+    classified,
+)
 from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -357,6 +366,55 @@ async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
         assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
 
 
+@marks_unverified
+async def _role_law(*, unread: bool) -> None:
+    """A role law that refuses, after a read it needed failed where `unread`."""
+    if unread:
+        note_unreadable()
+    raise PermissionError("principal 'admin@example.com' cannot access 'org/team'")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "code", "retryable"),
+    [
+        ("registration", "CREDENTIAL_REFUSED", False),
+        ("role-law", "CREDENTIAL_REFUSED", False),
+        ("subject", "CREDENTIAL_REFUSED", False),
+        ("role-law-unread", "BACKEND_UNAVAILABLE", True),
+        ("coded", "AUTH_INSUFFICIENT", False),
+    ],
+)
+async def test_a_refused_authority_check_answers_as_the_credential_and_an_unread_one_retryably(
+    in_request: None, refusal: str, code: str, retryable: bool
+) -> None:
+    """Fails when a refusal of the permit's or the approval's check in a crawl op's
+    private work (`source_registration.Refused`, the role law's PermissionError, a
+    refused subject's `ActedForRefused`) answers other than CREDENTIAL_REFUSED, when the
+    role law's refusal after a failed read (`fail_closed.marks_unverified`) answers other
+    than a 503 BACKEND_UNAVAILABLE with a wait, of a class that is retryable, or when a
+    coded refusal is not answered as raised. None names `retryable` itself: a
+    registration's commit asks again after its writes, so the op decides."""
+
+    async def _refuse() -> None:
+        if refusal.startswith("role-law"):
+            await _role_law(unread=refusal.endswith("unread"))
+        raise {
+            "registration": source_registration.Refused(),
+            "subject": authz.ActedForRefused("subject revoked"),
+            "coded": AuthInsufficientError("a coded refusal"),
+        }[refusal]
+
+    with pytest.raises(LoomServerError) as caught:
+        async with crawl_sources.private():
+            await _refuse()
+    raised = caught.value.to_detail()
+    assert "retryable" not in raised
+    detail = classified(raised, caught.value.status_code)
+    assert (detail["code"], detail["retryable"]) == (code, retryable)
+    assert ("retry_after_s" in detail) == retryable
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("item", ["folder-identifier", "folder-unheld"])
 async def test_a_non_operator_learns_nothing_of_the_items_from_an_update(
@@ -440,7 +498,13 @@ async def test_every_source_answer_states_its_access_rule(
         dry_run=dry_run,
     )
     added = await crawl_sources.add(
-        request, name="workspace", kind="gdrive", config={}, items=_SOURCE.items
+        request,
+        name="workspace",
+        kind="gdrive",
+        config={},
+        items=_SOURCE.items,
+        tier="",
+        tier_override="",
     )
     assert committed == ([] if dry_run else ["workspace"])
     rule = {
@@ -487,11 +551,12 @@ async def test_every_source_answer_states_its_access_rule(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("on", [True, False])
-async def test_an_add_stores_discover_org_wide_beside_the_selectors(
+async def test_an_add_stores_discover_org_wide_and_its_tier_beside_the_selectors(
     in_request: None, monkeypatch: pytest.MonkeyPatch, on: bool
 ) -> None:
-    """Fails when a crawl add drops `discover_org_wide`, or when the switch changes the
-    selectors its approval covers, as the stored row reads back."""
+    """Fails when a crawl add drops `discover_org_wide` or the tier and override its
+    admission gave it, or when the switch changes the selectors its approval covers, as
+    the stored row reads back."""
     committed: list[KnowledgeSource] = []
 
     async def approve(source: KnowledgeSource, _credential: str, *, expected: Any) -> Any:
@@ -513,10 +578,28 @@ async def test_an_add_stores_discover_org_wide_beside_the_selectors(
         crawl_options=_crawl_options("one@example.com"),
         discover_org_wide=on,
     )
-    await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
+    override = environment_tier.override_json(
+        environment_tier.TierOverride(
+            reason="r",
+            by="human:ann",
+            at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+            tier="staging",
+            deployment_tier="production",
+        )
+    )
+    await crawl_sources.add(
+        request,
+        name="workspace",
+        kind="gdrive",
+        config={},
+        items=[],
+        tier="staging",
+        tier_override=override,
+    )
     [saved] = committed
     stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
     assert stored.discover_org_wide is on
+    assert (stored.tier, stored.tier_override) == ("staging", override)
     assert stored.crawl_options == {
         "directory_subject": "directory@example.com",
         "subjects": [{"type": "person", "email": "one@example.com"}],
@@ -553,7 +636,9 @@ async def test_an_add_refreshes_the_catalogue_index_of_its_namespace(
         crawl_options=_crawl_options("one@example.com"),
         dry_run=dry_run,
     )
-    await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
+    await crawl_sources.add(
+        request, name="workspace", kind="gdrive", config={}, items=[], tier="", tier_override=""
+    )
     assert started == committed
     assert len(committed) == (0 if dry_run else 1)
 
@@ -576,7 +661,9 @@ async def test_a_malformed_crawl_add_is_a_bad_config_and_a_missing_key_is_refuse
         org="org", namespace="team", credential=credential, crawl_options=options
     )
     with pytest.raises(ValidationError) as caught:
-        await crawl_sources.add(request, name="workspace", kind=kind, config={}, items=[])
+        await crawl_sources.add(
+            request, name="workspace", kind=kind, config={}, items=[], tier="", tier_override=""
+        )
     assert caught.value.to_detail()["code"] == code
 
 
@@ -686,7 +773,9 @@ async def test_the_local_single_user_is_the_crawl_sources_creator(
         credential="key",
         crawl_options=_crawl_options("one@example.com"),
     )
-    await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
+    await crawl_sources.add(
+        request, name="workspace", kind="gdrive", config={}, items=[], tier="", tier_override=""
+    )
     assert [source.created_by for source in approved] == [creator]
 
 
@@ -773,7 +862,13 @@ async def test_a_crawl_registration_refuses_a_turned_off_api_as_such(
     )
     calls = {
         "add": lambda: crawl_sources.add(
-            added, name="workspace", kind="gdrive", config={}, items=_SOURCE.items
+            added,
+            name="workspace",
+            kind="gdrive",
+            config={},
+            items=_SOURCE.items,
+            tier="",
+            tier_override="",
         ),
         "rotate": lambda: crawl_sources.rotate(_SOURCE, "key"),
         "update": lambda: crawl_sources.update(_SOURCE, updated),

@@ -672,6 +672,23 @@ def test_a_mirror_line_says_a_switched_sources_copies_need_no_action() -> None:
     ]
 
 
+def test_a_mirror_line_prints_its_derived_figure_only_when_it_carries_one() -> None:
+    """Fails when a platform admin's line loses the rows behind its mirror, or a line
+    without the figure (anyone else's, or an older server's) prints one."""
+    code = "acl-0123456789abcdef0123abcd"
+    shown = {"code": code, "sources": ["Team Drive"], "count": 2, "derived": 1}
+    block = _block(mirrors=[shown])
+    assert cli_erasure._mirror_line(block, shown).startswith(
+        f"eng: mirror {code} (2 documents of theirs, 1 derived row) keeps per-item copies"
+    )
+    alone = {**shown, "count": None, "derived": 3}
+    assert cli_erasure._mirror_line(block, alone).startswith(
+        f"eng: mirror {code} (3 derived rows) keeps"
+    )
+    hidden = {"code": code, "sources": ["Team Drive"], "count": None, "derived": None}
+    assert cli_erasure._mirror_line(block, hidden).startswith(f"eng: mirror {code} keeps")
+
+
 def test_a_preview_names_the_person_and_where_to_look(capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(capsys, "--email", "ana@acme.com")[0] == 2
     assert _run(capsys, "--namespace", "eng")[0] == 2
@@ -1015,9 +1032,9 @@ def test_a_stale_preview_keeps_the_file_and_says_to_preview_again(
     again = ["loom", "erasure", "speaker", "preview", "--from-preview", str(path)]
     assert code == 1
     assert err.strip() == (
-        "This person's words in a selected document or an added row changed since the "
-        "preview, the preview holds an added row you may not read, or Loom no longer holds "
-        "the preview (it is more than 89 days old). Preview again: "
+        "This preview can no longer be confirmed: a selected document or an added row "
+        "changed, the preview holds an added row you may not read, or the preview expired "
+        "or was made before an upgrade. Preview again: "
         + shlex.join([*again, "--save", str(path), "--org", "acme"])
     )
     assert path.exists()
@@ -1130,6 +1147,58 @@ def test_status_prints_the_person_receipt_and_its_fixed_words(
     assert "a" * 64 not in "\n".join(lines)
 
 
+def test_the_summary_and_the_receipt_count_the_decisions_kept_with_the_person_removed() -> None:
+    """Fails when a kept decision whose earlier versions alone quote the person counts as
+    deleted, when the decisions that stay unlinked from the person, or those another writer
+    holds, which stay whatever is asked, go unsaid, when one another writer holds whose
+    current version quotes the person is counted as deleted or as no longer quoting them,
+    or when the receipt and the list leave out the kept decisions the erasure changed."""
+    from loom import cli_erasure, cli_erasure_saga
+
+    def decision(i: int, **extra: Any) -> dict[str, Any]:
+        return {"memory_id": f"m{i}", "namespace": "eng", "frozen": False, **extra}
+
+    block = {
+        "namespace": "eng",
+        "documents": [],
+        "decisions_quoting": [
+            decision(1),
+            decision(2, scrub_only=True),
+            decision(6, scrub_only=True, kept=True),
+            decision(7, kept=True),
+        ],
+        "decisions_naming": [decision(3, by_field=True, kept=True), decision(4), decision(5)],
+    }
+    [summary] = cli_erasure._summary(block, "recorded")
+    assert summary.split("; ")[1:] == [
+        "1 decision quotes the person",
+        "2 decisions stay (the person's words are removed from earlier versions and "
+        "pending proposals)",
+        "1 decision recorded directly stays as written (the current version still quotes "
+        "the person, whose words are removed only from earlier versions and pending "
+        "proposals)",
+        "3 decisions name the person without quoting them (kept unless asked to delete them "
+        "too, the person's words removed from earlier versions and pending proposals, 1 "
+        "unlinked from the person as owner or decision maker, 1 recorded directly and kept "
+        "whatever is asked)",
+    ]
+    block["decisions_naming"] = [decision(4)]
+    assert cli_erasure._summary(block, "recorded")[0].endswith(
+        "(kept unless asked to delete them too, the person's words removed from earlier "
+        "versions and pending proposals)"
+    )
+    status = {"decisions_purged": 9, "decisions_person_removed": 2}
+    assert cli_erasure_saga._speaker_lines(status)[0].endswith(
+        "decisions deleted 9 · decisions kept with this person removed 2"
+    )
+    assert "kept with" not in cli_erasure_saga._speaker_lines({"decisions_purged": 9})[0]
+    row = {"scope_type": "speaker", "decisions_purged": 9, "decisions_person_removed": 1}
+    assert (
+        "9 decisions, 1 decision kept with this person removed"
+        in (cli_erasure_saga.list_lines([row])[1])
+    )
+
+
 def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() -> None:
     """Fails when the derived rows' counts, the held documents still waiting or the
     receipt's fixed lines go unprinted, or when an older server's answer, which has none
@@ -1159,6 +1228,31 @@ def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() ->
     recorded = cli_erasure_saga._derived_lines({**status, "outside_left": 1})
     assert recorded[2] == "Derived records in namespaces this erasure could not reach: 1 (left)"
     assert cli_erasure_saga._derived_lines({"scope_type": "speaker"}) == []
+
+
+def test_status_prints_the_derived_rows_behind_mirrors_only_when_a_line_carries_them() -> None:
+    """Fails when a platform admin's receipt hides the rows behind its mirrors, or another
+    reader's receipt, whose lines carry no figure, or a line that counts none prints one."""
+    from loom import cli_erasure_saga
+
+    status: dict[str, Any] = {
+        "scope_type": "speaker",
+        "derived_erased": {"document": 0, "memory": 0, "shadow": 0},
+        "mirror_lines": [
+            {"code": "acl-0123456789abcdef0123abcd", "choice": "include", "derived": 2},
+            {"code": "acl-fedcba9876543210fedcba98", "choice": "leave", "derived": 1200},
+            {"code": "acl-fedcba9876543210fedcabcd", "choice": "leave", "derived": 0},
+        ],
+    }
+    behind = [x for x in cli_erasure_saga._derived_lines(status) if "behind mirrors" in x]
+    assert behind == [
+        "Derived rows behind mirrors: acl-0123456789abcdef0123abcd 2, "
+        "acl-fedcba9876543210fedcba98 1,200"
+    ]
+    hidden = {"code": "acl-0123456789abcdef0123abcd", "choice": "include", "derived": None}
+    for lines in (None, [], [hidden]):
+        printed = cli_erasure_saga._derived_lines({**status, "mirror_lines": lines})
+        assert not any("behind mirrors" in x for x in printed)
 
 
 def test_preview_lines_list_the_derived_rows_and_the_fixed_line() -> None:

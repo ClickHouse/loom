@@ -29,8 +29,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Final
 
-from server.auth import aliases, machines
-from server.core import keyed_hash
+from server.auth import aliases
+from server.core import instances, keyed_hash
 from server.core.error_summary import error_summary
 from server.identity.app.namespace_ontology import load_entity_kinds, person_kinds
 from server.memory.app import entity_key, entity_read
@@ -62,8 +62,8 @@ HOP_KEYS_MAX: Final = 2 * PERSON_KEYS_MAX
 async def identities_open() -> bool:
     """True once every live replica runs PERSON_IDENTITY_MIGRATION, and so finds the
     participants that hold a person's keys in a speaker preview; read at most once per
-    `machines.FLEET_CACHE_S` per process, False on any read error."""
-    return await machines.fleet_at_cached(PERSON_IDENTITY_MIGRATION)
+    `instances.FLEET_CACHE_S` per process, False on any read error."""
+    return await instances.fleet_at_cached(PERSON_IDENTITY_MIGRATION)
 
 
 async def identify(
@@ -118,8 +118,8 @@ async def identify(
         if counts[name]:
             record_person_identified(basis=name, n=counts[name])
     # The metric counts the bases; a call logs its counts only when it cut keys, which only
-    # this line shows, or could not read, so a sync of many items logs no line per item.
-    if counts["keys_cut"] or counts["unavailable"]:
+    # this line shows: a read that failed logged its own warning.
+    if counts["keys_cut"]:
         figures = ", ".join(f"{k}={n}" for k, n in sorted(counts.items()) if n)
         log.info("person identities of %d participants in %s: %s", len(refs), org, figures)
     return out
@@ -148,18 +148,8 @@ async def _link(
     wanted = sorted(store_ids - linked.keys())
     if not wanted:
         return set()
-    found: Mapping[str, tuple[str, ...]] = {}
     try:
-        kinds = await load_entity_kinds(org, scope.namespace)
-        if people := sorted(name for name, spec in kinds.items() if spec.person):
-            found = await entity_records.store_id_records(
-                org,
-                scope.namespace,
-                people,
-                wanted,
-                origin=scope.origin,
-                history_days=settings.knowledge_entity_catalog_history_days,
-            )
+        found = await linked_keys(org, scope, wanted)
     except Exception as e:  # noqa: BLE001 — a record read must not fail a turn-map write
         log.warning(
             "person identities: the records of %s/%s unread: %s",
@@ -170,6 +160,27 @@ async def _link(
         return set(wanted)
     linked.update((i, found.get(i, ())) for i in wanted)
     return set()
+
+
+async def linked_keys(
+    org: str, scope: IdentityScope, store_ids: Sequence[str]
+) -> Mapping[str, tuple[str, ...]]:
+    """Store id -> the keys of the person record each of `store_ids` names in the scope's
+    identity stream, the read `identify` links a participant by; an id no record links is
+    absent, and a namespace with no person kind reads no record. Raises on a failed read,
+    which `identify` takes for no link."""
+    kinds = await load_entity_kinds(org, scope.namespace)
+    people = sorted(name for name, spec in kinds.items() if spec.person)
+    if not people:
+        return {}
+    return await entity_records.store_id_records(
+        org,
+        scope.namespace,
+        people,
+        store_ids,
+        origin=scope.origin,
+        history_days=settings.knowledge_entity_catalog_history_days,
+    )
 
 
 async def identify_principal(
@@ -513,4 +524,5 @@ __all__ = [
     "identify_principal",
     "identities_open",
     "keys_of_address",
+    "linked_keys",
 ]

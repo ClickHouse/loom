@@ -172,6 +172,11 @@ REGISTRATION_REFUSED: Final = (
     "spec is not approved. A namespace admin sees why in the Live tab under Library → "
     "Sources."
 )
+TIER_MISMATCH: Final = (
+    "Live source {name} is not serving: its environment tier does not match this "
+    "deployment's. A namespace admin sets its tier, or records an override reason, in the "
+    "Live tab under Library → Sources."
+)
 CREDENTIAL_UNREADABLE: Final = (
     "Live source {name} is not serving: its stored key could not be read. A namespace "
     "admin removes the source and adds it again, which makes a new key, then pins its new "
@@ -199,7 +204,8 @@ REPLY_BUDGET_TOO_SMALL: Final = (
     "budget allows ({bound_by}). Ask for fewer fields, or a larger reply_chars when the "
     "bound is the call's."
 )
-_JSON_VALUE: Final = " Send it as a JSON number or boolean, not as a string."
+# What a refusal of a number or boolean sent as a string adds.
+JSON_VALUE_HINT: Final = " Send it as a JSON number or boolean, not as a string."
 # The longest parameter name and identifier a sentence repeats.
 _NAME_CHARS: Final = 64
 _IDENTIFIER_CHARS: Final = 128
@@ -279,7 +285,7 @@ def param_invalid_text(
     if schema["type"] == "datetime":
         text += f" {TIME_FORMATS}"
     elif schema["type"] in ("int", "float", "bool") and isinstance(value, str):
-        text += _JSON_VALUE
+        text += JSON_VALUE_HINT
     return text
 
 

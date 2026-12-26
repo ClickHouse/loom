@@ -68,8 +68,9 @@ def convert(
     if producer == "scip-go":  # the Go harness's default
         argv.append("--exclude-generated")
     subprocess.run(argv, check=True)
-    files = json.loads(Path(out).read_bytes())["files"]
-    if not files:  # its upload would move the tier
+    delta = json.loads(Path(out).read_bytes())
+    files = delta["files"]
+    if not files and not delta["skipped_files"]:  # an empty index would move the tier
         raise ValueError(f"no file of {index} was converted")
     if not any(file["symbols"] for file in files):  # its upload would remove every file's rows
         raise ValueError(

@@ -31,7 +31,9 @@ import base64
 import contextlib
 import csv
 import dataclasses
+import functools
 import hashlib
+import importlib
 import json
 import logging
 import math
@@ -49,7 +51,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 import httpx
 
@@ -58,10 +60,13 @@ from bench._gate import (
     DEFAULT_FAILURE_LIMIT,
     FEW_CLUSTERS,
     GateResult,
+    GoldProvenance,
     JudgeCalibration,
+    JudgeContext,
     WithheldResult,
     _small_sample_line,
     band_from_null,
+    circular_arms,
     flip_rate,
     majority_label,
     mean_labels,
@@ -2864,6 +2869,35 @@ def _judged(value: Any) -> bool:
     return value is not None and value != ""
 
 
+# The harnesses whose adapters run this study, each with the GOLD its dataset declares.
+JUDGED_HARNESSES: Final = ("longmemeval", "beam")
+
+
+@functools.cache
+def _harness_judge(harness: str, model: str) -> tuple[str, GoldProvenance]:
+    """The fingerprint of a harness's judge with `model`, and the gold provenance its
+    dataset declares. Both are read here: the adapters' modules import this one."""
+    if harness not in JUDGED_HARNESSES:
+        raise ValueError(f"no judged harness {harness!r}: one of {', '.join(JUDGED_HARNESSES)}")
+    from bench.judge_configs import fingerprint_of
+
+    gold = importlib.import_module(f"bench.{harness}").GOLD
+    return fingerprint_of(harness, models=(model,)), gold
+
+
+def pair_judge(harness: str, model: str, a: str, b: str) -> JudgeContext:
+    """The judge of a comparison of arms `a` and `b`. The one `--model` answers in every
+    arm and judges, so the judge is circular and every verdict it gives reads advisory."""
+    fingerprint, gold = _harness_judge(harness, model)
+    return JudgeContext(
+        fingerprint=fingerprint,
+        judge_models=(model,),
+        snapshot=None,
+        gold=gold,
+        circular=circular_arms((model,), {a: (model,), b: (model,)}),
+    )
+
+
 def analyse(
     plan: Mapping[str, Any],
     items: Sequence[Mapping[str, Any]],
@@ -2879,6 +2913,7 @@ def analyse(
     resamples with its item, and a broken item breaks every question it holds."""
     arms = arms_of(plan)
     kind = plan["gate"]["kind"]
+    harness, model = str(plan["harness"]), str(plan["model"])
     expected = plan_questions(plan, plan["items"])
     # A descriptive plan has no margin: its interval is read against 0, with no verdict.
     margin = float(plan["gate"]["margin_pp"] or 0.0)
@@ -2913,6 +2948,7 @@ def analyse(
         return compare(
             {q: v for q, v in values[a].items() if q in wanted},
             {q: v for q, v in values[b].items() if q in wanted},
+            judge=pair_judge(harness, model, a, b),
             expected=keys,
             clusters=item_of,
             broken_a=broken_here,
@@ -2947,6 +2983,7 @@ def analyse(
             mean_gate = paired_score_gate(
                 means[GATE_A],
                 means[GATE_B],
+                judge=pair_judge(harness, model, GATE_A, GATE_B),
                 expected=expected,
                 broken_a=broken,
                 broken_b=broken,
@@ -2989,7 +3026,12 @@ def analyse(
         "shipped_minus_both": _as_dict(shipped_both) if "shipped" in arms else None,
         "listing": _listing_comparison(plan, rows, listed, measured) if listing_ids else None,
         "aa": _as_dict(aa) if aa is not None else None,
-        "full_context": _full_context_comparison(values.get(GATE_B, {}), fc_rows, broken),
+        "full_context": _full_context_comparison(
+            values.get(GATE_B, {}),
+            fc_rows,
+            broken,
+            judge=pair_judge(harness, model, GATE_B, "full_context"),
+        ),
         "arms": stats,
         "per_type": per_type(rows, plan),
         # Two fractional scores of one question almost always differ: no flip rate.
@@ -3039,7 +3081,11 @@ def _as_dict(g: GateResult | WithheldResult | str) -> dict[str, Any]:
 
 
 def _full_context_comparison(
-    raw: Mapping[str, list[str]], fc_rows: Sequence[Mapping[str, Any]], broken: Mapping[str, str]
+    raw: Mapping[str, list[str]],
+    fc_rows: Sequence[Mapping[str, Any]],
+    broken: Mapping[str, str],
+    *,
+    judge: JudgeContext,
 ) -> dict[str, Any] | None:
     """full_context − raw_sessions on the items both hold (descriptive)."""
     fc = {r["question_id"]: [r.get("judge_label") or "ERROR"] for r in fc_rows}
@@ -3050,6 +3096,7 @@ def _full_context_comparison(
     return paired_gate(
         {i: raw[i] for i in common},
         {i: fc[i] for i in common},
+        judge=judge,
         expected=common,
         broken_a=broken,
         broken_b=broken,
@@ -3493,9 +3540,12 @@ def _gate_lines(record: Mapping[str, Any]) -> list[str]:
         calibrated = f" calibrated (J {cal['youden']:.2f})" if cal else " uncalibrated"
         if plan["gate"]["kind"] == "score":
             calibrated = ""  # a score has no label rates to correct
+        verdict = g["verdict"]
+        if verdict == "advisory":  # the judge is not trusted (bench/_gate.py)
+            verdict += f" (statistically {g['statistical_verdict']}; {g['trust']})"
         lines = [
             f"gate {GATE_B} − {GATE_A}: {_gate_text(g)}{calibrated} | margin {pp(margin_pp)} pp | "
-            f"{band} | flip {pct(a['loop_flip_rate'])} | verdict {g['verdict']}"
+            f"{band} | flip {pct(a['loop_flip_rate'])} | verdict {verdict}"
         ]
         if a["mean_gate"] is not None:
             lines.append(f"mean over repeats: {_gate_text(a['mean_gate'])}")
@@ -3748,7 +3798,9 @@ def stage_health(record: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "plan_sha256": record["plan_sha256"],
         "gate_withheld": a["gate"].get("reason", "") if a["gate"]["verdict"] == "withheld" else "",
-        "gate_verdict": a["gate"]["verdict"],
+        # The BEAM skip saves runs the same judge would grade, so it reads an advisory
+        # gate's statistical verdict.
+        "gate_verdict": a["gate"].get("statistical_verdict") or a["gate"]["verdict"],
         "both_clearly_best": a["both_clearly_best"],
         "proofs_failed": {arm: p["detail"] for arm, p in a["proofs"].items() if not p["passed"]},
         "broken_share": sum(broken.values()) / max(1, planned),
@@ -3810,12 +3862,18 @@ def stage_check(record: Mapping[str, Any], folder: Path) -> tuple[int, list[str]
         )
     sha = h["plan_sha256"][:8]
     if stage == "lme" and h["gate_verdict"] == "fail" and not h["both_clearly_best"]:
-        ub = record["analysis"]["gate"]
-        _, _, upper = interval(ub)
+        g = record["analysis"]["gate"]
+        _, _, upper = interval(g)
+        # A statistical reading, not a verdict: the same judge would grade BEAM.
+        advisory = (
+            f" by the statistics of an advisory gate ({g['trust']})"
+            if g["verdict"] == "advisory"
+            else ""
+        )
         return 4, [
-            f"stage-check: healthy; BEAM skipped: raw clearly worse on {record['title']} (ub "
-            f"{pp(upper)} < {pp(record['plan']['gate']['margin_pp'])} pp) and both is not "
-            f"clearly best{note}"
+            f"stage-check: healthy; BEAM skipped: {record['title']} ub {pp(upper)} < "
+            f"{pp(record['plan']['gate']['margin_pp'])} pp{advisory}, and both is not clearly "
+            f"best{note}"
         ]
     return 0, [f"stage-check: healthy (stage {stage}, plan {sha}){note}"]
 
@@ -3914,16 +3972,28 @@ def _need(record: StageRecord | None, flag: str) -> StageRecord:
     return record
 
 
-def _comparison(record: StageRecord, key: str = "gate") -> dict[str, Any]:
-    """One comparison of the record's analysis. One withheld or never run is undecidable."""
+def _comparison(
+    record: StageRecord, key: str = "gate", *, statistical: bool = False
+) -> dict[str, Any]:
+    """One comparison of the record's analysis. One withheld, never run, or advisory
+    (its judge is not trusted, `bench/_gate.py`) is undecidable; `statistical` reads an
+    advisory one by its statistical verdict instead."""
     g = record.analysis.get(key)
     what = "gate" if key == "gate" else key.replace("_minus_", " − ")
     if not g:
         raise Undecidable(f"the {record.title} record has no {what} comparison")
-    if g["verdict"] == "withheld":
-        raise Undecidable(f"the {record.title} record's {what} was withheld: {g['reason']}")
+    if statistical and g["verdict"] == "advisory":
+        return {**g, "verdict": g["statistical_verdict"]}
+    _decidable(record, what, g)
     comparison: dict[str, Any] = g
     return comparison
+
+
+def _decidable(record: StageRecord, what: str, g: Mapping[str, Any]) -> None:
+    if g["verdict"] == "withheld":
+        raise Undecidable(f"the {record.title} record's {what} was withheld: {g['reason']}")
+    if g["verdict"] == "advisory":
+        raise Undecidable(f"the {record.title} record's {what} is advisory: {g['trust']}")
 
 
 def _arm(record: StageRecord, arm: str) -> dict[str, Any]:
@@ -3955,6 +4025,8 @@ def _lme_passes(ev: Evidence) -> tuple[bool, str]:
 
 
 def _beam_passes(ev: Evidence) -> tuple[bool, str]:
+    if _beam_skipped(ev):  # only after an advisory lme gate; a failing one ends the row first
+        raise Undecidable("BEAM skipped")
     return _gate_passes(_need(ev.beam_500k, "--beam-500k"))
 
 
@@ -4031,10 +4103,10 @@ def _routing_candidates(ev: Evidence) -> tuple[bool, str]:
 
 def _beam_skipped(ev: Evidence) -> bool:
     """No BEAM record, and the lme record is one stage-check skips BEAM on: raw clearly
-    worse and both not clearly best."""
+    worse by the statistics, an advisory gate's included, and both not clearly best."""
     return (
         ev.beam_500k is None
-        and _comparison(ev.lme)["verdict"] == "fail"
+        and _comparison(ev.lme, statistical=True)["verdict"] == "fail"
         and not ev.lme.analysis["both_clearly_best"]
     )
 
@@ -4069,8 +4141,7 @@ def _listing_beats_band(ev: Evidence) -> tuple[bool, str]:
     if not listing:
         raise Undecidable(f"the {ev.lme.title} record has no listing comparison (--listing-ab)")
     g = listing["gate"]
-    if g["verdict"] == "withheld":
-        raise Undecidable(f"the listing comparison was withheld: {g['reason']}")
+    _decidable(ev.lme, "listing comparison", g)
     _, lb, _ = interval(g)
     band = float(listing["band_pp"])
     wins = lb > band
@@ -4253,6 +4324,7 @@ def gate_deltas(record: StageRecord) -> list[PairedQuestion]:
     g = compare(
         a,
         b,
+        judge=pair_judge(str(record.data["harness"]), str(plan["model"]), GATE_A, GATE_B),
         expected=list(item_of),
         clusters=item_of,
         broken_a=broken,
@@ -4343,8 +4415,8 @@ def read_rule(rule: DecisionRule, ev: Evidence) -> Reading:
         if not ok:
             return Reading(False, text)
         held.append(text)
-    if missing:
-        return Reading(None, "; ".join(missing))
+    if missing:  # two conditions held up by one record name it once
+        return Reading(None, "; ".join(dict.fromkeys(missing)))
     return Reading(True, " | ".join(held))
 
 

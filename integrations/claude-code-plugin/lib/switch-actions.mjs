@@ -218,6 +218,7 @@ export async function saveVerbatim(payload, sw, { view, env, deadline, deps }) {
       "source_role:user",
       `save:${newWindowId()}`,
     ],
+    wait_for_verdict: true, // the person's line says whether Loom kept the text
   };
   const res = await deps.post("memory.set", body, {
     token,

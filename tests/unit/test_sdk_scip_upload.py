@@ -260,9 +260,8 @@ def test_the_producer_is_checked_against_every_symbol_and_the_known_names(
 def test_an_index_whose_definitions_all_vanish_is_not_sent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A `--source-root` that is not the checkout holds no workspace package, so the
-    converter drops every TypeScript symbol; applied, the delta would remove the rows of
-    every file it names."""
+    """A checkout without package manifests skips every workspace definition.
+    Refuse the upload and identify the checkout the caller needs."""
     server = _wired(monkeypatch, tmp_path, _Server())
     index = _built("scip-typescript", tmp_path)
     (tmp_path / "empty").mkdir()

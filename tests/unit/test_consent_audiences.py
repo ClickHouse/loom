@@ -16,7 +16,7 @@ import pytest
 
 from server.auth import aliases, bot_flags, consent, machines, reach, sharing
 from server.auth.jwt import open_artifact, sign_artifact
-from server.core import ch
+from server.core import ch, instances
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.read_envelope import Coverage
 from server.identity.api.models_delegation import DelegationConsentLinkInput
@@ -307,7 +307,7 @@ def test_the_audience_phase_answers_the_delegation_state_of_a_bots_read(
 
     monkeypatch.setattr(aliases, "verified_owner", owner)
     monkeypatch.setattr(aliases, "canonical_subject", AsyncMock(side_effect=lambda o, s: s))
-    monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(return_value=True))
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
     op = OPERATIONS_BY_NAME["search.query"]
     caller = principal("viewer", subject="sa:helpdesk", org=ORG)
     payload = SimpleNamespace(org=ORG, audience="user:ada")

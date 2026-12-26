@@ -190,8 +190,6 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     stopped_matching: "No longer selected. Its copy stays.",
   },
   refused: {
-    labelled: "Written from reads of other namespaces, or carries a removal",
-    labelled_copy_refused: "Written from reads of other namespaces, or carries a removal. Found when written.",
     collision: "The key is used here by another memory",
     removed: "Its copy was deleted here",
     rejected: "Its copy was rejected here",
@@ -203,6 +201,8 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     is_a_copy: "Already a copy from another namespace",
     changed: "Changed while the rule ran. The next run looks again.",
     blacklisted: "Blocked by a guardrail of this namespace",
+    label_too_wide: "Its copy's label would name too many namespaces",
+    derived_from_mirror: "Its copy's label would name an access mirror",
     held: "The key here is locked",
   },
 };
@@ -481,7 +481,7 @@ export const undecidedWords = (run: Pick<CopyRuleLastRun, "pending">) => `Undeci
 const RUN_STOPPED: Record<string, string> = {
   owner_lost_access: "Stopped: the owner no longer reads the source or writes here by a grant.",
   owner_revoked: "Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.",
-  restricted: "Stopped: a scheduled run never reads a restricted namespace or one with a default label.",
+  restricted: "Stopped: a scheduled run never reads a restricted namespace.",
   rule_too_wide: `Stopped: the rule selects more than ${MOST} memories. Narrow it.`,
   usage_unavailable: "Stopped: read receipts are off, so the served-to condition cannot be checked.",
   conditions_unreadable: "Stopped: this server cannot read what the rule selects.",

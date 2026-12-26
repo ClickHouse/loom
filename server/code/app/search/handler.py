@@ -10,6 +10,7 @@ from typing import Any
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import history as code_history
+from server.code.app import read
 from server.code.app.common import (
     AsOfAcross,
     answer_args,
@@ -95,7 +96,9 @@ async def _single_search(
     if not_covered is not None:
         return not_covered
 
-    across = await as_of_watch(repo, org, ns)  # before the first index read
+    # Paths need no blob verification. Other modes keep freshness off the
+    # critical path of a time-bounded source read. Shipments still check both ends.
+    across = await as_of_watch(repo, org, ns, beside=input.bodies == "paths")
     scope = _scope_of(input)
 
     # A continuation is a point read of the pool an earlier call ranked: no thresholds, no
@@ -144,18 +147,18 @@ async def _single_search(
     from server.code.app import search_memo as memo
 
     rerank = await _request_rerank(input, org, ns)
-    memo_key = memo.key_for(
-        input.model_copy(update={"bodies": bodies}),
-        embedding_model=embedding_model,
-        rerank=rerank,
-        token_budget=token_budget,
-        recent_dirs=recent_dirs,
-        thresholds=(abstain_threshold, noise_floor, confident_similarity),
-        shipment=across.applied or "",
-    )
-    # a seen-set shapes the result but is not in the memo key: skip the memo
-    memo_on = memo.enabled(input) and not input.exclude_unit_ids
-    if memo_on:
+    memo_key = None
+    # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
+    if bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids:
+        memo_key = memo.key_for(
+            input.model_copy(update={"bodies": bodies}),
+            embedding_model=embedding_model,
+            rerank=rerank,
+            token_budget=token_budget,
+            recent_dirs=recent_dirs,
+            thresholds=(abstain_threshold, noise_floor, confident_similarity),
+            shipment=across.applied or "",
+        )
         with code_span("search.memo_probe"):
             hit = await memo.get(org, ns, memo_key)
         if hit is not None:
@@ -163,41 +166,46 @@ async def _single_search(
                 hit, input, across, embedding_model=embedding_model, started=started, scope=scope
             )
 
-    res = await run_search(
-        repo,
-        org,
-        ns,
-        query=input.query,
-        report=input.report,
-        connectivity=input.connectivity,
-        extra_terms=extra_terms,
-        top_k=input.top_k,
-        token_budget=remaining_token_budget(token_budget, reserve),
-        path_prefix=input.path_prefix,
-        exclude_unit_ids=input.exclude_unit_ids or None,
-        user_recent_dirs=recent_dirs or None,
-        focus_paths=input.focus_paths or None,
-        rerank_endpoint=rerank,
-        embedder=embedder,
-        abstain_threshold=abstain_threshold,
-        kind_prior=input.kind_prior,
-        pr_leg_before=input.pr_leg_before,
-        embedding_model=embedding_model,
-        noise_floor=noise_floor,
-        confident_similarity=confident_similarity,
-        bodies=bodies,
-        min_fan_in=input.min_fan_in,
-        sort_by=input.sort_by,
-        scope=scope,
-        legs=input.legs,
-        track_path=input.track_path,
-        vector_model=input.vector_model,
-        vector_shortlist=input.vector_shortlist,
-        risk_prefetch=prefetch,
-        llm_legs=input.llm_legs,
-        deadline_ms=input.deadline_ms,
-        budget=budget,
-    )
+    async with read.prepare_preview(
+        org, ns, enabled=bodies == "preview" and budget is None
+    ) as reader:
+        res = await run_search(
+            repo,
+            org,
+            ns,
+            query=input.query,
+            report=input.report,
+            connectivity=input.connectivity,
+            extra_terms=extra_terms,
+            top_k=input.top_k,
+            token_budget=remaining_token_budget(token_budget, reserve),
+            path_prefix=input.path_prefix,
+            exclude_unit_ids=input.exclude_unit_ids or None,
+            user_recent_dirs=recent_dirs or None,
+            focus_paths=input.focus_paths or None,
+            delivered_ranges=input.delivered_ranges if not input.fresh else None,
+            rerank_endpoint=rerank,
+            embedder=embedder,
+            abstain_threshold=abstain_threshold,
+            kind_prior=input.kind_prior,
+            pr_leg_before=input.pr_leg_before,
+            embedding_model=embedding_model,
+            noise_floor=noise_floor,
+            confident_similarity=confident_similarity,
+            bodies=bodies,
+            min_fan_in=input.min_fan_in,
+            sort_by=input.sort_by,
+            scope=scope,
+            legs=input.legs,
+            track_path=input.track_path,
+            vector_model=input.vector_model,
+            vector_shortlist=input.vector_shortlist,
+            risk_prefetch=prefetch,
+            llm_legs=input.llm_legs,
+            deadline_ms=input.deadline_ms,
+            budget=budget,
+            preview_reader=reader,
+        )
 
     # The pool's notes: what ranked it. The risk block, the whole-file expansion and the
     # index head are each page's own, so a later page reads them again and notes its own;
@@ -229,7 +237,7 @@ async def _single_search(
         res,
         started=started,
         embedding_model=embedding_model,
-        memo_key=memo_key if memo_on else None,
+        memo_key=memo_key,
         scope=scope,
         pool_noted=pool_noted,
         across=across,
@@ -730,6 +738,8 @@ def _issue_search_cursor(
         degraded=list(degraded),
         shipment=shipment,
     )
+    if res.retrieval_work.get("overlap_swaps"):
+        payload["delivery_head"] = res.delivery_head
     held = paging.ServedPool(
         org=org,
         ns=ns,
@@ -744,6 +754,22 @@ def _issue_search_cursor(
     if len(pool) <= served:
         return "", held
     return held.cursor_from(served), held
+
+
+async def _check_delivery_page(across: AsOfAcross, payload: dict[str, Any]) -> None:
+    """An order based on visible source expires with the revision it was checked at."""
+    from server.core.errors import ValidationError
+
+    if across.watch is None:
+        current = await across.repo.get_state(across.org, across.ns, "git_head")
+    elif (
+        across.watch.unread or across.watch.unfinished or payload.get("shipment") != across.applied
+    ):
+        current = ""
+    else:
+        current = across.watch.head
+    if current != payload["delivery_head"]:
+        raise ValidationError("invalid cursor: visible code changed, start a new search")
 
 
 async def _serve_search_page(
@@ -784,6 +810,8 @@ async def _serve_search_page(
     if row is None:
         return None, "pool_not_found", offset
     payload = row["payload"]
+    if payload.get("delivery_head"):
+        await _check_delivery_page(across, payload)
     # The pool holds what the first page's fallbacks left: each page says so again.
     degradations.restore(payload.get("degraded"))
     pool = list(payload.get("pool") or [])

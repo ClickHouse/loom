@@ -1,0 +1,484 @@
+"""A mail source's personal-mailbox guard over HTTP, against ClickHouse and a running server:
+each rule refuses at `knowledge.source.worker_assign`, its preview,
+`knowledge.source.update` and a turn's claim, naming the rule and never whose address
+matched. An address that only an account's verified email, the address history (a
+hard-deleted owner) or an erased person's keep-out entry holds is refused at assignment, as
+are an erased user's verified email and alias, a mailbox converted from a user mailbox at
+the update and the pass after its evidence, and a person found after registration at the
+next pass. An attestation or an acknowledgement from a service token over HTTP, or from a
+person's token over MCP, is refused 403 `person_only` and writes nothing. Under the Postgres
+authority, the guard reads each person store that authority holds (the SCIM users, the
+accounts and the alias rows) from its head."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import pytest
+
+from server.auth import alias_rows, scim
+from server.core import pg
+from server.erasure.domain.person_hash import person_hash
+from server.knowledge.app import mail_guard
+from server.knowledge.domain import mail_guard as rules
+from tests.integration import _in_process
+from tests.integration._resources import register_rows, seed_namespaces, unique_org
+from tests.integration.test_source_worker_turn_ch import DIGEST, HOME, HOST, POLL, WORKER, _post
+
+NAME = "help-desk"
+ADMIN = "dana@example.com"  # a person holding admin on the namespace
+
+
+def _box(local: str) -> str:
+    """A mailbox address no other test names: the person stores' cell-wide rows (the
+    provisioning users, the history under the cell's org) are shared by every test."""
+    return f"{local}.{uuid.uuid4().hex[:8]}@example.com"
+
+
+def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: str) -> Any:
+    """A fresh org whose agent home holds the worker subject's grant: the org, the host's
+    admin token (a service account's), the worker's token and a writer's token."""
+    org = worker_source_org(unique_org(label))
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[org, HOME, WORKER, "admin", WORKER, 1]],
+        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
+    )
+    host = mint(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    worker = mint(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
+    writer = mint(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    return org, host, worker, writer
+
+
+def _assignment(org: str, *boxes: str, **mail: Any) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": HOME,
+        "name": NAME,
+        "worker_subject": WORKER,
+        "reader": "pages",
+        "ref": "help-1",
+        "generation": 1,
+        "profile_digest": DIGEST,
+        "selection": "selected",
+        "items": [{"id": "inbox"}],
+        "shape": "email_thread",
+        "mailboxes": list(boxes),
+        **mail,
+    }
+
+
+def _assigned(base: str, host: str, org: str, *boxes: str) -> list[dict[str, Any]]:
+    """The mail source assigned with `boxes`: the mailboxes its answer shows."""
+    made = _post(base, host, "knowledge.source.worker_assign", _assignment(org, *boxes))
+    assert made.status_code == 200, made.text[:400]
+    return list(made.json()["mailboxes"])
+
+
+def _person(ch_client: Any, org: str, address: str) -> str:
+    """An account of `org` whose verified email is `address`, under a login handle that is
+    no address: the handle, which no answer may name."""
+    handle = f"kim-{uuid.uuid4().hex[:8]}"
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": handle, "owner_email": handle, "contact_email": address}],
+    )
+    return handle
+
+
+def _held_once(ch_client: Any, org: str, address: str) -> None:
+    """`address` in the address history alone: a provisioned owner since hard-deleted."""
+    ch_client.command(
+        "INSERT INTO loom.person_address_history"
+        " (org, address_sha256, source, first_seen_at, last_seen_at, version)"
+        " SELECT {org:String}, {h:String}, 'provisioning', now64(3), now64(3), 1",
+        parameters={"org": org, "h": person_hash(org, "email", address)},
+    )
+
+
+def _erased(ch_client: Any, org: str, address: str) -> None:
+    """`address` in an erased person's keep-out entry alone."""
+    ch_client.command(
+        "INSERT INTO loom.speaker_suppressions (org, namespace, entry_id, erasure_id,"
+        " email_sha256, slack_id_sha256, name_sha256, title_token_sha256, state, version)"
+        " SELECT {org:String}, {ns:String}, {entry:String}, generateUUIDv4(), [{h:String}],"
+        " emptyArrayString(), emptyArrayString(), emptyArrayString(), 'removed', 1",
+        parameters={
+            "org": org,
+            "ns": HOME,
+            "entry": uuid.uuid4().hex,
+            "h": person_hash(org, "email", address),
+        },
+    )
+
+
+def _refused(answer: httpx.Response, reason: str) -> dict[str, str]:
+    """The refused mailboxes of a 422, {address: rule}, each with the rule's own text."""
+    assert answer.status_code == 422, answer.text[:400]
+    detail = answer.json()["detail"]
+    assert detail["reason"] == reason, detail
+    for box in detail["mailboxes"]:
+        assert box["text"] == rules.REFUSAL_TEXT[box["rule"]].format(address=box["address"])
+    return {box["address"]: box["rule"] for box in detail["mailboxes"]}
+
+
+def _claimed(base: str, worker: str, org: str) -> dict[str, Any]:
+    answer = _post(base, worker, "knowledge.source.worker.claim", {"org": org, **POLL})
+    assert answer.status_code == 200, answer.text[:400]
+    turn = answer.json()
+    assert turn["status"] == "claimed", answer.text[:400]
+    assert "mail_sources" in turn["server_features"]
+    return dict(turn)
+
+
+def _withheld(turn: dict[str, Any]) -> dict[str, str]:
+    return {box["address"]: box["withheld"] for box in turn["source"]["mailboxes"]}
+
+
+def _end(base: str, worker: str, org: str, turn: dict[str, Any], **report: Any) -> None:
+    """The turn's last commit, carrying `report` (its `mailbox_evidence`)."""
+    at = {"org": org, "namespace": HOME, "name": NAME}
+    done = _post(
+        base,
+        worker,
+        "knowledge.source.worker.commit",
+        {**at, "claim": turn["claim"], "seq": 1, "done": True, "listing": "complete", **report},
+    )
+    assert done.status_code == 200, done.text[:400]
+
+
+def _next(base: str, worker: str, writer: str, org: str) -> dict[str, Any]:
+    """The next turn, which a writer of the namespace asks for."""
+    at = {"org": org, "namespace": HOME, "name": NAME}
+    asked = _post(base, writer, "knowledge.source.sync_now", at)
+    assert asked.status_code == 200, asked.text[:400]
+    return _claimed(base, worker, org)
+
+
+def _evidence(address: str, type: str = "shared", **over: str) -> dict[str, str]:
+    return {"address": address, "type": type, "credential_scope": "mailboxes", **over}
+
+
+def test_a_persons_address_in_any_store_is_refused_at_assignment(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when an address only one person store holds is admitted, its sub-address
+    form passes, the answer names whose address matched, or a refused assignment writes a
+    source."""
+    base = control_plane_url
+    org, host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mg")
+    shared = _box("help")
+    person = _box("kim")
+    handle = _person(ch_client, org, person)
+    departed, erased = _box("gone"), _box("left")
+    _held_once(ch_client, org, departed)
+    _erased(ch_client, org, erased)
+    local, domain = person.split("@")
+    for box in (person, f"{local}+desk@{domain}", departed, erased):
+        answer = _post(base, host, "knowledge.source.worker_assign", _assignment(org, shared, box))
+        assert _refused(answer, "personal_mailbox") == {box: "person_address"}, box
+        assert handle not in answer.text
+    listed = _post(base, host, "knowledge.source.list", {"org": org, "namespace": HOME})
+    assert listed.status_code == 200 and listed.json()["sources"] == [], listed.text[:400]
+
+    # The preview answers the same verdicts and writes nothing.
+    preview = _post(
+        base,
+        host,
+        "knowledge.source.worker_assign_preview",
+        _assignment(org, shared, person),
+    )
+    assert preview.status_code == 200, preview.text[:400]
+    shown = {box["address"]: (box["verdict"], box["rule"]) for box in preview.json()["mailboxes"]}
+    assert shown == {
+        shared: ("pending", "mailbox_pending"),
+        person: ("refused", "person_address"),
+    }
+    assert handle not in preview.text
+    listed = _post(base, host, "knowledge.source.list", {"org": org, "namespace": HOME})
+    assert listed.json()["sources"] == [], listed.text[:400]
+
+
+def test_an_erased_persons_email_and_alias_stay_refused(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a user erasure leaves an address of the person's that the guard admits:
+    the verified email of their account, or an alias of theirs, whose row the erasure
+    deletes after it records the address in the history."""
+    base = control_plane_url
+    org, host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mge")
+    shared, email, alias = _box("help"), _box("kim"), _box("kim-home")
+    handle = _person(ch_client, org, email)
+    ch_client.insert(
+        "loom.person_aliases",
+        [[org, handle, alias, "admin", "pending", "ops", None, 1]],
+        column_names=[
+            "org",
+            "person",
+            "address",
+            "origin",
+            "state",
+            "entered_by",
+            "proved_at",
+            "version",
+        ],
+    )
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject="olga"
+    )
+    erased = httpx.post(
+        f"{base}/v1/erasure.request",
+        json={
+            "org": org,
+            "scope_type": "user_id",
+            "scope_value": handle,
+            "requester": "ops@example.com",
+        },
+        headers={"Authorization": f"Bearer {admin}"},
+        timeout=180,
+    )
+    assert erased.status_code == 200, erased.text[:400]
+    assert erased.json()["status"] == "completed", erased.text[:400]
+    kept = ch_client.query(
+        "SELECT count() FROM loom.person_address_history FINAL"
+        " WHERE org = {org:String} AND address_sha256 = {h:String} AND source = 'alias'",
+        parameters={"org": org, "h": person_hash(org, "email", alias)},
+    ).result_rows[0][0]
+    assert kept == 1
+    for box in (email, alias):
+        answer = _post(base, host, "knowledge.source.worker_assign", _assignment(org, shared, box))
+        assert _refused(answer, "personal_mailbox") == {box: "person_address"}, box
+        assert handle not in answer.text
+
+
+def test_each_evidence_rule_refuses_at_the_update_and_withholds_at_the_pass(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a mailbox is read before the worker reports its evidence, or when the
+    evidence of a user mailbox, a converted one, a credential that reaches more or no type
+    is admitted at the update or at the next pass."""
+    base = control_plane_url
+    org, host, worker, writer = _home(base, mint_test_token, ch_client, worker_source_org, "mg")
+    ok, user, converted, wide, untyped, unmapped = (
+        _box(n) for n in ("help", "user", "conv", "wide", "untyped", "unmapped")
+    )
+    boxes = (ok, user, converted, wide, untyped, unmapped)
+    # At a first assignment no evidence is stored: every mailbox waits for it.
+    shown = _assigned(base, host, org, *boxes)
+    assert {box["rule"] for box in shown} == {"mailbox_pending"}
+    turn = _claimed(base, worker, org)
+    assert _withheld(turn) == dict.fromkeys(boxes, "mailbox_pending")
+    report = [
+        _evidence(ok),
+        _evidence(user, "user"),
+        _evidence(converted, converted_from="user"),
+        _evidence(wide, credential_scope="wider"),
+        _evidence(untyped, ""),
+    ]
+    _end(base, worker, org, turn, mailbox_evidence=report)
+
+    refused = {
+        user: "user_mailbox",
+        converted: "converted_mailbox",
+        wide: "credential_too_wide",
+        untyped: "mailbox_evidence_missing",
+    }
+    update = {"org": org, "namespace": HOME, "name": NAME, "mailboxes": list(boxes)}
+    answer = _post(base, host, "knowledge.source.update", update)
+    assert _refused(answer, "personal_mailbox") == refused
+    # The assignment made again refuses them too, and its preview shows each verdict.
+    again = _assignment(org, *boxes)
+    answer = _post(base, host, "knowledge.source.worker_assign", again)
+    assert _refused(answer, "personal_mailbox") == refused
+    preview = _post(base, host, "knowledge.source.worker_assign_preview", again)
+    assert preview.status_code == 200, preview.text[:400]
+    shown = {box["address"]: (box["verdict"], box["rule"]) for box in preview.json()["mailboxes"]}
+    assert shown == {
+        ok: ("ok", ""),
+        **{box: ("refused", rule) for box, rule in refused.items()},
+        unmapped: ("pending", "mailbox_unmapped"),
+    }
+    turn = _next(base, worker, writer, org)
+    assert _withheld(turn) == {
+        ok: "",
+        user: "mailbox_refused:user_mailbox",
+        converted: "mailbox_refused:converted_mailbox",
+        wide: "mailbox_refused:credential_too_wide",
+        untyped: "mailbox_refused:mailbox_evidence_missing",
+        unmapped: "mailbox_unmapped",
+    }
+    _end(base, worker, org, turn)
+
+
+def test_a_person_found_after_registration_is_withheld_at_the_next_pass(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a mailbox admitted on its evidence is still read once a person's account
+    holds its address, or when the update admits it."""
+    base = control_plane_url
+    org, host, worker, writer = _home(base, mint_test_token, ch_client, worker_source_org, "mg")
+    shared = _box("help")
+    _assigned(base, host, org, shared)
+    turn = _claimed(base, worker, org)
+    _end(base, worker, org, turn, mailbox_evidence=[_evidence(shared)])
+    turn = _next(base, worker, writer, org)
+    assert _withheld(turn) == {shared: ""}
+    _end(base, worker, org, turn)
+
+    handle = _person(ch_client, org, shared)
+    turn = _next(base, worker, writer, org)
+    assert _withheld(turn) == {shared: "mailbox_refused:person_address"}
+    assert handle not in json.dumps(turn)
+    _end(base, worker, org, turn)
+    update = {"org": org, "namespace": HOME, "name": NAME, "mailboxes": [shared]}
+    answer = _post(base, host, "knowledge.source.update", update)
+    assert _refused(answer, "personal_mailbox") == {shared: "person_address"}
+    assert handle not in answer.text
+
+
+def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The result of one call of the generic op tool over MCP."""
+    answer = httpx.post(
+        f"{base}/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}},
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Mcp-Session-Id": uuid.uuid4().hex,
+            "Accept": "application/json, text/event-stream",
+        },
+        timeout=30,
+    )
+    assert answer.status_code == 200, answer.text[:400]
+    return dict(answer.json()["result"])
+
+
+def _card_mail(ch_client: Any, org: str) -> dict[str, Any]:
+    rows = ch_client.query(
+        "SELECT mail FROM loom.knowledge_source_cards FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND mail != ''",
+        parameters={"org": org, "ns": HOME},
+    ).result_rows
+    (row,) = rows
+    return dict(json.loads(row[0]))
+
+
+def test_an_attestation_only_a_person_gives_over_http(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a service token over HTTP, or a person's token over MCP, attests a
+    mailbox, withdraws an attestation or acknowledges a wide credential, or when such a
+    refused call writes to the card."""
+    base = control_plane_url
+    org, host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mg")
+    shared = _box("help")
+    _assigned(base, host, org, shared)
+    before = _card_mail(ch_client, org)
+    attest = {"address": shared, "purpose": "Support queue", "owner": "Support team"}
+    acts: list[dict[str, Any]] = [
+        {"mailbox_attestations": [attest]},
+        {"mailbox_attestations": [{"address": shared, "withdraw": True}]},
+        {"mailbox_credential_ack": True},
+    ]
+    at = {"org": org, "namespace": HOME, "name": NAME}
+    for act in acts:
+        for op, body in (
+            ("knowledge.source.worker_assign", _assignment(org, shared, **act)),
+            ("knowledge.source.update", {**at, **act}),
+        ):
+            answer = _post(base, host, op, body)
+            assert answer.status_code == 403, (op, act, answer.text[:400])
+            detail = answer.json()["detail"]
+            assert (detail["reason"], detail["refused_action"]) == (
+                "person_only",
+                "mailbox_attestation",
+            )
+            assert "--attest-mailbox" in detail["message"], detail
+    person = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=ADMIN, is_service_account=False
+    )
+    for act in acts:
+        result = _mcp(base, person, "knowledge.source.update", {**at, **act})
+        assert result.get("isError") is True, (act, result)
+        assert "--attest-mailbox" in str(result), (act, result)
+    assert _card_mail(ch_client, org) == before
+
+    # The preview takes an attestation from any admin and writes nothing.
+    preview = _post(
+        base,
+        host,
+        "knowledge.source.worker_assign_preview",
+        _assignment(org, shared, mailbox_attestations=[attest]),
+    )
+    assert preview.status_code == 200, preview.text[:400]
+    (box,) = preview.json()["mailboxes"]
+    assert (box["address"], box["purpose"]) == (shared, "Support queue")
+    assert _card_mail(ch_client, org) == before
+
+
+async def test_under_the_postgres_authority_each_person_store_is_read_on_its_head() -> None:
+    """Fails when, under the Postgres authority, the guard misses an address that only one
+    store holds: an org's own SCIM user, by its email or by an entry's address; an
+    account's login handle or its verified email; the spelling a released account keeps; a
+    pending or a removed alias. Or when it counts an address none of them holds. Each read is
+    the statement `server/auth/pg_scim.py`, `server/auth/pg_alias_rows.py` and the
+    registry's head run on a real Postgres."""
+    pg.enabled() or pytest.skip("the Postgres authority's SCIM users, accounts and alias rows")
+    async with _in_process.stores() as ch:
+        org = unique_org("mg-pg")
+        user, entry, handle, verified, released, pending, removed, free = (
+            _box(n) for n in ("user", "entry", "lee", "lee-mail", "gone", "desk", "old", "free")
+        )
+        # The email keys the user's id; the entry is found among its addresses alone.
+        await scim.create(
+            user, user, active=True, emails=[{"value": entry, "type": "work"}], org=org
+        )
+        now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+        account = {"password_hash": "", "description": "", "tags": [], "visibility": "private"}
+        await register_rows(
+            ch,
+            [
+                {
+                    **account,
+                    "org": org,
+                    "namespace": "home-lee",
+                    "owner_email": handle,
+                    "contact_email": verified,
+                    "active": True,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    **account,
+                    "org": org,
+                    "namespace": "home-gone",
+                    "owner_email": "",
+                    "contact_email": "",
+                    "released_aliases": [released],
+                    "active": False,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            ],
+        )
+        await alias_rows.claim(org, handle, pending, entered_by="ops")
+        await alias_rows.claim(org, handle, removed, entered_by="ops")
+        await alias_rows.remove(org, handle, removed)
+
+        held = (user, entry, handle, verified, released, pending, removed)
+        facts = await mail_guard.facts_for(org, [*held, free])
+        assert facts.readable
+        found = {a for a in (*held, free) if a in facts.person_forms}
+        assert found == set(held)

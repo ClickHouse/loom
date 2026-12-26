@@ -33,11 +33,11 @@ from typing import Any, Final
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.auth.machines import fleet_at_cached
 from server.core import cursor_envelope, namespace_write_marks
 from server.core.ch import sequential_reads, statement_timeout
-from server.core.datetimes import as_aware_utc, naive_utc_now_ms
+from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_entity_kinds
 from server.knowledge.api.models_links import EntityResolution
 from server.knowledge.app import entity_link_reads, item_links_read, item_links_write
@@ -75,6 +75,7 @@ from server.memory.domain.provenance import source_class_for
 from server.memory.store import entity_pairs
 from server.memory.store import entity_records as records_store
 from server.observability import degradations, metrics
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 
@@ -86,6 +87,9 @@ _ALIAS_REASONS: Final = frozenset({AliasReason.LOOKUP_FORM.value})
 RE_RESOLVED_SHOWN: Final = 50  # not a setting: the re-resolved mentions an answer lists
 # not a setting: the mention rows a dry run reads; one past the count it answers exactly
 MENTIONS_READ: Final = 1_001
+# The budget shape of a call on entity addresses (`OP_SHAPE_BUDGETS_P99_MS`): its reads are
+# not the name branch's.
+ADDRESSES_SHAPE: Final = "addresses"
 # The filters an address's history takes besides the address.
 _HISTORY_FILTERS: Final = (
     "prefix",
@@ -137,6 +141,7 @@ async def by_decision_id(input: EntityDecideInput) -> PairRow | None:
 async def decide_on_addresses(input: EntityDecideInput) -> EntityDecideOutput:
     """`entity.decide` on two entity addresses, once `addressed` and the shared field rules
     passed."""
+    note_budget_shape(ADDRESSES_SHAPE)
     if input.decision == "revoke" and not input.other.strip():
         raise ValidationError(
             "a revoke by entity addresses names both; send other, or decision_id",
@@ -162,6 +167,7 @@ async def decide_on_addresses(input: EntityDecideInput) -> EntityDecideOutput:
 async def revoke_address_decision(input: EntityDecideInput, target: PairRow) -> EntityDecideOutput:
     """Revoke the decision on entity addresses `target`, which the revoke's `decision_id`
     names."""
+    note_budget_shape(ADDRESSES_SHAPE)
     await _gates()
     rows = await _pair_rows(input.org, input.namespace, target.kind, target.left, target.right)
     return await _revoke(input, target, rows)
@@ -232,10 +238,10 @@ def _kept(input: EntityDecideInput, records: Mapping[str, EntityRecord], pair_ki
         return ""
     chosen = None if input.keep is None else canonical(getattr(input, input.keep))
     if pair_kind == "mention_record":
-        [record] = records
-        if chosen not in (None, record):
+        [record_address] = records
+        if chosen not in (None, record_address):
             raise ValidationError("keep must name the record", reason="keep_invalid", field="keep")
-        return record
+        return record_address
     return chosen or canonical(input.other)
 
 
@@ -528,15 +534,12 @@ async def dry_run_mentions(
     return listed, min(len(moved), MENTIONS_READ - 1), capped
 
 
-def _ms(row: PairRow) -> int:
-    return round(as_aware_utc(row.decided_at or row.opened_at).timestamp() * 1000)
-
-
 async def history_for_address(input: EntityHistoryInput) -> EntityHistoryOutput:
     """`entity.history` of one entity address: a page of its decisions, newest first, and
     to a namespace admin, on the first page, at most `limit` of the suggestions naming it,
     the open ones first. It takes no other filter but `include_revoked`, `limit` and
     `cursor`."""
+    note_budget_shape(ADDRESSES_SHAPE)
     for field in _HISTORY_FILTERS:
         if getattr(input, field) not in (None, False):
             raise ValidationError(
@@ -595,7 +598,13 @@ async def history_for_address(input: EntityHistoryInput) -> EntityHistoryOutput:
     out = EntityHistoryOutput(address_decisions=[address_decision_view(r) for r in page])
     if len(rows) > input.limit:
         out.next_cursor = history_cursor.encode(
-            {"decisions": (_ms(page[-1]), page[-1].decision_id)}, digest
+            {
+                "decisions": (
+                    history_cursor.decided_ms(page[-1].decided_at or page[-1].opened_at),
+                    page[-1].decision_id,
+                )
+            },
+            digest,
         )
     if admin:
         out.address_suggestions = await suggested_pairs(org, ns, suggestions, decided)
@@ -603,6 +612,7 @@ async def history_for_address(input: EntityHistoryInput) -> EntityHistoryOutput:
 
 
 __all__ = [
+    "ADDRESSES_SHAPE",
     "DECISION_WRITER",
     "addressed",
     "by_decision_id",

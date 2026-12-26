@@ -12,7 +12,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from server.auth import machines, reach, sharing
+from server.auth import reach, sharing
+from server.core import instances
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from tests.unit.principals import principal
@@ -46,7 +47,7 @@ async def gate_reach(
         return True
 
     monkeypatch.setattr(sharing, "groups_with_members", groups)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet)
     claim = {"aud_principal": audience} if form == "bound_token" else {}
     auth = principal(*roles, org=org, subject=subject, service_account=False, **claim)
     payload = SimpleNamespace(

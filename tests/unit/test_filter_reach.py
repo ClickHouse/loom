@@ -195,20 +195,20 @@ async def test_one_name_is_admitted_refused_or_undecided_as_a_listing_judges_it(
     True for a namespace held or with no default label, and with auth off."""
     auth = _token()
     set_current_auth(auth)
-    assert await namespace_labels.admits(auth, ORG, "t") is True
-    assert await namespace_labels.admits(auth, ORG, "team") is True
-    assert await namespace_labels.admits(None, ORG, "t") is True
+    assert await namespace_labels.admits(auth, ORG, "t", keep="labels") is True
+    assert await namespace_labels.admits(auth, ORG, "team", keep="labels") is True
+    assert await namespace_labels.admits(None, ORG, "t", keep="labels") is True
     set_current_auth(auth)  # a new request, which checks each label namespace again
     gate.own["m"] = None
-    assert await namespace_labels.admits(auth, ORG, "t") is None
+    assert await namespace_labels.admits(auth, ORG, "t", keep="labels") is None
     set_current_auth(auth)
     gate.own["k"] = False
-    assert await namespace_labels.admits(auth, ORG, "t") is False
+    assert await namespace_labels.admits(auth, ORG, "t", keep="labels") is False
     set_current_auth(auth)
     gate.own = {"k": True, "m": True}
     gate.cut = {"m"}
     with reach.bound(reach.Reach(org=ORG, audience=reach.Audience("group", "eng"))):
-        assert await namespace_labels.admits(auth, ORG, "t") is False
+        assert await namespace_labels.admits(auth, ORG, "t", keep="labels") is False
 
 
 async def test_a_listing_that_hid_a_name_for_an_unverified_check_is_marked(gate: Gate) -> None:

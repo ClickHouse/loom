@@ -1,6 +1,6 @@
 """A consolidation run in the test process against the stores of the server under test,
-with the merge model stubbed: rows are written through `memory.set` over HTTP, and the
-handler clusters, merges and records them as a server process would."""
+with the merge model stubbed: rows are written through `memory.set` over HTTP, or by the
+test itself, and the handler clusters, merges and records them as a server process would."""
 
 from __future__ import annotations
 
@@ -60,16 +60,21 @@ def caller(control_plane_url: str, token: str, org: str) -> Call:
     return _call
 
 
-@contextlib.asynccontextmanager
-async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
-    """`_in_process.stores`. Skips when the server under test is of another storage
-    authority than this process, which would read and write another store."""
+async def same_authority(control_plane_url: str) -> None:
+    """Skips when the server under test is of another storage authority than this
+    process, which would read and write another store."""
     from server.core import pg
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
         health = (await c.get("/v1/health")).json()
     if (health.get("storage_authority") == "postgres") != pg.enabled():
         pytest.skip("the pytest process and the server differ in LOOM_STORAGE_AUTHORITY")
+
+
+@contextlib.asynccontextmanager
+async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
+    """`_in_process.stores`, once `same_authority` holds."""
+    await same_authority(control_plane_url)
     async with _in_process.stores() as ch:
         yield ch
 
@@ -101,18 +106,21 @@ async def consolidated(
     *,
     rows: int,
     answer: str,
+    who: dict[str, str] | None = None,
 ) -> Any:
-    """`memory.consolidate` run in this process once the `rows` written are candidates
-    (their vectors, and under Postgres their rows, reach ClickHouse after the write
-    answers), the merge model answering `answer`. The wait reads them as the handler
-    does, through `consolidate.candidates`."""
+    """`memory.consolidate` of the rows of `who` (`AGENT`'s, for none) run in this process
+    once the `rows` written are candidates (their vectors, and under Postgres their rows,
+    reach ClickHouse after the write answers), the merge model answering `answer`. The
+    wait reads them as the handler does, through `consolidate.candidates`."""
     from server.core import pg
     from server.embedding import get_embedder
     from server.memory.api.models_admin import MemoryConsolidateInput
     from server.memory.app import consolidate
     from server.memory.app.pg_delivery import deliver_namespace
 
-    input = MemoryConsolidateInput(org=org, namespace=namespace, agent=AGENT, min_age_seconds=0)
+    input = MemoryConsolidateInput(
+        org=org, namespace=namespace, min_age_seconds=0, **(who or {"agent": AGENT})
+    )
 
     async def _candidates() -> bool:
         if pg.enabled():

@@ -11,12 +11,14 @@ import dataclasses
 import json
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from server.clients import gdrive
 from server.code.app.index.pass_budget import PassBudget
+from server.core.errors import BackendUnavailableError
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     catalog_tags,
@@ -346,6 +348,201 @@ def test_a_mirror_never_takes_a_name_already_in_use(monkeypatch: pytest.MonkeyPa
         "acl-" + "2" * 24
     )
     assert added == ["acl-" + "2" * 24]
+
+
+def _refuse_the_latch(world: Any, latch: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The latch store refuses (`unavailable`: an engine the proof distrusts) or does not
+    answer (`unreadable`: a dropped connection)."""
+    if latch == "unavailable":
+        world.fault = "wrong_engine"
+    elif latch == "unreadable":
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=ConnectionError("peer")))
+
+
+@pytest.mark.parametrize("latch", ["set", "unavailable", "unreadable"])
+def test_a_mirror_is_made_only_after_the_deployment_latch_is_set(
+    monkeypatch: pytest.MonkeyPatch, mirror_latch_world: Any, latch: str
+) -> None:
+    """From the first mirror on, an undeclared client is refused session content whatever
+    the mirrored-sources setting says; a latch that cannot be set makes no mirror, and
+    answers 503 with a 5 s wait, never a 500."""
+    from server.core import leases
+
+    added: list[tuple[str, bool]] = []
+
+    class _Directory:
+        async def in_use(self, org: str, namespace: str, **kw: Any) -> bool:
+            return False
+
+    async def _none(*a: Any, **kw: Any) -> dict[str, str]:
+        return {}
+
+    async def _add(org: str, namespace: str, mirror: str, **kw: Any) -> None:
+        added.append((mirror, mirror_latch_world.enabled))
+
+    @contextlib.asynccontextmanager
+    async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
+        yield True
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    monkeypatch.setattr(leases, "holding", _holding)
+    monkeypatch.setattr(mirrors, "new_mirror_name", lambda: MIRROR)
+    monkeypatch.setattr(mirrors, "mirrors_of", _none)
+    monkeypatch.setattr(mirrors, "add_mirror", _add)
+    monkeypatch.setattr(mirrors, "directory", lambda: _Directory())
+    if latch != "set":
+        _refuse_the_latch(mirror_latch_world, latch, monkeypatch)
+        with pytest.raises(BackendUnavailableError) as refused:
+            asyncio.run(mirrors.ensure_mirror("o", "team", still_current=_current))
+        assert (refused.value.status_code, refused.value.extra["retry_after_s"]) == (503, 5)
+        assert added == [] and not mirror_latch_world.enabled
+        return
+    assert asyncio.run(mirrors.ensure_mirror("o", "team", still_current=_current)) == MIRROR
+    assert added == [(MIRROR, True)]
+
+
+@pytest.mark.parametrize("latch", ["set", "unavailable", "unreadable"])
+def test_a_live_mirror_is_written_only_once_the_deployment_latch_is_set(
+    monkeypatch: pytest.MonkeyPatch, mirror_latch_world: Any, latch: str
+) -> None:
+    """Fails when a turn writes a live mirror whose latch is unset, as one made by a build
+    that set none at its creation, or whose latch a restore took back, has, until the next
+    boot; or when a latch that cannot be set answers anything but a 503."""
+
+    async def _live(*a: Any, **kw: Any) -> dict[str, str]:
+        return {MIRROR: "team"}
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    monkeypatch.setattr(mirrors, "mirrors_of", _live)
+    if latch != "set":
+        _refuse_the_latch(mirror_latch_world, latch, monkeypatch)
+        with pytest.raises(BackendUnavailableError) as refused:
+            asyncio.run(mirrors.ensure_mirror("o", "team", still_current=_current))
+        assert (refused.value.status_code, refused.value.extra["retry_after_s"]) == (503, 5)
+        assert not mirror_latch_world.enabled
+        return
+    assert not mirror_latch_world.enabled
+    assert asyncio.run(mirrors.ensure_mirror("o", "team", still_current=_current)) == MIRROR
+    assert mirror_latch_world.enabled
+
+
+def _registry(monkeypatch: pytest.MonkeyPatch, add: Any, *, made_meanwhile: str = "") -> list[str]:
+    """A namespace with no mirror, whose sources lease is held at once: `add` registers a
+    new one. With `made_meanwhile`, another turn's mirror is live by the time this turn
+    holds the lease. Returns the turn's reads of the live mirror, in order."""
+    from server.core import leases
+
+    reads: list[str] = []
+
+    class _Directory:
+        async def in_use(self, org: str, namespace: str, **kw: Any) -> bool:
+            return False
+
+    async def _live(org: str, namespace: str) -> str:
+        reads.append(made_meanwhile if reads else "")
+        return reads[-1]
+
+    @contextlib.asynccontextmanager
+    async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
+        yield True
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    monkeypatch.setattr(leases, "holding", _holding)
+    monkeypatch.setattr(mirrors, "new_mirror_name", lambda: MIRROR)
+    monkeypatch.setattr(mirrors, "live_mirror", _live)
+    monkeypatch.setattr(mirrors, "add_mirror", add)
+    monkeypatch.setattr(mirrors, "directory", lambda: _Directory())
+    return reads
+
+
+def test_a_new_mirror_is_registered_once_every_kept_absence_has_expired(
+    monkeypatch: pytest.MonkeyPatch, mirror_latch_world: Any
+) -> None:
+    """Fails when a namespace's first mirror is registered before the keep window has
+    passed since a fresh proof set the latch: another process that kept an absence from
+    just before the write would admit an undeclared session-content call beside it."""
+    from server.knowledge.store import mirror_latch
+    from tests.unit.clock_fake import ManualClock
+    from tests.unit.mirror_latch_fake import KeeperWorld
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mirrors, "_sleep", clock.async_sleep)
+    other = KeeperWorld()  # another process, which reads the same latch
+    registered: list[tuple[float, bool]] = []
+
+    async def _add(org: str, namespace: str, mirror: str, **kw: Any) -> None:
+        other.enabled = mirror_latch_world.enabled
+        other.visible = dict.fromkeys(other.visible, mirror_latch_world.enabled)
+        registered.append((clock.t, await mirror_latch.enabled(ch=other)))
+
+    _registry(monkeypatch, _add)
+
+    async def first_mirror() -> str:
+        assert not await mirror_latch.enabled(ch=other)  # kept from 1000
+        return await mirrors.ensure_mirror("o", "team", still_current=_current)
+
+    assert asyncio.run(first_mirror()) == MIRROR
+    assert registered == [(1000.0 + mirror_latch.KEPT_SECONDS, True)]
+    assert clock.sleeps == [mirror_latch.KEPT_SECONDS]
+
+
+def test_a_mirror_another_turn_made_meanwhile_is_returned_once_the_latch_is_set(
+    monkeypatch: pytest.MonkeyPatch, mirror_latch_world: Any
+) -> None:
+    """Fails when a turn that finds, under the lease, a mirror made while it waited returns
+    it without setting the latch again: a replica of the build before makes one with no
+    latch, and a restore can take the latch back."""
+    from server.knowledge.store import mirror_latch
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    world = mirror_latch_world
+
+    async def wait(seconds: float) -> None:
+        # Meanwhile the build before makes the mirror, and the latch reads absent.
+        await clock.async_sleep(seconds)
+        world.enabled = False
+        world.visible = dict.fromkeys(world.visible, False)
+
+    added: list[str] = []
+
+    async def _add(org: str, namespace: str, mirror: str, **kw: Any) -> None:
+        added.append(mirror)
+
+    monkeypatch.setattr(mirrors, "_sleep", wait)
+    reads = _registry(monkeypatch, _add, made_meanwhile=MIRROR)
+    assert asyncio.run(mirrors.ensure_mirror("o", "team", still_current=_current)) == MIRROR
+    assert reads == ["", MIRROR] and added == []
+    assert world.enabled and world.counts["set"] == 2
+
+
+def test_a_live_mirror_written_again_inside_the_window_writes_no_latch(
+    monkeypatch: pytest.MonkeyPatch, mirror_latch_world: Any
+) -> None:
+    """Fails when each turn that writes a live mirror runs a proof of its own: a second turn
+    within 5 seconds of the first answers from the kept `set`."""
+    from server.knowledge.store import mirror_latch
+    from tests.unit.clock_fake import ManualClock
+
+    monkeypatch.setattr(mirror_latch, "monotonic", ManualClock(t=1000.0).monotonic)
+
+    async def _live(*a: Any, **kw: Any) -> dict[str, str]:
+        return {MIRROR: "team"}
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    monkeypatch.setattr(mirrors, "mirrors_of", _live)
+
+    async def two_turns() -> tuple[str, str]:
+        first = await mirrors.ensure_mirror("o", "team", still_current=_current)
+        sent = list(mirror_latch_world.calls)
+        second = await mirrors.ensure_mirror("o", "team", still_current=_current)
+        assert mirror_latch_world.calls == sent
+        return first, second
+
+    assert asyncio.run(two_turns()) == (MIRROR, MIRROR)
+    assert mirror_latch_world.counts["set"] == 1 and mirror_latch_world.enabled
 
 
 def test_permissions_are_read_page_by_page_and_a_refusal_reads_none(

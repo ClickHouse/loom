@@ -56,6 +56,7 @@ DECISION = (
 DECISION_KEY = key_text(DECISION)
 DOC_KEY = derived_rows.document_key("wiki", "wiki://acme/notes")
 KINDS = ("decision", "document", "memory", "shadow")
+MIRROR = "acl-0123456789abcdef01234567"
 
 
 class _TypedCH(KeptCH):
@@ -187,6 +188,31 @@ async def test_a_mark_writes_the_next_version_with_the_hashes_cleared(ch: KeptCH
     assert await outside_rows.mark_removed(ORG, [("ops", DECISION_KEY, E1)], E3, ch=ch) == 0
     [again] = await ch.query_all(read, {"k": DECISION_KEY})
     assert again["removed_by"] == E2
+
+
+class _InexactCH(_TypedCH):
+    """A server whose profile turns off FINAL's exact mode for skip indexes: a statement
+    keeps it only by sending it."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        off = {"use_skip_indexes_if_final": 1, "use_skip_indexes_if_final_exact_mode": 0}
+        kw["settings"] = {**off, **(kw.get("settings") or {})}
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_a_marked_row_stays_judged_where_the_profile_turns_exact_mode_off(
+    tmp_path: Path,
+) -> None:
+    """A mark clears the person's hashes, so the bloom index skips its granule: without
+    exact mode FINAL reads the older unjudged version, and a later preview would list and
+    judge the row again. Fails when a read by the person's hashes leaves the mode to the
+    server's default."""
+    ch = _InexactCH(tmp_path, ddl("speaker_outside_rows"))
+    await outside_rows.record(ORG, E1, [_left("ops", DECISION_KEY)], ANA, ch=ch)
+    assert await outside_rows.mark_removed(ORG, [("ops", DECISION_KEY, E1)], E2, ch=ch) == 1
+    assert await _found(ch, ANA) == []
+    assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {}
+    assert await outside_rows.listed(ORG, ["ops"], ANA, kinds=KINDS, limit=9, ch=ch) == []
 
 
 async def test_a_record_written_again_at_its_first_version_stays_below_a_later_mark(
@@ -370,6 +396,49 @@ async def test_rows_the_caller_may_not_list_take_no_place_in_the_list(
     found = await speaker_outside.preview(ORG, person, ["wiki"], may_admin)
     assert [r.key for r in found.rows] == ["notes/c", "notes/d"]
     assert found.more == 3
+
+
+async def test_a_per_item_row_is_judged_later_and_never_listed_or_counted(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row stored in a mirror or whose label carries items is shown only to a requester
+    its lists admit, which this table cannot check: a later confirmation reads it, a
+    preview neither lists nor counts it, and a mark keeps it per-item."""
+    monkeypatch.setattr(outside_rows, "_default_client", lambda: ch)
+    shadow = derived_rows.memory_key_text("shadow", ("wiki~derived", "bot", "-", "-", "s"))
+    per_item = Left("wiki", shadow, "shadow", "quotes", RUNS, per_item=True, mirror_line=MIRROR)
+    await outside_rows.record(ORG, E1, [per_item, _left("wiki", DOC_KEY, "document")], ANA, ch=ch)
+    found = {r.row_key: (r.per_item, r.mirror_line) for r in await _found(ch, ANA)}
+    assert found == {shadow: (True, MIRROR), DOC_KEY: (False, "")}
+    assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {"wiki": 1}
+    listed = await outside_rows.listed(ORG, ["wiki"], ANA, kinds=KINDS, limit=9, ch=ch)
+    assert [r.row_key for r in listed] == [DOC_KEY]
+    person = sm.ClearPerson.of([sw.EMAIL], [], [])
+
+    async def may_admin(ns: str) -> bool:
+        return True
+
+    shown = await speaker_outside.preview(ORG, person, None, may_admin)
+    assert ([r.key for r in shown.rows], shown.more) == (["wiki://acme/notes"], 0)
+    await outside_rows.mark_removed(ORG, [("wiki", shadow, E1)], E2, ch=ch)
+    [marked] = await ch.query_all(
+        "SELECT per_item, mirror_line, removed_by FROM loom.speaker_outside_rows FINAL"
+        " WHERE row_key = {k:String}",
+        {"k": shadow},
+    )
+    assert (marked["per_item"], marked["mirror_line"], marked["removed_by"]) == (1, MIRROR, E2)
+
+
+async def test_a_row_stored_in_a_mirror_is_never_listed_or_counted_whatever_its_flag(
+    ch: KeptCH,
+) -> None:
+    """A build before the per-item flag records a mirror's row with `per_item` = 0: a
+    preview neither lists nor counts it, and a later confirmation still reads it."""
+    memo = derived_rows.memory_key_text("memory", (MIRROR, "bot", "-", "-", "copied"))
+    await outside_rows.record(ORG, E1, [_left(MIRROR, memo, "memory")], ANA, ch=ch)
+    assert [(r.namespace, r.per_item) for r in await _found(ch, ANA)] == [(MIRROR, False)]
+    assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {}
+    assert await outside_rows.listed(ORG, [MIRROR], ANA, kinds=KINDS, limit=9, ch=ch) == []
 
 
 async def test_a_later_confirmation_purges_a_decision_its_sources_rewrite_emptied(

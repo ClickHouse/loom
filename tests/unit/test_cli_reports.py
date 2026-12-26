@@ -763,7 +763,7 @@ def _removal(report_id: str = RID, **more: Any) -> dict[str, Any]:
         "target_kind": "document",
         "target_key": "zoom://acme/abc",
         "target_version": 0,
-        "target_discussion": "meeting",
+        "removal_item": "meeting",
         "problem": "",
         "remove_what": "item",
         **more,
@@ -965,7 +965,7 @@ def test_list_lists_removal_requests_and_file_files_none(
             {
                 "state": "resolved",
                 "target_key": "slack://T1/C1/1700000000.000100",
-                "target_discussion": "",
+                "removal_item": "",
                 "resolution_action": {"kind": "excluded"},
             },
             [
@@ -978,7 +978,7 @@ def test_list_lists_removal_requests_and_file_files_none(
             {
                 "state": "taken",
                 "target_key": "https://tracker.example.com/acme/billing/issues/12",
-                "target_discussion": "chat",
+                "removal_item": "chat",
                 "resolution_action": {"kind": "deleted_for_good"},
             },
             ["  asks to remove  the thread", "  action          Being removed (deleted for good)"],
@@ -988,7 +988,7 @@ def test_list_lists_removal_requests_and_file_files_none(
             {
                 "state": "resolved",
                 "target_key": "https://wiki.example.com/acme/Launch-plan-0123456789abcdef",
-                "target_discussion": "page",
+                "removal_item": "page",
                 "resolution_action": {"kind": "excluded"},
             },
             [
@@ -1000,7 +1000,7 @@ def test_list_lists_removal_requests_and_file_files_none(
         (
             {
                 "state": "resolved",
-                "target_discussion": "",
+                "removal_item": "",
                 "resolution_action": {"kind": "excluded"},
             },
             [
@@ -1075,7 +1075,7 @@ def test_show_gives_an_admin_the_requesters_email_and_the_cited_document(
         problem="Please.",
         requester_email="ana@acme.com",
         cited_document="slack://T1/C1/1700000000.000100",
-        target_discussion="chat",
+        removal_item="chat",
     )
     _wired(monkeypatch, tmp_path, _Server([asked]))
     code, out, _ = _run(capsys, "show", RID)

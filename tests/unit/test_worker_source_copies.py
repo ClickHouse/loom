@@ -646,6 +646,31 @@ async def test_a_refresh_with_an_unchanged_digest_writes_nothing(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_a_turn_that_reads_every_selected_resource_begins_a_listing(world) -> None:
+    """Fails when a turn that checks access alone, or reads the text of some resources,
+    is taken to list the registration from its start, which would put that turn's count
+    in place of its last complete listing; or when a first turn, or one a refresh request
+    makes read every resource, is not."""
+    first, _ = await world.turn()
+    assert first.walk_began
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    checked, _ = await world.turn(_detail(old))
+    assert world.worker.calls[-2:] == [("check", "doc:one"), ("check", "doc:two")]
+    assert not checked.walk_began
+    world.src = _source(mode="selected_refresh", interval_seconds=600)
+    some = _detail(old)
+    some[WORKER_COPIES][resource_digest("doc:two")]["copied_at"] = datetime.now(UTC).isoformat()
+    refreshed, _ = await world.turn(some)
+    assert world.worker.calls[-2:] == [("copy", "doc:one"), ("check", "doc:two")]
+    assert not refreshed.walk_began
+    world.src = _source()
+    asked, _ = await world.turn(_detail(old), requested=_ASKED)
+    assert world.worker.calls[-2:] == [("copy", "doc:one"), ("copy", "doc:two")]
+    assert asked.walk_began
+
+
+@pytest.mark.asyncio
 async def test_a_snapshot_copy_has_its_access_checked_without_its_content(world) -> None:
     world.stored = {_uri(i) for i in _IDS}
     old = datetime.now(UTC) - timedelta(seconds=2000)

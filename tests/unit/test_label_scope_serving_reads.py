@@ -475,8 +475,8 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     """Fails when the Postgres snapshot reads the target's heads alone, or when the
     ClickHouse condition leaves out the shadow the request reads. Both read each shadow of
     the target that holds a label set the request reads, so a reader of a labelled row gets
-    the snapshot's refusal under either authority, and a reader of none of the shadow's
-    sets reads the target alone."""
+    the snapshot's refusal until every build carries its label and the row after, under
+    either authority, and a reader of none of the shadow's sets reads the target alone."""
     shadow = f"{NS}~derived"
     heads = {
         NS: [{"namespace": NS, "created_at": datetime(2026, 1, 1), "k": 1, "reach_removed": []}],
@@ -504,11 +504,19 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     monkeypatch.setattr(pg_memory, "live_heads_in", page)
     monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
     monkeypatch.setattr(label_scope, "_loader", reads_set_7)
+    gate = {"at": False}
+
+    async def derivation_gated() -> bool:
+        return gate["at"]
+
+    monkeypatch.setattr(snapshot_rows.labels, "derivation_gated", derivation_gated)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    assert (read, refused.value.extra["reason"]) == ([NS, shadow], "labels_not_in_release")
+    read.clear()
+    gate["at"] = True
     rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
     assert (read, [r["k"] for r in rows]) == ([NS, shadow], [1, 2])
-    with pytest.raises(PreconditionFailedError) as refused:
-        snapshot_rows.snapshot_fields(rows[1], set())
-    assert refused.value.extra["reason"] == "labels_not_in_release"
     read.clear()
     monkeypatch.setattr(label_scope, "_loader", reads_none)
     rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
@@ -538,7 +546,8 @@ async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
     ]
 
     async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
-        return pages[0 if after is None else 1]
+        # The namespace's heads; its derived shadow holds none.
+        return pages[0 if after is None and namespace == NS else 1]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", page)

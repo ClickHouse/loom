@@ -54,6 +54,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
+    VectorIndexSkip,
     _SearchHit,
 )
 from server.knowledge.app import (
@@ -72,6 +73,7 @@ from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow, RevisionHead
 from server.memory.app.read_receipts import note_document
 from server.memory.app.search import pg_validation
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.use_guidance import document_guidance
 from server.settings import settings
 
@@ -435,7 +437,7 @@ async def _identified(
         ingested_at=max(r["ingested_at"] for r in ingestion),
         superseded=retired is not None,
         doc_id=head.doc_id,
-        source_class=str(ingestion[0]["source_class"]),
+        source_class=fenced_class(str(ingestion[0]["source_class"])),
         revision=newest.revision,
         as_recorded="identified",
         passages=shown,
@@ -643,6 +645,10 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 embedding_model=embedder.model_name,
                 reranked_by=reranked_by,
                 vector_methods=vector.vector_methods(),
+                vector_index_skipped=[
+                    VectorIndexSkip(namespace=namespace, reason=reason)
+                    for namespace, reason in vector.vector_index_skipped()
+                ],
                 lexical_methods=lexical.lexical_methods(),
                 tie_shortlisted_legs=lexical.tie_shortlisted_legs(),
                 coverage=await _coverage(org, ns, asked, found),
@@ -676,7 +682,7 @@ def _query_at(
         source_classes=list(input.source_classes),
         formats=list(input.formats),
         block_types=list(input.block_types),
-        every_token=words if input.match == "all" else [],
+        **live.every_word(input, words),
         docset=live.docset_of(input),
         tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],

@@ -12,7 +12,7 @@ from server.tracker.domain.catalogue import RISK_SNAPSHOT
 from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_FIXES, REL_REFERENCES
 from server.tracker.domain.current import CurrentRead, rule_needs
 from server.tracker.domain.namespaces import REFS_READ
-from server.tracker.domain.store_loom import EDGE_TYPE, ItemBound
+from server.tracker.domain.store_loom import EDGE_TYPE, ItemBound, located_sql
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import (
     ISSUE_COLS,
@@ -118,6 +118,18 @@ _DUPLICATE_COLS = (
 
 class ItemReads(SourceBase):
     """Readers of the item tables, the edge graph and the nightly snapshots."""
+
+    async def located(self, addresses: list[str]) -> list[dict[str, Any]]:
+        """Over Loom's store, the live documents at `addresses` in the read namespaces this
+        caller reads, under its label condition (`store_loom.located_sql`): one keyed
+        read."""
+        scope = await self.read_scope()
+        return await self._rows(
+            "located",
+            located_sql(scope),
+            {"lg_located": addresses},
+            cache_key=["located", addresses],
+        )
 
     async def item_counts(self, org: str, ns: str) -> dict[str, Any]:
         """How much the source holds and how fresh it is, under the

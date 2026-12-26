@@ -89,6 +89,7 @@ class _Store:
         self.directory_down = False
         self.orgs = {"acme", "initech", "globex"}  # the orgs a namespace is registered in
         self.orgs_down = False  # whether an org's namespaces cannot be read
+        self.directory_orgs: set[str] = set()  # the orgs loom.org_directory holds, any state
 
     connected = False
 
@@ -132,6 +133,10 @@ class _Store:
             if self.orgs_down:
                 raise ConnectionError("ClickHouse is away")
             return {"x": 1} if p["org"] in self.orgs else None
+        if "FROM loom.org_directory FINAL WHERE org = {org:String}" in sql:
+            return (
+                {"org": p["org"], "state": "deleted"} if p["org"] in self.directory_orgs else None
+            )
         return revocation_read(self.revocations, sql, params)
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
@@ -218,6 +223,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
     monkeypatch.setattr("server.core.ch.get_client", lambda: s)
     monkeypatch.setattr("server.observability.audit.get_client", lambda: s)
+    monkeypatch.setattr("server.auth.local_orgs.get_client", lambda: s)
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
     memory_claims(monkeypatch)  # the subject's lease, without a lease table
     return s
@@ -1052,7 +1058,7 @@ def test_a_revocation_is_keyed_by_the_org_it_holds_in(org: str, subject: str, ke
             "kind": "revocation",
             "org": org,
         }
-        assert revocation._key_org(revocation.CUTOFF_PREFIX + key) == org
+        assert revocation.key_org(revocation.CUTOFF_PREFIX + key) == org
 
 
 def test_an_org_this_deployment_does_not_know_revokes_nothing(
@@ -1099,6 +1105,35 @@ def test_an_org_is_known_by_its_configuration_or_its_namespaces_alone(
     assert refusal("-") == "org '-' names no tenant, so a revocation there would refuse no token"
     assert "knows no org 'heldco'" in refusal("heldco")
     assert refusal("newco") == refusal("-", "sa:ci-0a1b2c") == ""
+
+
+def test_an_org_the_directory_holds_with_no_namespace_is_known_with_no_router(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deleted org's erasure took its namespaces, and its tokens serve again after a
+    switch to the Postgres authority. Fails when the org directory of a deployment with no
+    router holds the org and its subject's revocation is refused, or when that directory is
+    asked on a cell or under the Postgres authority, which read none."""
+    from server.auth import subject_revocation
+    from server.core import pg, pg_registry
+
+    store.directory_orgs.add("goneco")
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "goneco"]) == 0
+    assert list(store.revoked()) == [revocation.in_org_key("goneco", "ida")]
+
+    def refusal() -> str:
+        return asyncio.run(subject_revocation.unknown_org_refusal("goneco", "ida"))
+
+    with monkeypatch.context() as m:
+        m.setattr(settings, "cell", "cell-a")
+        assert "knows no org 'goneco'" in refusal()
+
+    async def no_rows(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_registry, "matches", no_rows)
+    assert "knows no org 'goneco'" in refusal()
 
 
 def test_an_org_that_cannot_be_looked_up_revokes_nothing(

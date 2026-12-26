@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.errors import OverloadedError
 from server.knowledge.app import source_gate, source_rules
 from server.knowledge.app import source_governance as gov
@@ -30,11 +31,13 @@ from server.knowledge.domain.source_controls import (
     epoch_after,
 )
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
+from server.knowledge.store import documents
 from server.knowledge.store import source_governance as gov_store
 from server.memory.domain import lineage
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.source_governance_fake import NOW, ORG, GovWorld, rewritten, sid
+from tests.unit.test_privacy_remove_heads import _head_read, _unread_heads
 
 NS = "legal"
 
@@ -134,6 +137,29 @@ def test_controls_written_between_two_batches_stop_the_leg_before_the_second(
     assert [len(call["uris"]) for call in w.removals] == [500]
     assert tally.behind and w.detail(src)["more"] is True
     assert "retention_after" not in w.detail(src)  # the next visit reads the new controls
+
+
+def test_an_assigned_sources_copies_past_retention_are_removed_and_a_mirrored_one_is_left(
+    w: GovWorld,
+) -> None:
+    """Fails when the pass skips a source assigned to a worker whose copies live in the
+    namespace, or visits a mirrored one, whose copies live in the mirror."""
+    worker = {"kind": "mcp", "credential_mode": "worker", "worker_subject": "sa:fleet:scout"}
+    tickets = KnowledgeSource(org=ORG, namespace=NS, name="tickets", source_id=sid(2), **worker)
+    mirrored = KnowledgeSource(
+        org=ORG, namespace=NS, name="wiki", source_id=sid(3), access="mirrored", **worker
+    )
+    w.sources += [tickets, mirrored]
+    w.held.setdefault(NS, HeldSet({}, {}))
+    w.retention(tickets, 30)
+    w.retention(mirrored, 30)
+    w.doc(tickets, "mcp://tickets/old", 40, item_type="other_document")
+    w.doc(tickets, "mcp://tickets/new", 2, item_type="other_document")
+    w.doc(mirrored, "mcp://wiki/old", 40, item_type="other_document")
+    tally, _ = _pass(w)
+    assert [call["uris"] for call in w.removals] == [["mcp://tickets/old"]]
+    assert w.live(tickets) == ["mcp://tickets/new"] and w.live(mirrored) == ["mcp://wiki/old"]
+    assert tally.sources == 1
 
 
 def test_a_source_with_no_retention_and_no_due_change_reads_its_controls_once(
@@ -382,6 +408,19 @@ def test_the_rows_of_removed_sources_are_settled_and_emptied(w: GovWorld) -> Non
     assert w.cancelled == ["pc_2", "pc_3", "pc_4"]
     assert all(w.states[(ORG, NS, n)][1]["unsettled"] == [] for n in ("gone-a", "gone-b", "gone-c"))
     assert w.states[(ORG, "erased", "gone-d")][1]["unsettled"] == ["pc_9"]
+
+
+def test_the_cancelled_change_of_a_source_switched_to_a_mirror_is_settled(w: GovWorld) -> None:
+    """Fails when the change id a switch to a mirror cancelled keeps its candidates open:
+    the source is active, but takes retention no more, so its row is an orphan's."""
+    worker = {"kind": "mcp", "credential_mode": "worker", "worker_subject": "sa:fleet:scout"}
+    mirrored = KnowledgeSource(
+        org=ORG, namespace=NS, name="wiki", source_id=sid(3), access="mirrored", **worker
+    )
+    w.sources.append(mirrored)
+    w.states[(ORG, NS, "wiki")] = (sid(3), {"v": 1, "unsettled": ["pc_7"]})
+    _pass(w)
+    assert w.cancelled == ["pc_7"] and w.states[(ORG, NS, "wiki")][1]["unsettled"] == []
 
 
 def test_a_source_added_again_settles_the_old_ids_before_its_first_row(w: GovWorld) -> None:
@@ -1000,6 +1039,82 @@ def test_a_copy_a_later_turn_wrote_at_a_noted_address_is_kept(w: GovWorld) -> No
     assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
 
 
+def _two_stale_notes(w: GovWorld) -> tuple[KnowledgeSource, dict[str, str]]:
+    """A source with a swept rule and two noted addresses: one holds its copy, the other
+    holds no row."""
+    src = _drive_docs(w, "Roadmap", "Old title")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    w.row(src, swept_rules=[rule_id])
+    stale = {"https://drive/1": rule_id, "https://gone": rule_id}
+    w.sync[(ORG, NS, src.name)] = {"rule_stale": dict(stale)}
+    return src, stale
+
+
+def _no_head_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ClickHouse authority, where a head read fails the test."""
+
+    async def document_heads(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a head read under the ClickHouse authority")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(documents, "document_heads", document_heads)
+
+
+# The three arms are the forms of an address whose entry leaves with no removal: no row,
+# a deleted row, and a live row without the tag of the source. Fails when the step drops
+# the entry of one before it asks about the head of that address with the version of the
+# row it read, or removes the other copy first.
+@pytest.mark.parametrize(
+    ("row", "version"),
+    [(None, 0), (("deleted", True), 1), (("tags", ("source:elsewhere",)), 1)],
+    ids=["no row", "a deleted row", "a live row without the tag of the source"],
+)
+def test_the_stale_copy_step_is_refused_before_it_drops_an_entry_whose_address_has_a_head_above_the_row_it_read(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch, row: tuple[str, Any] | None, version: int
+) -> None:
+    src, stale = _two_stale_notes(w)
+    if row is not None:
+        setattr(w.doc(src, "https://gone", 3, item_type="other_document"), *row)
+    read = _head_read(monkeypatch, "https://gone", (ORG, NS))
+    _, ctx = _pass(w)
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadUnpublished")]
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == stale and w.removed() == []
+    assert read.reads == [{"https://gone": version}]
+
+
+# Fails when a head read that fails is taken as no head: the entries stay as they were.
+def test_the_stale_copy_step_drops_no_entry_when_its_head_read_fails(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, stale = _two_stale_notes(w)
+    _unread_heads(monkeypatch)
+    _, ctx = _pass(w)
+    assert [f[:2] for f in ctx.failures] == [("source governance", "Unread")]
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == stale and w.removed() == []
+
+
+# Fails when the step asks about an address it hands to the removal, which asks itself.
+def test_a_stale_copy_step_that_drops_no_entry_without_a_removal_asks_about_no_head(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, _ = _two_stale_notes(w)
+    del w.sync[(ORG, NS, src.name)]["rule_stale"]["https://gone"]
+    read = _head_read(monkeypatch, "https://drive/1", (ORG, NS))
+    _pass(w)
+    assert w.removed() == ["https://drive/1"] and read.reads == []
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
+
+
+def test_under_the_clickhouse_authority_the_stale_copy_step_sends_no_head_read(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, _ = _two_stale_notes(w)
+    _no_head_read(monkeypatch)
+    _, ctx = _pass(w)
+    assert ctx.failures == [] and w.removed() == ["https://drive/1"]
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
+
+
 def test_unreadable_rules_block_the_source_and_delete_nothing(w: GovWorld) -> None:
     src = _drive_docs(w, "Salary review")
     w.rule(src, "title_contains", {"text": "salary"})
@@ -1171,6 +1286,69 @@ def test_a_copy_written_again_or_no_longer_the_sources_is_cancelled(w: GovWorld)
         "zoom://gone": "removed",  # the record closes; the head was deleted already
     }
     assert not w.docs["zoom://again"].deleted and not w.docs["zoom://moved"].deleted
+
+
+def _written_again_beside_one_gone(w: GovWorld) -> tuple[KnowledgeSource, str]:
+    """A following source with two candidates: one whose address holds a copy written
+    again, which the step cancels, and one whose head is deleted, which it removes."""
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    follow = f"follow_store:{src.source_id}"
+    w.doc(src, "zoom://again", 90)
+    w.store_candidate(src, "zoom://again", follow, doc_id="d-older")
+    w.doc(src, "zoom://gone", 90).deleted = True
+    w.store_candidate(src, "zoom://gone", follow)
+    return src, follow
+
+
+# Fails when the step cancels a candidate before it asks about the head of its address,
+# or sends the removal of its batch first, or the pass writes its state update.
+def test_the_store_step_is_refused_before_it_cancels_a_candidate_whose_address_has_a_head_above_the_row_it_read(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, follow = _written_again_beside_one_gone(w)
+    read = _head_read(monkeypatch, "zoom://again", (ORG, NS))
+    before = dict(w.detail(src))
+    _, ctx = _pass(w)
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadUnpublished")]
+    assert w.store_states(follow) == {"zoom://again": "candidate", "zoom://gone": "candidate"}
+    assert w.removed() == [] and w.detail(src) == before
+    assert read.reads == [{"zoom://again": 1}]
+
+
+# Fails when a head read that fails is taken as no head: the candidates stay as they were.
+def test_the_store_step_cancels_no_candidate_when_its_head_read_fails(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, follow = _written_again_beside_one_gone(w)
+    _unread_heads(monkeypatch)
+    _, ctx = _pass(w)
+    assert [f[:2] for f in ctx.failures] == [("source governance", "Unread")]
+    assert w.store_states(follow) == {"zoom://again": "candidate", "zoom://gone": "candidate"}
+    assert w.removed() == []
+
+
+# Fails when the step asks about an address it hands to the removal, which asks itself.
+def test_a_store_batch_that_cancels_no_candidate_asks_about_no_head(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.doc(src, "zoom://a", 90)
+    w.store_candidate(src, "zoom://a", f"follow_store:{src.source_id}")
+    read = _head_read(monkeypatch, "zoom://a", (ORG, NS))
+    _pass(w)
+    assert w.removed() == ["zoom://a"] and read.reads == []
+
+
+def test_under_the_clickhouse_authority_the_store_step_sends_no_head_read(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, follow = _written_again_beside_one_gone(w)
+    _no_head_read(monkeypatch)
+    _, ctx = _pass(w)
+    assert ctx.failures == []
+    assert w.store_states(follow) == {"zoom://again": "cancelled", "zoom://gone": "removed"}
 
 
 def test_turning_following_off_between_batches_stops_the_leg(

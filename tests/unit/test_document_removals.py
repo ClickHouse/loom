@@ -402,7 +402,7 @@ async def test_candidates_at_addresses_are_cancelled_for_their_change_alone(
             decided=LOOKUP,
         )
     await _remove(["doc://b"], cause="store_deleted", change_id="follow", decided=LOOKUP)
-    asked = ["doc://a", "doc://b", "doc://c", "doc://never"]
+    asked = {"doc://a", "doc://b", "doc://c", "doc://never"}
     n = await app.cancel_candidates_at(ORG, NS, asked, cause="store_deleted", change_id="follow")
     assert n == 1
     assert {r["source_uri"]: r["state"] for r in world.rows.values()} == {

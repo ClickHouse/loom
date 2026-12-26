@@ -3,10 +3,10 @@ strict run of a bot the namespace's `working_for` names is admitted there at the
 role, never above writer, whatever the person or the audience holds, and the label step
 still runs last on that path as on the caller's. A person's own token, another bot, an
 attribution run, a restricted namespace, a repository, a shadow, a personal collection and
-a namespace with no default label never take the rule, and a kept authority never does.
-A collection is admitted only through the bot's own live grant there. A delegation token
-carries the bot's role on each working namespace in a claim of its own, which only the rule
-reads. Pure unit: the label state, the grants and the audience are fakes."""
+a namespace with no default label never take the rule, and a check by `claims_reach` never
+does. A collection is admitted only through the bot's own live grant there. A delegation
+token carries the bot's role on each working namespace in a claim of its own, which only the
+rule reads. Pure unit: the label state, the grants and the audience are fakes."""
 
 from __future__ import annotations
 
@@ -455,7 +455,7 @@ async def test_the_rule_never_admits_an_admin_check(world: World) -> None:
     assert world.registry_reads == []  # nor runs its reads for one
 
 
-async def test_a_kept_authority_is_decided_without_the_rule(world: World) -> None:
+async def test_claims_reach_is_decided_without_the_rule(world: World) -> None:
     auth = _delegated()
     with reach.bound(_run(auth)):
         assert await authz.claims_reach(auth, ORG, W) is False

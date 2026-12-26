@@ -366,10 +366,12 @@ def test_a_lanes_running_jobs_are_its_live_runs_of_the_namespace() -> None:
 def test_the_queue_age_counts_only_the_jobs_a_run_could_take(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a job its namespace's quota or spend share holds back, or a job of an org
-    no pass takes work of (refused, or deleted and not yet erased), sets the age: a route
-    restarting beside a day-long quota wait would then page `LoomTranscriberQueueOld` at
-    once. A quota or spend wait that has ended counts: the job waits for a run."""
+    """Fails when a job its namespace's quota or spend share holds back, a job whose source
+    takes no new work (paused or held by its tier: `source_busy`), or a job of an org no
+    pass takes work of (refused, or deleted and not yet erased), sets the age: a route
+    restarting beside a day-long quota wait or a week-long pause would then page
+    `LoomTranscriberQueueOld` at once. A quota or spend wait that has ended counts: the job
+    waits for a run."""
     later = "now64(3) + 3600"
     ch = KeptCH(
         tmp_path,
@@ -381,6 +383,7 @@ def test_the_queue_age_counts_only_the_jobs_a_run_could_take(
         _job(5, fmt="audio", code="extractor_unavailable", created="now64(3) - 600"),
         _job(6, fmt="video", code="over_quota", created="now64(3) - 7200", due=later),
         _job(7, fmt="video", code="over_budget", created="now64(3) - 3600"),
+        _job(8, fmt="audio", code="source_busy", created="now64(3) - 86400", due=later),
     )
     monkeypatch.setattr(ingestions, "_default_client", lambda: ch)
     monkeypatch.setattr(org_registry, "retired", lambda org: org == "gone")

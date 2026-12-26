@@ -258,6 +258,25 @@ def test_a_person_filter_an_older_server_ignored_raises() -> None:
     assert _post("erasure.list", {"status": "done"}, unsent) == unsent
 
 
+def test_a_push_scheme_an_older_server_ignored_raises() -> None:
+    """Fails when a `knowledge.source.push_configure` answer that names a sent `scheme`
+    in `ignored_args` reaches the caller as a Standard Webhooks setup: that server set up
+    the provider's own scheme, whose signatures the sender never makes. A current
+    server's answer is returned."""
+    sent = {"name": "issues", "enabled": True, "scheme": "standard_webhooks"}
+    older = {"status": "pending", "provider": "linear", "ignored_args": ["scheme"]}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("knowledge.source.push_configure", sent, older)
+    err = raised.value
+    assert (err.fields, err.stored) == (("scheme",), True)
+    assert str(err) == (
+        "knowledge.source.push_configure: this server does not support scheme; it stored "
+        "the write without it"
+    )
+    current = {"status": "pending", "provider": "linear", "scheme": "standard_webhooks"}
+    assert _post("knowledge.source.push_configure", sent, current) == current
+
+
 def test_an_import_end_an_older_server_dropped_raises() -> None:
     """Fails when an import answer without `valid_to_written` reaches the caller as one
     that stored the ends its entries named: a server a release behind drops a field of

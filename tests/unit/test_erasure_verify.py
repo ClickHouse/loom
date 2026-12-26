@@ -16,6 +16,7 @@ from server.erasure.app import saga as h
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store import steps_proven
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
@@ -148,14 +149,21 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # registrations, the approvals of skill revisions, the sources' exclusion rules, the
     # speaker suppression entries, the rows person erasures left outside their reach, the
     # live sources' approved operations, the pages of cut live results, the catalogue's
-    # counts and clocks of each source, the links, aliases,
+    # counts and clocks of each source, the record of each source pass, the links, aliases,
     # facet values, derivation records and audit samples derived from its items, the
     # catalogue's index lines, the vocabulary refs anchored in a code namespace, the staged
     # shipments of an index another Loom instance built, the records of its entity kinds,
-    # the label sets and removal entries of the namespace and its derived shadow, the
-    # consents that let a bot read the namespace as a person, the centroids of its clustered
-    # copies, and the runs' reads of the namespace
-    assert len(out) == 179 and sum(out.values()) == 0
+    # the label sets and removal entries of the namespace and its derived shadow, the items
+    # of per-item labels in its mirrors, the consents that let a bot read the namespace as a
+    # person, the centroids of its clustered copies, the runs' reads of the namespace, the
+    # staging rows of its vector index builds, the copies and staging rows of its memory
+    # chunk index, the records and labels of the assistant answers asked in or reading
+    # the namespace, and each vector class's graph and staging tables
+    assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
+    assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
+    assert "loom.answer_feedback" in out
+    assert {"loom.code_hnsw", "loom.other_hnsw_staging"} <= set(out)
+    assert len(out) == 197 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -166,7 +174,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
         if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue
-        assert "namespace = {ns:String}" in sql and params["ns"] == "ns"
+        # a label's items belong to the namespace of their mirror
+        scoped = "mirror" if "FROM loom.label_item_sets" in sql else "namespace"
+        assert f"{scoped} = {{ns:String}}" in sql and params["ns"] == "ns"
 
 
 def test_the_census_counts_every_row_of_the_scope_without_final() -> None:
@@ -299,6 +309,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.label_sets" in out and "loom.label_removals" not in out
     # the consents the user gave a bot, or revoked
     assert "loom.delegation_consents" in out
+    assert "loom.label_item_sets" not in out  # an item names no person
     # the runs' reads the user made or that were made for them
     assert "loom.run_reads" in out
     # the entity pair rows the user decided or revoked
@@ -307,18 +318,31 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.knowledge_group_members" in out
     # the rows person erasures left outside their reach whose key names the user
     assert "loom.speaker_outside_rows" in out
-    assert len(out) == 125
+    # the staging rows of the vector index builds that copied the user's vectors, the
+    # memory chunk index's copies of the user's chunk vectors, and the conversation and
+    # entity graphs, whose rows carry a user; the code graph's do not
+    assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
+    assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
+    # the shared proven queries the user wrote, and their history
+    assert set(steps_proven.PROVEN_RESIDUE) <= set(out)
+    # the answers the user asked or whose audience is the user alone, and the user's labels
+    assert "loom.answer_feedback" in out
+    assert {"loom.conversations_hnsw", "loom.entities_hnsw_staging"} <= set(out)
+    assert "loom.code_hnsw" not in out
+    assert len(out) == 137
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
     # Each count is the user's, but the principals', which find any writer's memories by the
-    # user's spellings.
+    # user's spellings, and the proven queries', which find the user's records by them.
     for sql, params in ch.query_one_calls:
         if "verified_by" in sql:
             assert params == {"org": "o", "spellings": ["alice"]}
         else:
             assert params["uid"] == "alice"
+    proven = [p for sql, p in ch.read_calls if "memory_type = 'proven_query'" in sql]
+    assert proven == [{"org": "o", "spellings": ["alice"]}] * len(steps_proven.PROVEN_TABLES)
 
 
 def test_census_propagates_a_read_error() -> None:

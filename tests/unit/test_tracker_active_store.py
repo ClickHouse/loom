@@ -45,9 +45,7 @@ def _external() -> DbSource:
 
 def _switched() -> DbSource:
     """The same binding switched to Loom's store, keeping its external database."""
-    return dataclasses.replace(
-        _external(), store="loom", store_spec_json=store_loom.spec_json(SPEC)
-    )
+    return dataclasses.replace(_external(), store="loom", store_spec_json=SPEC.stored)
 
 
 def _with_repos(s: DbSource, repo: str) -> DbSource:
@@ -580,7 +578,7 @@ async def test_a_spec_change_on_another_replica_is_served_with_its_spelling(
     kept_case = store_loom.filled(store_loom.StoreSpec.model_validate(tl.TICKETS_SPEC))
     registry_sources.reset_for_tests([_with_repos(_switched(), "acme/widgets")])
     registry.row = dataclasses.replace(
-        _with_repos(_switched(), "Acme/Widgets"), store_spec_json=store_loom.spec_json(kept_case)
+        _with_repos(_switched(), "Acme/Widgets"), store_spec_json=kept_case.stored
     )
     s = _source()
     await s.items_by_number(tl.ORG, tl.NAMESPACE, [7])
@@ -641,6 +639,33 @@ async def test_a_reader_picks_its_path_from_the_binding_without_reading_the_stor
     assert checked == [] and registry.external == []
     await s.item_counts(tl.ORG, tl.NAMESPACE)
     assert checked and len(registry.point_reads) == 1  # the read checks; one point read
+
+
+async def test_the_admission_check_of_a_leg_does_not_admit_an_external_binding(
+    registry, monkeypatch
+) -> None:
+    """Fails when `admitted_on_loom` admits a binding on an external database, which its
+    own first read admits: it answers False, and the gate is asked for neither the contract
+    check nor the classification of the binding's restricted namespace."""
+    asked: list[str] = []
+
+    class _Asked(app_source._AppGate):
+        async def ensure_contract(self, cfg: Any) -> None:
+            asked.append("contract")
+
+        async def is_restricted(self, org: str, namespace: str) -> bool:
+            asked.append("classification")
+            return True
+
+    monkeypatch.setattr(base, "_gate", _Asked())
+    # restricted, so an admission would ask for the namespace's classification too
+    row = dataclasses.replace(_external(), namespaces=tl.loom_row(restricted=True).namespaces)
+    registry.row = row
+    registry_sources.reset_for_tests([row])
+    s = _source()
+    assert s.cfg is not None and s.cfg.restricted and not s.on_loom
+    assert not await s.admitted_on_loom()
+    assert asked == [] and registry.external == [] and registry.loom == []
 
 
 async def test_a_statement_formatted_before_the_binding_compares_both_id_forms(registry) -> None:

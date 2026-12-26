@@ -19,7 +19,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value }} entries are failing the {{ $labels.tier }} code-index tier for operator-side or shared causes"
-          description: "Failing entries across several orgs point at a host, the egress path, a git proxy credential or an indexer image. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix."
+          description: "Failing entries across several orgs point at a host, the egress path, a git proxy credential, an indexer image or the dependents drain's pace. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix."
           runbook_url: __RUNBOOK_URL__#loomcodetiersfailing
       - alert: LoomCodeTiersFailingRose
         expr: |

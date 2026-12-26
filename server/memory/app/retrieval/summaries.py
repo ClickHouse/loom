@@ -8,8 +8,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import label_scope
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import BASES
+from server.core.vectors.index.methods import AGENT_SCOPE
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_parsing import _iso_date
@@ -133,37 +137,64 @@ async def fetch_session_summaries(
     # The shortlist stays bounded; source checks precede deduplication and top-n.
     batch = int(n) * _SESSION_SUMMARY_OVERFETCH
     lim = batch if rule is None else batch * _PACK_SUMMARY_BATCHES
-    params["lim"] = lim
-    codes = vector_search_settings(
-        limit=lim, table="loom.session_summaries", column="summary_embedding"
-    )
-    sql = f"""
-        SELECT agent, user_id, session_id, version,
-               summary_text,
-               cosineDistance(summary_embedding, {{q:Array(Float32)}}) AS distance,
-               -- The alias is not `valid_at`: under the analyzer a SELECT alias
-               -- shadows the base column in every other clause.
-               toString(coalesce(valid_at, toDateTime(0))) AS valid_at_iso,
-               derived_from, key_facts
-        FROM loom.session_summaries FINAL
-        WHERE {where_sql}
-        -- No `LIMIT 1 BY` and no `session_id` tiebreak here:
-        -- a LimitByStep between the sort and the LIMIT blocks the lazy column
-        -- read, and anything but the bare distance in ORDER BY blocks the
-        -- codes-first shortlist (the plan-shape note in search_sql), so the
-        -- statement would read every digest's vector and text. The
-        -- per-session dedup is load-bearing — with agent='*' one session can
-        -- carry a row per agent — and the (distance, session_id) order is the
-        -- served order; both happen in Python below over an over-fetched
-        -- shortlist.
-        ORDER BY distance ASC
-        LIMIT {{lim:UInt32}}
-        {codes}
-    """
+    base = BASES["session_summaries"]
+
+    async def session_rows(
+        keys: list[Any] | None, limit: int, *, codes: bool
+    ) -> list[dict[str, Any]]:
+        keyed = f"AND {base.key_restriction}" if keys is not None else ""
+        fragment = vector_search_settings(
+            limit=limit,
+            table="loom.session_summaries",
+            column="summary_embedding",
+            quantized=None if codes else False,
+        )
+        sql = f"""
+            SELECT agent, user_id, session_id, version,
+                   summary_text,
+                   cosineDistance(summary_embedding, {{q:Array(Float32)}}) AS distance,
+                   -- The alias is not `valid_at`: under the analyzer a SELECT alias
+                   -- shadows the base column in every other clause.
+                   toString(coalesce(valid_at, toDateTime(0))) AS valid_at_iso,
+                   derived_from, key_facts
+            FROM loom.session_summaries FINAL
+            WHERE {where_sql} {keyed}
+            -- No `LIMIT 1 BY` and no `session_id` tiebreak here:
+            -- a LimitByStep between the sort and the LIMIT blocks the lazy column
+            -- read, and anything but the bare distance in ORDER BY blocks the
+            -- codes-first shortlist (the plan-shape note in search_sql), so the
+            -- statement would read every digest's vector and text. The
+            -- per-session dedup is load-bearing — with agent='*' one session can
+            -- carry a row per agent — and the (distance, session_id) order is the
+            -- served order; both happen in Python below over an over-fetched
+            -- shortlist.
+            ORDER BY distance ASC
+            LIMIT {{lim:UInt32}}
+            {fragment}
+        """
+        bound = {**params, "lim": limit, **({"ck": keys} if keys is not None else {})}
+        rows: list[dict[str, Any]] = await ch.query_all(sql, params=bound)
+        return rows
+
+    named = agent if agent and agent not in ("*", "-") else ""
     try:
-        rows = await ch.query_all(sql, params=params)
+        rows = await class_index.nearest(
+            "session_summaries",
+            org,
+            namespace,
+            model=embedding_model,
+            vector=query_vec,
+            limit=lim,
+            run=session_rows,
+            scope=f"{AGENT_SCOPE}{named}" if named else "",
+            filtered=run_id is not None or session_id is not None or bool(session_ids),
+            spans_scopes=not named,
+            ch=ch,
+        )
         from server.memory.store.summary_sources import current_summary_sources
 
+        # A digest one of whose sources the reader's label scope hides is withheld whole.
+        scope = await label_scope.scope(org, [namespace])
         served: list[dict[str, Any]] = []
         for start in range(0, len(rows), batch):
             served += await current_summary_sources(
@@ -173,6 +204,7 @@ async def fetch_session_summaries(
                 namespace=namespace,
                 rule=rule,
                 classed=True,
+                scope=scope,
             )
             if len({r["session_id"] for r in served}) >= n:
                 break
@@ -230,36 +262,46 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
 
     Cached per (org, namespaces) for a short TTL — the summary plane changes
     only when the offline worker runs, so brief staleness is fine and the hot
-    path pays at most one small DISTINCT scan per minute. Fail-open to the empty
-    set (the leg simply falls back to its @handle/enrichment seeds)."""
+    path pays at most one small DISTINCT scan per minute. A summary carries the
+    removals of the rows it was built from, so the cache is kept and served only under
+    the plain namespace filter (`LabelScope.plain`), the test for keeping one reader's
+    read for another: a request whose label scope leaves rows of a namespace out, or
+    reads a shadow's label sets, reads past it. No writer stores a summary under a
+    shadow, so the shadow term changes no answer; the cache follows `plain` whole all the
+    same. Fail-open to the empty set (the leg simply falls back to its
+    @handle/enrichment seeds)."""
     import time
 
     key = (org, tuple(sorted(set(namespaces))))
+    scope = await label_scope.scope(org, key[1])
     now = time.monotonic()
-    cached = _SUMMARY_ENTITY_CACHE.get(key)
+    cached = _SUMMARY_ENTITY_CACHE.get(key) if scope.plain else None
     if cached is not None and (now - cached[0]) < settings.memory_summary_entity_ttl_s:
         if cached[2]:  # each search served from a failed read names it
             degradations.partial("memory.search", "summary_entities_unread", cached[2])
         return cached[1]
     failure = ""
     try:
+        params: dict[str, Any] = {"org": org}
+        names = label_scope.namespaces_sql(scope, params)
         rows = await ch.query_all(
-            """
+            f"""
             SELECT DISTINCT lower(entity) AS e
             FROM loom.entity_summaries FINAL
-            WHERE org = {org:String}
-              AND namespace IN {ns:Array(String)}
+            WHERE org = {{org:String}}
+              AND {names}
               AND tombstoned_at IS NULL
               AND embedding_dim > 0
             """,
-            params={"org": org, "ns": sorted(set(namespaces))},
+            params=params,
         )
         ents = frozenset(str(r.get("e") or "") for r in rows if r.get("e"))
     except Exception as e:  # noqa: BLE001 — a failed vocabulary read disables the summary gate
         degradations.partial("memory.search", "summary_entities_unread", e)
         log.warning("summary_entities_present failed (fail-open): %s", e)
         ents, failure = frozenset(), caller_text(e)
-    _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
+    if scope.plain:
+        _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
     return ents
 
 
@@ -293,24 +335,24 @@ async def fetch_entity_summaries(
     ents = sorted({e for e in (entity_filter or []) if e})
     if not ents:
         return []
+    params: dict[str, Any] = {
+        "q": query_vec,
+        "org": org,
+        "uid": user_id or "-",
+        "model": embedding_model,
+        "ents": ents,
+        "n": int(n),
+    }
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        # A summary carries the removals of the rows it was built from.
+        await label_scope.where(params, org=org, targets=[namespace]),
         "user_id = {uid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
         "tombstoned_at IS NULL",
         "entity IN {ents:Array(String)}",
     ]
-    params: dict[str, Any] = {
-        "q": query_vec,
-        "org": org,
-        "ns": namespace,
-        "uid": user_id or "-",
-        "model": embedding_model,
-        "ents": ents,
-        "n": int(n),
-    }
     if agent and agent not in ("*", "-"):
         # A named agent reads its own summaries plus the shared ones: rows
         # written with agent '*' are shared by construction (the community

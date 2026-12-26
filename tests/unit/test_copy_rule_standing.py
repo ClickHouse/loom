@@ -1,7 +1,6 @@
 """`copy_rule_standing.standing` and `authz.claims_reach`: whether a copy rule's owner
-still reaches both namespaces with no token, decided from the directory, the label state,
-the revocation list and the owner's grants by the law a request takes. A source with a
-default label stands as a restricted one, since a copy carries no label.
+still reaches both namespaces with no token, decided from the directory, the revocation
+list and the owner's grants by the law a request takes.
 
 The directory, the alias read, the revocation cutoffs and the provisioning check are
 stand-ins; the grant decision is the real `authz.claims_reach` over a recording client
@@ -17,10 +16,9 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.auth import aliases, authz, fail_closed, login, namespace_labels, revocation, scim
+from server.auth import aliases, authz, fail_closed, login, revocation, scim
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthorizationClaims
-from server.core import grant_cache
 from server.core.errors import BackendUnavailableError, IdentityIncompleteError
 from server.memory.app import copy_rule_standing
 from server.memory.app.copy_rule_standing import standing
@@ -121,24 +119,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     aliases.invalidate_org(ORG)
 
 
-@pytest.fixture
-def labels(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The org's label state: each namespace's default label (`default`), or a read that
-    fails (`down`)."""
-    state = SimpleNamespace(default={}, down=False)
-
-    async def load(org: str) -> namespace_labels._OrgState:
-        if state.down:
-            raise namespace_labels.LabelStateUnavailable()
-        rows = [{"namespace": n, "default_label": k} for n, k in state.default.items()]
-        return namespace_labels._state_of(rows)
-
-    grant_cache.clear()
-    monkeypatch.setattr(namespace_labels, "_load", load)
-    yield state
-    grant_cache.clear()
-
-
 async def answer(**over: Any) -> str:
     args = {"org": ORG, "owner": OWNER, "source": SOURCE, "destination": TEAM, **over}
     return await standing(consented_at=CONSENT, **args)
@@ -217,31 +197,6 @@ async def test_restricted_is_decided_before_any_grant_is_read(world: Any, restri
     world.restricted = set()
     assert await answer() == "owner_lost_access"
     assert grant_reads(world) == [SOURCE]
-
-
-async def test_a_source_with_a_default_label_is_restricted_before_any_grant_is_read(
-    world: Any, labels: Any
-) -> None:
-    """A copy is a plain row of the destination: a run out of a labelled source would
-    serve its rows to the destination's readers who do not hold the label."""
-    labels.default = {SOURCE: ["hr"]}
-    assert await answer() == "restricted"
-    assert grant_reads(world) == [] and world.claims == []
-
-
-async def test_a_destination_with_a_default_label_stands_as_any_other(
-    world: Any, labels: Any
-) -> None:
-    """The destination's label applies to the copies at read."""
-    labels.default = {TEAM: ["hr"]}
-    assert await answer() == "ok"
-    assert grant_reads(world) == [SOURCE, TEAM]
-
-
-async def test_an_unreadable_label_state_is_unverified(world: Any, labels: Any) -> None:
-    labels.down = True
-    assert await answer() == "unverified"
-    assert grant_reads(world) == []
 
 
 async def test_an_unreadable_directory_is_unverified_not_restricted(world: Any) -> None:

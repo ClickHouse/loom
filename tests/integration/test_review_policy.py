@@ -40,6 +40,7 @@ from server.auth.jwt import mint_token
 from server.core import pg, pg_registry
 from server.core.ch import current_query_tag, get_client, set_query_tag
 from server.core.errors import AuthInsufficientError, OverloadedError
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemorySetFromMessagesInput
 from server.memory.api.models_crud import MemoryDeleteInput, MemoryRestoreInput, MemorySetInput
@@ -58,6 +59,7 @@ from tests.integration._extraction_claims import claim_org
 from tests.integration._memory import retire_reversibly
 from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
 from tests.integration._spawn import loom_server
+from tests.integration._stored_memory import clickhouse_column
 from tests.integration.test_memory_code_links import (  # noqa: F401 — `env`: a fixture
     env,
 )
@@ -323,6 +325,33 @@ def test_a_rewrite_of_a_row_stored_with_date_inference_on_keeps_the_served_conte
         parameters={"org": space.org, "ns": NS},
     ).result_rows
     assert [json.loads(row[0]) for row in shared] == [written]
+
+
+def test_a_restored_json_fact_said_again_is_no_new_content(space: _Space, ch_client: Any) -> None:
+    """Fails when the commit under Postgres reads a restored fact from the JSON column its
+    snapshot holds: the column renders a whole float as an integer and drops a null member,
+    so a service account that says the fact's own text again is refused as one that brings
+    another."""
+    if space.http.get(f"{space.main}/v1/health").json().get("storage_authority") != "postgres":
+        pytest.skip("ClickHouse serves an object as its JSON column renders it")
+    written = {"limit": 2.0, "note": None, "claim": "written by a person"}
+    assert space.set("facts/limit", written, "alice").status_code == 200
+    snapshot = space.call("namespace.snapshot", {}, "alice")
+    [memory] = snapshot["memories"]
+    memory["value_json"] = clickhouse_column(ch_client, memory["value"])
+    assert json.loads(memory["value_json"]) == {"limit": 2, "claim": "written by a person"}
+    space.call("namespace.restore", {"target_namespace": NS, "payload": snapshot}, "alice")
+    served = space.serves("facts/limit", written)
+    assert served["version"] > memory["version"], served
+
+    space.turn("independent")
+    again = space.set("facts/limit", written, "bot", labels=[])
+    assert again.status_code == 200, again.text
+    got = space.get("facts/limit")
+    assert (got["status"], got["value"]) == ("active", written)
+    assert got["content_sha256"] == served["content_sha256"] == sha256_value(written)
+    # Another text is still a proposal's.
+    _over_fact(space.set("facts/limit", {**written, "limit": 3.0}, "bot", labels=[]))
 
 
 def test_after_one_process_turns_the_policy_on_the_next_write_through_another_is_not_served(
@@ -1481,7 +1510,8 @@ def test_a_bulk_proposal_that_contradicts_a_fact_records_it_and_flags_no_fact(
     """Fails when the proposal does not hold the fact's id in `conflict_with`, when the
     fact's row changed, or when accepting the proposal does not land it `conflicted`."""
     said = "Logs are retained for 30 days in the primary region."
-    assert space.set("facts/retention", said, "alice").status_code == 200
+    waited = space.set("facts/retention", said, "alice", wait_for_verdict=True)
+    assert waited.status_code == 200, waited.text
     fact = space.serves("facts/retention", said)
     space.turn("independent")
     out = _bulk(
@@ -1526,7 +1556,8 @@ def test_a_covered_batch_rewrites_no_other_row(space: _Space, ch_client: Any) ->
     which retires nothing as a proposal, does not record the fact it contradicts."""
     assert space.register(default_conflict_policy="newest_wins").status_code == 200
     stored = "The capital of the northern province of the old kingdom is Aldmere."
-    assert space.set("facts/capital", stored, "alice").status_code == 200
+    waited = space.set("facts/capital", stored, "alice", wait_for_verdict=True)
+    assert waited.status_code == 200, waited.text
     fact = space.serves("facts/capital", stored)
     turned = space.register(default_conflict_policy="newest_wins", review_policy="independent")
     assert turned.status_code == 200, turned.text
@@ -2366,16 +2397,22 @@ def _elsewhere(space: _Space) -> dict[str, Any]:
     )
 
 
+def _held(r: httpx.Response) -> None:
+    assert r.status_code == 403, f"{r.status_code} {r.text[:400]}"
+    assert r.json()["detail"]["reason"] == "review_required", r.text[:400]
+
+
 async def _copy(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     await asyncio.to_thread(_elsewhere, space)
     source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
-    _bot(space, "memory.copy_to", {**source, "memory_key": "notes/elsewhere"})
+    # Stored apart, under the label of the namespace it is copied from.
+    _held(_bot(space, "memory.copy_to", {**source, "memory_key": "notes/elsewhere"}))
 
 
 async def _cross_promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     row = await asyncio.to_thread(_elsewhere, space)
     source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
-    _bot(space, "memory.cross_promote", {**source, "from_memory_id": row["memory_id"]})
+    _held(_bot(space, "memory.cross_promote", {**source, "from_memory_id": row["memory_id"]}))
 
 
 TRAIN = (
@@ -2402,7 +2439,8 @@ def _duplicate(space: _Space) -> tuple[dict[str, Any], dict[str, Any]]:
         description="the fact's embedding",
     )
     # An aside in parentheses adds no content word, so the write is a restatement.
-    assert space.set("facts/train-restated", f"{TRAIN} ({MARK})", "bot").status_code == 200
+    restated = space.set("facts/train-restated", f"{TRAIN} ({MARK})", "bot", wait_for_verdict=True)
+    assert restated.status_code == 200
     duplicate = wait_until(
         lambda: (got := space.get("facts/train-restated"))["found"] and got,
         max_wait=15,
@@ -2450,7 +2488,7 @@ async def _apply_merge(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     freeze = [f"facts/freeze-{n}" for n in range(2)]
     for n, key in enumerate(freeze):
         text = f"Deploys freeze on Friday afternoons, note {n}"
-        assert space.set(key, text, "alice").status_code == 200
+        assert space.set(key, text, "alice", wait_for_verdict=True).status_code == 200
         await asyncio.to_thread(space.serves, key, text)
     merge = {"agent": AGENT, "min_age_seconds": 0, "similarity_threshold": 0.5}
 

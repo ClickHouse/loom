@@ -38,7 +38,13 @@ import { NearDuplicateMerges } from "./NearDuplicateMerges";
  * of duplicates so search skips them, bring back duplicates whose canonical is gone), and
  * one agent's near-duplicates, previewed and merged by ticked cluster.
  */
-export function DuplicatesPanel({ onDecided }: { onDecided?: () => void }) {
+export function DuplicatesPanel({
+  onDecided,
+  wholeNamespace = true,
+}: {
+  onDecided?: () => void;
+  wholeNamespace?: boolean;
+}) {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [reload, setReload] = useState(0);
@@ -53,9 +59,13 @@ export function DuplicatesPanel({ onDecided }: { onDecided?: () => void }) {
         Duplicates repeat the same information. A group can contain several copies. Conflicts are memories that may
         disagree.
       </p>
-      <MemoryDuplicates scope={scope} reload={reload} onDone={refresh} />
-      <Repairs scope={scope} onDone={refresh} />
-      <NearDuplicateMerges scope={scope} onDone={refresh} />
+      {wholeNamespace && (
+        <>
+          <MemoryDuplicates scope={scope} reload={reload} onDone={refresh} />
+          <Repairs scope={scope} onDone={refresh} />
+          <NearDuplicateMerges scope={scope} onDone={refresh} />
+        </>
+      )}
       <DocumentDuplicates scope={scope} reload={reload} onDone={refresh} />
     </div>
   );
@@ -216,8 +226,13 @@ function MemoryCluster({
     }
     setWorking(true);
     try {
-      await resolveMemoryDuplicate(scope, cluster, duplicateId, decision);
-      toast("Resolved", "ok");
+      const result = await resolveMemoryDuplicate(scope, cluster, duplicateId, decision);
+      if (decision === "keep_duplicate" && !result.canonical_tombstoned) {
+        // Rewritten or deleted since the call read it: the pair is settled all the same.
+        toast(`${cluster.canonical_key} changed or was deleted meanwhile; this did not delete it`, "error");
+      } else {
+        toast("Resolved", "ok");
+      }
       onDone();
     } catch (e) {
       toastError("Resolve failed", e);

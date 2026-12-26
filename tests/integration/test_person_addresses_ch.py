@@ -29,8 +29,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
-from server.core import keyed_hash
+from server.core import instances, keyed_hash
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import item_links_write
 from server.knowledge.app.document_reads import handle_knowledge_get
@@ -76,7 +75,7 @@ def writable(monkeypatch: pytest.MonkeyPatch) -> None:
     async def opened(*_: Any) -> bool:
         return True
 
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})

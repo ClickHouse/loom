@@ -354,8 +354,9 @@ def note(result: sync.TurnResult, text: str, *, first: bool = False) -> None:
 
 
 def lead(result: sync.TurnResult, text: str) -> None:
-    """Put `text` first in what the turn's state shows, once: ahead of its error, which
-    the state shows alone, else ahead of its notes."""
+    """Put `text` ahead of the turn's error, once, which the state shows alone; with no
+    error, first among its notes, which the state shows after the turn's marks and its
+    held-back counts (`TurnResult.state_error`)."""
     if not result.error:
         note(result, text, first=True)
     elif text not in result.error:

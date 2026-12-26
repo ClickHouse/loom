@@ -1,0 +1,67 @@
+{
+  "op": "knowledge.source.locate",
+  "answer": {
+    "entries": [
+      {
+        "entry": "https://baseline.example.test/s2-c",
+        "matches": [
+          {
+            "source": "handbook",
+            "kind": "web",
+            "state": "excluded",
+            "address": "doc:s2-c",
+            "reason": "excluded",
+            "rule_id": "exclude_list"
+          }
+        ]
+      },
+      {
+        "entry": "https://baseline.example.test/w2-c",
+        "matches": [
+          {
+            "source": "handbook",
+            "kind": "web",
+            "state": "retired",
+            "address": "doc:w2-c",
+            "reason": "deleted_upstream"
+          }
+        ]
+      },
+      {
+        "entry": "https://baseline.example.test/f2-c",
+        "matches": [
+          {
+            "source": "handbook",
+            "kind": "web",
+            "state": "indexed",
+            "address": "doc:f2-u"
+          }
+        ]
+      },
+      {
+        "entry": "https://baseline.example.test/f4-c",
+        "matches": [
+          {
+            "source": "handbook",
+            "kind": "web",
+            "state": "not_seen",
+            "address": "doc:f4-c",
+            "reason": "not_member"
+          }
+        ]
+      },
+      {
+        "entry": "https://baseline.example.test/m3-c",
+        "matches": [
+          {
+            "source": "handbook",
+            "kind": "web",
+            "state": "pending",
+            "address": "doc:m3-c",
+            "reason": "pending_notice"
+          }
+        ]
+      }
+    ]
+  }
+}

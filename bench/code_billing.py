@@ -10,7 +10,7 @@ from typing import Annotated
 
 from pydantic import Field, NonNegativeInt, PositiveInt, StrictBool
 
-from bench.code_clients import Frozen
+from bench.code_clients import Frozen, check_ranking
 from bench.code_cost import ARMS, USAGE, Row
 
 Money = Annotated[Decimal, Field(ge=0, max_digits=24, decimal_places=16)]
@@ -177,6 +177,7 @@ def attempts(run: Path) -> list[Row]:
             row = {**json.loads(started.read_bytes()), "state": "interrupted"}
         else:
             continue
+        check_ranking(assignment, row)
         if any(row.get(key) != value for key, value in assignment.items()):
             raise ValueError("receipt differs from assignment")
         ordered.append(row)

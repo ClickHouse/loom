@@ -55,6 +55,8 @@ def test_the_entity_extractor_leaves_a_held_row_without_a_failure(monkeypatch, e
         "memory_key": "k1",
         "memory_type": "semantic",
         "value": "User works with Alice at ClickHouse on the staging cluster.",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
     applied: list[Any] = []
 

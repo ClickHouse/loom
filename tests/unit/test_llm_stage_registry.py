@@ -24,9 +24,10 @@ _PATTERNS = (
 )
 
 
-# Only these sites use `stage` for a record, a candidate order or a memory's stage: a
-# constructor's keyword, or an assignment to an object's attribute (`hit.stage`) or to
-# a mapping's key (`rec["stage"]`).
+# Only these sites use `stage` for a record, a candidate order or a memory's stage, or
+# for the step of a code grep that reads source, which names its span, budget cut and
+# degradation: a call's keyword, or an assignment to an object's attribute (`hit.stage`)
+# or to a mapping's key (`rec["stage"]`).
 _NOT_LLM = {
     ("last_touched", "server/code/app/why.py"): "CodeBlameRangeInput",
     ("decided", "server/tasks/app/questions.py"): "DecisionRecordInput",
@@ -34,6 +35,8 @@ _NOT_LLM = {
     ("undecided", "server/memory/app/search/guidance.py"): "hit.stage",
     ("decided", "server/memory/app/decision.py"): 'rec["stage"]',
     ("undecided", "server/cli/shell.py"): 'hit["stage"]',
+    ("context_recovery", "server/code/app/grep_source.py"): "_read_verified",
+    ("split_line_check", "server/code/app/grep_source.py"): "_read_verified",
 }
 
 
@@ -56,9 +59,8 @@ def _written_at(target: ast.expr, site: str) -> tuple[int, int] | None:
 
 
 def _site_stages(node: ast.AST, name: str, site: str) -> set[tuple[int, int, str]]:
-    """Where `node` writes the literal `name` at `site`: the `stage` keyword of a call of the
-    constructor `site`, or the target of `site = "name"` when `site` is an attribute or a
-    key."""
+    """Where `node` writes the literal `name` at `site`: the `stage` keyword of a call of
+    `site`, or the target of `site = "name"` when `site` is an attribute or a key."""
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == site:
         return {(kw.lineno, kw.col_offset, name) for kw in node.keywords if kw.arg == "stage"}
     if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)):

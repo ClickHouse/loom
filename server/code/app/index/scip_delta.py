@@ -29,6 +29,7 @@ from server.code.app.index.entry_lock import check_held
 from server.code.domain.extract.treesitter import symbol_id
 from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
+from server.core.numbers import float32
 from server.workers import pass_context
 
 DELTA_VERSION = 1
@@ -680,7 +681,12 @@ async def _diff_edges(
             if ekey in extra:
                 ranges = sorted(extra[ekey].union(ranges))
             live = existing_edge_keys.get(ekey)
-            if live is not None and live.get("site_ranges", []) == ranges:
+            # Adding an overload can lower a factory call's confidence at the same site.
+            if (
+                live is not None
+                and live.get("site_ranges", []) == ranges
+                and float32(live["confidence"]) == float32(e.confidence)
+            ):
                 continue
             edge_rows.append(
                 build_row(

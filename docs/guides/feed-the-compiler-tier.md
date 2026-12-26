@@ -114,8 +114,9 @@ files a window of commits changed and write the delta file.
 2. **Read the base**: the commit the tier holds, from the `code.index_status` call above.
 3. **Check out the head** in a clone that also holds the base, with the build's dependencies
    installed, and run the language's script. `DELTA_OUT` (an absolute path) makes it write
-   the file instead of uploading. `PYTHON` needs `protobuf>=7.35.1`. For C++ it also needs
-   `tree-sitter>=0.25` and `tree-sitter-cpp>=0.23`. Remove the last
+   the file instead of uploading. Install `clickhouse-loom[scip]` in the environment
+   `PYTHON` names for the converter and its language grammars. Use the checkout that
+   produced the index so the converter can verify each call. Remove the last
    run's `delta.json` or `deltas` first: a run may write no file, and an old one sent again takes
    the tier back:
 

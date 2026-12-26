@@ -389,7 +389,9 @@ def _doc(
         row=row,
         marks=marks,
         owner=owner,
-        noted=noted(owner, row["source_class"], row["title"], fenced=fenced),
+        noted=noted(
+            owner, provenance.fenced_class(row["source_class"]), row["title"], fenced=fenced
+        ),
         mode=mark_notes.write_mode(owner, verdict),
         sections=SectionLookup(idx.sections) if idx is not None else None,
         section_marks=_section_marks(marks.marks),
@@ -538,12 +540,14 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         doc.marks, c.section_key, live_sha256=row["content_sha256"], live_version=row["version"]
     )
     served, checks = _hook_marks(view, doc.marks, p.holds)
+    # The class the document's text is read by, which the row and its guidance name.
+    named = provenance.fenced_class(row["source_class"])
     out = CoveringRow(
         namespace=c.namespace,
         source_uri=c.source_uri,
         title=row["title"],
         text_owner=doc.owner,
-        source_class=row["source_class"],
+        source_class=named,
         location=mark_notes.location(
             doc.noted.owner, source_uri=c.source_uri, title=doc.noted.title, section_path=p.path
         ),
@@ -556,7 +560,7 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         mark=marks_read.mark_out(doc.marks, p.mark, owner=doc.noted.owner, mode=doc.mode)
         if p.mark is not None
         else None,
-        use_guidance=document_guidance(row["source_class"], code_state=view.code_state),
+        use_guidance=document_guidance(named, code_state=view.code_state),
         in_hook=p.not_in_hook == "",
         not_in_hook=p.not_in_hook,
     )

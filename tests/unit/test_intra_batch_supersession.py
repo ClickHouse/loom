@@ -128,12 +128,12 @@ def test_sweep_lead_in_is_stripped_from_values() -> None:
         == "The capital of Italy is Duluth."
     )
     assert (
-        strip_statement_lead_in("The user said that Thomas Arne was born in Bengaluru.")
-        == "Thomas Arne was born in Bengaluru."
+        strip_statement_lead_in("The user said that Eli Marsh was born in Bengaluru.")
+        == "Eli Marsh was born in Bengaluru."
     )
     assert (
-        strip_statement_lead_in("Thomas Arne was born in Bengaluru.")
-        == "Thomas Arne was born in Bengaluru."
+        strip_statement_lead_in("Eli Marsh was born in Bengaluru.")
+        == "Eli Marsh was born in Bengaluru."
     )
     assert strip_statement_lead_in("User stated that no.") == "User stated that no."
 

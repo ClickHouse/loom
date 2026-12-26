@@ -749,6 +749,120 @@ async def test_code_repo_add_refuses_another_org(plane) -> None:
         await admin.handle_code_repo_add(CodeRepoAddInput(org="acme", repo="acme/widgets"))
 
 
+def _writing_to(*namespaces: str) -> AuthInfo:
+    """A writer's token whose write claim (`ns_write`) names `namespaces`."""
+    return AuthInfo(
+        subject="alice@x",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        write_namespaces=namespaces,
+    )
+
+
+async def _add_refusal(request: CodeRepoAddInput, namespace: str) -> dict[str, Any]:
+    """The refusal of `request`, its namespace spelled `NS`."""
+    with pytest.raises(LoomServerError) as ei:
+        await admin.handle_code_repo_add(request)
+    return json.loads(json.dumps(ei.value.to_detail()).replace(namespace, "NS"))
+
+
+@pytest.mark.asyncio
+async def test_a_write_claim_adds_a_repository_only_under_a_name_it_names(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token whose write claim leaves the new namespace out is refused before the
+    branch's remote read and the taken-name check, so a free and a taken name answer
+    alike; nothing is written. Within its claim the add goes through."""
+    free = CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+    # The operator's entry holds code-clickhouse.
+    taken = CodeRepoAddInput(org=ORG, repo="acme/clickhouse", branch="main")
+    assert (await _add_refusal(taken, "code-clickhouse"))["code"] == "REPO_EXISTS"
+    remote = reg.remote_has_branch
+
+    async def no_remote_job(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("a name outside the claim runs no remote job")
+
+    monkeypatch.setattr(reg, "remote_has_branch", no_remote_job)
+    set_current_auth(_writing_to("other"))
+    answers = [
+        await _add_refusal(free, "code-widgets"),
+        await _add_refusal(taken, "code-clickhouse"),
+    ]
+    assert answers[0]["code"] == "AUTH_INSUFFICIENT"
+    assert answers[0] == answers[1]
+    assert "not an admin of 'clickhouse/NS'" in answers[0]["message"]
+    assert plane.ch.inserted == [] and plane.grants == []
+    monkeypatch.setattr(reg, "remote_has_branch", remote)
+    set_current_auth(_writing_to("code-widgets"))
+    out = await admin.handle_code_repo_add(free)
+    assert (out.namespace, out.my_role) == ("code-widgets", "admin")
+
+
+@pytest.mark.asyncio
+async def test_a_write_claim_skips_an_extra_branch_outside_it_before_its_remote_read(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The skip says the token does not write the branch's namespace, and the remote is
+    not asked for that branch. A branch inside the claim is added."""
+    remote = reg.remote_has_branch
+    asked: list[str] = []
+
+    async def spy(repo: str, branch: str, *a: Any, **kw: Any) -> str:
+        asked.append(branch)
+        return await remote(repo, branch, *a, **kw)
+
+    monkeypatch.setattr(reg, "remote_has_branch", spy)
+    set_current_auth(_writing_to("code-widgets"))
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", branches=["dev"])
+    )
+    assert asked == ["main"]
+    assert out.namespace == "code-widgets" and out.also == []
+    assert out.skipped == [
+        {"branch": "dev", "reason": "this token does not write code-widgets-dev"}
+    ]
+    set_current_auth(_writing_to("code-gadgets", "code-gadgets-dev"))
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/gadgets", branch="main", branches=["dev"])
+    )
+    assert [a["namespace"] for a in out.also] == ["code-gadgets-dev"] and out.skipped == []
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in rows] == ["code-widgets", "code-gadgets", "code-gadgets-dev"]
+
+
+def _mapped(*roles: tuple[str, str]) -> AuthInfo:
+    """A token whose role map (`ns_roles`) is `roles`."""
+    return AuthInfo(
+        subject="alice@x",
+        org=ORG,
+        namespaces=tuple(ns for ns, _ in roles),
+        roles=(),
+        is_service_account=False,
+        ns_roles=roles,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_admin_of_an_entry_adds_a_branch_only_where_its_map_names_it(
+    plane,
+) -> None:
+    """`code.repo.add_branch` makes the branch's own namespace: a token with a role map
+    reaches it only where the map names it, as `namespace.register` holds a new name."""
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    add_dev = CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="dev")
+    set_current_auth(_mapped(("code-widgets", "admin")))
+    with pytest.raises(
+        AuthInsufficientError, match="not an admin of 'clickhouse/code-widgets-dev'"
+    ):
+        await admin.handle_code_repo_add_branch(add_dev)
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in rows] == ["code-widgets"]
+    set_current_auth(_mapped(("code-widgets", "admin"), ("code-widgets-dev", "writer")))
+    assert (await admin.handle_code_repo_add_branch(add_dev)).namespace == "code-widgets-dev"
+
+
 def _platform_admin(**fields: Any) -> AuthInfo:
     """A platform admin's flat token; `fields` scope it or make it act for a subject."""
     return AuthInfo(

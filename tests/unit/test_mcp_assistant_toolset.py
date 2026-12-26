@@ -17,6 +17,7 @@ from typing import Any, get_args
 import pytest
 
 import server.transport.mcp as mcp
+from server.assistant.app.charts import CHART_TOOL
 from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -64,6 +65,14 @@ def test_the_listing_is_exactly_the_roster(monkeypatch: pytest.MonkeyPatch) -> N
     expected = {OPERATIONS_BY_NAME[n].mcp_tool_name for n in MCP_ASSISTANT_OPS}
     assert _listed("assistant") == expected
     assert "loom_op" not in expected and "loom_search" in expected
+
+
+@pytest.mark.parametrize("toolset", sorted(MCP_TOOLSETS))
+def test_no_listing_names_the_answer_s_chart_tool(toolset: str) -> None:
+    """The chart tool is the assistant's own, which it runs itself: no registry op, so an
+    MCP client can never call it."""
+    assert CHART_TOOL not in _listed(toolset)
+    assert CHART_TOOL not in {op.mcp_tool_name for op in OPERATIONS_BY_NAME.values()}
 
 
 def test_loom_search_lists_its_registry_schema_less_what_the_connection_sets() -> None:
@@ -1375,10 +1384,10 @@ def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
 ) -> None:
     # Native receipts, rather than a second runtime's exposure polling, decide
     # which returned sources a completed answer may cite.
-    from server.assistant.app import service
+    from server.assistant.domain.instructions import INSTRUCTIONS
 
     # As one line: where the text wraps is not what it says.
-    instructions = " ".join(service.current_definition().instructions.split())
+    instructions = " ".join(INSTRUCTIONS.split())
     for form in (
         "[memory:<key>@v<version>]",
         "[doc:<source_uri>]",

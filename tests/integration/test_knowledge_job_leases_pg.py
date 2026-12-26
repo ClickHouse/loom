@@ -4,9 +4,9 @@ renewal and a release name the take's token, a lapsed lease goes to the next tak
 next token, the queue reads one org a statement, the orgs in turn, offering no leased job,
 each lane (ingest, transcribe) its own jobs and namespaces in the order of its own service,
 the transcribe lane's open jobs counted and its oldest found on its own index, mirrors,
-quota and spend waits and refused orgs left out of the oldest, the open jobs with a
-cancel are read a page at a time, and a source's latest media jobs a page at a time on
-their own index, its open media items counted on the open jobs' index
+quota, spend and `source_busy` waits and refused orgs left out of the oldest, the open
+jobs with a cancel are read a page at a time, and a source's latest media jobs a page at a
+time on their own index, its open media items counted on the open jobs' index
 (`server/knowledge/store/pg_jobs.py`, `JobLease`, `due`, `running_in_lane`,
 `open_in_lane`, `oldest_open`, `cancelled_open`, `latest_media_jobs` and
 `open_media_items`)."""
@@ -119,6 +119,46 @@ async def test_a_lapsed_lease_goes_to_the_next_taker(dsn: str) -> None:
     second = await pg_jobs.take(*_key(row), ttl_s=30)
     assert second is not None and second.token == first.token + 1
     assert not await first.renew()
+    await second.release()
+
+
+# A job's lease as its row holds it: `ahead_s` is how far `lease_until` is ahead of the
+# Postgres clock, NULL once a release cleared it.
+_LEASE = (
+    "SELECT lease_token, lease_until, lease_until = '-infinity' AS cleared,"
+    " CASE WHEN isfinite(lease_until)"
+    " THEN extract(epoch FROM lease_until - now())::float8 END AS ahead_s"
+    " FROM loom.knowledge_jobs WHERE (org, namespace, ingestion_id) = ($1, $2, $3)"
+)
+
+
+async def test_a_run_keeps_its_job_past_the_lease_s_ttl_by_renewing_it_on_the_row(
+    dsn: str,
+) -> None:
+    """A run that outlasts its lease's TTL keeps its job: a renewal moves the row's
+    `lease_until` ahead on the Postgres clock under the take's token, no other take
+    claims the job meanwhile, and the lease is cleared when the run ends."""
+    from server.knowledge.store import pg_jobs
+
+    row = await _job("org-a", namespace="a")
+    ttl_s = 3.0
+    lease = await pg_jobs.take(*_key(row), ttl_s=ttl_s)
+    assert lease is not None and lease.token == 1
+    taken = await pg.fetchrow(_LEASE, *_key(row))
+    assert taken["lease_token"] == 1 and 0 < taken["ahead_s"] <= ttl_s
+    async with lease.renewed():  # LeaseLost here is a lease no renewal reached
+        await asyncio.sleep(ttl_s * 7 / 6)  # one renewal period past the TTL
+        # The `lease_until` the take wrote has passed: only a renewal keeps the job now.
+        assert await pg.fetchval("SELECT now() > $1", taken["lease_until"])
+        assert await pg_jobs.take(*_key(row), ttl_s=ttl_s) is None
+        renewed = await pg.fetchrow(_LEASE, *_key(row))
+        assert renewed["lease_token"] == 1
+        assert renewed["lease_until"] > taken["lease_until"]
+        assert 0 < renewed["ahead_s"] <= ttl_s
+    ended = await pg.fetchrow(_LEASE, *_key(row))
+    assert ended["lease_token"] == 1 and ended["cleared"]
+    second = await pg_jobs.take(*_key(row), ttl_s=ttl_s)
+    assert second is not None and second.token == 2
     await second.release()
 
 
@@ -496,8 +536,9 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
     """An erasure's count of a scope's transcriptions takes its open audio and video jobs,
     the mirror's too, and no job whose transcript is stored, ended or expired; the queue's
     age, by org, leaves out an older mirror job, older jobs their namespace's quota or spend
-    share holds back while the wait lasts, and a refused org's job. Both read
-    `knowledge_jobs_transcribe_open` among many open documents' jobs."""
+    share or their source (`source_busy`) holds back while the wait lasts, and a refused
+    org's job. Both read `knowledge_jobs_transcribe_open` among many open documents'
+    jobs."""
     from server.core.naming import new_mirror_name
     from server.knowledge.store import pg_jobs
     from server.knowledge.store.ingestions import Lane
@@ -522,7 +563,7 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
         updated_at=now - timedelta(days=31),
     )
     await _job("acme", source_uri="up://other", format="audio", namespace="wiki")
-    for code in ("over_quota", "over_budget"):
+    for code in ("over_quota", "over_budget", "source_busy"):
         await _job(
             "acme",
             source_uri=f"up://{code}",

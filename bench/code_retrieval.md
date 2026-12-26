@@ -8,7 +8,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/code_retrieval.py tasks.jsonl predictions
 ```
 
 The command uses saved responses. Omit `--limit` to read the whole manifest.
-It writes two predictions per task to a new file and prints one summary per mode.
+It writes two predictions per task to a new file. The summary for both modes
+goes to stdout and to `predictions.summary.json` beside the predictions.
+Use `--summary` to choose a different file. Both outputs must be new.
 Use a new output path for each run. A failure can leave an incomplete file.
 Check the exit code and row count before comparing results.
 
@@ -108,6 +110,20 @@ distinct expected paths found by the number expected. MRR averages reciprocal
 first-hit rank, with zero for a miss. The summaries include every task. They give
 mean estimated response tokens and nearest-rank p50 and p95 cumulative request latency.
 Group prediction rows by repository and language to compare the same cohorts.
+
+The prediction's `first_gold` records how many tool calls, milliseconds and
+estimated reply tokens it took to reach any expected file. A single reply
+can name several files. A file at rank three can therefore be a first-call
+hit. A miss has no first-hit values. Revision drift invalidates an earlier hit.
+The full trace still includes later requests, even on failure.
+
+The summary reports hit and miss counts. Its first-hit percentiles cover hits
+only. For `calls_per_hit` and `estimated_tokens_per_hit`, count through the
+first hit on each successful trace, add the attempted work on every miss and
+divide by the number of hits. No hits leaves these ratios null. Compare the
+same tasks at equal coverage and check partial replies separately. These
+estimates cover tool replies. Use [paired cost](code_cost.md) and
+[service charges](code_service.md) for the bill.
 
 The estimate is compact JSON characters divided by four per reply. Elapsed
 time includes the request and decoding. Scoring stops at a failed, late or

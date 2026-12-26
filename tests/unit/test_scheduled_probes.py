@@ -493,6 +493,8 @@ def test_a_probe_that_meets_the_api_still_off_says_so(
     ("error", "status", "reason"),
     [
         (source_probes.CredentialRefused("refused"), "failed", "credential_refused"),
+        # A read the source's options need, lost since: refused for that source.
+        (source_probes.PermissionMissing("lacks a read"), "failed", "credential_refused"),
         (source_probes.SourceUnreachable("down"), "failed", "unreachable"),
     ],
 )

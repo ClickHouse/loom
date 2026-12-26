@@ -42,12 +42,13 @@ async def _memory(a: Any, **fields: Any) -> dict[str, Any]:
 
 
 async def _with_replaced(a: Any, count: int) -> dict[str, Any]:
-    """The memory section of a call that asks for replaced facts, once it holds `count`."""
+    """The memory section of a call that asks for replaced facts, once it holds `count` and
+    the row that holds now."""
 
     async def served() -> dict[str, Any] | None:
         section = await _memory(a, include_superseded=True)
-        old = [h for h in section["results"] if h["status"] == "superseded"]
-        return section if len(old) == count else None
+        statuses = [h["status"] for h in section["results"]]
+        return section if statuses.count("superseded") == count and "active" in statuses else None
 
     return await eventually(served, description=f"{count} replaced facts")
 
@@ -89,6 +90,7 @@ async def test_the_row_that_holds_is_served_beside_the_replaced_rows_of_its_key(
                 "memory_key": "ledger_engine",
                 "session_id": session,
                 "value": f"The engine that stores the ledger is {engine}",
+                "wait_for_verdict": True,  # the next session's write is judged against it
             },
         )
     section = await _with_replaced(agent, 1)
@@ -96,3 +98,41 @@ async def test_the_row_that_holds_is_served_beside_the_replaced_rows_of_its_key(
         ("s3", "active"),
         ("s2", "superseded"),
     }
+
+
+async def test_a_question_that_names_only_the_new_value_finds_what_it_replaced(agent: Any) -> None:
+    """Enough other facts are nearer to the question that no leg reads the earlier one: the
+    stored link alone brings it, and never past a filter that leaves it out."""
+    question = "What did we use before Marrowgate?"
+    near = [
+        {"memory_key": f"usage/{n}", "value": f"What did we use before in project {n}? Ask it."}
+        for n in range(120)
+    ]
+    await agent.call("memory.bulk_set", {"entries": near})
+
+    async def record(scenario: str, outcome: str, **fields: Any) -> str:
+        body = {"category": "stack", "scenario": scenario, "outcome": outcome, **fields}
+        written = await agent.call("decision.record", {**body, "reasoning": "It fits."})
+        return str(written["memory_key"])
+
+    old = await record("Vault", "Brambledock")
+    new = await record(question, "Marrowgate", supersedes=[old], tags=["area:keys"])
+
+    async def search(op: str = "memory.search", **fields: Any) -> dict[str, Any]:
+        answer = await agent.call(op, {"query": question, "top_k": 5, **fields})
+        return dict(answer.get("memory", answer))
+
+    async def followed() -> dict[str, Any] | None:
+        answer = await search(include_superseded=True)
+        return answer if answer["retrieval_work"].get("replaced_followed") else None
+
+    answer = await eventually(followed, description="the replaced fact brought by its link")
+    hits = {h["memory_key"]: h for h in answer["results"]}
+    assert hits[old]["superseded_by"] == new and hits[old]["status"] == "superseded"
+    assert hits[new]["status"] == "active"
+
+    section = await search("search.query", sections=["memory"], include_superseded=True)
+    assert {new, old} <= {h["memory_key"] for h in section["results"]}
+    assert old not in {h["memory_key"] for h in (await search())["results"]}
+    tagged = await search(include_superseded=True, tags=["area:keys"])
+    assert [h["memory_key"] for h in tagged["results"]] == [new]

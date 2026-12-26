@@ -216,7 +216,7 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 | `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                        |
 | `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                 |
-| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                                                                                                                         |
+| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Administers access (the grant ops and adoption) on every namespace of its org but a personal collection. Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                |
 | `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except an
@@ -378,7 +378,8 @@ loom mint-token --subject support-bot --org acme --namespaces support --roles wr
 The end user a token is pinned to is part of its caller: its MCP session state, its
 session's run and its stored idempotent answers are shared with the subject's tokens
 pinned to the same end user and kept apart from those of its tokens pinned to another end
-user or to none ([sessions and identity](../reference/mcp.md#sessions-and-identity),
+user or to none, and a stored answer is also kept apart by each party a call runs through
+([sessions and identity](../reference/mcp.md#sessions-and-identity),
 [idempotency](../reference/http-api.md#idempotency)).
 
 A scoped read without the `user_id` / `session_id` it binds to is 400
@@ -475,11 +476,12 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace of
   their own kind again only for a caller the gate admits there at admin, as
   `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
-  as its data keeps that kind's rules. On a restricted name that is a token that names it,
-  its own role at admin and a direct admin grant. A sign-in names a soft-deleted
-  restricted namespace only where the person holds a live direct `admin` grant there, so
-  the sign-in of an org admin or platform admin who administers it takes it back; a
-  `writer` sign-in's own role stays below admin, as on a live restricted namespace.
+  as its data keeps that kind's rules. On a restricted name that is a token that names it
+  or a sign-in, its own role at admin and a direct admin grant. A sign-in counts on a
+  soft-deleted restricted namespace only where the person holds a live direct `admin`
+  grant there, so the sign-in of an org admin or platform admin who administers it takes
+  it back; a `writer` sign-in's own role stays below admin, as on a live restricted
+  namespace.
   The name comes back live, registered as the add asks, with the retention, review rule,
   cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
   join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;
@@ -491,10 +493,12 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
-  exception. Tokens minted since delegation landed do this through their `creator` claim
-  ([delegated tokens](#delegated-tokens)). Such an account's `namespace.join` for its
-  creator's role or less, off a restricted namespace, changes nothing: a grant of its own
-  would replace the creator's.
+  exception. While the account's own grant cannot be read its creator's is not used: the
+  gate refuses a call that needs the grant, as it does for any grant it cannot read, and
+  the call can be sent again. Tokens minted since delegation landed inherit through their
+  `creator` claim ([delegated tokens](#delegated-tokens)). Such an account's
+  `namespace.join` for its creator's role or less, off a restricted namespace, changes
+  nothing: a grant of its own would replace the creator's.
 - **Pending grants do nothing** until approved.
 
 ### Field classes on a grant
@@ -507,7 +511,9 @@ namespace, among `contact`, `customer_id`, `security_posture` and those
 except one the grant already lists, so a class removed from the setting can still be
 kept or cleared). Leaving the field out keeps the classes of the subject's live grant,
 so a role change keeps them; `[]` clears them, and a revocation ends them. An admin of
-the namespace reads every class, and a token's claims never add one. `grants.list`
+the namespace reads every class, and a token's claims never add one. An op call or a
+download a bot or a trusted caller carries for someone shows a class only where the
+grant of that bot, or of the trusted caller's own subject, lists it too. `grants.list`
 answers each person's `field_classes` and every class the deployment defines in
 `defined_field_classes`; the dashboard's members dialog lists a member's classes and
 changes them from the eye button on the member's row.
@@ -985,22 +991,24 @@ hold and a request that waits, with the admins who can approve it.
 
 A restricted namespace (by its directory row or, for a repository, its config) admits
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
-waits for an admin, as on `approval`. That admin decides it from a token the
+waits for an admin, as on `approval`. An org admin's own sign-in decides it on any
+restricted namespace of its org, with no grant there
+([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
+Anyone else decides it from a token the
 [restricted gate](#restricted-namespaces-classificationrestricted) admits at `admin`: one
-whose own role is `admin` or above and whose subject holds an admin grant there, which is
-the sign-in of an org or platform admin who administers it, or a token an operator mints
-in that admin's name
-(`loom mint-token --subject <admin> --org <org> --namespace-role <ns>=admin`).
+whose own role is `admin` or above and whose subject holds an admin grant there, such as
+the sign-in of a platform admin who administers it, or a token an operator mints in that
+admin's name (`loom mint-token --subject <admin> --org <org> --namespace-role <ns>=admin`).
 A `writer` sign-in cannot, and neither can a [delegated token](#delegated-tokens) (one
 with a creator: from `loom token create`, the dashboard or `admin/token.mint`, or a bot's
 under a consent or a [group consent](#group-consent-by-an-org-admin)), whose own role
 counts as `writer` at most there whatever its claim or the bot's roles say. So an admin of
-a restricted namespace who is no org admin asks an org admin who also administers it, or
-an operator, to decide its requests. The join's answer still names the namespace's admins
-by grant (`pending_admins`) and, when the server sends mail, emails them, saying that only
-a token whose own role there is admin decides the request. To a caller with no grant or
-request there the namespace answers as for an absent name, except a repository (a `code`
-directory row) whose rule resolves to `approval`, which takes their request.
+a restricted namespace who is no org admin asks any org admin of the org, or an operator, to
+decide its requests. The join's answer still names the namespace's admins by grant
+(`pending_admins`) and, when the server sends mail, emails them, saying that only a token
+whose own role there is admin decides the request. To a caller with no grant or request
+there the namespace answers as for an absent name, except a repository (a `code` directory
+row) whose rule resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them on a token `grants.approve` admits there (not on a token whose role map does not name
@@ -1018,11 +1026,10 @@ erased. A request there waits on the org's admins instead, who can adopt the nam
 `has_admin: false`, to a caller holding `admin` or above in the org (a flat `admin` token
 whose claim covers the namespace, `org_admin`, or `platform_admin`), on a token with no
 per-namespace roles, whom the gate admits as an admin of that namespace, and their
-`grants.approve` decides it. An org admin's own authority covers every namespace of its
-org but a repository, and a platform admin's every org's. Nobody is emailed: `org_admin`
-is a token's role, not an account with an address. No org authority reaches a restricted
-namespace, so a request there with no admin of its own is refused with 409
-`PRECONDITION_FAILED` and `reason: "no_admin"`, rather than filed where no one can see it.
+`grants.approve` decides it. An org admin's own token decides it on every namespace of
+its org, restricted ones and repositories included, and a platform admin's on every org's
+but a restricted one or a repository. Nobody is emailed: `org_admin` is a token's role,
+not an account with an address.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
@@ -1047,7 +1054,7 @@ reading needs a grant or a token that names it.
   namespace with the token it holds.
 - Refreshing (`writer`) and administering (`admin`) always come from grants.
 - An unowned code namespace is adopted with `POST /v1/admin/namespace.adopt` (or
-  `loom namespaces-adopt`); a restricted one never is (below).
+  `loom namespaces-adopt`); a restricted one only by an org admin of the org (below).
 
 See [code index repositories](../features/code-index/repositories.md).
 
@@ -1060,7 +1067,11 @@ read or write passes only when **all** hold:
 
 1. the token belongs to the namespace's org (`org="*"` does not count);
 2. the token names the namespace literally, in `namespaces` or `ns_roles`
-   (`namespaces=["*"]` does not count);
+   (`namespaces=["*"]` does not count), or is your own sign-in (the dashboard's,
+   `loom login`'s or an MCP client's you signed in to), which counts as naming every
+   restricted namespace of its org: a grant you get after signing in reaches from that
+   sign-in at once in the server process that made it and within
+   `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s) in every other process;
 3. the token's own role there reaches the op's role, a
    [delegated token](#delegated-tokens)'s (one with a creator) counting as `writer` at
    most, so only a token with no creator, such as an org or platform admin's sign-in or a
@@ -1075,10 +1086,12 @@ subject to deployment tenancy, token validity, classification availability and
 `LOOM_RESTRICTED_SERVE`. It does not extend to writes or restricted namespaces that are
 not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
-No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A token
+No org-readable rule, `visibility=public` or `org_admin` opens it to a read. A token
 whose claim does not cover the namespace is refused in the words a name that does not
 exist gets, so the refusal does not reveal whether the namespace exists; one whose claim
-covers it gets the generic "cannot access" message
+covers it, and a sign-in of a person who holds a grant there, gets the generic "cannot
+access" message, and an org admin's own token of the org that message and how to grant
+itself a role there
 ([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
 classification cannot be read, access is denied.
 
@@ -1145,13 +1158,21 @@ classification cannot be read, access is denied.
 - `POST /v1/admin/token.mint`, like every [delegated](#delegated-tokens) mint, names a
   restricted namespace only for a caller holding a grant there at or above the requested
   role (pass `ns_roles` for per-namespace roles).
-- `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release` answer
-  `NAMESPACE_NOT_FOUND` on a restricted namespace the restricted gate refuses the caller at
-  admin (a token naming it and a direct admin grant), so an org admin cannot adopt a
-  restricted namespace that has no admin. Adopting a name with no directory row, or one
-  whose classification cannot be read, gets the same answer.
-- `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
-  an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
+- An org admin's own token administers access on a restricted namespace of its org as on
+  every other: `grants.create`, `grants.revoke` and the other grant ops pass the gate,
+  each writing its `namespace.restricted_access` row, and so do
+  `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release`. An invitation link
+  to an address no account holds still stands on its maker's own admin grant there, so an
+  org admin grants itself admin before it makes one. Reading still takes a grant: an org
+  admin gives itself one with `grants.create`, and its sign-in reaches the namespace from
+  then on. Its refusal of a read names that way in
+  ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
+- `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release` answer anyone else
+  `NAMESPACE_NOT_FOUND` on a restricted namespace the restricted gate refuses them at admin
+  (a token naming it and a direct admin grant). Adopting a name with no directory row, or
+  one whose classification cannot be read, gets the same answer.
+- `grants.pending_for_me` lists a request on a restricted namespace with no admin to an
+  org admin of the org alone, who decides it or adopts the namespace
   ([let people join](#let-people-join-a-namespace)).
 - A [bot](../operations/sso.md#bots-and-ci) can be registered with a role on a restricted
   namespace. Its token then names the namespace, and reads or writes there only while the
@@ -1215,12 +1236,12 @@ loom namespace set research classification=restricted --apply  # asks you to typ
   `approval`. The change writes a `namespace.classification` audit row naming the person.
 - After it, grants that are not direct (a group's or one a service account inherits),
   tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace:
-  at once on the server process that made the change, and on the others within 30 s,
-  when they next read the org's classifications. A process that cannot read them keeps
-  the ones it last read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by
-  default). Past that, until a read succeeds, it refuses every call on a namespace of the
-  org that the restricted check decides (any but a collection), a direct grant's holder
-  included.
+  at once on the server process that made the change, and on the others within 30 s, when
+  they next read the org's classifications. A process that cannot read them, or whose read
+  takes longer than 5 s, keeps the ones it last read for up to
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by default). Past that, until a read
+  succeeds, it refuses every call on a namespace of the org that the restricted check
+  decides (any but a collection), a direct grant's holder included.
   The dry run counts the people who hold a direct grant there.
 - Nothing returns a namespace to standard. A person who loses access asks an admin of the
   namespace who holds a direct grant for a direct grant of their own, then uses a token
@@ -1246,7 +1267,15 @@ admitted the caller on its namespace
   is a durable, cross-replica per-agent rate limit).
 - `effect: "require"` denies when it does not hold (`formerly within 1h memory.get` before
   a `memory.delete`; `args_equal: {"memory_key": "$args.memory_key"}` requires the same
-  key, and `out_<field>` names what an earlier call returned).
+  key, and `out_<field>` names what an earlier call returned). A call that touched a
+  labelled row, or, in an org that may hold one, a keyed call refused before its key's
+  store answered (by a check of its arguments too), keeps no arguments in the ledger, so
+  while one sits in the window such a leaf is unknown for every key where that call could
+  change its verdict (a `formerly` with no matching call, a count it could carry past the
+  bound, any `not_since`), and an enforcing rule refuses with
+  `errors: ["protected history unavailable"]`; `success: true` leaves refused calls out
+  ([the request ledger of labelled
+  rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
 
 Leaves are `formerly`, `count_within`, `not_since` and `breadth_within` (how many distinct
 memory keys the verified subject was shown in the window, as a `value` or a `fraction` of
@@ -1328,7 +1357,9 @@ the person sign up again, under a new subject.
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
 signed in by their own issuer. So is the reserved subject `public`, under which no grant
-is written either. So is one spelled `unmapped:`, which
+is written but a collection's confirmed
+[public grant](../features/namespaces-and-sharing.md#public-grants). So is one spelled
+`unmapped:`, which
 [a read receipt](../architecture/read-receipts.md#an-unmapped-person) keeps for a person
 with no Loom account. `-` is refused too (403): it stands for no caller, and a
 call that names it is not run as the trusted caller itself. A grant principal's spelling
@@ -1543,7 +1574,10 @@ per org. A token of no one org (`*`) is refused by its subject's revocation in a
 end user's key (`<org>/user:<id>`) names its org, and an `sa:` name is unique in the
 deployment, so neither takes `--org` ([revocation](../architecture/security.md#tokens)).
 `--org -` and an org the deployment does not know are refused, since a revocation there
-would refuse no token.
+would refuse no token. It knows an org its configuration names or that holds a registered
+namespace, and with no router under the ClickHouse authority one its org directory holds
+in any state, so a deleted org's subjects can be revoked before a switch to the Postgres
+authority ([deployment moves](../operations/deployment-moves.md)).
 A subject's row from before revocations named their org still holds in every org; to free
 another org's account of that name, revoke the subject in the org meant, then narrow the old
 row with `loom revoke-token --jti <subject> --issued-before <now>`

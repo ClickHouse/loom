@@ -6,15 +6,17 @@ answer CORRECT or WRONG against the term's description, notes and refs. A reply 
 `normalize_label` cannot read as either is an ERROR label: the report counts each one,
 the item's other repeats outvote it, and an item judged only ERROR is a broken run. The
 pair goes through the shared gate (`gate_from_args`, clustered by the question's first
-term), with its run-health receipts, and the report records the gate in every state. The
-fixture's 24 terms are fewer clusters than `FEW_CLUSTERS`, so a pass or fail stands only
-when the gate's sign-flip test confirms it. The reader has no tools: the arm measures
-what the delivered text changes in an answer, and counting tool calls would need an
-agent loop over the code plane, which this harness does not run. Every request is priced
-before it is sent and refused past `--max-usd`; a run whose planned worst case the cap
-does not cover is refused before it starts, and one the cap or a provider error stops
-keeps the labels it has, which the gate withholds as unfinished. A question whose
-free-tier request failed in every repeat of an arm is a broken run of that arm, which
+term), with its run-health receipts, and the report records the gate in every state.
+Without a passing `--trust-snapshot` of the judge's fingerprint the verdict reads
+`advisory`, with the statistical verdict beside it (`judge_trust`). The fixture's 24
+terms are fewer clusters than `FEW_CLUSTERS`, so a pass or fail stands only when the
+gate's sign-flip test confirms it. The reader has no tools: the arm measures what the
+delivered text changes in an answer, and counting tool calls would need an agent loop
+over the code plane, which this harness does not run. Every request is priced before it
+is sent and refused past `--max-usd`; a run whose planned worst case the cap does not
+cover is refused before it starts, and one the cap or a provider error stops keeps the
+labels it has, which the gate withholds as unfinished. A question whose free-tier
+request failed in every repeat of an arm is a broken run of that arm, which
 `--gate-failure-limit` governs. `--dry-run` prints the calls and the worst-case spend
 and sends none. Run it only on the owner's request (`loom-bench`).
 """
@@ -25,7 +27,7 @@ import argparse
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -33,7 +35,10 @@ from bench._gate import (
     FEW_CLUSTERS,
     JUDGED,
     GateResult,
+    GoldProvenance,
+    JudgeContext,
     gate_from_args,
+    judge_context,
     normalize_label,
 )
 from bench.design_rationale.llm import (
@@ -51,6 +56,8 @@ from bench.vocabulary_delivery.scoring import Event, Question
 
 READER = "gpt-4.1-mini"
 JUDGE = "gpt-4.1"
+# The fixture's terms, the references the judge grades against, are written by hand.
+GOLD: Final[GoldProvenance] = "person_written"
 ANSWER_TOKENS = 200
 VERDICT_TOKENS = 60
 ARMS = ("off", "on")
@@ -121,6 +128,22 @@ def plan(questions: Sequence[Question], repeats: int) -> dict[str, Any]:
     }
 
 
+def judge_trust(args: argparse.Namespace) -> JudgeContext:
+    """The gate's judge: its registered fingerprint, the trust snapshot and thresholds the
+    flags name, and the reader as the model of both arms. Raises ValueError for a trust
+    file it cannot read."""
+    # Imported here: the registry imports this module to read the judge's inputs.
+    from bench.judge_configs import fingerprint_of
+
+    return judge_context(
+        args,
+        fingerprint=fingerprint_of("vocabulary_delivery"),
+        judge_models=(JUDGE,),
+        arms={arm: (READER,) for arm in ARMS},
+        gold=GOLD,
+    )
+
+
 def ledger_path(out: Path) -> Path:
     return out.with_suffix(".ledger.jsonl")
 
@@ -147,10 +170,11 @@ def run(
     questions: Mapping[str, Question],
     entries: Mapping[str, Mapping[str, Any]],
     out: Path,
+    trust: JudgeContext,
 ) -> tuple[dict[str, Any], list[str]]:
     """Answer and judge every `off` and `on` event; the labels' summary with the gate's
-    record, and the gate's lines. The spend cap or a provider error stops the loop with
-    the labels so far."""
+    record, and the gate's lines. The gate reads the judge's `trust` (`judge_trust`). The
+    spend cap or a provider error stops the loop with the labels so far."""
     ledger = Ledger(ledger_path(out), args.max_usd)
     reader = Model(READER, ProviderComplete(READER, ledger), ledger)
     judge = Model(JUDGE, ProviderComplete(JUDGE, ledger), ledger)
@@ -189,6 +213,7 @@ def run(
         args,
         labels["off"],
         labels["on"],
+        judge=trust,
         clusters=clusters,
         expected=keys,
         broken_a=request_errors(items, "off"),

@@ -97,6 +97,22 @@ def test_pack_sends_namespace_scope_only_when_set() -> None:
     assert {k: v for k, v in scoped.items() if k != "namespace_scope"} == plain
 
 
+def test_startup_pins_only_requires_a_server_that_applies_the_filter() -> None:
+    ag = _Agent()
+    client = ContextClient(ag)
+    asyncio.run(client.pack(mode="startup", startup_pins_only=True))
+    asyncio.run(client.pack(mode="startup"))
+    (op, filtered), (_, plain) = ag.transport.calls
+    assert op == "/v1/context.pack"
+    assert "startup_pins_only" not in plain
+    assert filtered == {**plain, "startup_pins_only": True}
+
+    ag.transport.pack = {"rendered": "recent note", "ignored_args": ["startup_pins_only"]}
+    with pytest.raises(LoomError, match="startup_pins_only"):
+        asyncio.run(client.pack(mode="startup", startup_pins_only=True))
+    assert asyncio.run(client.pack(mode="startup")).rendered == "recent note"
+
+
 def test_pack_sends_reviewed_only_only_when_true() -> None:
     """Fails when the helper drops the filter, or sends the field for a caller that did
     not ask: a server one release behind names an unknown field in `ignored_args`."""

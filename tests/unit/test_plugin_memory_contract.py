@@ -40,6 +40,8 @@ def test_a_row_hooks_requests_and_reply_match_the_memory_wire_models(name: str) 
     stored = MemorySetInput.model_validate(put)
     # The row names no file to the server: an empty list, where an unset one is detected.
     assert stored.files == []
+    # The row declares content from outside Loom, so it carries no other namespace's label.
+    assert stored.labels == []
     # The row names its own entities, so the entity worker asks no model for them.
     assert canonical_entities(stored.entities)
     # A class a request body may declare.

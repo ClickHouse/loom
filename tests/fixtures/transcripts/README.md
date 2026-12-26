@@ -9,6 +9,9 @@ run as the guide prints it (`../transcript_files.py`).
 
 - `ami-es2002b-whisper.json`, `ami-es2002b-whisper.vtt`: real output of a local Whisper
   model on four minutes of a recorded meeting, as written ([below](#the-real-output)).
+- `zoom-recording.vtt`, `teams-recording.vtt`: real transcripts of two meeting
+  recordings, as Zoom and Teams export them, cut to a few cues
+  ([below](#the-meeting-exports)).
 - `deepgram.json`: a pre-recorded result with `utterances=true` and diarization, after the
   response example of Deepgram's utterances documentation
   (https://developers.deepgram.com/docs/utterances): its field names, types and units,
@@ -48,9 +51,51 @@ run as the guide prints it (`../transcript_files.py`).
   of those examples shows: text after the header, a `STYLE` and a `NOTE` block, a cue
   identifier, cue settings, a voice span with a class, one without its end tag, inline
   tags, an entity, a timestamp tag, a cue of two lines and two cues that overlap.
+- `meet.json`: a transcript as the Meet REST API serves it, after its reference
+  (https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords.transcripts),
+  in the object the guide's Meet recipe reads: the transcript (`transcripts.get`), the
+  conference's `participants` (`participants.list`) and the transcript's
+  `transcriptEntries` (`transcripts.entries.list`). A participant of each kind the
+  reference names speaks: a signed-in user, an anonymous one and a phone user, whose name
+  is a partly hidden number. The times carry 0, 3, 6 and 9 decimals, as the API's JSON
+  times may, and one entry starts before the one above it ends. The words, names, ids
+  and the number are written for the file.
 
-Google documents no `.vtt` file for Meet: a Meet transcript is a Google Docs file, which
-the Drive source reads, or the entries of the Meet REST API. No file here stands for one.
+Google documents no `.vtt` file for Meet. A Meet transcript is a Google Docs file, which
+the Drive source reads. The Meet REST API also serves its entries; `meet.json` holds them
+with the transcript and its participants, as the guide's Meet recipe reads them.
+The tests hold no real Meet transcript as Meet or Drive writes it under a licence they
+can use: the real ones published under such a licence are text copied out of the Google
+Docs file, which an upload reads as a document with no turns.
+
+## The meeting exports
+
+Each file keeps a run of cues of a published transcript byte for byte, with its header,
+cue identifiers, times and line ends. Two things change: each person's name, and the
+organisation Zoom shows beside it, is replaced by a neutral one, and the Teams cut drops
+the line ends after its last cue.
+
+- `zoom-recording.vtt`: cues 118 to 128 of the audio transcript of a Zoom cloud recording
+  of a public working-group call, the file Zoom names
+  `GMT<date>-<time>_Recording.transcript.vtt`
+  (https://github.com/OpenChain-Project/SBOM-wg/blob/37ad1658413a957a9b3653ce8a0cac9e563136f8/meetings/20250423/GMT20250423-075139_Recording.transcript.vtt).
+  Each cue is numbered and names its speaker as `Name (Organisation): `, the display name
+  Zoom shows; three people speak. The repository that publishes it dedicates its content
+  to the public domain under CC0 1.0 Universal
+  (https://creativecommons.org/publicdomain/zero/1.0/).
+- `teams-recording.vtt`: cues 215 to 222 of the transcript of a Teams meeting recording,
+  the file a recording's transcript downloads as,
+  `<meeting title>-<date>_<time>-Meeting Recording-en-US.vtt`
+  (https://github.com/AdobeDocs/experience-manager-cloud-service.en/blob/050336ce63253eb9ca07c878cb4021f5d89913d9/help/forms/AEM%20Forms%20Implementation%20%26%20Team%20Enablement%20Session-20250722_213351-Meeting%20Recording-en-US.vtt).
+  It names no speaker. Each cue has an identifier of a GUID and a part number (`-0`,
+  `-1`, `-2` for a sentence cut over three cues), many cues hold two lines and every line
+  ends in CRLF. The line ends after cue 222 are dropped, so the file ends with the last
+  cue's text and no line end, as the whole export does. The repository that publishes it
+  is under the MIT License (`THIRD_PARTY_NOTICES`). Nobody is named in these cues, so
+  nothing is replaced.
+
+Teams also exports a transcript as a `.docx` file, which an upload reads as a Word
+document, not as a transcript, and the tests hold no such file.
 
 ## The real output
 

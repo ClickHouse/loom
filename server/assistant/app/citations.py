@@ -31,20 +31,20 @@ async def unknown_names(answer_text: str, receipts: Sequence[Receipt]) -> list[s
     """The op and LOOM_* names `answer_text` writes that this build neither serves nor
     documents and that no result of `receipts`, the answer's reads that answered, holds
     verbatim (`names.quoted`) where it found something, outside the fields that echo its
-    call (`_read`); none when the documentation cannot be read, since every name it
-    writes would then look unknown. A refused call, a repeat and the caller's history are
-    no receipt, so none of them makes a name known."""
+    call (`_returned_strings`); none when the documentation cannot be read, since every
+    name it writes would then look unknown. A refused call, a repeat and the caller's
+    history are no receipt, so none of them makes a name known."""
     ix = await help_docs.index()
     if ix is None:
         return []
     unknown = names.unknown(answer_text, _known(ix))
     if not unknown:
         return unknown
-    held = names.quoted(unknown, (text for r in receipts for text in _read(r)))
+    held = names.quoted(unknown, (text for r in receipts for text in _returned_strings(r)))
     return [name for name in unknown if name not in held]
 
 
-def _read(receipt: Receipt) -> Iterator[str]:
+def _returned_strings(receipt: Receipt) -> Iterator[str]:
     """Every string `receipt`'s result holds, at any depth, outside the fields that echo
     its call: its op's at the top (`_ECHOES_BY_OP`), `_ECHOES` below it. A read that found
     nothing, as the support rule reads it (`evidence.call_row`), and an item of a read of

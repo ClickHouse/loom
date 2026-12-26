@@ -95,17 +95,20 @@ async def test_ordinary_copy_wins_whole_family_before_limit_and_cursor(world):
 
 async def test_public_field_projection_applies_after_merge_and_retains_cursor(world):
     state, _calls, row = world
-    copy = {"actor": SYNC_WORKER_ACTOR, "source_name": "Drive"}
+    # A copy a sync wrote stores `imported`.
+    copy = {"actor": SYNC_WORKER_ACTOR, "source_name": "Drive", "source_class": "imported"}
     state.mirrored = [row("mirror", 100) | copy, row("next", 80) | copy]
     result = await app.handle_knowledge_list(
         KnowledgeListInput(org="acme", namespace="team", limit=1, fields=["title"])
     )
     (projected,) = result.model_dump()["rows"]
-    # Where the text is changed rides whatever `fields` names: a copy's, at its source.
+    # Where the text is changed, a copy's at its source, and its class ride whatever
+    # `fields` names.
     assert projected == {
         "namespace": "team",
         "source_uri": "mirror",
         "title": "Title",
+        "source_class": "imported",
         "text_owner": TextOwner(kind="source", source_name="Drive").model_dump(),
     }
     assert result.next_cursor is not None

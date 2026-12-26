@@ -24,7 +24,6 @@ from typing import Any, Final
 
 from server.core.ch import get_client, sequential_reads
 from server.core.cursor_envelope import filters_digest
-from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.memory.api.models_entity import (
     AutomaticJoin,
@@ -35,6 +34,7 @@ from server.memory.api.models_entity import (
     NameMember,
     UpgradeSeparated,
 )
+from server.memory.app import graph_support
 from server.memory.app import identity as identity_app
 from server.memory.app.entity_address_decide import history_for_address
 from server.memory.app.entity_views import (
@@ -130,12 +130,17 @@ def _lists(input: EntityHistoryInput, decided_by: str, prefix: str | None) -> se
 
 
 async def handle_entity_history(input: EntityHistoryInput) -> EntityHistoryOutput:
+    """A request that reads none of the namespace's graph (`graph_support.withheld`) is
+    answered no name, join or decision of it: the map and the names hold what rows the
+    request may not read hold."""
     if names_entity_address(input.entity):
         return await history_for_address(input)
     entity = stored_name(input.entity or "", "entity")
     prefix = fold_case(input.prefix) if input.prefix is not None else None
     decided_by = _decided_by(input, entity)
     _refuse(input, entity, decided_by)
+    if await graph_support.withheld(input.org, [input.namespace]):
+        return EntityHistoryOutput()
     lists = _lists(input, decided_by, prefix)
     digest = filters_digest(
         {
@@ -174,8 +179,9 @@ def _page[T](rows: Sequence[T], limit: int) -> tuple[Sequence[T], bool]:
     return rows[:limit], len(rows) > limit
 
 
-def _ms(row: store.DecisionRow) -> int:
-    return round(as_aware_utc(row.decided_at).timestamp() * 1000)
+def _position(row: store.DecisionRow) -> tuple[int, str]:
+    """A decision's place in the `decisions` list by entity, newest first."""
+    return cursors.decided_ms(row.decided_at), row.decision_id
 
 
 def _separated(row: store.DecisionRow, restored: Decision | None) -> UpgradeSeparated:
@@ -269,13 +275,13 @@ async def _by_entity(
     positions: dict[str, Position] = {}
     limit = input.limit
     if "decisions" in lists:
-        newest = sorted(made, key=lambda r: (_ms(r), r.decision_id), reverse=True)
+        newest = sorted(made, key=_position, reverse=True)
         if "decisions" in after:
-            newest = [r for r in newest if (_ms(r), r.decision_id) < after["decisions"]]
+            newest = [r for r in newest if _position(r) < after["decisions"]]
         page, more = _page(newest, limit)
         out.decisions = [decision_view(r) for r in page]
         if more:
-            positions["decisions"] = (_ms(page[-1]), page[-1].decision_id)
+            positions["decisions"] = _position(page[-1])
     if "automatic_joins" in lists and not identity.degraded:
         joins = sorted(
             (

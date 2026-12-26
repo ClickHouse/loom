@@ -376,3 +376,38 @@ def test_dependent_factory_type_uses_the_terminal_identifier(spelling: str):
     source = f"void save(){{auto p=make_shared<{spelling}>();}}"
     sites = CppSites([source], 1, [(1, 5, "save", "")])
     assert sites.factory_type(1, source.index("make_shared")) == (1, source.index("Inner"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ranges", [[], [(11, 19)]])
+async def test_compiler_confidence_follows_the_overload_set_at_the_same_site(ranges) -> None:
+    from server.code.app.index.scip_delta import ScipApplyStats, ScipEdge, ScipFile, _diff_edges
+    from server.core.numbers import float32
+
+    async def diff(confidence, existing):
+        edge = ScipEdge(
+            from_qualified_name="make",
+            to_qualified_name="Widget",
+            line=1,
+            confidence=confidence,
+            site_ranges=ranges,
+        )
+        return await _diff_edges(
+            None,
+            "org",
+            "ns",
+            "b" * 40,
+            ScipFile(path="a.cpp", edges=[edge]),
+            ScipApplyStats(),
+            existing,
+            [],
+        )
+
+    (exact,) = await diff(1.0, [])
+    (ambiguous,) = await diff(0.8, [exact])
+    assert ambiguous["confidence"] == 0.8
+    assert ambiguous["site_ranges"] == ranges
+    stored = {**ambiguous, "confidence": float32(0.8)}
+    assert await diff(0.8, [stored]) == []
+    (exact_again,) = await diff(1.0, [stored])
+    assert exact_again["confidence"] == 1.0

@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
 
 from server.auth.fanout import named_scope
 from server.code.app.repo_scope import repo_cut_in_scope, repo_namespace_in_scope
-from server.core.errors import ValidationError
+from server.core.errors import ScopeTooLargeError, ValidationError
 from server.core.evidence import is_card_ref, is_hit_ref
 from server.core.past_time import Instants
 from server.core.read_envelope import Applied
@@ -45,7 +45,7 @@ from server.knowledge.app.source_access import ReadPlan, prepare
 from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
 from server.knowledge.domain.search_order import Order, listing_filters, order_for, recent_words
 from server.knowledge.domain.session_refs import parse_ref
-from server.memory.api.models_loom_search import SearchInput, SectionName
+from server.memory.api.models_loom_search import SearchInput, SectionName, memory_filter
 from server.memory.app import past_time
 from server.memory.app.loom_search.sections import SearchPlan, Seen, plan_filters
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, prepare_tracker_search
@@ -126,6 +126,7 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "page": input.page.strip(),
             "bodies": input.bodies == "unit",
             "reviewed_only": input.reviewed_only,
+            "entity_type": input.entity_type is not None,
             "since": input.since is not None,
             "until": input.until is not None,
             # The literal filters read today's chunks.
@@ -238,9 +239,9 @@ async def build_plan(
     The tracker search is prepared here when the request selects it, so its targets
     share the consent; its error is kept for the tracker section to report. A caller
     with no readable tracker namespace has no tracker corpus, so the section is not
-    listed. Under `reviewed_only`, a narrowed read, a literal or document filter
-    (`plan_filters`) or a time field the search is not prepared, so no discovery tells
-    whether the caller reads one: the section is listed and reports itself skipped. The
+    listed. Under `reviewed_only` or `entity_type`, a narrowed read, a literal or document
+    filter (`plan_filters`) or a time field the search is not prepared, so no discovery
+    tells whether the caller reads one: the section is listed and reports itself skipped. The
     knowledge scope and source access are prepared after the consent is narrowed,
     unless the knowledge section does not run; at a record time the knowledge section
     reads the addressed namespace's passages then, and what that read cannot honour is
@@ -257,9 +258,10 @@ async def build_plan(
     instants = instants_asked(input, order)
     sections = set(input.sections or SECTION_NAMES)
     # A live hit is undated and carries no tag: under a window, required or excluded tags
-    # or a later page the live sources are not asked, nor under `reviewed_only`.
+    # or a later page the live sources are not asked, nor when the memory section alone
+    # answers.
     if input.live and not (
-        input.reviewed_only
+        memory_filter(input) is not None
         or date_window.asked(input)
         or input.page.strip()
         or input.tags
@@ -306,7 +308,7 @@ async def build_plan(
     filters = plan_filters(input)
     # The knowledge section's renderer reads the served value from its input. A search
     # whose knowledge section does not render rechecks nothing, so it names no clamp.
-    renders = "knowledge" in sections and not input.reviewed_only
+    renders = "knowledge" in sections and memory_filter(input) is None
     rechecks, recheck_applied = permission_recheck.clamp(
         input.recheck_permissions if renders else 0
     )
@@ -326,7 +328,10 @@ async def build_plan(
     # section is skipped (`filter_skip`, `order_skip`, `time_skip`): no discovery.
     skips_tracker = filters or sourced or order == "recent" or instants is not None
     prepared = (
-        reads and "tracker" in sections and not (input.reviewed_only or narrowed or skips_tracker)
+        reads
+        and "tracker" in sections
+        and memory_filter(input) is None
+        and not (narrowed or skips_tracker)
     )
     tracker = await _tracker(input) if prepared else None
     if prepared and tracker is None:
@@ -336,11 +341,11 @@ async def build_plan(
     # A named set's every readable name is read, each section up to its own cap.
     if reads:
         await _narrow_consent(input.org, read if names is None else names, repo_namespace, tracker)
-    # The knowledge plane records no review by another person: under `reviewed_only` its
-    # section is skipped, and no scope is resolved for it. At another time it reads the
-    # addressed namespace alone, as `knowledge_at` asks.
+    # The knowledge plane records no review by another person and no entity type: under
+    # `reviewed_only` or `entity_type` its section is skipped, and no scope is resolved for
+    # it. At another time it reads the addressed namespace alone, as `knowledge_at` asks.
     knowledge = None
-    if reads and "knowledge" in sections and not input.reviewed_only and instants is None:
+    if reads and "knowledge" in sections and memory_filter(input) is None and instants is None:
         with named_scope(input.org, names):
             knowledge = await _linked_knowledge(know_input, repo_namespace, scope)
     live_deadline_s, live_applied = _live_deadline(
@@ -540,8 +545,12 @@ async def _linked_knowledge(
 ) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
     """`_prepare_knowledge`, with `input`'s link filters and facets compiled onto it first,
     outside the preparation, whose error only the knowledge section would report: a
-    filter or facet they refuse refuses the request, as on knowledge.search. The search
-    reads the scope they were compiled over."""
+    filter or facet they refuse refuses the request, as on knowledge.search. Fields to
+    count sent with no filter (`facet_counts` alone) filter nothing, so the other
+    sections serve beside them: a read of the scope or of the declared fields that fails,
+    or a scope past a read's bound, leaves the knowledge section unavailable, as a failed
+    preparation does, and only a field they refuse refuses the request (`_refused`). The
+    search reads the scope they were compiled over."""
     from server.knowledge.app.knowledge_search import (
         compile_facets,
         compile_links,
@@ -551,13 +560,25 @@ async def _linked_knowledge(
     )
 
     links, facets = link_filtered(input), faceted(input)
-    if links or facets:
+    if not (links or facets):
+        return await _prepare_knowledge(input, repo_namespace, scope)
+    try:
         scope = scope or await resolve_scope(input)
         if links:
             await compile_links(input, scope=scope)
         if facets:
             await compile_facets(input, scope=scope)
+    except Exception as error:  # fields to count alone leave the other sections available
+        if links or input.facets or _refused(error):
+            raise
+        return error, ReadPlan(input.org)
     return await _prepare_knowledge(input, repo_namespace, scope)
+
+
+def _refused(error: Exception) -> bool:
+    """Whether `error` refuses what the request sent rather than the scope it reads: a
+    ValidationError, but not a scope past a read's bound (`ScopeTooLargeError`)."""
+    return isinstance(error, ValidationError) and not isinstance(error, ScopeTooLargeError)
 
 
 async def _prepare_knowledge(

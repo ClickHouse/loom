@@ -890,7 +890,9 @@ async def _golden(
     return None
 
 
-async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: str) -> CheckResult:
+async def check_spec(
+    row: SourceRow, spec: Spec, *, deadline: float, principal: str, approver: str = ""
+) -> CheckResult:
     """The golden check of `spec` on the stored registration `row`: each operation, at
     most `limits.max_in_flight` at once, its golden parameters bound, rendered, given the
     matchers and checked, then one request of its own kind to the pinned address whose
@@ -899,8 +901,9 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     operation by id that failed and its fixed code, an operation not answered by the
     deadline reading `timeout`; a refused pin fails its item (`Pinned.failed_item`: the
     host, or TLS for a plain request to a host that resolves off loopback) and a credential
-    no root opens the credential item."""
-    del principal
+    no root opens the credential item. `approver` is unused: an operation reads as its
+    registration."""
+    del principal, approver
     with query_tag(_TAG):
         opts = options_of(row.engine_json)
         pin = await registrations.pin(row)

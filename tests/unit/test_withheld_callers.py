@@ -24,6 +24,9 @@ HOLDERS = {"held", "withheld"}
 # (module, function, the read as written) and what it holds, none of it withheld. Each
 # entry admits one read.
 OTHER_TYPES = {
+    ("server/knowledge/app/speaker_documents.py", "purge_revisions", "plan.pairs"): (
+        "document_purge.RevisionPlan.pairs, the addresses and revisions the purge removed"
+    ),
     ("server/tracker/app/loom_gate.py", "_strong_extractors", "downgraded.pairs"): (
         "item_links_read.StrongOnly.pairs, the extractor versions whose links serve strong"
     ),

@@ -36,5 +36,5 @@ def test_code_repo_liveness_reads_use_the_null_safe_idiom() -> None:
     # `WHERE is_live = 1` outside its keyed subquery, so `HAVING` counts one fewer. A new
     # read of this form changes both counts.
     src = "".join(p.read_text(encoding="utf-8") for p in _CODE_REPO)
-    assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 27
-    assert src.count("HAVING is_live = 1") == 26
+    assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 26
+    assert src.count("HAVING is_live = 1") == 25

@@ -45,7 +45,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader
-from server.knowledge.domain import screen
+from server.knowledge.domain import access_list, screen
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.archive_jobs import DecisionRow, JobRow, UndoCounts, new_job_id
 from server.knowledge.domain.legal_holds import HeldSet
@@ -78,6 +78,10 @@ from tests.unit.test_knowledge_source_slack_gate import _rule
 from tests.unit.test_knowledge_source_sync_slack import BEN, _answer, _Docs, _msg, _thread
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_knowledge_sources import NS, ORG
+from tests.unit.test_slack_private_options import MEMBERS, SECRET
+from tests.unit.test_slack_private_options import _added as _private_added
+from tests.unit.test_slack_private_options import private as private  # the fixtures
+from tests.unit.test_slack_private_turn import mirror as mirror
 
 DAY = T0.replace(hour=12)  # after the channels' read_from: live sync's
 OLD = datetime(2026, 3, 1, 9, tzinfo=UTC)  # long before the read floor
@@ -1051,6 +1055,27 @@ def test_a_confirmed_import_writes_at_the_live_address_marked_with_its_job(
     assert leg.during[-1] == []
     before, after, changed_before, changed_after = leg.charged[-1]
     assert before == after and changed_after == changed_before + 1
+
+
+def test_an_imported_copy_of_a_member_access_channel_takes_the_channel_s_list(
+    world: _World, docs: _Docs, mirror: Any, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an imported copy of a private channel is written with another access
+    list than a live copy of it gets: its human members' confirmed emails read this turn."""
+    _private_added(world, MEMBERS)
+    src = slack_tests._stored(world)
+    world.slack.messages[SECRET] = [_msg(OLD, "kickoff")]
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
+
+    assert leg.row(job).state == "done"
+    imported = [
+        kw for _, item, kw in docs.items if item.metadata.get("source_import_job") == job.job_id
+    ]
+    want = access_list.AccessList(emails=("ann@example.com", "cat@example.com"))
+    assert [kw["permissions"] for kw in imported] == [want]
 
 
 def test_an_imported_thread_is_written_as_a_live_thread_with_the_export_s_names(

@@ -6,7 +6,9 @@ loop — the Python twin of sdk/typescript/examples/agent-memory.
 Registers a throwaway namespace (`py-example-*`) so it runs against any
 deployment you hold a writer token for, unless `LOOM_NAMESPACE` names one; an
 operator registers real ones. It deletes the three memories it wrote before it
-exits.
+exits. It declares what the user said as content from outside Loom, which a bot's
+token that read another namespace is refused, so each run of a new namespace takes
+a token that read nothing else, such as a newly minted one.
 """
 
 from __future__ import annotations
@@ -55,9 +57,14 @@ async def main() -> None:
 
 
 async def remember_recall_ask(bot: Agent, user: str) -> None:
-    # 3. Remember three things the user said across two conversations.
+    # 3. Remember three things the user said across two conversations. The bot read none
+    # of them through Loom: `labels=[]` declares content from outside Loom, which a bot's
+    # write that read nothing must say. `wait_for_verdict` answers once a search finds the
+    # memory.
     for key, text in KEYS.items():
-        await bot.memory.set(key, text, user_id=user, tags=["travel"])
+        await bot.memory.set(
+            key, text, user_id=user, tags=["travel"], labels=[], wait_for_verdict=True
+        )
 
     # 4. Recall by meaning.
     hits = await bot.memory.search(

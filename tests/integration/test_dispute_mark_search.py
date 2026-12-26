@@ -221,7 +221,9 @@ async def test_search_marks_a_disputed_definition_and_notes_the_other_claim_as_s
     lead, reader, org, ns = _agents(control_plane_url, mint_test_token, "dispute-mark")
     async with lead as admin, reader as bot:
         finance = await _disputed(admin)
-        await bot.memory.set("on_call", "The on-call shift starts on Monday")
+        await bot.memory.set(
+            "on_call", "The on-call shift starts on Monday", wait_for_verdict=True
+        )  # searched below
         rid, hit = await _marked(bot)
         assert hit["memory_key"] == PLAIN_KEY and THIRTY["body"] in hit["content_excerpt"]
         detail = hit["use_guidance"]["definition_dispute"]
@@ -240,6 +242,7 @@ async def test_search_marks_a_disputed_definition_and_notes_the_other_claim_as_s
             "term": NINETY["term"],
             "applies_to": {},
             "body": NINETY["body"],
+            "source_class": finance["source_class"],
         }
         assert other["actor"], "the other claim names its writer"
 
@@ -500,7 +503,8 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
             out = await _call(admin, "memory.bulk_set", agent="-", entries=entries)
             assert len(out["written"]) == len(entries), "every definition was written"
         finance = await _disputed(admin, _filled(THIRTY, "thirty"), _filled(NINETY, "ninety"))
-        await bot.memory.set("on_call", "The on-call shift starts on Monday")
+        shift = "The on-call shift starts on Monday"
+        await bot.memory.set("on_call", shift, wait_for_verdict=True)
         await _marked(bot)
 
         tag = f"ceiling-{uuid.uuid4().hex[:8]}"

@@ -608,6 +608,9 @@ def test_a_header_is_a_delta_or_a_complete_snapshot_at_a_commit() -> None:
     assert "shape holds" in refused(shape={"exclude": "x" * 4097})
     assert "settings holds" in refused(settings={"code_chunk_max_chars": "1" * 4097})
     assert "stage_stamps holds" in refused(stage_stamps={"chunk": "x" * 65})
+    # a key names a state row: a stage named `lang_rust` would write the rust family's
+    assert "stage_stamps keys are" in refused(stage_stamps={"lang_rust": "x"})
+    assert "language_stamps keys are" in refused(language_stamps={"Rust": "x"})
     for field, value in (
         ("total_parts", 0),
         ("total_parts", fmt.MAX_PARTS + 1),

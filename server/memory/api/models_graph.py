@@ -192,7 +192,8 @@ class MemoryDedupResolveOutput(BaseModel):
     duplicate_key: str
     # The decision applied, echoed.
     decision: str
-    # True when `keep_duplicate` tombstoned the canonical row.
+    # True when `keep_duplicate` tombstoned the canonical row, false when that row was
+    # deleted, rewritten or kept changing after the call read it, and a live one stays.
     canonical_tombstoned: bool = False
     # True when `keep_canonical` tombstoned the duplicate row.
     duplicate_tombstoned: bool = False
@@ -239,7 +240,9 @@ class MemoryDedupCollapseOutput(BaseModel):
     pairs: int = 0
     # ... whose canonical is a live active row.
     canonical_live: int = 0
-    # ... whose canonical is gone: memory.resolve_orphan_duplicates re-activates them.
+    # ... whose canonical is not a live active row: gone, conflicted or itself a duplicate.
+    # memory.resolve_orphan_duplicates re-activates those whose canonical is gone and
+    # those that name one another in a ring.
     orphans: int = 0
     # Mirror rows of live pairs still carrying a status other than `duplicate`.
     mirror_stale: int = 0

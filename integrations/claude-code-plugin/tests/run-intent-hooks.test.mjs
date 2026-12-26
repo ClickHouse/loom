@@ -237,6 +237,21 @@ test("with the server's switch off nothing is asked before the edit, and the lau
   assert.equal(loom.intents().length, 1, `ops after: ${loom.calls.slice(count).map((c) => c.op)}`);
 });
 
+test("in the hook, an edit's observation goes out beside run.intent and does not wait for its answer", async (t) => {
+  const box = sandbox(t);
+  const loom = await fakeLoom(t, { "run.intent": () => null });
+  writeRunFlags(loom.url, { run_intent_hook: true }, { tmp: box.tmp });
+  // Codex and the generic wiring report from the capture hook itself, under the request bound.
+  const bound = 4000;
+  const hookEnv = env(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: String(bound) });
+  const started = Date.now();
+  const done = run("loom-capture", "PostToolUse", hookEnv, { ...editOf(box), tool_response: { success: true } });
+  const sent = () => loom.intents().length === 1 && loom.calls.some((c) => c.op === "observe.record");
+  assert.ok(await until(sent, bound / 2), `ops: ${loom.calls.map((c) => c.op)}`);
+  assert.ok(Date.now() - started < bound, "the observation waited for run.intent's answer");
+  assert.equal((await done).code, 0);
+});
+
 /** A `git` call in the sandbox's checkout, as the agent's shell makes it. */
 const gitIn = (box, ...a) =>
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: box.cwd, stdio: "ignore" });

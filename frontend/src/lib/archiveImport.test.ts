@@ -81,10 +81,6 @@ describe("figures", () => {
     expect(figures(as(DONE, { state: "undoing", undo: { ...DONE.undo!, confirmed: 116, removed: 30 } })).headline).toBe(
       "30 of 116 documents removed",
     );
-    // An older server sends no `confirmed`: the count is the dry run's.
-    expect(
-      figures(as(DONE, { state: "undoing", undo: { ...DONE.undo!, confirmed: undefined, removed: 30 } })).headline,
-    ).toBe("30 of 116 documents removed");
     expect(figures(as(DONE, { state: "undo_queued" })).headline).toBe("116 documents to remove");
     expect(figures(UNDONE).headline).toBe(
       "Removed 85 documents; 3 kept by a legal hold; 2 rewritten or removed since the count",
@@ -134,8 +130,6 @@ describe("Cancel and Undo", () => {
     expect(canUndo(as(UNDONE, { undo: { ...UNDONE.undo!, held: 0 } }))).toBe(false);
     expect(canUndo(UNDONE_AGAIN_FAILED)).toBe(true);
     expect(canUndo(as(UNDONE, { undo: { ...UNDO_FAILED, outcome: "stalled" } }))).toBe(true);
-    // An older server sends no outcome: only a hold keeps the Undo.
-    expect(canUndo(as(UNDONE, { undo: { ...UNDO_FAILED, outcome: undefined } }))).toBe(false);
     expect(canUndo(RUNNING)).toBe(false);
     expect(canUndo(REFUSED)).toBe(false);
   });

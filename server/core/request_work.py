@@ -44,15 +44,22 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, naming
 from server.core.diagnostics import codes_only
+from server.core.label_scope import ItemRef
 
 if TYPE_CHECKING:
     from server.core.fresh import RecheckOutcome
     from server.core.read_envelope import Applied
 
 _MAX_SKIPPED = 16
+_MAX_VECTOR_FALLBACKS = 4  # not a setting: the reasons one ledger row names
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
 _MAX_DOCUMENT_SECTIONS = 3  # not a setting: the covering rows one file read prints
 _SECTION_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
+_MAX_TRAIL_KEYS = 8  # not a setting: an answer's trail has five figures
+_TRAIL_VALUE_CHARS = 32  # not a setting: a trail figure is a count or a closed word
+# How a call's idempotency key can answer it, each named on its ledger row
+# (`note_idempotent_replay`, `out_idempotent_replay`).
+IDEMPOTENT_ANSWERS = frozenset({"replayed", "committed", "refused"})
 
 
 @dataclass
@@ -114,6 +121,10 @@ class RequestWork:
     # Schema guard: tables a pending migration creates that a
     # leg of this request tried to read; the leg continued without them.
     schema_skipped: list[str] = field(default_factory=list)
+    # Why a vector leg read a namespace's scan in place of the graph its method names
+    # (`note_vector_fallback`): `cold`, a graph not loaded on every replica or read too
+    # slowly. Each reason once.
+    vector_fallback: list[str] = field(default_factory=list)
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
     # section whose open mark ranked it lower (the URI cut at _SECTION_URI_CHARS), None
@@ -126,6 +137,9 @@ class RequestWork:
     # `namespace|source_uri#section_key` with the URI cut at _SECTION_URI_CHARS: the hook
     # metrics read them from the ledger.
     document_sections: list[str] = field(default_factory=list)
+    # An assistant answer's quality trail (`server.assistant.domain.trail`): the `out_*`
+    # figures its ledger row carries, noted once its checks ran; a later note replaces it.
+    answer_trail: dict[str, str] = field(default_factory=dict)
     # The request answered as if refused because a read the check needed
     # failed (`row_in_scope`'s found=False; server.auth.fail_closed): its
     # row is the server's.
@@ -180,6 +194,12 @@ class RequestWork:
     # wrote under the bot rule from the ledger.
     writer_rule: str = ""
     writer_kind: str = ""
+    # The outbound screen the request ran (`note_screen`): its verdict (`pass`, `redact`,
+    # `block` or `unavailable`), its spans as `<kind>:<count>` comma-joined, and the
+    # revision of the term list it ran under; '' when none ran. Never the text or a term.
+    screen_verdict: str = ""
+    screen_spans: str = ""
+    screen_revision: str = ""
     # The reply budget the call ran under, in characters, None for none; and its cut as
     # `<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when it left out
     # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
@@ -212,6 +232,20 @@ class RequestWork:
     # (`withhold_answer`): a step run once the response ended reads its call's answer as
     # not delivered (`request_tail.after_response`).
     answer_withheld: bool = False
+    # The request wrote, removed or acted on a labelled row (`note_labelled_row`): its
+    # ledger row keeps no payload.
+    labelled_noted: bool = False
+    # The call resends one whose stored answer touched a labelled row
+    # (`note_labelled_repeat`): its ledger row keeps no argument whatever it touched.
+    labelled_repeat: bool = False
+    # The call may repeat one that touched a labelled row and nothing told whether it did
+    # (`note_repeat_unknown`, `note_key_read`). Its ledger row keeps no argument unless
+    # the org it is filed under holds no labelled row (`labels_possible`).
+    repeat_unknown: bool = False
+    # Whether `labels_org` may hold a labelled row (`note_org_labels`); None until read,
+    # which counts as a yes, as it does for a row filed under another org.
+    labels_possible: bool | None = None
+    labels_org: str = ""
     # The counts made once a request (`count_once`): a search's scoped and wider passes
     # reach the same count, which the first of them makes.
     counted: set[str] = field(default_factory=set)
@@ -229,8 +263,10 @@ class RequestWork:
     # The audience label lookup of each (org, namespace) a reply of the request named
     # (`audience_label_lookups`): a namespace keeps its first label in every task of the
     # request, a search's sections included, and a lookup in flight is awaited, not made
-    # again.
-    audience_labels: dict[tuple[str, str], asyncio.Future[Any]] = field(default_factory=dict)
+    # again. Each holds a lookup task and its labels: kept out of the repr.
+    audience_labels: dict[tuple[str, str], asyncio.Future[Any]] = field(
+        default_factory=dict, repr=False
+    )
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
@@ -257,6 +293,12 @@ class RequestWork:
         self.last_mark = now
         self.stage_ms[name] = round(float(self.stage_ms.get(name, 0.0)) + ms, 1)
         return ms
+
+    def provider_wait_ms_at(self, now: float) -> float:
+        """The time waited on model providers up to the `perf_counter()` reading `now`, a
+        wait still in flight included. Read without a lock: a torn read is one sample."""
+        in_flight = now - self.provider_since if self.provider_calls > 0 else 0.0
+        return self.provider_wait_ms + in_flight * 1000.0
 
     def partition(self) -> dict[str, float]:
         """The stages marked so far plus `total` (wall since the bag was
@@ -325,6 +367,12 @@ def restart_request_clock() -> None:
     so far. Outside an HTTP request there is nothing to restart."""
     if _request_began.get() is not None:
         _request_began.set(time.perf_counter())
+
+
+def http_owner_bag() -> RequestWork | None:
+    """The bag of the HTTP request this context runs in (`http_owner`), which a mark on any
+    of its logical calls marks too; None outside an HTTP request."""
+    return _http_owner.get()
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
@@ -437,10 +485,7 @@ def provider_wait_ms() -> int:
     """The time this request has waited on model providers, a wait still in flight up to
     now included; 0 outside a request."""
     bag = _current.get()
-    if bag is None:
-        return 0
-    in_flight = time.perf_counter() - bag.provider_since if bag.provider_calls > 0 else 0.0
-    return int(bag.provider_wait_ms + in_flight * 1000.0)
+    return int(bag.provider_wait_ms_at(time.perf_counter())) if bag is not None else 0
 
 
 def admitted_scope() -> tuple[str, str] | None:
@@ -475,7 +520,7 @@ class Served:
     `admitted`: each shadow the request's label scopes let in, with the sets they admit
     there; the reply names their targets. `capped`: each of them whose statements judged
     its sets in SQL, with the entries the request holds, which every set served there is
-    made of."""
+    made of. `items`: each mirrored document served (`note_served_item`)."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
@@ -485,6 +530,7 @@ class Served:
     fallback_targets: set[str] = field(default_factory=set)
     admitted: dict[str, set[int]] = field(default_factory=dict)
     capped: dict[str, set[str]] = field(default_factory=dict)
+    items: set[ItemRef] = field(default_factory=set)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -540,6 +586,15 @@ def note_served_row(
         served.fallback_targets.add(namespace)
 
 
+def note_served_item(mirror: str, source_uri: str) -> None:
+    """Note a mirrored document the running content read serves, by its mirror and source
+    URI; nothing outside `collect_served` or for an empty one. Only a served document is
+    noted: a read that counts or checks an item without serving it notes nothing."""
+    served = _served.get()
+    if served is not None and mirror and source_uri:
+        served.items.add(ItemRef(mirror, source_uri))
+
+
 def note_admitted(
     shadows: Mapping[str, Iterable[int]], capped: Mapping[str, Iterable[str]]
 ) -> None:
@@ -563,11 +618,25 @@ def note_served_unknown() -> None:
         served.unknown = True
 
 
+def served_unknown() -> bool:
+    """Whether this request's handler served an item whose namespace could not be read
+    (`note_served_unknown`); False outside a request."""
+    bag = _current.get()
+    return bag is not None and bag.served is not None and bag.served.unknown
+
+
 def served_namespaces() -> list[str]:
     """The namespaces this request's handler noted it served from (`collect_served`),
     sorted; none when it collected none, or outside a request."""
     bag = _current.get()
     return sorted(bag.served.namespaces) if bag is not None and bag.served is not None else []
+
+
+def served_items() -> list[ItemRef]:
+    """The mirrored documents this request's handler noted it served (`note_served_item`),
+    sorted; none when it collected none, or outside a request."""
+    bag = _current.get()
+    return sorted(bag.served.items) if bag is not None and bag.served is not None else []
 
 
 def drop_row_namespace() -> None:
@@ -747,6 +816,14 @@ def note_writer(rule: str, kind: str) -> None:
         bag.writer_rule, bag.writer_kind = rule, kind
 
 
+def note_screen(verdict: str, spans: str, revision: str) -> None:
+    """Note the outbound screen the call ran, for its ledger row: its verdict, its span
+    kinds with their counts and its term list's revision; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.screen_verdict, bag.screen_spans, bag.screen_revision = verdict, spans, revision
+
+
 def note_idempotent_replay(outcome: str) -> None:
     """Note how the call's idempotency key answered it, for its ledger row."""
     bag = _current.get()
@@ -764,9 +841,9 @@ def note_reply(chars: int | None, cut: str = "") -> None:
 def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]) -> None:
     """Note the lists of `op_name`'s answer that the call's reply carries less of, each as
     (first, end, held): those the transport shortened before the fit (MCP's `code.search`
-    places, an assistant connection's `namespace.worklist` rows). The ledger row reads
-    both, once the fit has narrowed them (`reply_carried`). The read receipts take the
-    note as it stands before the fit and follow what the fit keeps
+    places and lessons, an assistant connection's `namespace.worklist` rows). The ledger row
+    reads the note once the fit has narrowed it (`reply_carried`). The read receipts take
+    the note as it stands before the fit and follow what the fit keeps
     (`mcp_outcome._answer_kept`)."""
     bag = _current.get()
     if bag is not None:
@@ -861,6 +938,89 @@ def row_labels() -> dict[tuple[str, str, str], list[dict[str, Any]]] | None:
     target, identifier), as a mapping it may add to; None outside a request or pass."""
     bag = _current.get()
     return bag.row_labels if bag is not None else None
+
+
+def note_labelled_row() -> None:
+    """Note that this request wrote, removed or acted on a labelled row
+    (`audit_label.note`); nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.labelled_noted = True
+
+
+def touched_labelled() -> bool:
+    """Whether this request wrote, removed or was served a row that not every reader of
+    its namespace reads: a labelled row it noted (`note_labelled_row`), or a served row
+    of a derived shadow or carrying a removal, or one whose namespace could not be read
+    (`Served`). False outside a request."""
+    bag = _current.get()
+    if bag is None:
+        return False
+    served = bag.served
+    return bag.labelled_noted or (
+        served is not None
+        and bool(served.unknown or served.label_sets or served.fallback_shadows or served.removals)
+    )
+
+
+def note_labelled_repeat() -> None:
+    """Note that the call resends one whose stored answer touched a labelled row: its
+    arguments are that call's, so its ledger row keeps none. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.labelled_repeat = True
+
+
+def note_repeat_unknown() -> None:
+    """Note that the call may repeat one that touched a labelled row, which nothing it ran
+    can tell: it was sent with an idempotency key on an op that replays, whose store has
+    not answered yet (`gates.key_sent`, until `note_key_read`), or it was refused as a
+    repeat of a call whose answer is not known: an idempotency key whose first request
+    still runs or was sent with other arguments, an assistant turn key whose answer runs
+    or completed. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.repeat_unknown = True
+
+
+def note_key_read() -> None:
+    """Note that the call's idempotency key was read, or is not one the store reads
+    (`gates.idempotency_check`): what it holds decides the ledger row from here."""
+    bag = _current.get()
+    if bag is not None:
+        bag.repeat_unknown = False
+
+
+def wants_org_labels(org: str) -> bool:
+    """Whether the call's ledger row withholds its arguments on an unknown repeat alone
+    and `org` is not the org last read for labelled rows (`note_org_labels`): a token's
+    org read as its key was noted is read again for another org the call acts in."""
+    bag = _current.get()
+    if bag is None or not bag.repeat_unknown:
+        return False
+    return bag.labels_possible is None or bag.labels_org != org
+
+
+def note_org_labels(org: str, possible: bool) -> None:
+    """Note whether `org` may hold a labelled row (`namespace_labels.may_hold_labelled_rows`),
+    in place of any org read before; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.labels_possible, bag.labels_org = possible, org
+
+
+def args_withheld(org: str) -> bool:
+    """Whether the call's ledger row, filed under `org`, keeps no argument: it touched a
+    labelled row (`touched_labelled`), it resends one that did (`note_labelled_repeat`),
+    or it may repeat one that did and nothing told (`repeat_unknown`) unless `org` was read
+    as holding no labelled row (`note_org_labels`): an org not read, or read as another
+    org than the row's, counts as a yes."""
+    bag = _current.get()
+    if bag is None:
+        return False
+    read_none = bag.labels_possible is False and bag.labels_org == org
+    unknown = bag.repeat_unknown and not read_none
+    return bag.labelled_repeat or unknown or touched_labelled()
 
 
 def bound() -> bool:
@@ -1103,6 +1263,16 @@ def note_injected(*, facts: int = 0, chunks: int = 0) -> None:
     bag.injected_chunks += max(0, int(chunks))
 
 
+def note_vector_fallback(reason: str) -> None:
+    """Note that a vector leg of the request read a scan in place of a graph, for
+    `reason`; nothing outside a request."""
+    bag = current()
+    if bag is None or not reason or reason in bag.vector_fallback:
+        return
+    if len(bag.vector_fallback) < _MAX_VECTOR_FALLBACKS:
+        bag.vector_fallback.append(reason)
+
+
 def note_schema_skipped(table: str) -> None:
     bag = current()
     if bag is None or not table:
@@ -1154,6 +1324,16 @@ def note_document_section(namespace: str, source_uri: str, section_key: str) -> 
         bag.document_sections.append(entry)
 
 
+def note_answer_trail(args: Mapping[str, str]) -> None:
+    """An assistant answer's trail figures, for its ledger row: `out_*` keys only, at most
+    `_MAX_TRAIL_KEYS`, each value cut at `_TRAIL_VALUE_CHARS`."""
+    bag = current()
+    if bag is None:
+        return
+    kept = [(k, v) for k, v in args.items() if k.startswith("out_")]
+    bag.answer_trail = {k: v[:_TRAIL_VALUE_CHARS] for k, v in kept[:_MAX_TRAIL_KEYS]}
+
+
 def summary_int(v: Any) -> int | None:
     """A number of a statement's response summary, which sends each as a string; None
     when it is missing or not a number."""
@@ -1181,6 +1361,7 @@ __all__ = [
     "keep_policy_call",
     "mark_stage",
     "next_query_seq",
+    "note_answer_trail",
     "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",
@@ -1193,6 +1374,7 @@ __all__ = [
     "note_pg_wait",
     "note_row_namespace",
     "note_schema_skipped",
+    "note_screen",
     "note_served_hits",
     "note_share_held",
     "note_share_wait",

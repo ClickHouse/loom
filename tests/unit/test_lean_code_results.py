@@ -13,6 +13,8 @@ import server.transport.lean_results as lr
 from server.code.api.models_read import CodeReadInput
 from server.code.app.read import _request_ranges
 from server.code.domain.scope import reset_code_scope, set_code_scope
+from server.memory.domain import prompt_fence
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_tools
 from server.transport.code_lean import lean_code
@@ -288,6 +290,39 @@ def test_a_stale_index_keeps_every_staleness_field() -> None:
     out = lean_code("code.grep", {"matches": [], "as_of": stale})
     assert out["as_of"]["stale"] is True and out["as_of"]["lag_commits"] == 23
     assert out["as_of"]["stale_reason"] == "mirror_not_fetched" and out["as_of"]["fetched_at"]
+
+
+@pytest.mark.parametrize(
+    ("args", "warning"),
+    [
+        ({}, {"memo_stale": True, "memo_commit": "a" * 40, "memo_age_s": 30}),
+        ({"cursor": "page"}, {"page_stale": True, "page_commit": "b" * 40}),
+        ({"cursor": "page", "bodies": "auto"}, {"page_fallback": "pool_not_found"}),
+        ({"bodies": "preview"}, {"failing_tiers": [{"tier": "scip", "lag_commits": 5}]}),
+        ({"bodies": "paths"}, {"failing_tiers": [{"tier": "scip", "lag_commits": 5}]}),
+    ],
+)
+def test_a_fresh_head_keeps_warnings_about_the_search_results(
+    args: dict[str, Any], warning: dict[str, Any]
+) -> None:
+    source = {"results": [{"path": "a.py"}], "as_of": {**FRESH, **warning}, "trace_run_id": "run"}
+    out = lr.mcp_op_result("code.search", source, args, None)
+    assert out["as_of"]["commit"] == FRESH["commit"][:9]
+    for key, value in warning.items():
+        assert out["as_of"][key] == value
+    assert out["trace_run_id"] == "run" and out["results"][0]["path"] == "a.py"
+
+
+def test_a_current_memo_still_names_only_the_commit() -> None:
+    current = {**FRESH, "memo_stale": False, "memo_commit": FRESH["commit"], "memo_age_s": 30}
+    out = lr.mcp_op_result("code.search", {"results": [], "as_of": current}, {}, None)
+    assert out["as_of"] == {"commit": FRESH["commit"][:9]}
+
+
+def test_a_stale_grep_page_can_have_no_page_commit() -> None:
+    source = {"matches": [], "as_of": {**FRESH, "page_stale": True}}
+    out = lr.mcp_op_result("code.grep", source, {"cursor": "page"}, None)
+    assert out["as_of"]["page_stale"] is True
 
 
 def test_search_hits_drop_ranking_internals_and_keep_the_answer() -> None:
@@ -1304,3 +1339,79 @@ def test_the_review_brief_keeps_complete_over_mcp(complete: bool) -> None:
 
     brief = CodeReviewBriefOutput(source="precomputed", complete=complete).model_dump()
     assert lr.mcp_op_result("code.review_brief", brief, {}, None)["complete"] is complete
+
+
+def _preview_page(*pins: str, **fields: Any) -> dict[str, Any]:
+    rows = [
+        {
+            "path": f"{i}.py",
+            "start_line": 3,
+            "end_line": 9,
+            "body": "3\t    return value\n" if pin else "",
+            "next": f"code.read expected_commit={pin}" if pin else "code.read",
+            "elided": not pin,
+        }
+        for i, pin in enumerate(pins)
+    ]
+    return {"results": rows, "trace_run_id": "run", "matched_files": 0, "abstain": False, **fields}
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_preview_shares_one_read_hint_only_for_identical_verified_revisions(count):
+    source = _preview_page(*(["a" * 40] * count), as_of=FRESH)
+    saved = json.dumps(source)
+    args = {"bodies": "preview"}
+    out = lr.mcp_op_result("code.search", source, args, None, toolset="coding")
+    assert out["defaults"]["next"] == "code.read expected_commit=" + "a" * 40
+    assert out["as_of"] == {"commit": FRESH["commit"][:9]}
+    assert out["trace_run_id"] == "run" and "abstain" not in out and "matched_files" not in out
+    for i, row in enumerate(out["results"]):
+        assert row == {
+            "path": f"{i}.py",
+            "start_line": 3,
+            "end_line": 9,
+            "body": "3\t    return value\n",
+        }
+    assert json.dumps(source) == saved
+    assert lr.mcp_op_result("code.search", source, {**args, "explain": True}, None) == source
+
+
+@pytest.mark.parametrize("pins", [(), ("a" * 40,), ("a" * 40, "b" * 40), ("a" * 40, ""), ("", "")])
+def test_preview_keeps_distinct_read_hints_and_nondefault_coverage(pins):
+    source = _preview_page(*pins, as_of={"commit": "e" * 40, "status": "stale"})
+    source.update(matched_files=8, abstain=True, partial=True, partial_reason="deadline")
+    out = lean_code("code.search", source, {"bodies": "preview"})
+    assert "defaults" not in out
+    assert [r["next"] for r in out["results"]] == [r["next"] for r in source["results"]]
+    assert out["matched_files"] == 8 and out["abstain"] and out["partial"]
+    assert out["partial_reason"] == "deadline" and out["as_of"]["status"] == "stale"
+
+
+@pytest.mark.parametrize(
+    "args", [{}, {"bodies": "preview"}, {"bodies": "none"}, {"bodies": "auto"}, {"explain": True}]
+)
+def test_search_text_is_compact_json_of_the_structured_result(args):
+    op = OPERATIONS_BY_NAME["code.search"]
+    source = _preview_page("a" * 40, "a" * 40, partial=True, partial_reason="deadline")
+    source["results"][0].update(path="café.py", body='3\t    return "x: y, z"\r\n')
+    structured = lr.mcp_op_result(op.name, source, args, None, toolset="coding")
+    saved = json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
+    text = lr.tool_text(op.output_model, structured)
+    assert text == saved and json.loads(text) == structured
+    assert structured["trace_run_id"] == "run" and structured["partial_reason"] == "deadline"
+    assert len(text) < len(json.dumps(structured, ensure_ascii=False))
+
+
+def test_search_text_keeps_the_fence_note_and_escapes_line_separators():
+    body = prompt_fence.fenced_line("source", "x: y, z") + "\u2028"
+    structured = {"results": [{"body": body}]}
+    text = lr.tool_text(OPERATIONS_BY_NAME["code.search"].output_model, structured)
+    note, rendered = text.split("\n")
+    assert note == prompt_fence.UNTRUSTED_NOTE and r"\u2028" in rendered
+    assert json.loads(rendered) == structured
+
+
+def test_code_read_text_keeps_its_json_spacing():
+    structured = {"path": "café.py", "body": "x: y, z"}
+    text = lr.tool_text(OPERATIONS_BY_NAME["code.read"].output_model, structured)
+    assert text == json.dumps(structured, ensure_ascii=False)

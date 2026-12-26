@@ -1186,6 +1186,7 @@ def arm_delta(args: argparse.Namespace, items: Iterable[dict[str, Any]]) -> dict
     pair = paired_gate(
         labels[ARMS[0]],
         labels[ARMS[1]],
+        judge=None,
         clusters={key: str(key[0]) for key in keys},
         broken_a=broken[ARMS[0]],
         broken_b=broken[ARMS[1]],
@@ -1215,7 +1216,14 @@ def _arm_gate(
     a, b, clusters = gate_pairs(rows, planned)
     broken_a, broken_b = gate_receipts(rows, planned)
     return gate_from_args(
-        args, a, b, clusters=clusters, expected=planned, broken_a=broken_a, broken_b=broken_b
+        args,
+        a,
+        b,
+        judge=None,
+        clusters=clusters,
+        expected=planned,
+        broken_a=broken_a,
+        broken_b=broken_b,
     )
 
 

@@ -71,7 +71,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.mark_refs import ref
-from server.knowledge.domain import drafts, mark_notes, write_outcome
+from server.knowledge.domain import document_review, drafts, mark_notes, write_outcome
 from server.knowledge.domain.drafts import DraftRow, DraftState, Live, OpenDraft, OpenRow
 from server.knowledge.domain.marks import Mark, actor_kind, open_parts
 from server.knowledge.domain.sections import SectionLookup, from_record
@@ -80,6 +80,7 @@ from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.pg_documents import HeadUnpublished
 from server.memory.app import provenance
 from server.memory.domain import review_policy
 from server.observability import audit
@@ -1507,8 +1508,11 @@ def _already_live(live: Live) -> PreconditionFailedError:
 
 
 def _settled(draft: DraftRow, settled: write_outcome.Settled) -> LoomServerError:
-    """The refusal of a publish the write path stored nothing for: the live revision
-    already holds the draft, or a newer one overtook it."""
+    """The refusal of a publish the write path stored nothing for: the address's head is
+    one ClickHouse does not hold (`HeadUnpublished`), the live revision already holds the
+    draft, or a newer one overtook it."""
+    if settled.unpublished:
+        return HeadUnpublished(draft.source_uri)
     live = _live(settled.live)
     if settled.outcome == "unchanged" and live.revision == draft.base_revision:
         return _already_live(live)
@@ -1527,10 +1531,15 @@ async def _publish(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> KnowledgeDraftDecideOutput:
     """Publish the draft: embedded before the claim, then judged again and stored under
-    it, after the audit row."""
+    it, after the audit row. A draft at an address where a caller's write stores no
+    document, which an earlier build held, is refused 422 first
+    (`document_review.refuse_reserved_address`) and stays open for a reject."""
     # not served: the prior row gives the live revision and whether the draft landed
     prior = await documents_repo.get_one(
         input.org, input.namespace, input.source_uri, include_superseded=True
+    )
+    document_review.refuse_reserved_address(
+        "knowledge.draft_decide", input.source_uri, exists=live_of(prior).exists
     )
     prepared: PreparedText | None = None
     if draft.state == "open" and not _landed(draft, prior):

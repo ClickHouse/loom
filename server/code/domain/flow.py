@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,10 +13,14 @@ from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.symbol_body import retained_source_lines
 
 Row = dict[str, Any]
-MAX_HOPS = 6
-MAX_NODES = 512
-MAX_EDGES = 2048
-MAX_SITES = 8
+# Bounds on one flow trace. Past MAX_HOPS, MAX_NODES or MAX_EDGES the trace stops and
+# names the limit in `stop`. MAX_NODES also floors the row limit of a peer lookup
+# (`_Read.lookup_peers`), and a lookup that reaches that limit pairs none of its files
+# and sets no `stop`.
+MAX_HOPS = 6  # not a setting: a bound on one trace's path length, the same everywhere
+MAX_NODES = 512  # not a setting: the same bound, in symbol IDs read
+MAX_EDGES = 2048  # not a setting: the same bound, in edge rows read
+MAX_SITES = 8  # not a setting: the most frontier, sibling and boundary entries one answer lists
 
 _FUNCTIONS = {
     "function_definition",
@@ -41,6 +45,7 @@ _FUNCTIONS = {
 class Facts:
     lines: dict[int, str] = field(default_factory=dict)
     calls: set[tuple[int, str]] = field(default_factory=set)
+    sites: dict[tuple[int, str], list[tuple[int, int]]] = field(default_factory=dict)
     boundaries: list[Row] = field(default_factory=list)
     parsed: bool = False
 
@@ -109,6 +114,7 @@ def inspect_body(row: Row, text: str) -> Facts:
     start = int(row["start_line"])
     facts = Facts(lines=dict(enumerate(lines, start)))
     source = text.encode()
+    prefix = b""
     parsed = Declarations.parse(row["path"], source)
     if (
         parsed
@@ -116,7 +122,8 @@ def inspect_body(row: Row, text: str) -> Facts:
         and parsed.grammar in {"java", "javascript", "typescript", "tsx"}
     ):
         # Isolated methods and constructors can need class scope. Keep the first line fixed.
-        parsed = Declarations.parse(row["path"], b"class Owner {" + source + b"\n}")
+        prefix = b"class Owner {"
+        parsed = Declarations.parse(row["path"], prefix + source + b"\n}")
     if parsed is None or parsed.root.has_error:
         return facts
     body = _body(parsed.root, bare_name(row["qualified_name"]))
@@ -125,8 +132,13 @@ def inspect_body(row: Row, text: str) -> Facts:
     facts.parsed = True
     lang = "typescript" if parsed.grammar == "tsx" else parsed.grammar
     call_node = _CALL_NODE_BY_LANG.get(lang)
-    calls: Counter[tuple[int, str]] = Counter()
-    mentioned: Counter[tuple[int, str]] = Counter()
+    calls: dict[tuple[int, str], list[tuple[int, int]]] = defaultdict(list)
+    # Include references in nested bodies that could share the indexed line.
+    mentioned = Counter(
+        (start + n.start_point[0], n.text.decode())
+        for n in named_descendants(parsed.root)
+        if n.type.endswith("identifier") and not n.named_child_count
+    )
     pending = [body]
     while pending:
         node = pending.pop()
@@ -134,8 +146,6 @@ def inspect_body(row: Row, text: str) -> Facts:
             continue
         pending.extend(reversed(node.named_children))
         line = start + node.start_point[0]
-        if node.type.endswith("identifier") and not node.named_child_count:
-            mentioned[line, node.text.decode()] += 1
         if not _is_call(node, call_node, lang):
             continue
         name = bare_name(_call_name(node, parsed.source))
@@ -151,11 +161,47 @@ def inspect_body(row: Row, text: str) -> Facts:
                 )
             )
         elif name:
-            calls[line, name] += 1
-    # The edge projection has no column. A second mention on the same line
-    # could be the compiler reference the row actually describes.
-    facts.calls = {key for key, count in calls.items() if count == mentioned[key] == 1}
+            calls[line, name].append((node.start_byte - len(prefix), node.end_byte - len(prefix)))
+    for site, spans in calls.items():
+        if len(spans) == mentioned[site] <= 32:
+            facts.sites[site] = sorted(spans)
+            if len(spans) == 1:
+                facts.calls.add(site)
     return facts
+
+
+def call_groups(
+    facts: Facts | None, key: tuple[int, str], rows: list[Row]
+) -> list[tuple[list[Row], bool]]:
+    """A body slice lacks a file offset. Match every range under one translation."""
+    if not facts or key not in facts.sites:
+        return [(rows, False)]
+    expected = facts.sites[key]
+    by_span: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for index, row in enumerate(rows):
+        ranges = row.get("site_ranges")
+        if not ranges:
+            if key in facts.calls:
+                continue
+            return [(rows, False)]
+        if len(ranges) > 32:
+            return [(rows, False)]
+        for a, b in ranges:
+            by_span[a, b].append(index)
+    if not by_span:
+        return [(rows, True)]
+    actual = sorted(by_span)
+    offset = actual[0][0] - expected[0][0]
+    first = next(iter(facts.lines))
+    if offset < first - 1 or (first == 1 and offset != 0):
+        return [(rows, False)]
+    if actual != [(a + offset, b + offset) for a, b in expected]:
+        return [(rows, False)]
+    if key in facts.calls:
+        return [(rows, True)]
+    # Repeated calls can select the same binding. Visit that target only once.
+    groups = dict.fromkeys(tuple(by_span[span]) for span in actual)
+    return [([rows[i] for i in indices], True) for indices in groups]
 
 
 @dataclass

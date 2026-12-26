@@ -9,11 +9,12 @@ or an outage of those reads would leave the SLOs green.
 from __future__ import annotations
 
 import functools
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextvars import ContextVar
 from typing import Any
 
 from server.core import request_work
+from server.core.background import bounded_gather
 
 _unreadable: ContextVar[bool] = ContextVar("authz_unreadable", default=False)
 
@@ -96,6 +97,20 @@ async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
     finally:
         if noted:
             note_unreadable()
+
+
+async def gather_noted[T](limit: int, aws: Iterable[Awaitable[T]]) -> list[T]:
+    """The results of `aws` in order, at most `limit` awaited at once (`bounded_gather`).
+    Each runs in a task of its own, which keeps a failed read it notes to itself, so one
+    noted by any of them is noted here too."""
+
+    async def run(aw: Awaitable[T]) -> tuple[T, bool]:
+        return await aw, unreadable()
+
+    done = await bounded_gather(limit, map(run, aws))
+    if any(noted for _, noted in done):
+        note_unreadable()
+    return [result for result, _ in done]
 
 
 def marks_unverified[**P](check: Callable[P, Awaitable[None]]) -> Callable[P, Awaitable[None]]:

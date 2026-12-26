@@ -13,17 +13,17 @@ means nothing."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import governance_journal, pg
+from server.core import ch_names, governance_journal, pg
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch_errors import error_code
-from server.core.ch_writes import sequential_quorum_insert_settings
+from server.core.ch_writes import quorum_insert_settings
 from server.settings import settings
 
 # Every table the Postgres migrations create, by what the mover does with it
@@ -63,6 +63,10 @@ TABLE_CLASSES: Mapping[str, str] = {
     "content_key_rewrites": "empty by design",
     "answer_keys": "empty by design",
     "content_seal": "empty by design",
+    "content_namespaces": "empty by design",
+    "content_orgs": "empty by design",
+    "content_shards": "empty by design",
+    "content_warehouses": "empty by design",
     "memory_usage_counters": "empty by design",
     "graph_inflight": "empty by design",
     "graph_writes": "empty by design",
@@ -176,9 +180,12 @@ TABLE_CLASSES: Mapping[str, str] = {
     "mcp_worker_source_readers": "empty by design",
     "label_sets": "empty by design",
     "label_removals": "empty by design",
+    "label_item_sets": "empty by design",
     "run_reads": "empty by design",
+    "run_read_items": "empty by design",
     "authority_mover_scopes": "mover state",
     "authority_mover_copy": "mover state",
+    "absorb_copies": "empty by design",
 }
 
 # The tables a scope's copy replaces and an erasure, a redaction or a privacy purge removes
@@ -230,12 +237,13 @@ class Marker:
 
 
 async def mark(ch: Any, copy: Marker) -> None:
-    """Set the marker, before the copy holds any memory. A quorum insert: a
-    sequentially consistent read on any replica of a replicated table then sees it."""
+    """Set the marker, before the copy holds any memory. A quorum insert
+    (`quorum_insert_settings`): a sequentially consistent read on any replica of a
+    replicated table then sees it."""
     await ch.insert(
         MARKER,
         [{"deployment_id": copy.deployment_id, "copy_id": copy.copy_id}],
-        settings=sequential_quorum_insert_settings(),
+        settings=await quorum_insert_settings(ch, MARKER),
     )
 
 
@@ -243,6 +251,16 @@ class TwoMarkers(RuntimeError):
     """The marker names two pre-copies: two first passes raced, each with its own Postgres,
     and an erasure, a redaction, a privacy purge or an org's deletion cannot tell which one
     the move will switch to."""
+
+    def __init__(self, marked: list[Marker]) -> None:
+        super().__init__(
+            f"{ch_names.qualify(MARKER)} names more than one pre-copy "
+            f"({', '.join(m.copy_id for m in marked)}): "
+            "keep the one to move to, and undo each other one with `loom authority migrate "
+            "--abort` and LOOM_PG_DSN naming its Postgres; delete a row by its copy_id only "
+            "when its Postgres is gone"
+        )
+        self.marked = marked
 
 
 async def marker(ch: Any | None = None) -> Marker | None:
@@ -257,7 +275,7 @@ async def marker(ch: Any | None = None) -> Marker | None:
         ch = get_client()
     try:
         row = await ch.query_one(
-            "SELECT groupUniqArray(3)((deployment_id, copy_id)) AS m "
+            "SELECT groupUniqArray((deployment_id, copy_id)) AS m "
             f"FROM {MARKER} SETTINGS select_sequential_consistency = 1, {WHOLE_SETTINGS}"
         )
     except DatabaseError as e:
@@ -267,12 +285,21 @@ async def marker(ch: Any | None = None) -> Marker | None:
     assert row is not None  # an aggregate answers one row
     marked = sorted(Marker(str(d), str(c)) for d, c in row["m"])
     if len(marked) > 1:
-        raise TwoMarkers(
-            f"{MARKER} names more than one pre-copy ({', '.join(m.copy_id for m in marked)}): "
-            "keep the one to move to and delete each other row by its copy_id; their "
-            "Postgres databases are discarded"
-        )
+        raise TwoMarkers(marked)
     return marked[0] if marked else None
+
+
+async def unmark(ch: Any, copy_id: str) -> None:
+    """Delete the marker of `copy_id`, once `--abort` emptied that copy: no erasure,
+    redaction, privacy purge or org deletion skips one that holds memory. A row short of its
+    quorum goes too; another copy's marker, a first pass on another Postgres meanwhile,
+    stays. Every replica has applied it when it returns. Whatever the user's profile sets, a
+    lightweight delete is enabled."""
+    await ch.execute(
+        f"DELETE FROM {MARKER} WHERE copy_id = {{copy:String}} "
+        "SETTINGS lightweight_deletes_sync = 2, enable_lightweight_delete = 1",
+        params={"copy": copy_id},
+    )
 
 
 async def copy_id(conn: Any) -> str | None:
@@ -283,16 +310,29 @@ async def copy_id(conn: Any) -> str | None:
     return None if held is None else str(held)
 
 
+# What `loom.authority` records from `--abort`'s emptying of the copy until it drops the
+# copy's id: the record keeps the deployment, which a run again checks ClickHouse against.
+ABORTING = "aborting"
+
+
 async def _bound(conn: Any, copy: Marker) -> None:
     """Refuse a Postgres that is not the marked pre-copy: a LOOM_PG_DSN naming another
-    database, or another copy of the deployment, must delete nothing there."""
+    database, or another copy of the deployment, must delete nothing there. A copy an
+    `--abort` emptied and has not finished with refuses too, naming the abort."""
     record = None
     if await conn.fetchval("SELECT to_regclass('loom.authority') IS NOT NULL"):
         record = await conn.fetchrow(
             "SELECT authority, deployment_id FROM loom.authority FOR SHARE"
         )
     held = (record["authority"], record["deployment_id"]) if record else None
-    if held != ("migrating", copy.deployment_id) or await copy_id(conn) != copy.copy_id:
+    bound = await copy_id(conn) == copy.copy_id
+    if held == (ABORTING, copy.deployment_id) and bound:
+        raise RuntimeError(
+            f"a `loom authority migrate --abort` of the pre-copy {copy.copy_id} has emptied "
+            "it and not finished: run it again, and this erasure, redaction, document purge "
+            "or org deletion then leaves the copy alone"
+        )
+    if held != ("migrating", copy.deployment_id) or not bound:
         raise RuntimeError(
             f"LOOM_PG_DSN does not name the `loom authority migrate` pre-copy "
             f"{copy.copy_id} of deployment {copy.deployment_id}: set it to the mover's "
@@ -435,6 +475,11 @@ def _user_args(
     return [org, uid, named_by, *(bound or {}).get(table, ())]
 
 
+# The user's storable spellings as the predicates of `named` bind them over the rows of the
+# copy, read on its connection: the erasure's `steps_pg.pg_people_spellings`.
+Widen = Callable[[Any, str, list[str]], Awaitable[list[str]]]
+
+
 async def forget_user(
     copy: Marker,
     org: str,
@@ -444,18 +489,19 @@ async def forget_user(
     named: Mapping[str, str],
     encoded: Mapping[str, str],
     bound: Mapping[str, Sequence[Any]],
+    widen: Widen,
 ) -> int:
     """`forget` every namespace in which the copy holds a row of `user_id`, or a row of any
     writer whose `row` names the user (`named`: the tables holding such rows, a document
     head's people or a memory head's principals, each with its predicate over the user's
-    lower-cased `spellings` as `$3` and the arguments `bound` gives it after them), found
-    under the org's lock, so a copy in flight that read them is among them. Returns those
-    rows deleted: the other rows of those namespaces go only to be copied again. A
-    namespace where the copy holds none of them is not forgotten; the next pass that copies
-    it brings its rows up to date. A spelling Postgres cannot store is kept in base64 in a
-    copied head, where no spelling matches it: while the user has one, every row holding a
-    name in base64 (`encoded`, per table of `named` whose rows can) goes too, to be copied
-    again, blanked, from ClickHouse."""
+    lower-cased `spellings` as `widen` gives them, as `$3`, and the arguments `bound` gives
+    it after them), found under the org's lock, so a copy in flight that read them is among
+    them. Returns those rows deleted: the other rows of those namespaces go only to be
+    copied again. A namespace where the copy holds none of them is not forgotten; the next
+    pass that copies it brings its rows up to date. A spelling Postgres cannot store is kept
+    in base64 in a copied head, where no spelling matches it: while the user has one, every
+    row holding a name in base64 (`encoded`, per table of `named` whose rows can) goes too,
+    to be copied again, blanked, from ClickHouse."""
     if pg.unstorable(org):
         return 0
     named_by = [s for s in spellings if not pg.unstorable(s)]
@@ -466,6 +512,7 @@ async def forget_user(
     uid = None if pg.unstorable(user_id) else user_id
     found: dict[str, int] = {}
     async with _copy(copy, org) as conn:
+        named_by = await widen(conn, org, named_by)
         for t in SCOPE_TABLES:
             for r in await conn.fetch(
                 f"SELECT namespace, count(*) AS n FROM loom.{t} WHERE org = $1 "
@@ -600,12 +647,14 @@ async def residue(
     named: Mapping[str, str],
     bound: Mapping[str, Sequence[Any]] | None = None,
     held: Sequence[tuple[str, str]] = (),
+    widen: Widen,
 ) -> dict[str, int]:
     """Rows of the scope the copy holds, per table (`copy:loom.<table>`), counted under the
     org's lock, so a copy in flight counts once it commits: for a user, a row whose `row`
-    names the user too (`named`, per table, over their lower-cased `spellings` as `$3` and
-    `bound`), as `forget_user` removes them; the rows of `held`, the (namespace, address)
-    of each document a legal hold keeps, never, as the erasure keeps them in ClickHouse."""
+    names the user too (`named`, per table, over their lower-cased `spellings` as `widen`
+    gives them, as `$3`, and `bound`), as `forget_user` removes them; the rows of `held`,
+    the (namespace, address) of each document a legal hold keeps, never, as the erasure
+    keeps them in ClickHouse."""
     arg: Any
     named_by = [s for s in spellings if not pg.unstorable(s)]
     # A value Postgres cannot store was never copied, so no row holds it, and a statement
@@ -625,6 +674,8 @@ async def residue(
     kept = [(n, u) for n, u in held if not pg.unstorable((n, u))]
     out: dict[str, int] = {}
     async with _copy(copy, org) as conn:
+        if scope_type != "namespace":
+            named_by = await widen(conn, org, named_by)
         for table in SCOPE_TABLES:
             if scope_type == "namespace":
                 args = [org, arg]

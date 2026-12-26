@@ -34,7 +34,7 @@
 import type { Agent } from "./agent.js";
 import type { OpInput } from "./client.js";
 import { sha256Hex } from "./digest.js";
-import { classed, LoomError, NotAppliedError } from "./errors.js";
+import { classed, type ErrorCategory, isErrorCategory, LoomError, NEVER_RETRIED, NotAppliedError } from "./errors.js";
 import type { OpName } from "./generated/ops.js";
 
 /** The profile digest a push source is assigned with: SHA-256 of `loom push contract 1`. */
@@ -68,9 +68,6 @@ const TAG_CHARS = 64;
 const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"]);
 // Entry statuses the commit's counts name; any other refusal counts `failed`.
 const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing"]);
-// Attention statuses of a source whose turns go on: the claim waits for its turn as for one
-// not due. Any other status waits for a person.
-const TURNS_GO_ON = new Set(["qualification_required"]);
 const NO_WEB_CRYPTO = "a push session needs Web Crypto (globalThis.crypto.subtle)";
 
 /** Who may read a document, as the owner's system lists it when `checked_at` says. */
@@ -147,11 +144,39 @@ export interface PushErrorOptions {
   cause?: unknown;
 }
 
+// The SDK's own class, `[category, retryable]`, of a push error with no wait, by its code.
+// A wait above 0 is a dependency to wait out, and a code not listed has the category of a
+// code the SDK never resends, else `internal`, and is not retryable (`pushClass`). The
+// class the server gave a failed entry wins over all of it, but for a lost claim
+// (`PushSession.failed`).
+type ErrorClass = readonly [ErrorCategory, boolean];
+const OWN_CLASS: ReadonlyMap<string, ErrorClass> = new Map<string, ErrorClass>([
+  ["EMPTY_LISTING", ["input", false]], // the caller named no document
+  ["PUSH_TURN_EXPIRED", ["input", false]], // the session has to be split
+  ["PUSH_NOT_DUE", ["configuration", false]], // the source waits for a person
+  // Their messages say to run the session again, which finds the answered documents stored.
+  ["CLAIM_LOST", ["dependency", true]],
+  ["PUSH_FAILED", ["dependency", true]],
+]);
+
+/** The SDK's own class of a push error: by the wait, then the code (`OWN_CLASS`). */
+function pushClass(code: string, retryAfterS: number): ErrorClass {
+  if (retryAfterS > 0) return ["dependency", true];
+  return OWN_CLASS.get(code) ?? [NEVER_RETRIED.get(code) ?? "internal", false];
+}
+
 /**
  * A push turn that cannot go on. `code` names why (the server's code, such as `CLAIM_LOST`
  * or `PROVIDER_UNAVAILABLE`); `retryAfterS` is the wait before running the session again,
  * 0 for none; `documents` counts the documents the server answered before it, which a
- * session run again finds stored.
+ * session run again finds stored. Its class, `category` and `retryable`, is the one the
+ * server gave the entry that failed. `CLAIM_LOST` keeps the SDK's class however it arrives,
+ * and a server that sends no class leaves it to the SDK: an error with a wait above 0 is a
+ * `dependency` one and retryable. With no wait, `EMPTY_LISTING` and `PUSH_TURN_EXPIRED` are
+ * `input`, `PUSH_NOT_DUE` is `configuration`, `CLAIM_LOST` and `PUSH_FAILED` are
+ * `dependency` and retryable, and any other code is not retryable and has the category of a
+ * code the SDK never resends, such as `configuration` for `MODEL_ENDPOINT_INSECURE`, else
+ * `internal`.
  */
 export class PushError extends LoomError {
   readonly retryAfterS: number;
@@ -161,7 +186,7 @@ export class PushError extends LoomError {
     super(message, { code: opts.code || fallbackCode, requestId: opts.requestId, cause: opts.cause });
     this.retryAfterS = opts.retryAfterS ?? 0;
     this.documents = opts.documents ?? 0;
-    classed(this, this.retryAfterS ? "dependency" : "internal", this.retryAfterS > 0);
+    classed(this, ...pushClass(this.code, this.retryAfterS));
   }
 }
 
@@ -323,9 +348,9 @@ export class PushSession {
         );
       }
       if (claimed) break;
-      // The claim names the source, so the attention it answers is that source's.
-      const attention = Array.isArray(answer.attention) ? (answer.attention as Json[]) : [];
-      const waiting = attention.find((a) => !TURNS_GO_ON.has(String(a.status)));
+      // The claim names the source, so the attention it answers is that source's, and each
+      // status in it waits for a person.
+      const waiting = Array.isArray(answer.attention) ? (answer.attention as Json[])[0] : undefined;
       if (waiting !== undefined) {
         const reason = waiting.reason ? ` (${String(waiting.reason)})` : "";
         throw new PushNotDue(
@@ -693,12 +718,18 @@ export class PushSession {
       if (left.length > 1) queue.unshift(left.slice(1));
     } else {
       const wait = Number(result.retry_after_s ?? 0);
-      throw new PushError(
+      const err = new PushError(
         `the server could not store document "${left[0]?.document_id}": ${code}; ` +
           `${this.answered()} documents were answered, run the session again` +
-          (wait ? ` after ${wait} s` : ""),
+          (wait > 0 ? ` after ${wait} s` : ""),
         { code: code || "INTERNAL_ERROR", retryAfterS: wait, documents: this.answered() },
       );
+      // The class the server gave the entry wins over the SDK's own. A lost claim keeps the
+      // SDK's: the server classes the call, which cannot pass again, and the session run
+      // again takes a new turn, as after a call refused for it.
+      const category = result.category;
+      if (isErrorCategory(category) && code !== "CLAIM_LOST") classed(err, category, result.retryable === true);
+      throw err;
     }
   }
 }

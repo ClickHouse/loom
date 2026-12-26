@@ -121,6 +121,8 @@ def asked(op: str, input: Any) -> Instants | None:
             # A window dates today's rows; a search at another time reads versions.
             "since": getattr(input, "since", None) is not None,
             "until": getattr(input, "until", None) is not None,
+            # Labels are today's, and a search at another time skips every filter.
+            "entity_type": getattr(input, "entity_type", None) is not None,
         },
     )
 

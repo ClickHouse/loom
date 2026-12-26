@@ -156,6 +156,7 @@ describe("MemoryInspector lifecycle actions", () => {
       expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", {
         include_recall_breakdown: true,
         include_shared: true,
+        with_entity_types: true,
       });
     },
   );
@@ -1311,6 +1312,7 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(vi.mocked(api.getMemory).mock.calls.at(-1)?.[2]).toEqual({
       include_recall_breakdown: true,
       include_shared: true,
+      with_entity_types: true,
     });
   });
 });

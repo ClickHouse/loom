@@ -19,9 +19,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
-from server.auth.machines import fleet_at_cached
 from server.code.app.bisect_facts import STAGE_MIN_S, _budget, _expired, _short
 from server.core.ch import plain_reads, query_tag
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_relations
 from server.knowledge.app import item_links_read
 from server.knowledge.domain.addresses import canonical

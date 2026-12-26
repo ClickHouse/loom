@@ -13,7 +13,11 @@ included:
   answer is read uncompressed, so its bound counts the bytes that are parsed.
 - A call ends by its deadline: the connection, the headers and every piece of the body.
   Each wait for a connection or for the next bytes ends by `wait_s` as well.
-- A credential is a bearer token sent to the origin alone.
+- A credential is a bearer token sent to the origin alone. An origin that answers 401
+  is asked once more only when the token's source holds another token than the one it
+  refused: a minted token it dropped, or a token file rotated since. That one retry is
+  part of the call that got the 401: it takes no step of the turn's budget share of its
+  own, and waits only the delay between requests.
 
 `Spacing` says when each request of a mapped reader may start and by when it ends, and
 `SiteTransport` is the transport a reader class sends every request through.
@@ -23,14 +27,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import copy
 import ipaddress
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Final, Literal
-from urllib.parse import unquote
+from typing import Final, Literal, Protocol
+from urllib.parse import unquote, urlencode
 
 import httpx
 
@@ -47,8 +50,6 @@ REQUEST_TIMEOUT_S: Final = 30.0
 Method = Literal["GET", "HEAD", "POST"]
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Awaitable[Address | None]]
-# The bearer token of one call, read as the call is sent, within its deadline.
-Token = Callable[[], Awaitable[str]]
 # The character sets an answer may declare, by name; any other is not decoded.
 _CHARSETS: Final = {
     "utf-8": "utf-8",
@@ -58,6 +59,16 @@ _CHARSETS: Final = {
     "latin1": "iso-8859-1",
     "windows-1252": "cp1252",
 }
+
+
+class Token(Protocol):
+    """The bearer token for a call that ends by `deadline`. `refused` is a token the
+    origin just answered 401 to: a source that keeps tokens drops it and answers
+    another, or the same one when it holds no other."""
+
+    async def __call__(self, deadline: float, refused: str = "", /) -> str: ...
+
+
 # What a status that is no success says of the one call that got it. A rate limit and an
 # outage are read first (`Answer.refuse`).
 _STATUS_CODES: Final[Mapping[int, Literal["reconnect_required", "denied", "not_found"]]] = {
@@ -73,16 +84,37 @@ def loop_time() -> float:
     return asyncio.get_running_loop().time()
 
 
+@contextlib.contextmanager
+def reader_errors() -> Iterator[None]:
+    """Raise the failure of a call to an upstream as the `ReaderError` the turn reads:
+    `timeout` for a deadline or a wait that passed, or a name that did not resolve in
+    time, and `upstream_unavailable` for any other failure of the name or the
+    connection."""
+    try:
+        yield
+    except (TimeoutError, httpx.TimeoutException):
+        raise ReaderError("timeout") from None
+    except AddressResolutionError as error:
+        code: Literal["timeout", "upstream_unavailable"] = (
+            "timeout" if error.code == "timeout" else "upstream_unavailable"
+        )
+        raise ReaderError(code) from None
+    except (httpx.HTTPError, OSError):
+        raise ReaderError("upstream_unavailable") from None
+
+
 @dataclass(slots=True)
 class _Schedule:
     """The starts of the requests to one upstream, which every spacing shared from one
     keeps: the interval between two starts, the requests that may be in flight at once
-    (None for no bound), when the next may start, and how many starts were reserved."""
+    (None for no bound), when the next may start, how many starts were reserved, and
+    when the last request started."""
 
     interval_s: float
     flights: asyncio.Semaphore | None
     next: float = -math.inf
     reserved: int = 0
+    started: float = -math.inf
 
 
 class Spacing:
@@ -92,9 +124,11 @@ class Spacing:
     A request reserves its start before it waits, so the turns a service runs at once
     keep the one pace. The start of the request reserved last is read on `clock` once
     its wait is over, so the next one is counted from the start it had, never further
-    ahead of `clock` than `interval_s`. `share` answers a spacing on the same schedule
-    that counts its own starts alone (`paced_s`). A replay of a recording, which answers
-    each request at once, is spaced with no interval and no bound."""
+    ahead of `clock` than `interval_s`; a request whose wait ended less than `interval_s`
+    after the last start, as after one that woke late, waits out the rest. `share`
+    answers a spacing on the same schedule that counts its own starts alone (`paced_s`).
+    A replay of a recording, which answers each request at once, is spaced with no
+    interval and no bound."""
 
     def __init__(
         self,
@@ -117,8 +151,8 @@ class Spacing:
     def share(self) -> Spacing:
         """A spacing on this one's schedule that counts the starts it lets alone: one
         turn's, beside the other turns of one reader class."""
-        shared = copy.copy(self)
-        shared._started = 0
+        shared = Spacing(timeout_s=self.timeout_s, clock=self.clock, sleep=self.sleep)
+        shared._schedule = self._schedule
         return shared
 
     def paced_s(self) -> float:
@@ -157,9 +191,20 @@ class Spacing:
         if start > now:
             await self.sleep(start - now)
             now = self.clock()
-            if schedule.reserved == reserved:
-                # No request reserved a later start meanwhile.
-                schedule.next = now + schedule.interval_s
+        # A clock that moved past the start reserved can read the last start too close:
+        # the request before this one woke late.
+        while now >= start and (rest := schedule.started + schedule.interval_s - now) > 0:
+            if now + rest >= deadline:
+                if schedule.reserved == reserved:
+                    # The start this request reserved goes back to the schedule.
+                    schedule.next = schedule.started + schedule.interval_s
+                raise StepSpent(rest, self.timeout_s)
+            await self.sleep(rest)
+            now = self.clock()
+        if schedule.reserved == reserved:
+            # No request reserved a later start meanwhile.
+            schedule.next = now + schedule.interval_s
+        schedule.started = now
         self._started += 1
         return min(deadline, now + self.timeout_s)
 
@@ -321,44 +366,53 @@ class PinnedOrigin:
         deadline: float,
         headers: Mapping[str, str] | None = None,
         json_body: object | None = None,
+        form: Mapping[str, str] | None = None,
         token: Token | None = None,
         media_types: frozenset[str] = frozenset(),
         every_status: bool = False,
         feed: Callable[[bytes], bool] | None = None,
     ) -> Answer:
         """The answer to `method` at `path`, a path and query of the origin, with
-        `headers` and, for a POST, `json_body`. A body is read up to `limit` bytes: a
-        200's, or with `every_status` every answer's; into the answer, or into `feed`
-        until it answers False. With `media_types`, a body of another type is not read.
-        `token` answers the bearer token sent with the request. `deadline` is on the
-        running loop's clock and bounds the whole call. A header the call sets itself,
-        the credential and the body's type among them, replaces one of `headers` in any
+        `headers` and, for a POST, `json_body` or the fields of `form`. A body is read
+        up to `limit` bytes: a 200's, or with `every_status` every answer's; into the
+        answer, or into `feed` until it answers False. With `media_types`, a body of
+        another type is not read. `token` answers the bearer token sent with the
+        request, and once more after a 401 (`Token`). `deadline` is on the running
+        loop's clock and bounds the whole call. A header the call sets itself, the
+        credential and the body's type among them, replaces one of `headers` in any
         spelling."""
         if not is_path(path):
             raise ReaderError("protocol")
-        try:
+        sent = httpx.Headers(headers)
+        body = b""
+        if json_body is not None:
+            body = json.dumps(json_body).encode()
+            sent["content-type"] = "application/json"
+        elif form is not None:
+            body = urlencode(form).encode()
+            sent["content-type"] = "application/x-www-form-urlencoded"
+        with reader_errors():
             async with asyncio.timeout_at(deadline), self._one:
                 if self._asked:
                     await self._sleep(self._delay_s)
                 self._asked = True
-                sent = httpx.Headers(headers)
+                bearer = ""
                 if token is not None:
-                    sent["authorization"] = f"Bearer {await token()}"
-                body = b"" if json_body is None else json.dumps(json_body).encode()
-                if body:
-                    sent["content-type"] = "application/json"
+                    bearer = await token(deadline)
+                    sent["authorization"] = f"Bearer {bearer}"
+                answer = await self._send(
+                    method, path, sent, body, limit, deadline, media_types, every_status, feed
+                )
+                if token is None or answer.status != 401:
+                    return answer
+                fresh = await token(deadline, bearer)
+                if fresh == bearer:
+                    return answer
+                await self._sleep(self._delay_s)
+                sent["authorization"] = f"Bearer {fresh}"
                 return await self._send(
                     method, path, sent, body, limit, deadline, media_types, every_status, feed
                 )
-        except (TimeoutError, httpx.TimeoutException):
-            raise ReaderError("timeout") from None
-        except AddressResolutionError as error:
-            code: Literal["timeout", "upstream_unavailable"] = (
-                "timeout" if error.code == "timeout" else "upstream_unavailable"
-            )
-            raise ReaderError(code) from None
-        except (httpx.HTTPError, OSError):
-            raise ReaderError("upstream_unavailable") from None
 
     async def _pin(self) -> httpx.URL:
         """The origin at the one address this turn asks."""
@@ -384,7 +438,7 @@ class PinnedOrigin:
         feed: Callable[[bytes], bool] | None,
     ) -> Answer:
         # Each wait of the transport ends by the call's deadline too.
-        left = max(deadline - asyncio.get_running_loop().time(), 0.001)
+        left = max(deadline - loop_time(), 0.001)
         # Assigned, each replaces a caller's header of that name in any spelling.
         headers["host"] = self._url.netloc.decode("ascii")
         headers["user-agent"] = AGENT

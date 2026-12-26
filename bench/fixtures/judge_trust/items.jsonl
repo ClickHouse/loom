@@ -1,0 +1,3 @@
+{"id": "cv-01", "cohort": "cohort-a", "question": "How many requests a minute does the export API allow?", "gold": {"provenance": "person_written", "by": "5a86f96414713e3d", "answer": "40 requests per minute.", "evidence": [{"namespace": "docs", "source_uri": "limits.md"}]}}
+{"id": "cv-02", "cohort": "cohort-a", "question": "Which team owns the nightly export job?", "gold": {"provenance": "person_written", "by": "d2e2637797695c21", "answer": "The data platform team owns it.", "evidence": [{"namespace": "docs", "source_uri": "owners.md"}]}}
+{"id": "cv-03", "cohort": "cohort-b", "question": "Is there an incident report for the March outage of the billing page?", "gold": {"provenance": "person_verified", "by": "5a86f96414713e3d", "no_answer": true}}

@@ -4,8 +4,9 @@ the verdict on one store answer, and how a lane shares its time. Pure: no I/O.
 
 Only positive evidence is a deletion: the store answering that it no longer has a
 transcript while it still shows the meeting series to the source's credential, or that it
-deleted a meeting transcript or holds it in the trash. Absence from a listing window, a
-refusal, a rate limit or a server error never is.
+deleted a meeting transcript or a recording's files or holds them in the trash. Absence
+from a listing window, a refusal, a rate limit, a server error or an answer the store's
+reference does not define never is.
 
 The state row is one `loom.code_index_state` row per source,
 `knowledge_source_store_check:<name>`, its value the source id it was written for. The
@@ -43,7 +44,9 @@ ShownState = Literal["none", "running", "done", "failed", "stale"]  # the wire's
 CHECK_STATES: tuple[StateName, ...] = get_args(StateName)
 VERDICTS = ("present", "missing", "unknown")
 ABSENT = ("no_transcript", "not_found")  # the store's answers that may be a deletion
-DELETED = "deleted"  # the store's answer that is one: a meeting transcript deleted or trashed
+# The store's answer that is one: a meeting transcript, or a recording's files, deleted or
+# in the trash.
+DELETED = "deleted"
 UNREADABLE = "Loom couldn't read this check; check again."
 CREDENTIAL_REFUSED = "Zoom refused the credential: rotate it."
 NOTHING_VISIBLE = "Zoom no longer shows this source's meetings to its credential."
@@ -153,7 +156,8 @@ def verdict(answer: str, *, series_visible: bool) -> str:
     """present, missing or unknown, from the store's answer about one recording
     (`recording.recording_state`) or meeting transcript (`meeting_transcript_state`): no
     transcript or no recording is a deletion only while the store still shows the meeting
-    series to the credential; a meeting transcript deleted or trashed is one at once."""
+    series to the credential; a meeting transcript or recording files deleted or trashed
+    is one at once."""
     if answer == "present":
         return "present"
     if answer == DELETED or (answer in ABSENT and series_visible):

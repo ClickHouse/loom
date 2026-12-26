@@ -664,7 +664,7 @@ async def test_an_upgrade_that_does_not_take_is_refused(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, 8])
 async def test_initializer_upgrades_a_version_one_record_after_creating_its_tables(
     env, monkeypatch, version
 ):
@@ -672,6 +672,7 @@ async def test_initializer_upgrades_a_version_one_record_after_creating_its_tabl
     await app.initialize(ch, "team", OWNER)
     upgrades = version < app.SCHEMA_VERSION
     assert "CREATE TABLE IF NOT EXISTS feed_providers" in events
+    assert "CREATE TABLE IF NOT EXISTS feed_retention" in events
     # an older record's item tables gain `upstream_id` before the views that read it
     sql = [str(event) for event in events]
     added = sql.index(
@@ -686,7 +687,7 @@ async def test_initializer_upgrades_a_version_one_record_after_creating_its_tabl
     assert app.store.repositories.await_count == int(version < 6)
     if upgrades:
         # The current version's marker follows every table, feed_providers included.
-        assert events[-1] == app.SCHEMA_VERSION == 7
+        assert events[-1] == app.SCHEMA_VERSION == 8
     assert env.marks[-1] is False
 
 

@@ -7,8 +7,10 @@ the real `loom.chunks`, whose lower-case text columns and text indexes the terms
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -16,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from server.core import errors
+from server.core import bm25, errors
 from server.core.cursor_envelope import filters_digest
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
@@ -42,7 +44,7 @@ from server.knowledge.domain.search_match import MATCH_ALL_MAX_TOKENS, inner_tok
 from server.knowledge.store import lexical, source_candidates
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, Statement
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -72,7 +74,12 @@ def _chunk(uri: str, content: str, *, context: str = "runbook", namespace: str =
 
 def _local(*chunks: str) -> LocalCH:
     return LocalCH(
-        "SET enable_quantized_codec = 1", ddl("chunks"), ddl("chunk_supersessions"), *chunks
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
+        *chunks,
+        COPIED_CHUNKS,
     )
 
 
@@ -96,7 +103,8 @@ def _found(q: HybridSearchQuery, *chunks: str) -> set[str]:
 
 
 class _Recorder:
-    """A ClickHouse client that answers no row and records each statement with its
+    """A ClickHouse client that answers no row, and no key to a count of the keys a
+    filtered scan ranks the copy rows of, and records each statement with its
     parameters and per-statement settings."""
 
     def __init__(self) -> None:
@@ -110,7 +118,7 @@ class _Recorder:
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {}), settings))
-        return []
+        return [{"n": 0}] if "SELECT count() AS n" in sql else []
 
 
 def _input(**fields: Any) -> KnowledgeSearchInput:
@@ -179,6 +187,26 @@ async def test_more_tokens_than_the_bound_is_refused(monkeypatch: pytest.MonkeyP
     await ks.handle_knowledge_search(_input(query=" ".join(words[1:]), match="all", **served))
     await ks.handle_knowledge_search(_input(query=over, **served))
     assert len(_chunk_reads(ch)) == 2
+
+
+async def test_a_run_written_without_spaces_counts_as_its_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound counts a Chinese sentence's words as ICU finds them, the words each of
+    its terms tests: fails when eight sentences written as one run of 57 words pass it as
+    one word, or when four of them, 31 words, are refused."""
+    ch = _handler(monkeypatch)
+    fixture = Path(__file__).with_name("fixtures") / "unspaced_sentences.json"
+    sentences = [s["text"] for s in json.loads(fixture.read_text())["zh"]]
+    over, under = "".join(sentences), "".join(sentences[:4])
+    assert len(bm25.query_tokens(over, min_len=bm25.MIN_TERM_LEN)) > MATCH_ALL_MAX_TOKENS
+    assert len(bm25.query_tokens(under, min_len=bm25.MIN_TERM_LEN)) <= MATCH_ALL_MAX_TOKENS
+    with pytest.raises(errors.TooManyTokensError):
+        await ks.handle_knowledge_search(_input(query=over, match="all", namespaces=["n"]))
+    assert ch.calls == []
+    served = {"search_mode": "lexical", "order": "recent", "namespaces": ["n"]}
+    await ks.handle_knowledge_search(_input(query=under, match="all", **served))
+    assert len(_chunk_reads(ch)) == 1
 
 
 # --- match: all ----------------------------------------------------------------------
@@ -259,7 +287,8 @@ def test_contains_is_a_parameter_never_spliced() -> None:
     asyncio.run(lexical_search(q, ch=ch))
     asyncio.run(keys_search(q, ch=ch))
     asyncio.run(recent_page(_q(contains=HOSTILE, recent=True), ch=ch))
-    assert len(ch.calls) == 4
+    # The vector leg counts the keys its filter selects, then ranks their copy rows.
+    assert len(ch.calls) == 5
     for sql, params, _settings in ch.calls:
         assert HOLDS_NEEDLE in sql
         assert params["needle"] == HOSTILE
@@ -373,7 +402,7 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
     assert not plan.failed
 
     statements = [(sql, params) for sql, params, _settings in ch.calls] + opened
-    assert len(statements) == 6 + 4
+    assert len(statements) == 7 + 4
     for sql, params in statements:
         for term in (*terms, *needle):
             assert term in sql

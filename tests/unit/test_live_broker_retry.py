@@ -20,6 +20,7 @@ from server.knowledge.app import live_provider_search
 from server.live.app import broker
 from server.live.domain.model import EngineAnswer, Leg, LegContext, LegFailure, Runner
 from server.settings import settings
+from tests.fixtures.live.audit import drained
 from tests.fixtures.live.engine import Answer, Fail, RateLimit, ScriptedEngine
 from tests.fixtures.live.registrations import leg, reach, registration
 
@@ -46,8 +47,7 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 async def _run(engine: Any, reg: Any = None, seconds: float = 3) -> Any:
     one = leg(reg or registration(), engine)
     [result] = await broker.run([one], time.monotonic() + seconds, reach())
-    while pending := [t for t in broker._TASKS if not t.done()]:
-        await asyncio.gather(*pending, return_exceptions=True)
+    await drained()
     return result
 
 

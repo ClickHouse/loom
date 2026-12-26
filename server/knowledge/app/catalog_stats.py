@@ -41,9 +41,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, get_args
 
-from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
-from server.core import ch
+from server.core import ch, instances
 from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_tags, conformance, slack_sources
@@ -93,7 +92,7 @@ async def require_stats_fleet() -> bool:
     """Whether every live replica runs the stats table's migration, so every build that
     erases a namespace deletes its rows. Until then nothing is written. Heartbeats that
     could not be read raise, so the pass notes the failure rather than skip in silence."""
-    upgraded = await machines.fleet_state(ch.get_client(), catalog_store.STATS_MIGRATION)
+    upgraded = await instances.fleet_state(ch.get_client(), catalog_store.STATS_MIGRATION)
     if upgraded is None:
         raise BackendUnavailableError("the replicas' heartbeats could not be read")
     return upgraded

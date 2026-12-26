@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Container
 from dataclasses import dataclass
 from math import sqrt
 
@@ -27,11 +28,16 @@ def support(n: Neighborhood) -> dict[str, float]:
                 best[v] = max(best.get(v, 0), weight * second / 3)
         for v, score in best.items():
             scores[v].append(score)
-    return {
-        v: sum(parts) * (1.25 if v in n.bridges else 1) / sqrt(1 + n.degree[v])
-        for v, parts in scores.items()
-        if len(parts) > 1
+    values = {
+        v: sum(parts) / sqrt(1 + n.degree[v]) for v, parts in scores.items() if len(parts) > 1
     }
+    # Put supported connectors above incidental shared neighbors on the graph
+    # signal alone. The caller still blends this with the original retrieval order.
+    shared = values.keys() - n.bridges - set(n.seeds)
+    ceiling = max((values[v] for v in shared), default=0.0)
+    for v in values.keys() & n.bridges:
+        values[v] += ceiling
+    return values
 
 
 def personalized(n: Neighborhood, *, weighted: bool) -> dict[str, float]:
@@ -67,7 +73,7 @@ def connections(seeds: list[str], calls: dict[tuple[str, str], str], *, limit: i
         weight = 1.0 if tier == "scip" else 0.65
         a[v] = b[u] = max(a.get(v, 0), weight)
     degree = {u: len(v) for u, v in neighbors.items()}
-    bridges = _bridges(seeds, neighbors, calls)
+    bridges = directed_bridges(seeds, neighbors, calls)
     if all(n <= limit for n in degree.values()):
         return Neighborhood(neighbors, seeds, degree, bridges)
 
@@ -92,23 +98,41 @@ def connections(seeds: list[str], calls: dict[tuple[str, str], str], *, limit: i
                     following.append(v)
                 adjacent[u][v] = adjacent[v][u] = weights[v]
         frontier = following
-    return Neighborhood(adjacent, seeds, degree, _bridges(seeds, adjacent, calls), partial=True)
+    return Neighborhood(
+        adjacent, seeds, degree, directed_bridges(seeds, adjacent, calls), partial=True
+    )
 
 
-def _bridges(
-    seeds: list[str], adjacent: dict[str, dict[str, float]], calls: dict[tuple[str, str], str]
+def directed_bridges(
+    seeds: list[str], adjacent: dict[str, dict[str, float]], calls: Container[tuple[str, str]]
 ) -> set[str]:
-    return {
-        u
-        for u, neighbors in adjacent.items()
-        if any(
-            a != b and (a, u) in calls and (u, b) in calls
-            for a in seeds
-            if a in neighbors
-            for b in seeds
-            if b in neighbors
-        )
-    }
+    """Interior nodes of shortest directed routes in the two-hop neighborhoods."""
+    roots = set(seeds)
+    bridges: set[str] = set()
+    for root in seeds:
+        # Traverse through other matches. A route through a third seed can be
+        # shorter than a detour through two candidate functions.
+        parents: dict[str, set[str]] = defaultdict(set)
+        seen = {root}
+        frontier = {root}
+        ends: set[str] = set()
+        for _ in range(4):  # at most two hops on either side of a meeting
+            following: set[str] = set()
+            for u in frontier:
+                for v in adjacent[u]:
+                    if v not in seen and (u, v) in calls:
+                        parents[v].add(u)
+                        following.add(v)
+            ends.update(following & roots)
+            seen.update(following)
+            frontier = following
+            if not frontier:
+                break
+        # Traverse the predecessor DAG once, without enumerating paths.
+        while ends:
+            ends = {u for v in ends for u in parents[v] if u != root}
+            bridges.update(ends - roots)
+    return bridges
 
 
 def blend(
@@ -116,7 +140,10 @@ def blend(
 ) -> list[str]:
     """Mix normalized graph relevance with reciprocal rank. Protect exact matches."""
     peak = max(values.values(), default=1.0)
-    weights = {u: 1 / (i + 1) for i, u in enumerate(base)}
+    # Exact matches already occupy the first slots when graph evidence is present.
+    # Charge those slots before computing the reciprocal rank of a partial match.
+    prior = sorted(base, key=lambda u: u not in exact) if values else base
+    weights = {u: 1 / (i + 1) for i, u in enumerate(prior)}
     candidates = (weights.keys() | values.keys()) - exact
     scores = {
         u: (weights.get(u, 0) + 0.65 * values.get(u, 0) / peak) * (1 - 0.3 * discounts.get(u, 0))

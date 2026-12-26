@@ -408,7 +408,21 @@ async def test_governance_lists_sources_live_sources_trackers_then_holds(monkeyp
         "live.source.list",
         "acme",
         "team",
-        {"sources": [{"name": "metrics", "engine": "clickhouse", "host": None}]},
+        {
+            "sources": [
+                {
+                    "name": "metrics",
+                    "engine": "clickhouse",
+                    "host": None,
+                    "tier": "production",
+                    "tier_check": {
+                        "state": "mismatch",
+                        "tier": "production",
+                        "deployment_tier": "staging",
+                    },
+                }
+            ]
+        },
     )
     world.serve(
         "tracker.source.list",
@@ -436,13 +450,22 @@ async def test_governance_lists_sources_live_sources_trackers_then_holds(monkeyp
         ("issues", "tracker.example.com"),
     ]
     assert "upstream_host" not in sources[1]
+    # A live source's tier check reaches the file as the listing serves it.
+    assert (sources[1]["tier"], sources[1]["tier_check"]["state"]) == ("production", "mismatch")
     assert holds == [{"hold_id": "h1", "namespace": "team", "state": "active"}]
     asked = [args for name, _, ns, args in world.calls if name == "knowledge.legal_hold.list"]
     assert (asked[0]["include_released"], asked[0]["limit"]) == (True, 200)
     # The live listing is asked for the fields a row keeps, so it reads no operation,
     # breaker, rate or pending spec, in its one largest page.
     [live] = [args for name, _, _, args in world.calls if name == "live.source.list"]
-    assert live["fields"] == ["name", "source_id", "engine", "credential_mode", "host"]
+    assert live["fields"] == [
+        "name",
+        "engine",
+        "credential_mode",
+        "host",
+        "tier",
+        "tier_check",
+    ]
     assert live["limit"] == 1000
     # The estimate is a row a namespace in scope, and reads no listing.
     world.calls.clear()

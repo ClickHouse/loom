@@ -79,14 +79,17 @@ function serve(
     preview?: Handler;
     assign?: Handler;
     add?: Handler;
-    lists?: "pending" | "enforced";
+    lists?: "off" | "pending" | "enforced";
     hooks?: Handler;
   } = {},
 ) {
   const byPath: Record<string, Handler | undefined> = {
     "/v1/connection.list": () => ({ connections: [] }),
     "/v1/webhook.list": handlers.hooks,
-    "/v1/ops.capabilities": () => ({ access_lists: handlers.lists ?? "pending" }),
+    "/v1/ops.capabilities": () =>
+      handlers.lists === "off"
+        ? { access_lists: "enforced", mirrored_sources: false }
+        : { access_lists: handlers.lists ?? "pending", mirrored_sources: true },
     [ADD]: handlers.add,
     [PREVIEW]: handlers.preview,
     [ASSIGN]: handlers.assign,
@@ -834,6 +837,18 @@ describe("assigning a source to a worker subject from Add a source", () => {
   describe("who reads the copies", () => {
     const MIRRORED = "Only the people each document's list names";
     const mirroredRadio = () => screen.getByRole("radio", { name: MIRRORED });
+
+    // Fails when a source can be made mirrored while the deployment has mirrored sources
+    // off, which the server refuses, or the reason names the replicas instead.
+    it("with mirrored sources off the choice is listed, unavailable, and says so", async () => {
+      serve({ preview: () => previewed(), lists: "off" });
+      open();
+      await choose();
+      await waitFor(() => expect(sent("/v1/ops.capabilities")).toHaveLength(1));
+      expect(describedBy(mirroredRadio())).toBe("Needs mirrored sources, which this deployment has off");
+      await userEvent.click(mirroredRadio());
+      expect(mirroredRadio()).not.toBeChecked();
+    });
 
     // Fails when a source can be made mirrored before every replica stores lists, or the
     // choice is hidden instead of saying why it is not offered.

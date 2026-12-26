@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from datetime import date, timedelta
 from typing import Any, Protocol
 
@@ -108,6 +110,39 @@ def reader(input: Any) -> str:
     return recall_credit.current_named_consumer() or agent
 
 
+# A pack embedded in another reply needs the enclosing text to fit as well.
+_PackCheck = Callable[[str, Callable[[], None]], None]
+_pack_check: ContextVar[_PackCheck | None] = ContextVar("pack_check", default=None)
+
+
+def embedding_pack() -> bool:
+    """The enclosing reply takes the complete rendered pack or omits it."""
+    return _pack_check.get() is not None
+
+
+@contextmanager
+def embedded_pack(check: Callable[[str], None]) -> Iterator[Callable[[], None]]:
+    """Check the rendered text before committing receipts. Record the read only
+    when the outer reply includes it, with the scope and consumer of the pack."""
+    pending: list[Callable[[], None]] = []
+
+    def hold(rendered: str, record: Callable[[], None]) -> None:
+        check(rendered)
+        context = copy_context()
+        pending.append(lambda: context.run(record))
+
+    def release() -> None:
+        for record in pending:
+            record()
+
+    token = _pack_check.set(hold)
+    try:
+        yield release
+    finally:
+        _pack_check.reset(token)
+        pending.clear()
+
+
 def records_served[I: _AgentRead, O](
     keys_of: Callable[[I, O], Keys],
 ) -> Callable[[Callable[[I], Awaitable[O]]], Callable[[I], Awaitable[O]]]:
@@ -122,14 +157,22 @@ def records_served[I: _AgentRead, O](
             if continues(input):
                 # A later page of a cut answer: the first page wrote every key of it.
                 return out
-            try:
-                keys = keys_of(input, out)
-                if keys:
-                    agent = reader(input)
-                    if agent:
-                        schedule_served(input.org, agent, keys)
-            except Exception as e:  # noqa: BLE001 — a served row must not fail the read
-                log.warning("served keys of %s failed (non-fatal): %s", handler.__name__, e)
+
+            def record() -> None:
+                try:
+                    keys = keys_of(input, out)
+                    if keys:
+                        agent = reader(input)
+                        if agent:
+                            schedule_served(input.org, agent, keys)
+                except Exception as e:  # noqa: BLE001 — a served row must not fail the read
+                    log.warning("served keys of %s failed (non-fatal): %s", handler.__name__, e)
+
+            hold = _pack_check.get() if keys_of is rendered_rows else None
+            if hold is None:
+                record()
+            else:
+                hold(getattr(out, "rendered", ""), record)
             return out
 
         return handle

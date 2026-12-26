@@ -86,6 +86,7 @@ from server.knowledge.app import (
     contract_view,
     mirrors,
     mode_advice,
+    source_passes,
     sync_health,
 )
 from server.knowledge.app import source_access as access
@@ -144,9 +145,10 @@ CHAIN_MAX_S = 3_600
 NAMESPACES_AT_ONCE = 4  # not a setting: namespaces one answer reads at once
 # The parts the contract view fills.
 _CONTRACT_PARTS: tuple[CatalogField, ...] = ("mode", "capabilities", "data_sets", "contract")
-# The parts `fields: []` leaves out: the contract repeats the mode, capabilities and data
-# sets, so a card carries it only when `fields` names it.
-_ASKED_ONLY: frozenset[CatalogField] = frozenset({"contract"})
+# The parts `fields: []` leaves out, each carried only when `fields` names it: the
+# contract repeats the mode, capabilities and data sets, and the progress reads every
+# namespace's pass records.
+_ASKED_ONLY: frozenset[CatalogField] = frozenset({"contract", "progress"})
 REPOSITORY_KIND = "repository"  # a repository document set's kind
 # The input fields a refusal of a budget too small offers to narrow the answer by.
 NARROW = ("sources", "kinds", "fields", "include_items")
@@ -1078,6 +1080,21 @@ async def _namespace_cards(
         out.cards.append(built.card)
         if built.line is not None:
             out.lines.append(Line(namespace, src.name, built.line))
+    if want.has("progress") and details is not None:
+        covered = await source_passes.coverage(
+            org,
+            namespace,
+            srcs,
+            held,
+            mirror_figures_shown=viewer.platform_admin,
+            op=OP,
+            sync_block_shown=(),  # a card carries no last good pass
+            admitted={card.name: card.documents for card in out.cards},
+        )
+        for card in out.cards:
+            # The card's own engine word: a card never says how a worker or a crawl reads
+            # its source.
+            card.progress = covered[card.name].progress.model_copy(update={"engine": card.engine})
     return out
 
 
@@ -1396,7 +1413,9 @@ async def _sets(
 
 def _filters(input: KnowledgeCatalogInput, namespaces: Sequence[str], auth: AuthInfo | None) -> str:
     """The digest a cursor is bound to: the request's filters, the namespaces read in
-    their order, and who asks, so a cursor another principal replays is refused."""
+    their order, and who asks with the audience it reads for (`principal_of`), so a cursor
+    another principal replays, or the same one under another audience or none, is
+    refused."""
     return filters_digest(
         {
             "org": input.org,
@@ -1413,9 +1432,17 @@ def _filters(input: KnowledgeCatalogInput, namespaces: Sequence[str], auth: Auth
 
 def _arguments(input: KnowledgeCatalogInput, cursor: str) -> dict[str, Any]:
     """The arguments of the call that reads on: the request's own, less the org the
-    caller's token names, at `cursor`."""
-    sent = input.model_dump(mode="json", exclude_defaults=True, exclude={"org", "cursor"})
-    return {**sent, "namespace": input.namespace, "cursor": cursor}
+    caller's token names, at `cursor`, and the `audience` the request named by its
+    argument, header or token (`reach.sent_argument`), which the cursor's digest binds."""
+    sent = input.model_dump(
+        mode="json", exclude_defaults=True, exclude={"org", "cursor", "audience"}
+    )
+    return {
+        **sent,
+        **reach.sent_argument(),
+        "namespace": input.namespace,
+        "cursor": cursor,
+    }
 
 
 def _without_entries(

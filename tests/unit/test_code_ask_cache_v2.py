@@ -518,7 +518,7 @@ class _Indexed(ChunkRepo, _Repo):
     async def prs_by_number(self, org: str, ns: str, nums: list[int], **_: Any) -> dict:
         return {}
 
-    async def prs_linking_issue(self, org: str, ns: str, nums: list[int], **_: Any) -> list:
+    async def prs_among(self, org: str, ns: str, nums: list[int], **_: Any) -> list:
         return []
 
 

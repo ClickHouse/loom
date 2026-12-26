@@ -6,7 +6,9 @@ A failed send is logged and reported as not sent: the invitation stands, and who
 it copies the link instead, the grant stands untold, or the request waits in the
 dashboard. A removal of documents for good tells the namespace's admins which source lost
 how many documents and why, never a title, an address or who asked: the removal is recorded
-first, and a failed send leaves it standing."""
+first, and a failed send leaves it standing. An erasure that reached the copies of a table
+or push source tells the account that assigned the source how many, and the erasure's id,
+so the owner erases its own raw records; the receipt records whether the mail went."""
 
 from __future__ import annotations
 
@@ -183,6 +185,23 @@ def _privacy_removal(
     return msg
 
 
+def _owner_notice(
+    to: str, *, source: str, namespace: str, documents: int, erasure_id: str, url: str
+) -> EmailMessage:
+    """That an erasure reached `documents` copies of `source`, the erasure's id and that the
+    owner's raw records are the owner's to erase; never a title, an address or a person."""
+    named = fits_namespace(namespace)
+    msg = _addressed(to, f"Erasure notice for the source {source} on Loom")
+    where = f"the Loom namespace {namespace}" if named else "a Loom namespace"
+    said = (
+        f"An erasure in Loom reached {_documents(documents)} copied from the source {source} "
+        f"in {where}. Loom erases only what it stores: the raw records the source copied "
+        "remain in your system, and are yours to erase."
+    )
+    msg.set_content(f"{said}\n\nThe erasure's id: {erasure_id}\n\nThe namespace in Loom:\n{url}\n")
+    return msg
+
+
 def _documents(n: int) -> str:
     return f"{n} document" + ("" if n == 1 else "s")
 
@@ -295,6 +314,23 @@ async def send_privacy_removal(
     return await _deliver(
         lambda: _privacy_removal(
             to, source=source, namespace=namespace, counts=counts, reason=reason, url=url
+        )
+    )
+
+
+async def send_owner_notice(
+    to: str, *, source: str, namespace: str, documents: int, erasure_id: str, url: str
+) -> bool:
+    """Tell `to`, the verified address of the account that assigned `source`, that an
+    erasure reached `documents` of its copies; True when the mail server took it."""
+    return await _deliver(
+        lambda: _owner_notice(
+            to,
+            source=source,
+            namespace=namespace,
+            documents=documents,
+            erasure_id=erasure_id,
+            url=url,
         )
     )
 

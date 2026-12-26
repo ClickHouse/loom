@@ -29,7 +29,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckInput,
     KnowledgeCitationsCheckOutput,
 )
-from server.knowledge.api.models_discussion import DiscussionHit, Turn
+from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit, Turn
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.api.models_grep import GrepLine
 from server.knowledge.api.models_knowledge import (
@@ -57,11 +57,13 @@ from server.knowledge.app import (
     field_masking,
     ingest,
     ingest_jobs,
+    item_labels,
     sources,
     synthesize,
 )
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.domain.discussion import CitedSpan
+from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
 from server.knowledge.domain.hidden_text import Served
@@ -388,6 +390,34 @@ async def test_a_fetch_whose_text_holds_no_value_keeps_its_digest(world: Classed
     await field_masking.mask_document(ORG, out, ("support", "t/1"))
     assert out.content == "Ticket text." and out.content_sha256 == "0" * 64
     assert out.facets == {"customer": [MASKED], "priority": ["high"]}
+
+
+@pytest.mark.parametrize(("past_start", "machine"), [(0, False), (1, True)])
+async def test_a_program_turn_moves_with_the_masked_text_a_page_counts(
+    world: ClassedWorld, past_start: int, machine: bool
+) -> None:
+    """A masked value shorter than the one it replaces comes before the bot's turn. A page
+    of the masked text that ends at the turn's start serves none of it, and one that ends a
+    character past its start serves part of it, so only that page is machine-authored."""
+    world.value("t/1", "ACME-1234")
+    text = "Ana: ACME-1234 is late.\nBot: Filed it."
+    bot = text.index("Bot")
+    out = _fetched(text)
+    out.discussion = DiscussionDocument(
+        kind="chat",
+        time_precision="turn",
+        turns=[
+            Turn(turn_id=1, speaker="Ana", char_start=0, char_end=bot - 1),
+            Turn(turn_id=2, speaker="Bot", author_kind="bot", char_start=bot, char_end=len(text)),
+        ],
+    )
+    out.discussion._machine_spans = ((bot, len(text)),)
+    await field_masking.mask_document(ORG, out, ("support", "t/1"))
+    assert out.content == f"Ana: {MASKED} is late.\nBot: Filed it." and out.discussion
+    turn = out.discussion.turns[1]
+    assert out.content[turn.char_start : turn.char_end] == "Bot: Filed it."
+    out.range = TextRange(char_start=0, char_end=turn.char_start + past_start)
+    assert item_labels.served_by_machine(out) is machine
 
 
 def _draft(title: str, content: str) -> DraftOut:
@@ -1118,7 +1148,9 @@ MASKING_OPS = {
 # `knowledge.query` first reads which of its items the caller reads (`_live_items`).
 REFUSING_READS: dict[str, dict[str, Any]] = {
     "knowledge.inspect": {},
+    "knowledge.dedup_list": {},
     "knowledge.source.inspect": {"name": "tickets"},
+    "knowledge.source.held": {"name": "tickets"},
     "knowledge.query": {"datasets": [{"source_uri": "t/1", "dataset_id": "d1"}]},
     "insights.query": {"sql": "SELECT title FROM documents"},
 }
@@ -1196,6 +1228,43 @@ async def test_a_caller_who_reads_the_class_or_an_item_with_no_value_is_not_refu
     world.held["support"] = Held(False, frozenset({"customer_id"}))
     await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
     await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+
+
+async def test_each_field_class_refusal_names_the_grants_that_may_lack_the_class(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a `field_class_not_granted` refusal says the caller's grant lacks the
+    class, or names a value: a request reads a class only where each of its parties does,
+    so each of the four names the grants that may lack it and not which one does."""
+    world.value("t/1", VALUE)
+    with pytest.raises(AuthInsufficientError) as hidden:
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    masking = await field_masking.masking_for(ORG, ["support"])
+    with pytest.raises(AuthInsufficientError) as filtered:
+        field_masking.refuse_hidden_filters(
+            masking, [FacetPredicate(field="customer", values=(VALUE,))]
+        )
+    with pytest.raises(AuthInsufficientError) as computed:
+        await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None
+    refusals = [hidden.value, filtered.value, computed.value, field_masking.original_refused(item)]
+    grants = (
+        "yours",
+        "a bot or trusted caller the request runs through",
+        "the audience it reads for",
+    )
+    for refused in refusals:
+        assert refused.status_code == 403
+        assert field_masking._GRANT_STEP in refused.message and "customer_id" in refused.message
+        assert all(w in refused.message for w in grants)
+        assert not any(w in refused.message for w in ("your access", "your grant", VALUE))
+    assert [r.extra for r in refusals] == [
+        {"reason": "field_class_not_granted"},
+        {"reason": "field_class_not_granted", "field": "customer"},
+        {"reason": "field_class_not_granted"},
+        {"reason": "field_class_not_granted"},
+    ]
 
 
 async def test_a_read_that_masks_nothing_refuses_an_admin_whose_audience_lacks_a_class(

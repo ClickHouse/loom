@@ -106,7 +106,11 @@ def _wire(
         def __init__(self, auth: AuthInfo, org: str) -> None:
             self.org = org
 
-        async def admits(self, namespace: str, role: Role) -> bool:
+        async def admits(
+            self, namespace: str, role: Role, *, administers_access: bool = False
+        ) -> bool:
+            # The check grants.approve makes, which administers access.
+            assert administers_access
             checked.append((self.org, namespace, role))
             return namespace in admitted
 
@@ -249,18 +253,26 @@ async def test_an_org_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
 
 
 @pytest.mark.asyncio
-async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_admins_list(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("roles", "listed"),
+    [
+        ((Role.ORG_ADMIN,), ["secret", "orphan", "team"]),
+        ((Role.ADMIN,), ["orphan", "team"]),
+    ],
+)
+async def test_the_gate_lists_a_restricted_namespace_with_no_admin_to_an_org_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, roles: tuple[Role, ...], listed: list[str]
 ) -> None:
-    """No org authority reaches a restricted namespace, so the real gate leaves its request
-    off the list (the statement leaves out what the directory restricts; the repository
-    config restricts too): to an org admin who may not know the name, it would confirm
-    it."""
+    """The statement reads a restricted namespace with no admin too, and the real gate
+    decides it: it admits an org admin's own token as the namespace's admin, as
+    grants.approve admits it there (`authz._administers_access`), and keeps the request
+    off a flat admin's list, since no claim reaches a restricted namespace and to that
+    caller the row would confirm the name."""
     import server.identity.app.namespace_classification as nc
 
     _wire(
         monkeypatch,
-        _token(),
+        _token(roles=roles),
         [
             _TEAM,
             _request("secret", "dan", datetime(2026, 9, 18, 13)),
@@ -275,7 +287,7 @@ async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_ad
         out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     finally:
         nc.reset()
-    assert [(r.namespace, r.has_admin) for r in out.rows] == [("orphan", False), ("team", True)]
+    assert [r.namespace for r in out.rows] == listed
 
 
 @pytest.mark.asyncio
@@ -839,12 +851,13 @@ def test_platform_authority_reaches_past_the_claim_in_a_tenant_org_only(org: str
 async def test_the_statement_on_clickhouse_local() -> None:
     """The one pass on real SQL. `boss` administers `own`, so its requests (a join and an
     elevation) carry `has_admin`. A claim of None adds the requests on namespaces with no
-    live admin (`orphan`'s admin grant is revoked), a claim of names those within it and
-    a claim of [] none, never on a directory row that is restricted, inactive or missing,
-    never boss's own request, and never on a namespace someone else administers; a
-    namespace boss administers is read with no directory row (`bare`). `within` reads its
-    namespaces alone. A full window's cursor starts the next after its last row, requests
-    in the same second ordered by namespace, then subject."""
+    live admin (`orphan`'s admin grant is revoked; `secret` is restricted, which the gate
+    decides), a claim of names those within it and a claim of [] none, never on a
+    directory row that is inactive or missing, never boss's own request, and never on a
+    namespace someone else administers; a namespace boss administers is read with no
+    directory row (`bare`). `within` reads its namespaces alone. A full window's cursor
+    starts the next after its last row, requests in the same second ordered by namespace,
+    then subject."""
     from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
     if CLICKHOUSE is None:
@@ -903,8 +916,9 @@ async def test_the_statement_on_clickhouse_local() -> None:
 
     own = [("own", "hal", True), ("own", "req", True), ("bare", "jo", True)]
     noon = [("other", "kim", False), ("orphan", "ivy", False), ("orphan", "bob", False)]
+    every = [("secret", "dan", False), *noon, ("other", "fay", False), *own]
     assert await read([]) == own
-    assert await read(None) == [*noon, ("other", "fay", False), *own]
+    assert await read(None) == every
     assert await read(["orphan"]) == [*noon[1:], *own]
     assert await read(None, within=["bare", "orphan"]) == [*noon[1:], ("bare", "jo", True)]
     assert await read(None, within=[]) == []
@@ -918,7 +932,7 @@ async def test_the_statement_on_clickhouse_local() -> None:
         paged += [(r.namespace, r.subject) for r in rows]
         if after is None:
             break
-    assert paged == [(n, s) for n, s, _ in [*noon, ("other", "fay", False), *own]]
+    assert paged == [(n, s) for n, s, _ in every]
 
 
 def test_a_request_read_without_has_admin_is_an_error_not_an_administered_one() -> None:

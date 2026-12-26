@@ -187,7 +187,7 @@ def test_every_write_feeding_head_read_is_strong() -> None:
         restore_mod._read_restorable,
         restore_mod._standing,
         _memory_lock._head,
-        _memory_curation.redact_version,
+        _memory_curation.live_head,
         memory_apply.resolve,
         memory_move._load_source,
         memory_move._destination_id,

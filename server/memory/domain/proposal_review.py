@@ -9,11 +9,13 @@ from typing import Any
 
 from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_row_value, sha256_value
+from server.core.naming import key_names, target_of
 
 _permits: ContextVar[frozenset[tuple[Any, ...]]] = ContextVar(
     "proposal_review_permits", default=frozenset()
 )
 _PENDING = frozenset({"proposed"})
+_Key = tuple[str, str, str, str, str, str]  # `rows.IdentityKey`
 _SERVED = frozenset({"active", "conflicted"})
 
 
@@ -22,10 +24,27 @@ def row_field(row: Any, name: str) -> Any:
 
 
 def row_identity(row: Any) -> tuple[str, ...]:
-    return tuple(
-        str(row_field(row, c) or "-")
+    """The identity key of a row, as the store reads heads by it (`rows.identity_key`): an
+    empty name is its own, and only a column the row lacks reads as '-'."""
+    named = (
+        row_field(row, c)
         for c in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
     )
+    return tuple("-" if name is None else str(name) for name in named)
+
+
+def rule_scope(row: Any) -> tuple[str, str]:
+    """The (org, namespace) whose rules judge `row`. A derived shadow has none of its own:
+    its rows answer to its target's."""
+    return str(row_field(row, "org")), target_of(str(row_field(row, "namespace")))
+
+
+def other_name(key: tuple[str, ...]) -> _Key:
+    """The identity key `key` has under the other of its two names: a target's under the
+    derived shadow, and a shadow's under the target."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    [other] = (name for name in key_names(namespace) if name != namespace)
+    return org, other, agent, user_id, session_id, memory_key
 
 
 def served_sha256(row: Any) -> str:

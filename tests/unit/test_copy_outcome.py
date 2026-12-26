@@ -1,7 +1,8 @@
 """What a copy rule does with one source memory: the rows it never copies, and what
 the destination's rows at the key make of the rest. One test a cell of the outcome
 table and one an exclusion code; each fails when its case answers another status or
-code. The label check a rule shares with every copy is tested here too."""
+code. The label check of a promotion and a move to a team, whose copy carries no label,
+is tested here too."""
 
 from __future__ import annotations
 
@@ -129,6 +130,17 @@ def test_an_undecided_proposal_of_another_hash_is_replaced() -> None:
     assert outcome(row) == Outcome("would_apply", "", COPY_ID)
 
 
+def test_a_live_copy_under_the_other_name_answers_before_its_tombstone() -> None:
+    """Fails when the tombstone a label change left under one name answers for the copy
+    while this source's live proposal sits under the other: an edited source would be
+    refused as a collision with its own copy on every run."""
+    gone = held(tombstoned_at=NOW, memory_id="old-copy", content_sha256=OTHER)
+    live = held(status="proposed", content_sha256=OTHER)
+    edited = source(content_sha256=SAME)
+    assert outcome(gone, live, src=edited) == Outcome("would_apply", "", COPY_ID)
+    assert outcome(gone, held(status="proposed")) == Outcome("noop", "pending", COPY_ID)
+
+
 @pytest.mark.parametrize("status", ["active", "conflicted", "duplicate", "superseded"])
 def test_a_served_copy_of_the_same_hash_is_already_copied(status: str) -> None:
     assert outcome(held(status=status)) == Outcome("already_copied", "", COPY_ID)
@@ -200,7 +212,7 @@ def test_a_copy_that_needs_no_write_answers_before_a_collision() -> None:
 
 
 def test_a_live_active_row_is_not_excluded() -> None:
-    assert source_exclusion(source(), now=NOW, into=DEST_NS) is None
+    assert source_exclusion(source(), now=NOW) is None
 
 
 @pytest.mark.parametrize(
@@ -212,7 +224,7 @@ def test_a_live_active_row_is_not_excluded() -> None:
     ],
 )
 def test_a_proposal_or_a_rejected_one_is_pending_review(fields: dict[str, Any]) -> None:
-    assert source_exclusion(source(**fields), now=NOW, into=DEST_NS) == "pending_review"
+    assert source_exclusion(source(**fields), now=NOW) == "pending_review"
 
 
 @pytest.mark.parametrize(
@@ -228,35 +240,32 @@ def test_a_proposal_or_a_rejected_one_is_pending_review(fields: dict[str, Any]) 
     ],
 )
 def test_a_row_that_is_not_live_is_not_served(fields: dict[str, Any]) -> None:
-    assert source_exclusion(source(**fields), now=NOW, into=DEST_NS) == "not_served"
+    assert source_exclusion(source(**fields), now=NOW) == "not_served"
 
 
 def test_a_row_that_expires_or_ends_later_is_served() -> None:
     later = NOW + timedelta(seconds=1)
-    assert source_exclusion(source(expires_at=later, valid_to=later), now=NOW, into=DEST_NS) is None
+    assert source_exclusion(source(expires_at=later, valid_to=later), now=NOW) is None
 
 
 def test_a_high_row_is_sensitive_and_a_lower_grade_is_not() -> None:
-    assert source_exclusion(source(sensitivity="high"), now=NOW, into=DEST_NS) == "sensitive"
+    assert source_exclusion(source(sensitivity="high"), now=NOW) == "sensitive"
     for grade in ("", "low", "medium"):
-        assert source_exclusion(source(sensitivity=grade), now=NOW, into=DEST_NS) is None
+        assert source_exclusion(source(sensitivity=grade), now=NOW) is None
 
 
 def test_a_redacted_row_is_redacted() -> None:
-    assert source_exclusion(source(redacted_at=NOW), now=NOW, into=DEST_NS) == "redacted"
+    assert source_exclusion(source(redacted_at=NOW), now=NOW) == "redacted"
 
 
 @pytest.mark.parametrize("memory_type", ["profile", "definition"])
 def test_a_profile_or_a_definition_is_not_copied(memory_type: str) -> None:
-    assert (
-        source_exclusion(source(memory_type=memory_type), now=NOW, into=DEST_NS)
-        == "type_not_copied"
-    )
+    assert source_exclusion(source(memory_type=memory_type), now=NOW) == "type_not_copied"
 
 
 def test_a_copy_is_never_copied() -> None:
     row = source(cross_promoted_from_namespace="bob-notes")
-    assert source_exclusion(row, now=NOW, into=DEST_NS) == "is_a_copy"
+    assert source_exclusion(row, now=NOW) == "is_a_copy"
 
 
 LABELLED = {
@@ -273,30 +282,27 @@ LABELLED = {
 
 
 @pytest.mark.parametrize("fields", LABELLED.values(), ids=LABELLED.keys())
-def test_a_row_a_copy_would_serve_wider_is_labelled(fields: dict[str, Any]) -> None:
+def test_a_row_a_copy_would_serve_wider_is_refused(fields: dict[str, Any]) -> None:
     """Stored in the destination, the copy would be served to readers the row is not, or
-    carry a label column into a namespace that holds none."""
+    carry a label column into a namespace that holds none. A rule copies it with a label
+    of its own (`labels.label_for_copy`)."""
     row = source(**fields)
-    assert source_exclusion(row, now=NOW, into=DEST_NS) == "labelled"
     with pytest.raises(LabelledCopyRefusedError):
-        refuse_labelled_copy(row, "memory.copy_to", into=DEST_NS)
+        refuse_labelled_copy(row, "memory.move_to_team", into=DEST_NS)
+    assert source_exclusion(row, now=NOW) is None
 
 
 def test_a_copy_into_the_row_s_own_namespace_keeps_its_removals() -> None:
     """Any removal when the copy stays in the row's own namespace, whose summary tests it,
     a removal of that namespace included. `derived_from_run` alone no read checks."""
     for removal in ("finance#0:everyone", f"{SOURCE_NS}#2:everyone"):
-        kept = source(reach_removed=[removal])
-        assert source_exclusion(kept, now=NOW, into=SOURCE_NS) is None, removal
-        refuse_labelled_copy(kept, "memory.copy_to", into=SOURCE_NS)
-    assert source_exclusion(source(derived_from_run="run-1"), now=NOW, into=DEST_NS) is None
+        refuse_labelled_copy(source(reach_removed=[removal]), "memory.move_to_team", into=SOURCE_NS)
+    refuse_labelled_copy(source(derived_from_run="run-1"), "memory.move_to_team", into=DEST_NS)
 
 
 def test_the_first_exclusion_that_applies_names_the_row() -> None:
-    """In the table's order: label, review, liveness, sensitivity, redaction, type,
-    lineage."""
+    """In the table's order: review, liveness, sensitivity, redaction, type, lineage."""
     every = {
-        "label_set_id": 7,
         "status": "proposed",
         "requires_review": True,
         "expires_at": NOW,
@@ -306,7 +312,6 @@ def test_the_first_exclusion_that_applies_names_the_row() -> None:
         "cross_promoted_from_namespace": "bob-notes",
     }
     order = [
-        "labelled",
         "pending_review",
         "not_served",
         "sensitive",
@@ -314,7 +319,6 @@ def test_the_first_exclusion_that_applies_names_the_row() -> None:
         "type_not_copied",
     ]
     cleared: list[dict[str, Any]] = [
-        {"label_set_id": 0},
         {"status": "active", "requires_review": False},
         {"expires_at": None},
         {"sensitivity": ""},
@@ -322,6 +326,6 @@ def test_the_first_exclusion_that_applies_names_the_row() -> None:
         {"memory_type": "semantic"},
     ]
     for code, clear in zip(order, cleared, strict=True):
-        assert source_exclusion(source(**every), now=NOW, into=DEST_NS) == code
+        assert source_exclusion(source(**every), now=NOW) == code
         every.update(clear)
-    assert source_exclusion(source(**every), now=NOW, into=DEST_NS) == "is_a_copy"
+    assert source_exclusion(source(**every), now=NOW) == "is_a_copy"

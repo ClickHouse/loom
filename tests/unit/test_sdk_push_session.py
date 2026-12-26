@@ -2,8 +2,9 @@
 
 A scripted server behind the Agent's transport answers the claim, keeps the source's
 copies, answers `stored` from them, stores what `put_batch` sends unless a test scripts its
-answer or refuses the call whole, and retires what a commit's `absent` observations name. The TypeScript SDK's
-`push-session.test.ts` holds the same cases.
+answer or refuses the call whole, and retires what a commit's `absent` observations name.
+The TypeScript SDK's `push-session.test.ts` holds the same cases, and one of its own for a
+runtime without Web Crypto.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, PushError, PushNotDue, PushSession, PushTurnExpired
+from loom import Agent, PushError, PushNotDue, PushResult, PushSession, PushTurnExpired
 from loom import push_session as push_module
 from loom.errors import NotAppliedError
 from loom.push_session import OBSERVATIONS_PER_COMMIT, PUSH_PROFILE_DIGEST, PushDocument
@@ -168,7 +169,7 @@ async def test_a_session_claims_by_name_sends_commits_and_retires_in_commits_of_
         "uploaded": 2,
         "absent": 45,
     }
-    assert (result.status, result.written, result.retired, result.refused) == ("ok", 2, 45, {})
+    assert result == PushResult(status="ok", written=2, retired=45)
     # A push turn has no upstream to pace: no renew, and no budget asked for.
     assert not fake.ops("knowledge.source.worker.renew")
     assert not any("budget_want_rps" in body for _, body, _ in fake.sent)
@@ -284,8 +285,167 @@ async def test_a_dependency_outage_ends_the_turn_and_carries_its_wait() -> None:
             await push.finish()
     assert caught.value.code == "PROVIDER_UNAVAILABLE"
     assert caught.value.retry_after_s == 30 and caught.value.retryable
+    assert caught.value.category == "dependency"
+    assert str(caught.value).endswith("run the session again after 30 s")
     last = fake.ops("knowledge.source.worker.commit")[-1]
     assert last["done"] and last["error"] == "internal"
+
+
+@pytest.mark.parametrize(
+    ("entry", "code", "category"),
+    [
+        ({"error_code": "MODEL_ENDPOINT_INSECURE"}, "MODEL_ENDPOINT_INSECURE", "configuration"),
+        (
+            {"error_code": "MODEL_ENDPOINT_INSECURE", "retry_after_s": 0},
+            "MODEL_ENDPOINT_INSECURE",
+            "configuration",
+        ),
+        ({"error_code": "PUBLICATION_PENDING"}, "PUBLICATION_PENDING", "dependency"),
+        # An entry that names no code: the session names the server's own failure.
+        ({}, "INTERNAL_ERROR", "internal"),
+    ],
+)
+async def test_a_failed_entry_that_asks_no_wait_ends_the_turn_with_its_code(
+    entry: dict[str, Any], code: str, category: str
+) -> None:
+    """Fails when an entry the server failed with a code and no wait, such as one whose
+    embedding call it does not send for its endpoint, is counted and the session goes on,
+    the error names a wait, or a code the SDK never resends does not read its category:
+    the session raises PushError with the server's code, INTERNAL_ERROR for an entry that
+    names none, a wait of 0 and `retryable` false, and ends the turn `internal`."""
+    fake = FakeTurn()
+    fake.put_batch = lambda ids: [{"status": "failed", **entry}]
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+            await push.finish()
+    assert caught.value.code == code
+    assert caught.value.retry_after_s == 0 and not caught.value.retryable
+    assert caught.value.category == category
+    assert caught.value.documents == 0
+    assert str(caught.value).endswith("run the session again")
+    last = fake.ops("knowledge.source.worker.commit")[-1]
+    assert last["done"] and last["error"] == "internal"
+
+
+async def _failed_with(entry: dict[str, Any]) -> PushError:
+    """The PushError of a session whose one put_batch entry the server failed with `entry`."""
+    fake = FakeTurn()
+    fake.put_batch = lambda ids: [{"status": "failed", **entry}]
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+            await push.finish()
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    ("entry", "category", "retryable"),
+    [
+        # Codes the SDK's own rule would read `internal`.
+        ({"error_code": "LEGAL_HOLD", "category": "input", "retryable": False}, "input", False),
+        (
+            {"error_code": "PROVIDER_REFUSED", "category": "configuration", "retryable": False},
+            "configuration",
+            False,
+        ),
+        # The server's class wins over the wait, which alone reads `dependency`.
+        (
+            {
+                "error_code": "MODEL_CALL_DEFERRED",
+                "retry_after_s": 3,
+                "category": "capacity",
+                "retryable": True,
+            },
+            "capacity",
+            True,
+        ),
+        (
+            {
+                "error_code": "PROVIDER_REFUSED",
+                "retry_after_s": 30,
+                "category": "dependency",
+                "retryable": True,
+            },
+            "dependency",
+            True,
+        ),
+        # A class with no `retryable` is not retryable, whatever the wait alone would read.
+        (
+            {"error_code": "MODEL_CALL_DEFERRED", "retry_after_s": 3, "category": "capacity"},
+            "capacity",
+            False,
+        ),
+    ],
+    ids=["hold", "refused", "deferred", "key-missing", "no-retryable"],
+)
+async def test_a_failed_entry_the_server_classed_ends_the_turn_with_that_class(
+    entry: dict[str, Any], category: str, retryable: bool
+) -> None:
+    """Fails when the PushError of an entry the server failed with a `category` reads the
+    SDK's own class of its code or its wait instead of the entry's `category` and
+    `retryable`."""
+    err = await _failed_with(entry)
+    assert (err.code, err.category, err.retryable) == (entry["error_code"], category, retryable)
+    assert err.retry_after_s == entry.get("retry_after_s", 0)
+
+
+@pytest.mark.parametrize(
+    ("entry", "category", "retryable"),
+    [
+        # A server one version older sends no class: the wait decides, then the code.
+        ({"error_code": "PROVIDER_UNAVAILABLE", "retry_after_s": 30}, "dependency", True),
+        ({"error_code": "PROVIDER_UNAVAILABLE", "retry_after_s": -5}, "internal", False),
+        ({"error_code": "MODEL_ENDPOINT_INSECURE", "retry_after_s": -5}, "configuration", False),
+        ({"error_code": "LEGAL_HOLD"}, "internal", False),
+        ({"error_code": "CLAIM_LOST"}, "dependency", True),
+        # An empty category is no class, and neither is a word that names no category.
+        ({"error_code": "LEGAL_HOLD", "category": "", "retryable": True}, "internal", False),
+        ({"error_code": "LEGAL_HOLD", "category": "novel", "retryable": True}, "internal", False),
+    ],
+    ids=["wait", "negative", "negative-listed", "other", "claim-lost", "empty", "unknown"],
+)
+async def test_a_failed_entry_the_server_did_not_class_is_classed_by_the_sdk(
+    entry: dict[str, Any], category: str, retryable: bool
+) -> None:
+    """Fails when the PushError of an entry that carries no `category` reads `dependency`
+    for a wait that is not above 0, is retryable without one, or takes `retryable` from an
+    entry whose `category` names none."""
+    err = await _failed_with(entry)
+    assert (err.category, err.retryable) == (category, retryable)
+    assert ("after" in str(err)) is (entry.get("retry_after_s", 0) > 0)
+
+
+async def test_a_call_refused_for_a_lost_claim_ends_the_turn_to_run_again() -> None:
+    """Fails when a turn call the server refuses with CLAIM_LOST raises a PushError that
+    reads as Loom's fault or as not retryable: its message says to run the session again."""
+    fake = FakeTurn()
+    detail = {"code": "CLAIM_LOST", "message": "the turn ended"}
+    fake.refuse_call = lambda ids: httpx.Response(409, json={"detail": detail})
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+            await push.finish()
+    assert (caught.value.code, caught.value.category, caught.value.retryable) == (
+        "CLAIM_LOST",
+        "dependency",
+        True,
+    )
+    assert str(caught.value).endswith("run the session again")
+
+
+async def test_an_entry_failed_for_a_lost_claim_ends_the_turn_as_a_refused_call_does() -> None:
+    """Fails when an entry the server failed with CLAIM_LOST takes the entry's class,
+    `input` and not retryable (the class of the call, which cannot pass again), where a
+    call refused for a lost claim is `dependency` and retryable: both messages say to run
+    the session again."""
+    lost = {"error_code": "CLAIM_LOST", "category": "input", "retryable": False}
+    err = await _failed_with(lost)
+    assert (err.code, err.category, err.retryable) == ("CLAIM_LOST", "dependency", True)
+    assert str(err).endswith("run the session again")
 
 
 async def test_kept_documents_are_named_without_being_sent_and_none_retires() -> None:
@@ -382,6 +542,7 @@ async def test_a_call_the_turn_has_no_time_for_names_the_way_through() -> None:
     message = str(caught.value)
     assert "a turn lasts 20 s" in message
     assert "knowledge_source_sync_max_pass_seconds" in message and "keep()" in message
+    assert (caught.value.category, caught.value.retryable) == ("input", False)
     [commit] = fake.ops("knowledge.source.worker.commit")
     assert commit["error"] == "internal"
 
@@ -402,30 +563,9 @@ async def test_a_source_not_due_is_claimed_again_after_the_wait(
         async with PushSession(agent, namespace="docs", source="pages"):
             pass
     assert caught.value.retry_after_s == 15
+    assert (caught.value.category, caught.value.retryable) == ("dependency", True)
     assert waits == [15, 15, 15]
     assert len(fake.ops("knowledge.source.worker.claim")) == 4
-
-
-async def test_a_source_whose_turns_go_on_is_claimed_again_after_the_wait(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a `none` answer whose attention names a status the source's turns go on
-    under (`qualification_required`) raises PushNotDue at once, instead of claiming again
-    after the answer's wait as for another turn of the source that still runs."""
-    fake = FakeTurn()
-    attention = [{"namespace": "docs", "name": "pages", "status": "qualification_required"}]
-    fake.claims = [{"status": "none", "retry_after_s": 15, "attention": attention}]
-    waits: list[float] = []
-
-    async def sleep(seconds: float) -> None:
-        waits.append(seconds)
-
-    monkeypatch.setattr(push_module, "_sleep", sleep)
-    agent = await _agent(fake)
-    async with PushSession(agent, namespace="docs", source="pages") as push:
-        result = await push.finish()
-    assert (result.status, waits) == ("ok", [15])
-    assert len(fake.ops("knowledge.source.worker.claim")) == 2
 
 
 async def test_a_stored_answer_that_repeats_its_page_ends_the_turn(
@@ -441,6 +581,7 @@ async def test_a_stored_answer_that_repeats_its_page_ends_the_turn(
             await push.keep(["a"])
             await push.finish()
     assert caught.value.code == "UNREADABLE"
+    assert (caught.value.category, caught.value.retryable) == ("internal", False)
     assert len(fake.ops("knowledge.source.worker.stored")) == 2
     assert fake.ops("knowledge.source.worker.commit")[-1]["error"] == "internal"
 
@@ -474,7 +615,9 @@ async def test_a_session_waits_for_its_turn_no_longer_than_it_may(
     retry_after_s: float,
 ) -> None:
     """Fails when a session sleeps a wait past `max_wait_s`, or any wait for a source the
-    claim answer says waits for a person, instead of raising PushNotDue at once."""
+    claim answer says waits for a person, instead of raising PushNotDue at once: a
+    dependency to wait out with a wait, and the source's configuration, which only a
+    person changes, with none."""
     fake = FakeTurn()
     fake.claims = [dict(answer) for _ in range(4)]
     slept: list[float] = []
@@ -490,6 +633,7 @@ async def test_a_session_waits_for_its_turn_no_longer_than_it_may(
     assert slept == waits
     assert caught.value.retry_after_s == retry_after_s
     assert caught.value.retryable is (retry_after_s > 0)
+    assert caught.value.category == ("dependency" if retry_after_s > 0 else "configuration")
     assert len(fake.ops("knowledge.source.worker.claim")) == len(waits) + 1
     if "attention" in answer:
         assert "waits for a person: blocked (x)" in str(caught.value)
@@ -497,14 +641,20 @@ async def test_a_session_waits_for_its_turn_no_longer_than_it_may(
 
 async def test_a_turn_that_is_not_full_ends_when_a_full_one_was_asked_for() -> None:
     """The turn started with a plain request that still waited: its empty listing answers
-    that request, so the next session's full request is the one that waits."""
+    that request, so the next session's full request is the one that waits, and the error
+    says the session can be run again."""
     fake = FakeTurn()
     fake.full_turn = False
     fake.store(["old"])
     agent = await _agent(fake)
-    with pytest.raises(PushError, match="not full"):
+    with pytest.raises(PushError, match="not full") as caught:
         async with PushSession(agent, namespace="docs", source="pages", full=True):
             pass
+    assert (caught.value.code, caught.value.category, caught.value.retryable) == (
+        "PUSH_FAILED",
+        "dependency",
+        True,
+    )
     [commit] = fake.ops("knowledge.source.worker.commit")
     assert (commit["done"], commit["listing"], commit["observations"]) == (True, "complete", [])
     assert "absence_checked" not in commit and "old" in fake.copies
@@ -518,6 +668,7 @@ async def test_a_full_session_that_names_no_document_retires_nothing_and_says_so
         async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
             await push.finish()
     assert caught.value.code == "EMPTY_LISTING" and "names no document" in str(caught.value)
+    assert (caught.value.category, caught.value.retryable) == ("input", False)
     [commit] = fake.ops("knowledge.source.worker.commit")
     assert (commit["done"], commit["listing"], commit["observations"]) == (True, "partial", [])
     assert "old" in fake.copies
@@ -642,3 +793,59 @@ async def test_a_document_is_put_once_a_session() -> None:
         await push.put(_doc("a"))
         with pytest.raises(ValueError, match="once"):
             await push.put(_doc("a"))
+
+
+def test_a_push_error_carries_what_its_keywords_name_and_push_failed_by_default() -> None:
+    named = PushError(
+        "the provider is down",
+        code="PROVIDER_UNAVAILABLE",
+        retry_after_s=30,
+        documents=3,
+        request_id="req-1",
+    )
+    assert (named.code, named.retry_after_s, named.documents, named.request_id) == (
+        "PROVIDER_UNAVAILABLE",
+        30,
+        3,
+        "req-1",
+    )
+    assert (named.category, named.retryable) == ("dependency", True)
+    bare = PushError("stopped")
+    assert (bare.code, bare.retry_after_s, bare.documents, bare.request_id) == (
+        "PUSH_FAILED",
+        0,
+        0,
+        "",
+    )
+    # The default code is the SDK's for a turn to run again.
+    assert (bare.category, bare.retryable) == ("dependency", True)
+
+
+@pytest.mark.parametrize(
+    ("error", "category", "retryable"),
+    [
+        (PushError("no document", code="EMPTY_LISTING"), "input", False),
+        (PushTurnExpired("no time"), "input", False),
+        (PushNotDue("waits for a person"), "configuration", False),
+        (PushNotDue("a turn runs", retry_after_s=15), "dependency", True),
+        (PushError("the turn ended", code="CLAIM_LOST"), "dependency", True),
+        (PushError("not full"), "dependency", True),
+        (PushError("no answer", code="UNREADABLE"), "internal", False),
+        # A code the SDK never resends keeps its category; any other code is `internal`.
+        (PushError("plain HTTP", code="MODEL_ENDPOINT_INSECURE"), "configuration", False),
+        (PushError("committed", code="PUBLICATION_PENDING"), "dependency", False),
+        (PushError("held", code="LEGAL_HOLD"), "internal", False),
+        # A wait above 0 is a dependency to wait out, whatever the code.
+        (PushError("no document", code="EMPTY_LISTING", retry_after_s=5), "dependency", True),
+        (PushTurnExpired("no time", retry_after_s=0.5), "dependency", True),
+        # A wait that is not above 0 is none.
+        (PushError("down", code="PROVIDER_UNAVAILABLE", retry_after_s=-1), "internal", False),
+        (PushNotDue("waits for a person", retry_after_s=-1), "configuration", False),
+    ],
+)
+def test_a_push_error_is_classed_by_its_wait_then_its_code(
+    error: PushError, category: str, retryable: bool
+) -> None:
+    """Fails when a PushError reads `dependency` for a wait that is not above 0, or
+    `internal`, Loom's fault, for a code the SDK raises itself."""
+    assert (error.category, error.retryable) == (category, retryable)

@@ -23,6 +23,7 @@ import httpx
 import pytest
 
 from bench.design_rationale.llm import Reply
+from bench.judge_configs import fingerprint_of
 from bench.vocabulary_delivery import __main__ as cli
 from bench.vocabulary_delivery import agent, arms, drift, live, scoring
 from bench.vocabulary_delivery.arms import Served, load_fixture
@@ -30,8 +31,10 @@ from bench.vocabulary_delivery.live import Loom, PluginDriver, git, pack_label
 from bench.vocabulary_delivery.scoring import DriftStep, Event, HookCost, PackPair, Session
 from server.core.naming import fits_namespace
 from server.identity.domain.vocabulary_render import shown_tokens
+from server.observability.judge_trust import parse_snapshot, snapshot_json
 
 FIXTURE = load_fixture()
+TRUST_FIXTURE = Path(__file__).resolve().parents[2] / "bench/fixtures/judge_trust/snapshot.json"
 
 
 def test_fixture_holds_every_stratum_and_lane() -> None:
@@ -713,6 +716,28 @@ def test_a_calibration_path_it_cannot_stat_is_a_usage_error(
     )
 
 
+@pytest.mark.parametrize(
+    ("argv", "why"),
+    [
+        (["--trust-snapshot", "{missing}"], "{missing}: cannot read the trust snapshot"),
+        (["--trust-thresholds", "{missing}"], "{missing}: cannot read the trust thresholds"),
+        (
+            ["--trust-snapshot", "{trusted}", "--judge-calibration", "0.9,0.1,50,50"],
+            "pass one of --trust-snapshot and --judge-calibration",
+        ),
+    ],
+)
+def test_a_trust_file_the_gate_cannot_read_is_a_usage_error_before_the_run(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, argv: list[str], why: str
+) -> None:
+    paths = {"missing": tmp_path / "missing.json", "trusted": _trusted(tmp_path)}
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--dry", *(a.format_map(paths) for a in argv)])
+    assert e.value.code == 2
+    said = capsys.readouterr().err.splitlines()[-1]
+    assert said.startswith(f"bench.vocabulary_delivery: error: {why.format_map(paths)}")
+
+
 def test_the_paid_arm_plans_without_a_server(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["--agent", "--dry-run", "--repeats", "3"]) == 0
     plan = json.loads(capsys.readouterr().out)
@@ -1129,6 +1154,21 @@ class FakeComplete:
         return Reply(f'{{"label": "{"CORRECT" if "Answer: told" in user else "WRONG"}"}}', 50, 5)
 
 
+def _trusted(tmp_path: Path) -> Path:
+    """A trust snapshot of the paid arm's judge that passes the default thresholds. Its TPR
+    of 1 and FPR of 0 make its calibration leave the gate's statistics as they are."""
+    snapshot = replace(
+        parse_snapshot(TRUST_FIXTURE.read_text(encoding="utf-8")),
+        fingerprint=fingerprint_of("vocabulary_delivery"),
+        tpr=1.0,
+        fpr=0.0,
+        youden_j=1.0,
+    )
+    path = tmp_path / "trust_snapshot.json"
+    path.write_text(snapshot_json(snapshot), encoding="utf-8")
+    return path
+
+
 def _paid(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1151,7 +1191,7 @@ def _paid(
     served, *_ = arms.dry(FIXTURE, repeats)
     events = [replace(e, error="context.pack: 503") if failed(e) else e for e in served.events]
     raw = {arms.entry_id(e): e for e in FIXTURE.entries}
-    return agent.run(args, events, FIXTURE.by_question, raw, out)
+    return agent.run(args, events, FIXTURE.by_question, raw, out, agent.judge_trust(args))
 
 
 def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
@@ -1170,11 +1210,14 @@ def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
         == f"reader tokens: off {100 * asked} in, {10 * asked} out; on {100 * asked} in, {10 * asked} out"
     )
     assert not any("WITHHELD" in line for line in lines)
-    # The paired verdict, its interval and run health are part of the report.
+    # The paired verdict, its interval and run health are part of the report. With no
+    # trust snapshot of its judge, the verdict reads advisory, the statistical one beside it.
     gate = summary["gate"]
-    assert (gate["verdict"], gate["delta_pp"], gate["lb_pp"]) == ("pass", 100.0, 100.0)
+    assert (gate["verdict"], gate["statistical_verdict"]) == ("advisory", "pass")
+    assert (gate["delta_pp"], gate["lb_pp"]) == (100.0, 100.0)
+    assert gate["trust"] == f"no trust snapshot for {fingerprint_of('vocabulary_delivery')}"
     # It sets the exit code, so a published pair prints its block on every run.
-    assert lines[-1] == f"  VERDICT PASS — {gate['reason']}"
+    assert lines[-1] == f"  VERDICT ADVISORY — statistically PASS: {gate['reason']}"
     assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == asked
     # Fewer clusters than FEW_CLUSTERS: the pass stands because the sign-flip test confirms it.
     small = gate["small_sample"]
@@ -1262,7 +1305,8 @@ def test_the_paid_arm_runs_after_the_free_report_is_written(
 
 
 @pytest.mark.parametrize(
-    ("verdict", "code"), [("pass", 0), ("fail", 1), ("unresolved", 3), ("withheld", 3)]
+    ("verdict", "code"),
+    [("pass", 0), ("fail", 1), ("unresolved", 3), ("withheld", 3), ("advisory", 3)],
 )
 def test_a_paid_runs_exit_code_follows_its_paired_verdict(
     monkeypatch: pytest.MonkeyPatch,
@@ -1282,11 +1326,13 @@ def test_a_paid_runs_exit_code_follows_its_paired_verdict(
 
 
 @pytest.mark.parametrize(
-    ("min_delta", "verdict", "code", "few_clusters"),
+    ("min_delta", "trusted", "verdict", "code", "few_clusters"),
     [
         # `on` gains 100 pp: short of 150 a fail, and at 100 an interval on the threshold.
-        ("150", "FAIL", 1, "sign-flip p="),
-        ("100", "UNRESOLVED", 3, "no pass or fail for a sign-flip test to confirm"),
+        ("150", True, "FAIL —", 1, "sign-flip p="),
+        ("100", True, "UNRESOLVED —", 3, "no pass or fail for a sign-flip test to confirm"),
+        # Without a trust snapshot of the judge, the fail is advisory.
+        ("150", False, "ADVISORY — statistically FAIL:", 3, "sign-flip p="),
     ],
 )
 def test_a_paid_run_prints_the_verdict_it_exits_on(
@@ -1294,6 +1340,7 @@ def test_a_paid_run_prints_the_verdict_it_exits_on(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     min_delta: str,
+    trusted: bool,
     verdict: str,
     code: int,
     few_clusters: str,
@@ -1302,12 +1349,14 @@ def test_a_paid_run_prints_the_verdict_it_exits_on(
     monkeypatch.setattr(cli, "live", cli.dry)
     out = tmp_path / "r.json"
     argv = ["--agent", "--max-usd", "5", "--repeats", "1", "--gate-min-delta", min_delta]
+    if trusted:
+        argv += ["--trust-snapshot", str(_trusted(tmp_path))]
     assert cli.main([*argv, "--out", str(out)]) == code
     gate = json.loads(out.read_text())["agent"]["gate"]
     printed = capsys.readouterr().out.splitlines()
     assert any(line.startswith("  accuracy A 0.00  B 100.00  delta +100.00 pp") for line in printed)
     assert any(line.startswith("  few clusters (G=") and few_clusters in line for line in printed)
-    assert printed[-1] == f"  VERDICT {verdict} — {gate['reason']}"
+    assert printed[-1] == f"  VERDICT {verdict} {gate['reason']}"
 
 
 def test_the_paid_arm_does_not_start_after_a_free_gate_failed(

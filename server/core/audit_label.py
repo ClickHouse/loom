@@ -21,6 +21,10 @@ its row, and an audit row that names no labelled row is served to every reader o
 namespace. The rows a write or delete leaves behind without serving them to its caller,
 versions under the other name or hidden from it, are written `unnoted`: no audit row of the
 request names them.
+
+A note also marks the request as one that touched a labelled row
+(`request_work.note_labelled_row`), whatever identifiers the row carries (a working-memory
+block, which no audit row names, too): its ledger row keeps no payload.
 """
 
 from __future__ import annotations
@@ -95,11 +99,13 @@ def note(row: object, namespace: str = "") -> None:
     """Note `row`'s label for the audit rows of the current request or worker pass that
     name it (`stored_subject`), when the row is labelled (`label_of`): under its org, its
     target and each identifier it carries. Nothing outside a request or pass, or inside
-    `unnoted`."""
+    `unnoted`. A row noted marks the request as one that touched a labelled row
+    (`request_work.note_labelled_row`)."""
     label = label_of(row, namespace)
     noted = request_work.row_labels()
     if label is None or noted is None or _unnoted.get():
         return
+    request_work.note_labelled_row()
     get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
     org = str(get("org", "") or "")
     target = naming.target_of(str(label["namespace"]))

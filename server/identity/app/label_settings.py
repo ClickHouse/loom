@@ -17,6 +17,7 @@ from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import governance_journal, label_scope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+from server.core.logging_config import log_value
 from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT
 from server.identity.api.models_labels import (
     ADMINS_NAMED_MAX,
@@ -233,18 +234,21 @@ async def _preview(
     judged = _judged(persons, me) if adds else list(persons)
     losing, groups_losing = await _losing(org, old, new, judged, groups, me) if adds else ([], [])
     admins = [p for p in losing if persons[p] >= Role.ADMIN]
-    dropped = set(old.default_label) - set(new.default_label)
-    lapsing = [
-        r
-        for r in (await namespace_labels.removals_now(org, namespace) if dropped else ())
-        if r.rule == "default_label" and r.namespace in dropped and not r.cleared
-    ]
+    # Both settings at once: a namespace made a working one, with a default label the public
+    # reaches whole, lets the public reach it.
+    change = label_scope.GrantChange(
+        "default_label",
+        namespace,
+        default_label=new.default_label,
+        working_for=bool(new.working_for),
+    )
+    lapsing = (await namespace_labels.newly_lapsing(org, change)).get(namespace, [])
     counts = {
         "grant_holders": len(persons),
         "persons_judged": len(judged),
         "persons_losing": len(losing),
         "groups_losing": len(groups_losing),
-        "rows_withheld": sum(r.est_rows for r in lapsing),
+        "rows_withheld": sum(r.est_rows for r in lapsing if not r.cleared),
         "admins_losing": admins[:ADMINS_NAMED_MAX],
         "admins_losing_total": len(admins),
         "caller_keeps": me not in losing,
@@ -370,7 +374,7 @@ async def _grants(org: str, namespace: str, *, collection: bool) -> dict[str, Ro
     """Each subject's role on the namespace from its live grants: a collection's on it and
     the collections above, as sharing reads them."""
     names = (await sharing.tree(org)).lineage(namespace) if collection else [namespace]
-    ranks = await grants_repo.lineage_reach(org, names)
+    ranks = sharing.reach_map(namespace, await grants_repo.lineage_grants(org, names))
     return {s: role for s, rank in ranks.items() if (role := rank_role(rank)) is not None}
 
 
@@ -399,7 +403,7 @@ async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, 
             "preview_sha256": preview_sha256,
         },
     )
-    log.info("label settings changed on %s/%s", org, namespace)
+    log.info("label settings changed on %s/%s", log_value(org), log_value(namespace))
 
 
 def _journalled(org: str, namespace: str, facts: NamespaceLabelFacts) -> dict[str, Any]:

@@ -134,6 +134,7 @@ async def seed(
             "value": s["value"],
             "memory_type": "semantic",
             "tags": s["tags"],
+            "wait_for_verdict": True,  # a search finds the row at once
         }
         r = await client.post(f"{base_url}/v1/memory.set", headers=headers, json=body)
         r.raise_for_status()

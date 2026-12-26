@@ -293,6 +293,8 @@ class MemoryHistoryOutput(AudienceEcho):
     # Present while older revisions remain: send it back as `cursor`, with the same
     # identity, key, `since` and `until`. A page may hold fewer rows than `limit`.
     next_cursor: str | None = None
+    # What the answer covers: the versions read and what the request's audience withheld.
+    coverage: Coverage | None = None
 
 
 # ============================================================

@@ -1,0 +1,459 @@
+"""`deployment.status`, its ladder of shapes, and the Lite move's command."""
+
+from __future__ import annotations
+
+import argparse
+import shlex
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.cli.deployment import register_deployment_cli
+from server.cli.instance import register_instance_cli
+from server.cli.serve import _add_serve_and_migrate_parsers
+from server.core import absorbs_here
+from server.core.errors import AuthInsufficientError
+from server.identity.api.models_deployment import DeploymentStatusInput
+from server.identity.app import deployment_status as ds
+from server.identity.domain import deployment_shapes as shapes
+from server.settings import Settings
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="loom")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    register_deployment_cli(sub)
+    _add_serve_and_migrate_parsers(sub)
+    register_instance_cli(sub)
+    return p
+
+
+@pytest.mark.parametrize(
+    ("storage", "authority", "shape"),
+    [
+        ("chdb", "clickhouse", shapes.LITE),
+        ("clickhouse", "clickhouse", shapes.CLICKHOUSE),
+        ("clickhouse", "postgres", shapes.POSTGRES),
+    ],
+)
+def test_the_settings_give_the_shape(storage: str, authority: str, shape: str) -> None:
+    assert shapes.shape_of(storage, authority) == shape
+
+
+@pytest.mark.parametrize("shape", [shapes.LITE, shapes.CLICKHOUSE, shapes.POSTGRES])
+@pytest.mark.parametrize("path", ["", "/data/team lite"])
+def test_each_move_open_goes_up_or_sideways_with_a_command_the_cli_takes(
+    shape: str, path: str
+) -> None:
+    """A Lite directory moves with the Lite package's command, `clickhouse-loom-lite` (which
+    a pipx or uv install of Loom Lite alone puts on PATH), on the directory it serves."""
+    moves = shapes.next_moves(shape, f" --path {shlex.quote(path)}" if path else "")
+    assert moves
+    parser = _parser()
+    for m in moves:
+        assert shapes.RANK[m.to_shape] >= shapes.RANK[shape]
+        argv = shlex.split(m.command)
+        if shape == shapes.LITE:
+            assert argv[0] == "clickhouse-loom-lite"
+            args = parser.parse_args(["lite", *argv[1:]])
+            assert args.path == (path or None)
+        else:
+            assert argv[0] == "loom"
+            args = parser.parse_args(argv[1:])
+        # A dry run: the person adds --apply once the plan reads right.
+        assert args.apply is False
+        if shape == shapes.LITE:
+            assert args.move and args.to_clickhouse
+        else:
+            assert args.deployment_cmd == "move"
+        assert bool(getattr(args, "to_postgres", None)) == (m.to_shape == shapes.POSTGRES)
+
+
+@pytest.mark.parametrize("shape", [shapes.LITE, shapes.CLICKHOUSE, shapes.POSTGRES])
+def test_each_way_to_bring_an_installation_in_is_a_dry_run_the_cli_takes(shape: str) -> None:
+    ways = shapes.bring_in(shape)
+    parser = _parser()
+    commands = []
+    for b in ways:
+        argv = shlex.split(b.command)
+        assert argv[:2] == ["loom", "instance"]
+        args = parser.parse_args(argv[1:])
+        assert args.dry_run is True  # the person adds --apply once the plan reads right
+        commands.append(argv[2])
+        if argv[2] == "absorb":
+            # Each side's live memory is where its authority keeps it.
+            assert bool(args.from_postgres) == (shape == shapes.POSTGRES)
+    assert commands == ([] if shape == shapes.LITE else ["absorb", "merge"])
+
+
+def test_no_move_goes_from_postgres_back_to_clickhouse_alone() -> None:
+    assert {m.to_shape for m in shapes.next_moves(shapes.POSTGRES)} == {shapes.POSTGRES}
+
+
+@pytest.mark.parametrize(
+    ("dsn", "address", "tls"),
+    [
+        (
+            "postgres://loom:secret@pg.example:6432/loom?sslmode=require",
+            "pg.example:6432/loom",
+            True,
+        ),
+        ("postgresql://loom@pg.example/loom", "pg.example:5432/loom", False),
+        ("postgres://loom:s@pg.example:5432/loom?sslmode=prefer", "pg.example:5432/loom", False),
+        ("postgres://u:p@h/db?sslmode=disable&sslmode=verify-full", "h:5432/db", True),
+        ("host=pg.example user=loom password=secret", "", False),
+        # The query names the host, port and database in place of the URL's own.
+        ("postgresql:///a?host=/run/postgresql", "/run/postgresql:5432/a", False),
+        # The URL's host and path win over the query, as asyncpg reads them.
+        ("postgresql://loom:secret@h/?dbname=b&port=6543", "h:5432", False),
+        ("postgresql://loom@pg1/loom?host=pg2&database=z", "pg1:5432/loom", False),
+        ("postgresql://loom@h1:5432,h2/loom", "h1:5432,h2:5432/loom", False),
+        ("postgresql://loom@h:none/loom", "", False),
+        ("postgresql:///loom?password=secret", "", False),
+    ],
+)
+def test_a_postgres_address_names_no_user_or_password(dsn: str, address: str, tls: bool) -> None:
+    assert shapes.postgres_address(dsn, "") == address
+    assert "secret" not in shapes.postgres_address(dsn, "")
+    assert shapes.postgres_requires_tls(dsn) is tls
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql://loom:secret@h/?dbname=b&port=6543",
+        "postgresql://loom@pg1/loom?host=pg2",
+        "postgresql:///a?host=/run/postgresql",
+        "postgresql://h?dbname=b&port=6543",
+        "postgresql://loom@h1:5432,h2:5433/loom",
+        "postgresql://loom@%2Frun%2Fpg/loom",
+        "postgresql://loom@[::1]:6000/x",
+        "postgresql://loom@h/loom?database=z",
+        "postgresql://?host=h&port=7000&dbname=d",
+        "postgres://loom@db.example:6432/loom?sslmode=require",
+        "postgresql://?host=h:6000&port=5433&dbname=d",
+        "postgresql://?host=h1:6000,h2&dbname=d",
+        "postgresql://?host=h1,h2&port=5433,5434&dbname=d",
+        "postgresql://loom@h1,h2/d",
+    ],
+)
+@pytest.mark.parametrize("pgport", ["", "6000", "6000,6001", "abc"])
+def test_a_postgres_address_is_where_asyncpg_connects(
+    dsn: str, pgport: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The address a move records names the hosts, ports and database asyncpg connects
+    to, read by asyncpg's own parser with no service file and no environment but
+    `PGPORT`, which both read; none where asyncpg refuses the ports or fails to read one."""
+    from asyncpg import connect_utils, exceptions
+
+    for name in ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    if pgport:
+        monkeypatch.setenv("PGPORT", pgport)
+    monkeypatch.setenv("PGSERVICEFILE", str(tmp_path / "none"))
+    try:
+        addrs, params = connect_utils._parse_connect_dsn_and_args(
+            dsn=dsn,
+            host=None,
+            port=None,
+            user=None,
+            password=None,
+            passfile=str(tmp_path / "none"),
+            database=None,
+            ssl=None,
+            service=None,
+            servicefile=None,
+            direct_tls=None,
+            server_settings=None,
+            target_session_attrs=None,
+            krbsrvname=None,
+            gsslib=None,
+        )
+    except (exceptions.ClientConfigurationError, ValueError):
+        assert shapes.postgres_parts(dsn, pgport) == ("", "")
+        return
+
+    def named(addr: Any) -> str:
+        if isinstance(addr, str):  # a socket: <directory>/.s.PGSQL.<port>
+            directory, _, port = addr.rpartition("/.s.PGSQL.")
+            return f"{directory}:{port}"
+        host, port = addr
+        return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+    hosts = ",".join(named(a) for a in addrs)
+    assert shapes.postgres_parts(dsn, pgport) == (hosts, params.database or "")
+
+
+class _Fakes:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.recent_limit: int | None = None
+
+        async def record(ch: Any, *, warn: bool = True) -> dict[str, Any]:
+            return {"authority": "postgres", "epoch": 3, "deployment_id": "d-1"}
+
+        async def recent(limit: int, *, ch: Any = None) -> list[dict[str, Any]]:
+            self.recent_limit = limit
+            at = datetime(2026, 12, 1, tzinfo=UTC)
+            return [
+                {
+                    "move_id": "m-1",
+                    "role": "target",
+                    "source": "ClickHouse http://loom@old:8123/loom",
+                    "target": "ClickHouse https://default@new:8443/loom",
+                    "from_shape": "clickhouse",
+                    "to_shape": "clickhouse+postgres",
+                    "state": "moved",
+                    "started_at": at,
+                    "updated_at": at,
+                    "actor": "ops@bastion",
+                }
+            ]
+
+        async def version(*, ch: Any = None) -> str:
+            return "26.11.20.21"
+
+        async def pg_version() -> str:
+            return "18.1"
+
+        async def begun(ch: Any) -> list[absorbs_here.Unlanded]:
+            return [absorbs_here.Unlanded("absorb:d-2:*", ("acme", "globex"), "team-b:8443/loom")]
+
+        monkeypatch.setattr(ds, "_default_client", lambda: object())
+        monkeypatch.setattr(ds.absorbs_here, "begun", begun)
+        monkeypatch.setattr(ds.pg_profile, "ch_record_if_migrated", record)
+        monkeypatch.setattr(ds.store, "recent", recent)
+        monkeypatch.setattr(ds.store, "clickhouse_version", version)
+        monkeypatch.setattr(ds.store, "postgres_version", pg_version)
+        monkeypatch.setattr(ds.pg, "enabled", lambda: True)
+        monkeypatch.setattr(ds.settings, "storage", "clickhouse")
+        monkeypatch.setattr(ds.settings, "storage_authority", "postgres")
+        monkeypatch.setattr(ds.settings, "ch_host", "ch.example")
+        monkeypatch.setattr(ds.settings, "ch_port", 8443)
+        monkeypatch.setattr(ds.settings, "ch_password", "ch-secret")
+        monkeypatch.setattr(
+            ds.settings, "pg_dsn", "postgres://loom:pg-secret@pg.example:5432/loom?sslmode=require"
+        )
+
+
+@pytest.mark.asyncio
+async def test_with_auth_off_the_status_names_the_stores_and_moves_and_no_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Fakes(monkeypatch)
+    monkeypatch.setattr(type(ds.settings), "auth_actually_required", lambda self: False)
+    out = await ds.handle_deployment_status(DeploymentStatusInput(moves_limit=5))
+    assert fakes.recent_limit == 5
+    assert out.shape == "clickhouse+postgres"
+    assert (out.authority, out.authority_epoch, out.deployment_id) == ("postgres", 3, "d-1")
+    assert out.clickhouse.address == "ch.example:8443/loom" and out.clickhouse.secure
+    assert out.postgres is not None
+    assert (out.postgres.address, out.postgres.version, out.postgres.secure) == (
+        "pg.example:5432/loom",
+        "18.1",
+        True,
+    )
+    assert [m.state for m in out.moves] == ["moved"]
+    assert [(a.absorb_id, a.deployment_id, a.source, a.orgs) for a in out.absorbs] == [
+        ("absorb:d-2:*", "d-2", "team-b:8443/loom", ["acme", "globex"])
+    ]
+    assert {m.to_shape for m in out.next_moves} == {"clickhouse+postgres"}
+    dumped = out.model_dump_json()
+    assert "ch-secret" not in dumped and "pg-secret" not in dumped
+
+
+@pytest.mark.asyncio
+async def test_loom_deployment_status_names_each_absorb_begun_here_with_its_abandon(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The absorb's id is quoted for the shell: a `*` absorb's names every org."""
+    from server.cli.deployment import _print_status
+
+    _Fakes(monkeypatch)
+    monkeypatch.setattr(type(ds.settings), "auth_actually_required", lambda self: False)
+    _print_status(await ds.handle_deployment_status(DeploymentStatusInput()))
+    out = capsys.readouterr().out
+    assert (
+        "absorbs begun here, not landed (each finishes with its last pass):\n"
+        "  acme, globex from deployment d-2 (team-b:8443/loom)\n"
+        "    abandon: loom instance absorb --abandon 'absorb:d-2:*'\n"
+    ) in out
+    argv = shlex.split(out.split("abandon: ", 1)[1].splitlines()[0])
+    args = _parser().parse_args(argv[1:])
+    assert (args.abandon, args.dry_run) == ("absorb:d-2:*", True)
+
+
+@pytest.mark.asyncio
+async def test_loom_deployment_status_names_an_absorb_s_rows_as_the_dashboard_does(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An absorb's rows read as orgs absorbed, not as a move between two shapes."""
+    from server.cli.deployment import _print_status
+
+    _Fakes(monkeypatch)
+    monkeypatch.setattr(type(ds.settings), "auth_actually_required", lambda self: False)
+    at = datetime(2030, 1, 2, 3, 4, tzinfo=UTC)
+    row = {
+        "source": "team:8443/loom",
+        "target": "central:8443/loom",
+        "from_shape": "clickhouse",
+        "to_shape": "clickhouse",
+        "started_at": at,
+        "updated_at": at,
+        "actor": "process:cli:instance",
+    }
+
+    async def recent(limit: int, *, ch: Any = None) -> list[dict[str, Any]]:
+        return [
+            row | {"move_id": "absorb:d-2:acme", "role": "source", "state": "copied"},
+            row | {"move_id": "absorb:d-2:acme", "role": "target", "state": "moved"},
+            row | {"move_id": "m-1", "role": "source", "state": "moved"},
+        ]
+
+    monkeypatch.setattr(ds.store, "recent", recent)
+    _print_status(await ds.handle_deployment_status(DeploymentStatusInput()))
+    out = capsys.readouterr().out
+    assert "moves and absorbs:\n" in out
+    assert "  2030-01-02 03:04 orgs absorbed elsewhere, copied\n" in out
+    assert "  2030-01-02 03:04 orgs absorbed here, moved\n" in out
+    assert "  2030-01-02 03:04 clickhouse → clickhouse, moved from here, moved\n" in out
+
+
+@pytest.mark.asyncio
+async def test_with_auth_on_a_token_that_does_not_wield_platform_admin_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Fakes(monkeypatch)
+    monkeypatch.setattr(type(ds.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(ds.authz, "is_platform_admin", lambda auth: False)
+    with pytest.raises(AuthInsufficientError):
+        await ds.handle_deployment_status(DeploymentStatusInput())
+    monkeypatch.setattr(ds.authz, "is_platform_admin", lambda auth: True)
+    assert (await ds.handle_deployment_status(DeploymentStatusInput())).shape == shapes.POSTGRES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("default", [True, False])
+async def test_a_lite_status_shows_moves_that_run_on_the_directory_it_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: bool
+) -> None:
+    """A Lite directory other than the default is named with `--path` in each move the
+    status shows, so the move runs on the directory the status reports."""
+    _Fakes(monkeypatch)
+    monkeypatch.setattr(type(ds.settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(ds.pg, "enabled", lambda: False)
+    monkeypatch.setattr(ds.settings, "storage", "chdb")
+    monkeypatch.setattr(ds.settings, "storage_authority", "clickhouse")
+    here = Settings.model_fields["chdb_path"].default if default else str(tmp_path / "team lite")
+    monkeypatch.setattr(ds.settings, "chdb_path", here)
+    out = await ds.handle_deployment_status(DeploymentStatusInput())
+    assert out.shape == shapes.LITE and out.clickhouse.address == here
+    assert out.next_moves
+    parser = _parser()
+    for m in out.next_moves:
+        argv = shlex.split(m.command)
+        assert argv[0] == "clickhouse-loom-lite"
+        args = parser.parse_args(["lite", *argv[1:]])
+        assert args.path == (None if default else here)
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["lite", "--move"], "needs --to-clickhouse URL"),
+        (["lite", "--move", "--restore-cleanup"], "separate runs"),
+        (["lite", "--export", "--move"], "separate runs"),
+        (["lite", "--to-clickhouse", "https://h"], "go with --move"),
+        (["lite", "--export", "--to-postgres", "postgres://h/db"], "go with --move"),
+        (["lite", "--release-source"], "go with --move"),
+        (["lite", "--move", "--release-source", "--apply"], "--release-source goes without"),
+        (
+            ["lite", "--move", "--release-source", "--to-clickhouse", "https://h"],
+            "--release-source goes without",
+        ),
+        (["lite", "--abandon"], "go with --move"),
+        (["lite", "--forget-deleted-orgs"], "go with --move"),
+        (
+            ["lite", "--move", "--release-source", "--forget-deleted-orgs"],
+            "--forget-deleted-orgs, --abandon and --apply",
+        ),
+        (
+            ["lite", "--move", "--abandon", "--forget-deleted-orgs"],
+            "--to-postgres and --forget-deleted-orgs",
+        ),
+        (["lite", "--move", "--abandon", "--release-source"], "--release-source goes without"),
+        (["lite", "--move", "--abandon", "--to-clickhouse", "https://h"], "--abandon goes without"),
+        (["lite", "--apply"], "goes with --restore-cleanup or --move"),
+        (["lite", "--export", "--apply"], "goes with --restore-cleanup or --move"),
+        (["lite", "--export"], "needs --out DIR"),
+        (["lite", "--out", "b"], "go with --export"),
+        (["lite", "--org", "dev"], "go with --export"),
+        (["lite", "--move", "--to-clickhouse", "https://h", "--open"], "a start that serves"),
+        (["lite", "--export", "--out", "b", "--ready-file", "r.json"], "a start that serves"),
+        (["lite", "--restore-cleanup", "--stop-on-stdin-close"], "a start that serves"),
+    ],
+)
+def test_loom_lite_takes_each_mode_s_flags_only_with_that_mode(
+    argv: list[str], said: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import lite
+
+    # A mode or a start that got past its refusal would run on the real data directory.
+    monkeypatch.setattr(lite, "_under_lite", lambda *a: pytest.fail("a mode ran"))
+    monkeypatch.setattr(lite, "run", lambda *a: pytest.fail("Lite started"))
+    args = _parser().parse_args(argv)
+    assert args.func(args) == 2
+    assert said in capsys.readouterr().err
+
+
+def test_loom_lite_passes_on_forgetting_its_deleted_orgs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lite takes `--forget-deleted-orgs` with any move to a target and hands it to the
+    move it runs under Lite's settings, which passes it to the switch: `--to-postgres` or
+    the LOOM_MOVE_PG_DSN of Lite's environment names the Postgres, and the move refuses
+    the flag where no switch runs."""
+    from server.cli import lite
+
+    ran: list[list[list[str]]] = []
+    monkeypatch.setattr(lite, "_under_lite", lambda args, steps: ran.append(steps) or 0)
+    flags = ["--to-clickhouse", "https://h", "--to-postgres", "postgres://p/db"]
+    args = _parser().parse_args(["lite", "--move", *flags, "--forget-deleted-orgs"])
+    assert args.func(args) == 0
+    args = _parser().parse_args(["lite", "--move", *flags[:2], "--forget-deleted-orgs"])
+    assert args.func(args) == 0
+    assert ran == [
+        [["deployment", "move", *flags, "--forget-deleted-orgs"]],
+        [["deployment", "move", *flags[:2], "--forget-deleted-orgs"]],
+    ]
+
+
+def test_loom_lite_releases_a_moved_directory_under_lite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A moved Lite directory is one this process's settings do not name: its release runs
+    `loom deployment move --release-source` under Lite's settings, on that directory."""
+    from server.cli import lite
+
+    ran: list[list[list[str]]] = []
+    monkeypatch.setattr(lite, "_under_lite", lambda args, steps: ran.append(steps) or 0)
+    args = _parser().parse_args(["lite", "--move", "--release-source"])
+    assert args.func(args) == 0
+    assert ran == [[["deployment", "move", "--release-source"]]]
+
+
+@pytest.mark.parametrize(
+    ("flags", "step"),
+    [([], ["--abandon"]), (["--apply"], ["--abandon", "--apply"])],
+    ids=["dry-run", "apply"],
+)
+def test_loom_lite_abandons_a_move_under_lite(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], step: list[str]
+) -> None:
+    """A Lite directory whose move stopped part way, its target gone, refuses a move to
+    another target: its abandon runs `loom deployment move --abandon` under Lite's
+    settings, a dry run unless --apply."""
+    from server.cli import lite
+
+    ran: list[list[list[str]]] = []
+    monkeypatch.setattr(lite, "_under_lite", lambda args, steps: ran.append(steps) or 0)
+    args = _parser().parse_args(["lite", "--move", "--abandon", *flags])
+    assert args.func(args) == 0
+    assert ran == [[["deployment", "move", *step]]]

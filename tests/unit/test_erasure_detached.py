@@ -27,8 +27,13 @@ def ledger(monkeypatch):
     async def _emit(**kw):
         audits.append(kw)
 
+    async def _no_plan(org, names):
+        return ""
+
     monkeypatch.setattr(h.erasure_ledger, "insert_request_checkpoint", _insert)
     monkeypatch.setattr(h.audit, "emit", _emit)
+    # No label namespace's rows to reach: the request reads no label state.
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", _no_plan)
     return rows, audits
 
 

@@ -37,11 +37,12 @@ from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_search import (
     MemorySearchInput,
     MemorySearchOutput,
+    TypeCheck,
     _MemorySearchHit,
 )
 from server.memory.app import retrieval, scan_ceiling
 from server.memory.app.instruction_hide import count_stated, drop_stated
-from server.memory.app.search import date_window, pg_validation, vector_legs, verdict
+from server.memory.app.search import date_window, pg_validation, type_check, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
@@ -77,6 +78,10 @@ ROW_READ_RESERVE_S = 0.1
 TAKE_UP_READ_SLOTS = 2
 # not a setting: the statements one namespace's read sends at once, dense and calibration
 NAMESPACE_READ_SLOTS = 2
+
+# The effect of the `degraded` note of a taken-up namespace whose read did not answer,
+# its reason the namespace (`finish`).
+DROPPED = "taken_up_namespace_dropped"
 
 # Accepted rows only: the caller's widening flags stay with the home read.
 _ACCEPTED_ONLY = {
@@ -155,9 +160,14 @@ class _Read:
     work: dict[str, Any]
     task: asyncio.Task[None] | None = None
     # None until the take-up read answered: the namespaces it reads, those of the first
-    # three that the scope ceiling does not leave unread. `skipped` names the others.
+    # three that the scope ceiling does not leave unread. `skipped` names the others, and
+    # `checked` how an `entity_type` applies to them (`type_check.widen`): those it names
+    # no accepted type in are not read.
     read: list[str] | None = None
     skipped: list[str] = field(default_factory=list)
+    checked: TypeCheck = field(default_factory=TypeCheck)
+    # The type scope the read's namespaces were read under, which judges their hits.
+    types: type_check.TypeScope | None = None
     # The kept hits of each namespace whose read ended; None for one that failed.
     answers: dict[str, list[_MemorySearchHit] | None] = field(default_factory=dict)
     noted: list[Any] = field(default_factory=list)
@@ -258,8 +268,18 @@ async def _read(
         over = [
             ns for ns in first if whole and scan_ceiling.past_search_ceiling(nested.input.org, ns)
         ]
-        asked = read.read = [ns for ns in first if ns not in over]
+        asked = [ns for ns in first if ns not in over]
         read.skipped = [*over, *namespaces[TAKEN_UP_NAMESPACES:]]
+        try:
+            # Under `entity_type`, each namespace's own tree and entity set.
+            nested, read.checked = await type_check.widen(nested, asked)
+            read.types = nested.type_scope
+        except Exception as e:  # noqa: BLE001 — an unread type set answers no hit of these namespaces
+            log.warning("memory.search: taken-up namespaces %s dropped: %r", asked, e)
+            read.read = asked
+            read.answers.update(dict.fromkeys(asked))
+            return
+        asked = read.read = [ns for ns in asked if ns not in read.checked.skipped]
         if not asked:
             return
         if not pool_has_room(NAMESPACE_READ_SLOTS * len(asked)):
@@ -294,10 +314,17 @@ async def _dense(nested: SearchContext, ns: str) -> list[Any]:
 @dataclass(frozen=True, slots=True)
 class NamespaceHits:
     """What one namespace answered beside the addressed one: the hits its own verdict kept
-    and its confidence."""
+    and its confidence, or that it was not read (`untyped`)."""
 
     hits: list[_MemorySearchHit] = field(default_factory=list)
     confidence: float = 0.0
+    # The namespace, when the search's `entity_type` names no accepted type in it.
+    untyped: str = ""
+    # The namespace, when its legs read every type and the search's `entity_type` was
+    # checked on its ranked hits alone.
+    ranked_only: str = ""
+    # The type scope the namespace was read under, which judges its hits.
+    types: type_check.TypeScope | None = None
 
 
 async def namespace_hits(nested: SearchContext, ns: str) -> NamespaceHits:
@@ -347,6 +374,13 @@ async def namespace_hits(nested: SearchContext, ns: str) -> NamespaceHits:
     return NamespaceHits(kept, judged.confidence)
 
 
+def dropped_namespace(note: object) -> str:
+    """The namespace a `degraded` note names as a taken-up one whose read did not answer
+    (`finish`); "" for any other note."""
+    text, head = str(note), f"memory.search: {DROPPED} ("
+    return text[len(head) : -1] if text.startswith(head) and text.endswith(")") else ""
+
+
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the read `launch` started and set `taken_up_results`, the namespaces it
     searched and skipped, and their `retrieval_work` counters on `output`. The home
@@ -379,7 +413,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         if ns not in read.answers:
             log.warning("memory.search: taken-up namespace %s dropped: no answer in time", ns)
         if kept[ns] is None:
-            degradations.partial("memory.search", "taken_up_namespace_dropped", ns)
+            degradations.partial("memory.search", DROPPED, ns)
             output._looked.failed.append(ns)
     # By similarity, a tie in the order the hits came: a namespace's fan-out position,
     # then its leg's order.
@@ -389,10 +423,14 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     stated = await drop_stated(
         input.org, input.namespace, hits, op="memory.search", surface="search"
     )
+    if output.type_check is not None:
+        type_check.add(output.type_check, read.checked)
     rows: dict[int, dict[str, Any]] = {}
     if hits:
         try:
-            rows = await asyncio.wait_for(current_rows(input, hits), deadline - loop.time())
+            rows = await asyncio.wait_for(
+                current_rows(input, hits, read.types, output.type_check), deadline - loop.time()
+            )
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
@@ -417,7 +455,10 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
 
 
 async def current_rows(
-    input: MemorySearchInput, hits: list[_MemorySearchHit]
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    types: type_check.TypeScope | None = None,
+    answer: TypeCheck | None = None,
 ) -> dict[int, dict[str, Any]]:
     """The current row of each hit, by its position, that is accepted and holds the body
     the hit read: its recorded writer, tags, pin and attestation. A hit is left out when
@@ -425,8 +466,11 @@ async def current_rows(
     of a status a search does not serve, and when the row holds another body, or is
     another revision of a hit whose vector row carries no hash. Under `reviewed_only` a
     hit whose row does not pass the review rule is left out too, judged on the same
-    read, and under `since` or `until` one whose head is dated outside the window, judged
-    on a date read made beside it (`date_window.keys_inside`)."""
+    read, under `since` or `until` one whose head is dated outside the window, judged
+    on a date read made beside it (`date_window.keys_inside`), and under `entity_type` one
+    the type check does not pass in `types`, the type scope the hits were read under,
+    judged beside them too (`type_check.typed_hits`, which marks `answer` partial after a
+    capped vote)."""
     keys: dict[int, IdentityKey] = {
         i: (input.org, *pg_validation.doc_key(h, input.namespace))
         for i, h in enumerate(hits)
@@ -435,14 +479,17 @@ async def current_rows(
     wanted = sorted(set(keys.values()))
     heads_read = asyncio.ensure_future(guidance_heads(wanted))
     dates_read = asyncio.ensure_future(date_window.keys_inside(input, wanted))
-    await gather_or_cancel(heads_read, dates_read)
-    heads, inside = heads_read.result(), dates_read.result()
+    typed_read = asyncio.ensure_future(type_check.typed_hits(input, hits, types, answer))
+    await gather_or_cancel(heads_read, dates_read, typed_read)
+    heads, inside, typed = heads_read.result(), dates_read.result(), typed_read.result()
     accepted = input.model_copy(update=_ACCEPTED_ONLY)
     _, served = _memory_evidence(accepted, hits, keys, heads, parked=False)
     return {
         i: row
         for i, row in served.items()
-        if (not input.reviewed_only or head_passes(row)) and (inside is None or keys[i] in inside)
+        if (not input.reviewed_only or head_passes(row))
+        and (inside is None or keys[i] in inside)
+        and (typed is None or i in typed)
     }
 
 

@@ -503,7 +503,7 @@ def _query(namespace: str, checked: Checked, *, top_k: int) -> search.HybridSear
         query_vec=[],
         top_k=top_k,
         words=checked.words,
-        docset=dataclasses.replace(docset_of(checked.asked), facets=checked.facets),
+        docset=docset_of(checked.asked, checked.facets),
         tokens=checked.words,
         recent=True,
         source_homes=chosen.homes if chosen is not None else (),

@@ -72,14 +72,19 @@ async def main(argv: list[str] | None = None) -> int:
         if not reg.ok:
             return 1
 
-        # 3. two facts, one of which the question is about
+        # 3. two facts, one of which the question is about: `wait_for_verdict` answers once
+        # a search finds the fact
         w1 = await c.set(
             "deploy_window",
             "Deploys go out Tuesday and Thursday only; never on a Friday.",
             tags=["ops"],
+            wait_for_verdict=True,
         )
         w2 = await c.set(
-            "oncall_rota", "The on-call rota rotates every Monday at 09:00 UTC.", tags=["ops"]
+            "oncall_rota",
+            "The on-call rota rotates every Monday at 09:00 UTC.",
+            tags=["ops"],
+            wait_for_verdict=True,
         )
         print(
             "3 set       ",

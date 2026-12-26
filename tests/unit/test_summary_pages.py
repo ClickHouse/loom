@@ -105,7 +105,9 @@ async def test_pages_fill_from_current_sources(monkeypatch, order, withheld, qua
     monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
     ch = Pages(rows, order)
     result = await listing(ch)
-    assert result == [{**row, "source_class": ""} for row in rows[withheld:]]
+    assert result == [
+        {**row, "source_class": "", "repeats_unattested_external": False} for row in rows[withheld:]
+    ]
     assert len(ch.calls) >= 2
     if order == "session":
         assert all("LIMIT 1 BY session_id" in sql for sql, _ in ch.calls)

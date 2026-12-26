@@ -19,9 +19,10 @@ from server.memory.domain.search_types import Looked
 if TYPE_CHECKING:
     from server.embedding import Embedder
     from server.memory.app.search.budget import SearchBudget
+    from server.memory.app.search.type_check import TypeScope
     from server.memory.domain.query_intent import QueryIntent
     from server.memory.domain.query_planner import MemorySearchPlan
-    from server.memory.domain.search_types import Overlay, RowKey
+    from server.memory.domain.search_types import Overlay, RowKey, TypeNames
 
 
 # A hit's version by (namespace, agent, user_id, session_id, memory_key).
@@ -86,6 +87,9 @@ class SearchContext:
     # (`identity.search_names`); empty without asked names.
     identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
     entity_filter_by_ns: dict[str, list[str]] = field(default_factory=dict)
+    # Under `entity_type`: where the type resolved and the entity names each namespace's
+    # legs bind (`type_check.settle`); None without one.
+    type_scope: TypeScope | None = None
     # --- graph-mode expansion maps (built once, then read) ---
     graph_expanded_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # neighbour -> [seed, ..., neighbour] per namespace; filled by fetch_graph_neighbors
@@ -150,6 +154,12 @@ def entities_for(ctx: SearchContext, ns: str) -> list[str]:
     """The entity names a leg reading `ns` binds: its namespace's names, else the asked
     names."""
     return ctx.entity_filter_by_ns.get(ns, ctx.effective_entity_filter)
+
+
+def entity_names_for(ctx: SearchContext, ns: str) -> TypeNames | None:
+    """The entity names a leg reading `ns` binds under `entity_type`
+    (`type_check.TypeScope.names_for`); None without one."""
+    return None if ctx.type_scope is None else ctx.type_scope.names_for(ns)
 
 
 def identity_of(ctx: SearchContext, ns: str) -> EntityIdentity:

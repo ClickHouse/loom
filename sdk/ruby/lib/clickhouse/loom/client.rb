@@ -16,6 +16,7 @@ require_relative "retry_policy"
 require_relative "operations"
 require_relative "pagination"
 require_relative "generated/errors"
+require_relative "refusals"
 require_relative "generated/ops"
 require_relative "not_applied"
 
@@ -34,10 +35,10 @@ module ClickHouse
     Memory = Struct.new(:found, :memory_id, :value, :memory_type, :version, :tags, keyword_init: true)
 
     # One ranked memory of a search. On a decision, +origin+ says where it came from
-    # (meeting, chat, document or recorded), +confirmation+ whether a person stands behind
-    # it at its current content (a meeting or chat decision whose "state" is unconfirmed is
-    # a lead to check) and +check_flags+ the words to check against its recording; all nil
-    # on any other row.
+    # (meeting, chat, email, issue, document or recorded), +confirmation+ whether a person
+    # stands behind it at its current content (a decision from a meeting or a chat, email
+    # or issue thread whose "state" is unconfirmed is a lead to check) and +check_flags+
+    # the words to check against its recording; all nil on any other row.
     SearchHit = Struct.new(:memory_key, :memory_type, :content_excerpt, :similarity, :version,
                            :origin, :confirmation, :check_flags, keyword_init: true)
 
@@ -533,6 +534,8 @@ module ClickHouse
       def reauthenticate?(response, error, state)
         return false unless @token_provider && response.code.to_i == 401
         return false if state[:bearer].to_s.empty? || state[:reauthed]
+        # A consent only the person gives: no fresh token passes it.
+        return false if error.is_a?(DelegationRequired)
 
         state[:reauthed] = true
         state[:refused] = state[:bearer]
@@ -629,6 +632,8 @@ module ClickHouse
         status = response.code.to_i
         return wait_out_rate_limit(response, state) if status == 429
         return false unless policy.statuses.include?(status) && !NEVER_RETRIED.key?(error.code)
+        # A consent only the person gives: no resend passes it.
+        return false if error.is_a?(DelegationRequired)
         # Only the server's configuration class stops a resend; retryable false alone does
         # not (an INTERNAL_ERROR on an idempotent op is worth one).
         return false if error.detail["category"] == "configuration"

@@ -64,7 +64,7 @@ The GitHub MCP Server README describes reading repositories and searching code o
 
 ## Where ClickHouse Loom fits
 
-Add the repositories the agents read. Nothing is read from an agent's checkout, so uncommitted work is not in the index. `code.symbol`, `code.callers`, `code.impact` and `code.search` answer from that index. A lesson saved in the repository's code namespace, or tagged with the repository, comes back with the definition, marked if the code moved, changed or is gone. [Code index](../use-cases/code-intelligence.md) · [Memory linked to code](../use-cases/memory-linked-to-code.md).
+Add the repositories the agents read. Nothing is read from an agent's checkout, so uncommitted work is not in the index. `code.symbol`, `code.callers`, `code.impact` and `code.search` answer from that index. A lesson saved in the repository's code namespace, or tagged with the repository, comes back with the definition, marked if the code moved, changed or is gone. [Code index](../use-cases/code-intelligence.md) · [Memory linked to code](../use-cases/memory-linked-to-code.md) · [Shared code index and self-hosted code graph MCP](shared-code-index-and-code-graph-mcp.md).
 
 The fast tier parses the languages in the [language table](../features/code-index/overview.md#language-support). C/C++, Python, TypeScript and Go can add a compiler tier. [By language](../use-cases/code-intelligence-by-language.md).
 

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { CODE_REPO, codeReposFixture, installApi, knowledgeSourcesFixture } from "./fixtures";
 import { violations } from "./axe";
 
@@ -73,4 +73,131 @@ for (const width of [1400, 375]) {
       await expect(actions).toBeFocused();
     });
   }
+}
+
+// A sender's secret, built at run time so a secret scanner reads no whsec_ value here.
+const SECRET = "whsec_" + btoa("signing-secret-of-the-sender");
+
+// Presses Tab until `target` holds focus, failing after `max` presses.
+async function tabTo(page: Page, target: Locator, max = 25) {
+  for (let i = 0; i < max; i++) {
+    if (await target.evaluate((el) => el === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(target).toBeFocused();
+}
+
+for (const width of [1400, 375]) {
+  test(`a linear source's push dialog offers the Signing choice at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const repos = codeReposFixture().map((repo) => ({
+      ...repo,
+      my_status: "member" as const,
+      my_role: "admin" as const,
+      docs_namespace: "code-clickhouse",
+    }));
+    const sources = knowledgeSourcesFixture().map((source) => ({ ...source, kind: "linear" }));
+    await installApi(page, { codeRepos: repos, knowledgeSources: sources });
+    const sent: Record<string, unknown>[] = [];
+    await page.route(/\/v1\/knowledge\.source\.push_/, async (route) => {
+      const body = route.request().postDataJSON();
+      if (route.request().url().endsWith("push_configure")) sent.push(body);
+      await route.fulfill({
+        json: {
+          enabled: true,
+          status: "disabled",
+          provider: "linear",
+          scheme: "provider",
+          generation: "",
+          callback_url: "",
+          challenge_fingerprint: "",
+          verification_token: "",
+          channels: 0,
+          expires_at: 0,
+        },
+      });
+    });
+    await page.goto("/repositories");
+    const repo = page.getByRole("region", { name: CODE_REPO, exact: true });
+    await repo.getByRole("button", { name: CODE_REPO, exact: true }).click();
+    await repo.getByRole("button", { name: "Actions for design-docs", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Push notifications", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Push notifications for design-docs" });
+    const signing = dialog.getByRole("radiogroup", { name: "Signing" });
+    await expect(signing.getByRole("radio")).toHaveCount(2);
+    expect(await violations(page)).toEqual([]);
+    await tabTo(page, signing.getByRole("radio", { name: "The provider's own signing" }));
+    await page.keyboard.press("ArrowDown");
+    await expect(signing.getByRole("radio", { name: "Standard Webhooks" })).toBeChecked();
+    await dialog.getByRole("button", { name: "Start setup", exact: true }).click();
+    await expect.poll(() => sent).toEqual([expect.objectContaining({ enabled: true, scheme: "standard_webhooks" })]);
+  });
+
+  test(`a chat source's Standard Webhooks confirm step works by keyboard at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const repos = codeReposFixture().map((repo) => ({
+      ...repo,
+      my_status: "member" as const,
+      my_role: "admin" as const,
+      docs_namespace: "code-clickhouse",
+    }));
+    const sources = knowledgeSourcesFixture().map((source) => ({
+      ...source,
+      kind: "slack",
+      config: { channels: ["C0123456"] },
+      items: [{ type: "channel", id: "C0123456" }],
+    }));
+    await installApi(page, { codeRepos: repos, knowledgeSources: sources });
+    let phase = "pending";
+    const confirmed: Record<string, unknown>[] = [];
+    const callback = `https://loom.example/hooks/knowledge/code-clickhouse/${"1".repeat(36)}/${"2".repeat(36)}?org=org`;
+    await page.route(/\/v1\/knowledge\.source\.push_/, async (route) => {
+      const body = route.request().postDataJSON();
+      if (route.request().url().endsWith("push_confirm")) {
+        confirmed.push(body);
+        phase = "active";
+      }
+      await route.fulfill({
+        json: {
+          enabled: true,
+          status: phase,
+          provider: "slack",
+          scheme: "standard_webhooks",
+          generation: "generation",
+          callback_url: callback,
+          challenge_fingerprint: "",
+          verification_token: "",
+          channels: 0,
+          expires_at: 0,
+        },
+      });
+    });
+    await page.goto("/repositories");
+    const repo = page.getByRole("region", { name: CODE_REPO, exact: true });
+    await repo.getByRole("button", { name: CODE_REPO, exact: true }).click();
+    const actions = repo.getByRole("button", { name: "Actions for design-docs", exact: true });
+    await actions.click();
+    await page.getByRole("menuitem", { name: "Push notifications", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Push notifications for design-docs" });
+    const secret = dialog.getByLabel("Signing secret (whsec_…)", { exact: true });
+    await expect(secret).toBeVisible();
+    await expect(dialog.getByText(callback, { exact: true })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await tabTo(page, secret);
+    await page.keyboard.type(SECRET);
+    await tabTo(page, dialog.getByRole("button", { name: "Enable push", exact: true }));
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByText("Active", { exact: true })).toBeVisible();
+    expect(confirmed).toEqual([
+      expect.objectContaining({
+        generation: "generation",
+        signing_secret: SECRET,
+      }),
+    ]);
+    await expect(dialog.getByRole("button", { name: "Refresh", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(actions).toBeFocused();
+  });
 }

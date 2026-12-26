@@ -1,7 +1,7 @@
 """A gated setting value waits for the fleet: `outbound_hosts_mode=enforce`,
 `outbound_hosts_implicit=false`, a `knowledge_source_max_documents` above 200,000, an
-`erasure_keep_out_max_entries` above 10,000 and an `audit_reads_required` other than
-`off` are refused at save (409,
+`erasure_keep_out_max_entries` above 10,000, an `audit_reads_required` other than
+`off` and a `vector_method_default_memory` of `hnsw` are refused at save (409,
 `fleet_not_ready`) while a live process runs a release before the setting's gate
 migration, with nothing stored or audited; an allowed value, a clear and an invalid value
 need no read. `enforce` waits for the listing's migration while the listing is off in the
@@ -22,10 +22,12 @@ from server.erasure.domain.keep_out import KEEP_OUT_BEFORE_GATE, KEEP_OUT_UIDS_M
 from server.insights.app import setting_gates, settings_changes
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
 from server.memory.domain.read_receipts import RECEIPT_COMMIT_MIGRATION
+from server.memory.domain.vector_index import KEY_LEG_MIGRATION
 from server.settings import (
     AUDIT_READS_REQUIRED_SETTING,
     KEEP_OUT_MAX_SETTING,
     MAX_DOCUMENTS_SETTING,
+    MEMORY_METHOD_DEFAULT_SETTING,
     OUTBOUND_HOSTS_ALLOWLIST_SETTING,
     OUTBOUND_HOSTS_IMPLICIT_SETTING,
     OUTBOUND_HOSTS_MODE_SETTING,
@@ -56,6 +58,7 @@ GATED = [
     ),
     pytest.param(AUDIT_READS_REQUIRED_SETTING, "Bots", RECEIPT_COMMIT_MIGRATION, id="bots"),
     pytest.param(AUDIT_READS_REQUIRED_SETTING, "all", RECEIPT_COMMIT_MIGRATION, id="all"),
+    pytest.param(MEMORY_METHOD_DEFAULT_SETTING, "hnsw", KEY_LEG_MIGRATION, id="memory-hnsw"),
 ]
 
 
@@ -183,6 +186,9 @@ async def test_a_gated_value_saves_once_every_process_runs_its_release(
         (AUDIT_READS_REQUIRED_SETTING, "off", False),
         (AUDIT_READS_REQUIRED_SETTING, "OFF", False),
         (AUDIT_READS_REQUIRED_SETTING, None, True),
+        (MEMORY_METHOD_DEFAULT_SETTING, "exact", False),
+        (MEMORY_METHOD_DEFAULT_SETTING, "codes_first", False),
+        (MEMORY_METHOD_DEFAULT_SETTING, None, True),
         (ALLOWLIST, "api.example.com", False),
         ("http_client_timeout_s", 30, False),
     ],
@@ -213,6 +219,7 @@ async def test_what_an_older_process_handles_alike_needs_no_read(
         (KEEP_OUT_MAX_SETTING, 999),
         (KEEP_OUT_MAX_SETTING, 50_001),
         (AUDIT_READS_REQUIRED_SETTING, "agents"),
+        (MEMORY_METHOD_DEFAULT_SETTING, "ivf"),
     ],
 )
 async def test_an_invalid_value_is_refused_by_its_own_check_first(

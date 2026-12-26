@@ -1,7 +1,8 @@
 """A links read resolves each link to an entity address as the item of the node that lists
 it mentions it, in one `entity_read.resolve_links` call per answer, however many hops or
-hits it serves: the edge carries the resolution, an edge to an item carries none, and an
-entity node's state comes from one rule (`entity_read.node_state`)."""
+hits it serves: the edge carries the resolution, an edge to an item carries none, an
+entity node's state comes from one rule (`entity_read.node_state`), and a node one record
+answers carries the live call its kind binds, read in one `entity_read.live_calls` call."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from server.knowledge.api.models_links import ExpandLinks
 from server.knowledge.app import item_links_read
 from server.memory.app import entity_read
 from server.memory.app.entity_read import Resolution
+from server.memory.domain.entity_kinds import LiveCall
 from tests.fixtures.links.link_world import ORG, LinkWorld
 
 SEED = "docs/seed.md"
@@ -132,3 +134,50 @@ async def test_a_node_shows_one_state_per_outcome(world: LinkWorld, name: str) -
     assert node["state"] == entity_read.node_state(res)
     assert node["state"] == ("live" if res.strength == "strong" else "unresolved")
     assert _edges(graph)[SERVICE]["entity"]["outcome"] == res.outcome
+
+
+CALL = LiveCall("inventory", "service_by_name", {"name": "billing"})
+
+
+@pytest.mark.parametrize("name", sorted(OUTCOMES))
+async def test_a_node_carries_a_live_call_only_when_one_record_answers_it(
+    world: LinkWorld, name: str
+) -> None:
+    res = OUTCOMES[name]
+    world.entities[SERVICE] = res
+    for target in res.targets:
+        world.records[target] = "cat"
+        world.live[target] = CALL
+    world.link(SEED, SEED, SERVICE, relation="mentions")
+
+    [node] = [n for n in (await world.get(SEED))["nodes"] if n["address"] == SERVICE]
+
+    one = node["state"] == "live" and len(res.targets) == 1
+    assert node.get("live") == (
+        {"registration": "inventory", "operation": "service_by_name", "params": {"name": "billing"}}
+        if one
+        else None
+    )
+
+
+async def test_a_record_whose_kind_binds_nothing_carries_no_call(world: LinkWorld) -> None:
+    world.entities[SERVICE] = OUTCOMES["exact key"]
+    world.records[SERVICE] = "cat"
+    world.link(SEED, SEED, SERVICE, relation="mentions")
+
+    [node] = [n for n in (await world.get(SEED))["nodes"] if n["address"] == SERVICE]
+
+    assert node["state"] == "live" and "live" not in node
+
+
+async def test_one_live_call_read_per_answer_over_every_hop(world: LinkWorld) -> None:
+    world.doc("docs/mid.md")
+    world.link(SEED, SEED, "docs/mid.md")
+    for i, owner in enumerate((SEED, "docs/mid.md")):
+        address = f"entity:service/s{i}"
+        world.link(owner, owner, address, relation="mentions")
+        world.entities[address] = Resolution((address,), "strong", "exact")
+
+    await world.get(SEED, depth=2)
+
+    assert world.live_reads == [["entity:service/s0", "entity:service/s1"]]

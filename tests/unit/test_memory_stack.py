@@ -144,15 +144,17 @@ async def test_a_pinned_and_a_recent_entry_name_the_class_of_their_row(
     # The guidance names the class its row stores, `unknown` for a row that stores none.
     guidance = [e.use_guidance.source_class for e in fill.entries if e.use_guidance]
     assert guidance == ["imported", "asserted", "unknown"]
+    # A knowledge hit names the class its document is read by, which the entry reads as it
+    # is: `imported` for a document that stores none (`search._provenance`).
     hits = [
         SimpleNamespace(content=f"Rotate keys {n}.", source_uri=f"kb://{n}.md", source_class=c)
-        for n, c in (("yearly", "external"), ("monthly", "asserted"), ("weekly", ""))
+        for n, c in (("yearly", "external"), ("monthly", "asserted"), ("weekly", "imported"))
     ]
     entries = stack._render(stack._StackFill(budget=1000), hits).entries
     assert [(e.source_class, e.use_guidance.source_class) for e in entries if e.use_guidance] == [
         ("external", "external"),
         ("", "asserted"),
-        ("imported", "unknown"),
+        ("imported", "imported"),
     ]
 
 

@@ -1,8 +1,8 @@
 """Under the Postgres authority an instance export probes each namespace's derived shadow in
-the tables Postgres holds (`instance_export.refuse_labelled_shadows`), on a database of the
-test's own (LOOM_PG_DSN): a live memory or document head there, or a deletion refusal
-recorded under the shadow's name, refuses the export, naming the namespace. A deleted head
-with no refusal, the namespace's own rows and another org's shadow refuse nothing."""
+the table Postgres holds (`instance_export.refuse_shadow_refusals`), on a database of the
+test's own (LOOM_PG_DSN): a deletion refusal recorded under the shadow's name refuses the
+export, naming the namespace. A live or deleted head with no refusal, the namespace's own
+rows and another org's shadow refuse nothing."""
 
 from __future__ import annotations
 
@@ -74,44 +74,40 @@ async def _refusal(
     )
 
 
-async def test_a_live_head_or_a_refusal_in_a_derived_shadow_refuses_the_export(
-    conn: Any,
-) -> None:
-    await _memory(conn, "notes~derived")
-    await _document(conn, "team~derived")
+async def test_a_refusal_in_a_derived_shadow_refuses_the_export(conn: Any) -> None:
+    await _memory(conn, "notes~derived")  # carried, with its label
+    await _document(conn, "team~derived")  # left behind, and counted
     await _memory(conn, "team~derived", deleted=True)
     await _refusal(conn, "team~derived")  # the deleted head's
     await _refusal(conn, "old~derived", "namespace")  # an erasure's, of a shadow it emptied
     await _refusal(conn, "user~derived", "erased_identity")  # a user erasure's, of another's row
-    held = (
-        "acme/notes (memory), acme/old (deletion refusal), "
-        "acme/team (document, deletion refusal), acme/user (deletion refusal)"
-    )
     match = (
         "^"
         + re.escape(
             "derived shadows, where writes whose label names a namespace or a person are "
-            "stored, hold rows a bundle of this release does not carry for 4 of the 4 "
-            "namespaces to export. Export any others by name (--namespace, or namespaces in "
-            f"instance.export) and leave these on the source: {held}."
+            "stored, hold deletion refusals a bundle of this release does not carry for 3 of "
+            "the 4 namespaces to export. Export any others by name (--namespace, or "
+            "namespaces in instance.export) and leave these on the source: acme/old, "
+            "acme/team, acme/user."
         )
         + "$"
     )
     with pytest.raises(TransferRefused, match=match):
-        await instance_export.refuse_labelled_shadows(
+        await instance_export.refuse_shadow_refusals(
             _NoClickHouse(), {"acme": ["notes", "old", "team", "user"]}
         )
 
 
-async def test_a_shadow_with_no_live_head_or_refusal_refuses_nothing(conn: Any) -> None:
+async def test_a_shadow_with_no_refusal_refuses_nothing(conn: Any) -> None:
     await _memory(conn, "notes")  # the namespace's own rows, which the export carries
     await _document(conn, "team")
     await _refusal(conn, "notes")
-    await _memory(conn, "notes~derived", deleted=True)
-    await _document(conn, "team~derived", deleted=True)
+    await _memory(conn, "notes~derived")  # a live head of a shadow
+    await _document(conn, "team~derived")
+    await _memory(conn, "team~derived", deleted=True)
     await _memory(conn, "other~derived")  # of a namespace the export does not carry
     # another org's shadows of the same names
     await _memory(conn, "notes~derived", org="other")
     await _document(conn, "team~derived", org="other")
     await _refusal(conn, "notes~derived", org="other")
-    await instance_export.refuse_labelled_shadows(_NoClickHouse(), {"acme": ["notes", "team"]})
+    await instance_export.refuse_shadow_refusals(_NoClickHouse(), {"acme": ["notes", "team"]})

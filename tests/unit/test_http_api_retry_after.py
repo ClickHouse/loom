@@ -6,7 +6,8 @@ own whose answers the cells page describes. A typed error carries the header whe
 `retry_after_s` (`LoomServerError.headers`): its constructor passes one, or a place that
 builds it does. Any other answer carries it when one call holds both a literal code and
 the header, or a `retry_after` argument. An answer with no code (a sign-in page, an OAuth
-or SCIM error) is not in the row's list.
+or SCIM error) is not in the row's list, and neither is a code a 200 answer's body names
+beside its own wait field (`_BODY_WAITS`).
 """
 
 from __future__ import annotations
@@ -24,6 +25,9 @@ _CLASS = re.compile(r"^class (\w+)\(([^)]*)\):", re.MULTILINE)
 _HINT = re.compile(r"retry_after|Retry-After")
 _HINTS = frozenset({"retry_after", "retry_after_s"})
 _BASE = "LoomServerError"
+# The calls, by file and name, that build one entry of a 200 answer's body: its
+# `retry_after_s` is a field of that entry and sets no header. A put_batch entry's result.
+_BODY_WAITS = frozenset({("server/knowledge/app/ingest_lane.py", "Result")})
 
 
 @dataclass
@@ -106,12 +110,12 @@ def _scan() -> _Scan:
     """One pass: only a file that declares a typed error or names a hint is parsed, and
     no tree is kept."""
     texts = {
-        path.as_posix(): path.read_text(encoding="utf-8")
+        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted((ROOT / "server").rglob("*.py"))
         if "router" not in path.relative_to(ROOT).parts
     }
     scan = _Scan(bases=_typed_classes(texts))
-    for text in texts.values():
+    for rel, text in texts.items():
         declares = any(name in scan.bases for name, _ in _CLASS.findall(text))
         if not declares and not _HINT.search(text):
             continue
@@ -120,7 +124,8 @@ def _scan() -> _Scan:
             if isinstance(node, ast.ClassDef) and node.name in scan.bases:
                 _read_class(scan, node)
             elif isinstance(node, ast.Call) and (_hinted(node) or (header and _sets_header(node))):
-                scan.calls.append((_name(node.func), _literal_code(node)))
+                if (rel, _name(node.func)) not in _BODY_WAITS:
+                    scan.calls.append((_name(node.func), _literal_code(node)))
     return scan
 
 
@@ -157,3 +162,12 @@ def test_the_retry_after_row_lists_every_code_that_carries_the_header() -> None:
     missing, extra = sorted(carried - listed), sorted(listed - carried)
     assert not missing, f"{PAGE.name}, Retry-After, does not list: {missing}"
     assert not extra, f"{PAGE.name}, Retry-After, lists a code that carries no hint: {extra}"
+
+
+def test_each_body_wait_call_still_names_a_code_and_a_wait() -> None:
+    """Fails when no call `_BODY_WAITS` leaves out passes both a literal code and a wait in
+    its file: the entry would then leave out nothing the scan counts."""
+    for rel, name in _BODY_WAITS:
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and _name(n.func) == name]
+        assert any(_hinted(call) and _literal_code(call) for call in calls), (rel, name)

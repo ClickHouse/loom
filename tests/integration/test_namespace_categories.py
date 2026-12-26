@@ -199,7 +199,8 @@ async def test_a_removed_category_leaves_every_read_and_registers_again_under_it
         )
         await _ok(client, ns, "namespace.register_category", name="contacts", description="Who.")
         value = "Restart the queue worker with the drain flag."
-        await _ok(client, ns, "memory.set", agent="a", memory_key=key, value=value)
+        fact = {"agent": "a", "memory_key": key, "value": value}
+        await _ok(client, ns, "memory.set", **fact, wait_for_verdict=True)
         filed = await _ok(
             client, ns, "memory.assign_category", memory_key=key, category_name="contacts"
         )

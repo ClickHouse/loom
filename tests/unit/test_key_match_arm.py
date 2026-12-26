@@ -113,9 +113,9 @@ def test_fusion_adds_the_key_match_boost_to_the_raw_score() -> None:
 
 def test_prose_abbreviations_and_bare_letters_are_not_code() -> None:
     for text in (
-        "Pedro Pierluisi worked in the city of Washington, D.C.",
-        "Robert A. Heinlein is a citizen of the U.S.A.",
-        "Pakistan International Airlines was founded in Karachi.",
+        "Marcelo Ostrander worked in the city of Washington, D.C.",
+        "Corwin A. Pettigrew is a citizen of the U.S.A.",
+        "Tarnwick International Airlines was founded in Karachi.",
     ):
         assert has_code_signal(text) is False
         assert extract_code_facets(text) == ([], [])
@@ -295,6 +295,7 @@ async def _ctx_for(
         namespaces=["n"],
         query_vec=[0.1, 0.2],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape=query_shape,
     )
@@ -325,6 +326,7 @@ async def test_the_read_starts_beside_the_legs_only_when_the_pool_cannot_change_
             namespaces=["n"],
             query_vec=[0.1, 0.2],
             embedder=SimpleNamespace(model_name="m"),
+            type_scope=None,
             endpoint=None,
             query_shape=None,
         )
@@ -422,6 +424,7 @@ async def test_gated_pool_key_reason_reads_components_only(monkeypatch) -> None:
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -474,6 +477,7 @@ def _pool_ctx():
         namespaces=["n"],
         query_vec=[0.0] * 8,
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -562,6 +566,7 @@ async def test_a_key_match_row_carries_its_version_and_class(monkeypatch) -> Non
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -600,6 +605,7 @@ async def test_a_key_match_row_without_dates_is_served_undated(monkeypatch) -> N
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -640,6 +646,7 @@ async def test_a_key_match_row_carries_its_status(monkeypatch) -> None:
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )

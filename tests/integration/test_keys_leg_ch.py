@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from tests import keys_leg_reference
+from tests.integration import _copy_vectors
 from tests.integration._resources import unique_org
 from tests.integration.test_lexical_ranked_parity_ch import (
     DIM,
@@ -62,6 +63,7 @@ async def _seed(ch: Any, org: str, model: str, *, uri: str, keys: str, vector: s
         params={"org": org, "ns": NS, "model": model},
         settings={"async_insert": 0},
     )
+    await _copy_vectors.copy_written(org, NS, ch=ch)
 
 
 def _query(org: str, model: str, keys: list[str], *, vector: list[float], top_k: int) -> Any:

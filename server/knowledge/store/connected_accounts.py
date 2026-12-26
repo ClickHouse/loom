@@ -8,7 +8,7 @@ from typing import Any
 from server.core import pg, pg_mirrors
 from server.core.ch import own_write_reads
 from server.core.grant_sql import LIVE_GRANT
-from server.core.pg_registry import equals_any, folded
+from server.core.pg_registry import each_spelling, equals, folded
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.connected_accounts import ConnectedAccount
@@ -143,17 +143,23 @@ async def account_active(org: str, subjects: list[str], *, ch: _CHClient | None 
     )
 
 
+# Summed over one probe of each person index per spelling (`each_spelling`).
 _PG_STANDING = f"""
-    SELECT o.owned, o.owned_live, g.granted, g.granted_live
-    FROM (
+    SELECT coalesce(sum(o.owned), 0)::bigint AS owned,
+           coalesce(sum(o.owned_live), 0)::bigint AS owned_live,
+           coalesce(sum(g.granted), 0)::bigint AS granted,
+           coalesce(sum(g.granted_live), 0)::bigint AS granted_live
+    FROM {each_spelling("$2::text[]")} AS s
+    CROSS JOIN LATERAL (
         SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
         FROM loom.namespaces
-        WHERE org = $1 AND {equals_any(folded("owner_email"), "$2::text[]")}
-    ) AS o CROSS JOIN (
+        WHERE org = $1 AND {equals(folded("owner_email"), "s.spelling")}
+    ) AS o
+    CROSS JOIN LATERAL (
         SELECT count(*) FILTER (WHERE status = 'active') AS granted,
                count(*) FILTER (WHERE {LIVE_GRANT}) AS granted_live
         FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = ANY($2::text[])
+        WHERE org = $1 AND lower(subject) = s.spelling
     ) AS g
 """
 

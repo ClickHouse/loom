@@ -277,6 +277,20 @@ def test_a_repository_s_audience_grants_mark_the_name_in_use_until_emptied() -> 
 
 
 @needs_clickhouse
+def test_a_decision_stratum_row_marks_the_name_in_use() -> None:
+    """Fails when a measurement task left under the name leaves it free: a new owner would
+    read the task back as the namespace's latest and be refused a draw while it is open."""
+    task = (
+        "INSERT INTO loom.decision_strata (org, namespace, task_id, row_kind, state, expires_at)"
+        " VALUES ('dev', 'team', 't1', 'task', 'closed', now() + INTERVAL 1 DAY)"
+    )
+    ch = _local_ch(task)
+    assert _in_use(ch)
+    assert not _in_use(ch, namespace="other")
+    assert not _in_use(ch, org="elsewhere")
+
+
+@needs_clickhouse
 def test_a_tombstoned_row_and_a_document_alone_each_mark_the_name_in_use() -> None:
     tombstoned = (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, value,"
@@ -303,6 +317,9 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.blob_uploads",  # beside loom.document_blobs rows
         "loom.memory_usage_events",  # a request's use of a memory, beside loom.memory rows
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
+        "loom.answer_feedback",  # its own predicate: an answer's record, by any namespace read
+        # its own predicate: a task's rows, by its namespace or an item's; a state table here
+        "loom.decision_strata",
         "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
         "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
         "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
@@ -315,6 +332,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.address_aliases",  # beside loom.address_alias_owners rows, ordered by alias
         "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
         "loom.run_reads",  # read back only by run key: no read serves it to the name's owner
+        "loom.label_item_sets",  # its own predicate: a label's items, by their mirror
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 

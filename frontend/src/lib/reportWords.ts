@@ -110,7 +110,7 @@ export function noItemWords(report: Pick<ReportRow, "target_kind" | "target_key"
 
 /** The item a report is about, as its row in the Reports list names it. */
 export function reportItem(
-  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what" | "target_discussion"> & {
+  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what" | "removal_item"> & {
     cited_document?: string;
   },
 ): string {
@@ -122,7 +122,7 @@ export function reportItem(
 /** A report where another surface names it: its kind and its item ("Incorrect:
  *  policy/refund-window"), or its kind alone for a report with no target. */
 export function reportName(
-  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what" | "target_discussion">,
+  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what" | "removal_item">,
 ): string {
   const kind = kindLabel(report.kind);
   return report.target_kind || report.kind === "remove" ? `${kind}: ${reportItem(report)}` : kind;
@@ -132,7 +132,7 @@ export function reportName(
 // thread (a chat, issue, change request or email thread) or a page that names who wrote its
 // blocks, or their words in it.
 
-type RemovalItem = Pick<ReportDetail, "target_kind" | "target_key" | "cited_document" | "target_discussion">;
+type RemovalItem = Pick<ReportDetail, "target_kind" | "target_key" | "cited_document" | "removal_item">;
 
 /** A removal request's item by what the server says its document is, as Ask to remove
  *  names it: a chat, issue, change request or email thread is a thread. */
@@ -142,7 +142,7 @@ const REMOVAL_NOUN: Partial<Record<string, string>> = { meeting: "meeting", chat
  *  address, or the Slack document a decision cites (served to its admins only), names a
  *  thread. Any other item may be a meeting or a thread, so both are named. */
 export function removalNoun(report: RemovalItem): string {
-  const named = REMOVAL_NOUN[report.target_discussion ?? ""];
+  const named = REMOVAL_NOUN[report.removal_item ?? ""];
   if (named) return named;
   const address = report.target_kind === "document" ? report.target_key : report.cited_document;
   return address?.startsWith("slack://") ? "thread" : "meeting or thread";

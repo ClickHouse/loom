@@ -826,8 +826,7 @@ def test_unknown_usage_trace_does_not_invent_zero_tokens():
             self.attrs[key] = value
 
     span = Span()
-    generation = genai._Generation(span, "claude-haiku-4-5")
-    generation.note_attempt()
+    generation = genai._Attempt(span, "claude-haiku-4-5")
     generation.record_accounting(
         usage_status="unknown", price_model="claude-haiku-4-5", estimated_cost=0.01
     )
@@ -939,7 +938,8 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
         async def stream(self, messages, descriptors, maximum, turn):
             assert invoked == ["memory.search", "knowledge.search"]
             assert len([m for m in messages if m["role"] == "tool"]) == 2
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -1516,9 +1516,9 @@ def test_a_source_the_reader_cannot_read_is_refused_as_one_nothing_holds(
     request = tools.Tools._request
 
     async def recorded(self, tool, arguments):
-        reply = await request(self, tool, arguments)
+        reply, ifc = await request(self, tool, arguments)
         bodies.append(reply.body)
-        return reply
+        return reply, ifc
 
     monkeypatch.setattr(tools.Tools, "_request", recorded)
 
@@ -1621,7 +1621,7 @@ def _objects(events: list[object], kind: str) -> list[dict[str, object]]:
 
 def test_a_live_answer_steps_to_its_writing_before_its_first_text(monkeypatch):
     answer, events = run_answer(
-        monkeypatch, "When do deploys freeze?", turns=["On Fridays."], live=True
+        monkeypatch, "When do deploys freeze?", turns=["On Fridays."], progress=True
     )
     first = next(
         i

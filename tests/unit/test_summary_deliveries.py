@@ -285,7 +285,7 @@ async def _one_page(
         async def lock_namespaces(self, *_a: Any) -> None:
             log.append(("namespace-lock", None))
 
-    async def candidates(*_a: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_a: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", memory_id), 1)], True
 
     async def nothing(*_a: Any, **_k: Any) -> Any:
@@ -353,7 +353,7 @@ async def test_a_namespace_erasure_deletes_a_marker_committed_after_its_last_pag
     markers: list[str] = []
     steps: list[str] = []
 
-    async def pages(*_a: Any) -> tuple[int, list[float]]:
+    async def pages(*_a: Any, **_k: Any) -> tuple[int, list[float]]:
         steps.append("pages")
         return 1, [12.5]
 

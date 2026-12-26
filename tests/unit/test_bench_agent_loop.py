@@ -378,10 +378,15 @@ async def test_final_5xx_marks_row() -> None:
     assert len(api.bodies) == 1 + agent_loop.REQUEST_ATTEMPTS
 
 
-async def test_refused_request_raises() -> None:
+async def test_refused_request_raises_with_the_requests_paid_before_it() -> None:
     api = _Api(httpx.Response(401, json={"error": {"message": "invalid x-api-key"}}))
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(agent_loop.RefusedRequest) as e:
         await _run(api)
+    assert (e.value.response.status_code, e.value.requests) == (401, [])
+    refused = httpx.Response(400, json={"error": {"message": "bad request"}})
+    with pytest.raises(httpx.HTTPStatusError) as later:  # what other callers catch
+        await _run(_Api(_reply(_use("a")), refused))
+    assert isinstance(later.value, agent_loop.RefusedRequest) and len(later.value.requests) == 1
 
 
 CODE_TYPE = "code_execution_20260101"
@@ -598,6 +603,24 @@ def test_modelled_cost_forced_turn_rewrites_messages() -> None:
 def test_min_cache_prefix_covers_priced_claude_models() -> None:
     priced = {m for m in cost_accumulator.PRICE_PER_1K_TOKENS if m.startswith("claude")}
     assert {agent_loop.model_family(m) for m in priced} <= agent_loop.MIN_CACHE_PREFIX.keys()
+
+
+@pytest.mark.parametrize(
+    ("model", "family"),
+    [
+        ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+        ("gpt-4o-2024-08-06", "gpt-4o"),
+        ("openai/gpt-4o-2024-08-06", "gpt-4o"),
+        ("gpt-4o-mini", "gpt-4o-mini"),
+        ("model-a-1234567", "model-a-1234567"),
+    ],
+)
+def test_a_model_family_drops_the_provider_prefix_and_either_date_spelling(
+    model: str, family: str
+) -> None:
+    # One rule for the cache floor and the judge's circular check (bench/_gate.py).
+    assert agent_loop.model_family(model) == family
 
 
 def test_observed_cost_matches_turn_cost_usd() -> None:

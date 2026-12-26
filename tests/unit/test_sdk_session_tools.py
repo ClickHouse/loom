@@ -11,7 +11,7 @@ import httpx
 import loom
 import pytest
 from loom import Agent, AgentTools, Session, SyncAgent
-from loom.errors import BackendUnavailable, LoomError
+from loom.errors import BackendUnavailable, LoomError, ValidationError
 from loom.tools import LOOM_TOOL_SPECS, tool_definitions
 
 
@@ -25,7 +25,8 @@ def _agent(replies: dict[str, Any]) -> tuple[Agent, list[tuple[str, dict[str, An
         r = replies.get(op, {})
         if isinstance(r, Exception):
             return httpx.Response(503, json={"detail": {"code": "X", "message": str(r)}})
-        return httpx.Response(200, json=r(body) if callable(r) else r)
+        out = r(body) if callable(r) else r
+        return out if isinstance(out, httpx.Response) else httpx.Response(200, json=out)
 
     a = Agent(
         org="acme",
@@ -339,6 +340,43 @@ async def test_tools_execute_runs_each_verb_under_the_scope() -> None:
     await tools.execute("loom_note", {"addition": "the user's words", "labels": []})
     noted = [b for op, b in calls if op == "working_memory.append"]
     assert "labels" not in noted[0] and noted[1]["labels"] == []
+    await a.close()
+
+
+async def test_remember_sends_the_declared_labels_and_surfaces_an_undeclared_refusal() -> None:
+    """Fails when `loom_remember` offers no `labels` or drops them, so a bot whose run read
+    nothing cannot declare the user's words, or when the server's refusal of a fact that
+    declares nothing reads as stored."""
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": "Declare what the write came from.",
+        "reason": "derivation_required",
+        "namespaces": [],
+    }
+
+    def memory_set(body: dict[str, Any]) -> Any:
+        if body.get("labels") is None:
+            return httpx.Response(422, json={"detail": refusal})
+        # A server that labels the write, so the labels the fact sends are applied.
+        return {
+            "memory_key": body["memory_key"],
+            "version": 1,
+            "memory_id": "m1",
+            "label_checked": True,
+        }
+
+    a, calls = _agent({"memory.set": memory_set})
+    tools = a.tools(user_id="u1", session_id="s1")
+    (spec,) = [d for d in tools.definitions() if d["name"] == "loom_remember"]
+    assert spec["parameters"]["properties"]["labels"]["type"] == "array"
+    fact = {"memory_key": "seat", "value": "Prefers an aisle seat"}
+    with pytest.raises(ValidationError) as refused:
+        await tools.execute("loom_remember", fact)
+    assert refused.value.detail["reason"] == "derivation_required"
+    out = json.loads(await tools.execute("loom_remember", {**fact, "labels": []}))
+    assert (out["stored"], out["label_checked"]) == (True, True)
+    sent = [b for op, b in calls if op == "memory.set"]
+    assert "labels" not in sent[0] and sent[1]["labels"] == []
     await a.close()
 
 

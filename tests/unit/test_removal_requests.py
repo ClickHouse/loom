@@ -518,7 +518,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
     world.documents[issue] = {"source_item_type": "issue_thread"}
     world.documents[_PAGE] = {"source_kind": "notion", "source_item_type": "other_document"}
     world.heads.update({ADDRESS: False, issue: True, _PAGE: False})
-    action = rules.resolution_action_text("deleted_for_good", "", "", removed, discussion="meeting")
+    action = rules.resolution_action_text("deleted_for_good", "", "", removed, item="meeting")
     rows = [
         world.report("rep-1", target_copy=""),
         world.report("rep-2", target_key=issue, target_copy=""),
@@ -538,7 +538,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
         listed = await reports_app.handle_knowledge_reports_list(
             KnowledgeReportsListInput(org=ORG, namespace=NS)
         )
-        served = {r.report_id: r.target_discussion for r in listed.reports}
+        served = {r.report_id: r.removal_item for r in listed.reports}
         assert served == {
             "rep-1": "meeting",
             "rep-2": "chat",
@@ -554,7 +554,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
     monkeypatch.setattr(reports_app, "_readable_reports", AsyncMock(return_value=set()))
     monkeypatch.setattr(reports_app, "_served_search", AsyncMock(return_value=None))
     monkeypatch.setattr(app, "admin_fields", AsyncMock(return_value=(ANA, issue)))
-    for row, admin, discussion in [
+    for row, admin, item in [
         (rows[0], False, "meeting"),
         (rows[1], False, "chat"),
         (rows[2], False, ""),
@@ -570,7 +570,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
             KnowledgeReportsGetInput(org=ORG, namespace=NS, report_id=row["report_id"])
         )
         assert got.report is not None
-        assert got.report.target_discussion == discussion, (row["report_id"], admin)
+        assert got.report.removal_item == item, (row["report_id"], admin)
 
 
 async def test_asking_again_with_another_note_answers_the_same_request(world: _World) -> None:
@@ -685,7 +685,7 @@ async def test_excluded_resolves_once_the_head_is_gone_and_keeps_the_address(
         "ref": "",
         "reason": "",
         "address": ADDRESS,
-        "discussion": "meeting",
+        "item": "meeting",
     }
     # Reads serve no address.
     served = reports_app.served_action(world.rows["rep-1"]["resolution_action"])

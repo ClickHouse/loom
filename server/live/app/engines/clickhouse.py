@@ -27,12 +27,10 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
 from dataclasses import replace
 from decimal import Decimal
 from typing import Any, Final, Literal, NoReturn
 
-from clickhouse_connect.datatypes import registry as type_registry
 from clickhouse_connect.driver.exceptions import ProgrammingError
 
 from server.clients import upstream_draw
@@ -41,7 +39,7 @@ from server.core.background import create_deferred_task, retrieve_task
 from server.core.ch_errors import error_code, error_name, is_transient_network_error
 from server.core.datetimes import utc_now
 from server.core.secrets_at_rest import unseal
-from server.live.app import broker, registrations
+from server.live.app import broker, column_types, registrations
 from server.live.app.pinned_clients import Key, PinnedClients
 from server.live.app.registrations import Pinned
 from server.live.domain import checks, digests, guard, jsonrows, outcomes, schema_text, sqltext
@@ -488,37 +486,15 @@ def _of(t: Any) -> Decoder:
     return _loose
 
 
-# Set while `_decoder` parses a column type, whose name an ad hoc statement's CAST can fill
-# with request text: the type parser's own records are dropped then (`_ParseQuiet`), since
-# its record of a base type it does not know quotes the whole name.
-_PARSING: ContextVar[bool] = ContextVar("live_type_parsing", default=False)
-
-
-class _ParseQuiet(logging.Filter):
-    """Drops the type parser's records while `_decoder` parses (`_PARSING`); any other
-    parse logs as the parser does."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return not _PARSING.get()
-
-
-logging.getLogger(type_registry.__name__).addFilter(_ParseQuiet())
-
-
 @ttl_cache.memo(maxsize=1024)
 def _decoder(type_name: str) -> Decoder:
-    """The decoder of one column type, parsed once per memo window by clickhouse-connect's
-    type parser; a type it cannot parse keeps its values loosely, and the log names its
-    length. A caller's ad hoc CAST to an Enum or a named Tuple puts request text in the
-    type's name, so the memo is timed and the parse leaves no name behind: the names it
-    added to the parser's cache (`registry.type_cache`, an element's included, with no
-    bound or expiry) are removed, and the parser's records are dropped (`_PARSING`). A
-    name another parse added meanwhile is removed too, which costs that one a re-parse."""
-    cache = type_registry.type_cache
-    before = set(cache)
-    token = _PARSING.set(True)
+    """The decoder of one column type, parsed once per memo window (`column_types.parse`,
+    which leaves no name in the parser's cache or log); a type it cannot parse keeps its
+    values loosely, and the log names its length. A caller's ad hoc CAST to an Enum or a
+    named Tuple puts request text in the type's name, so the memo is timed and no name
+    outlives the erasure bound."""
     try:
-        return _of(type_registry.get_from_name(type_name))
+        return _of(column_types.parse(type_name))
     except Exception:  # noqa: BLE001 — a type the parser does not know still answers its values
         log.warning(
             "the type parser does not know a column type of %d characters: its values are "
@@ -526,10 +502,6 @@ def _decoder(type_name: str) -> Decoder:
             len(type_name),
         )
         return _loose
-    finally:
-        _PARSING.reset(token)
-        for name in cache.keys() - before:
-            cache.pop(name, None)
 
 
 def decode_row(types: Sequence[str]) -> Callable[[Sequence[Any]], tuple[JsonValue, ...]]:

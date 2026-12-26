@@ -5,8 +5,10 @@ The process listens to nothing and keeps no state: its settings, its profiles an
 token are files an operator mounts, and a turn that stops anywhere is resumed by the
 next claim from the checkpoint the server holds. A person reads a source's status in
 Loom; the process logs one line a turn. `loom-source-sync qualify` proves a profile's
-capability words and exits (`conformance.cli`), and `loom-source-sync spec-check` checks
-a read mapping, a service profile or both offline (`spec_check`).
+capability words and exits (`conformance.cli`), `loom-source-sync spec-check` checks
+a read mapping, a service profile or both offline (`spec_check`), and
+`loom-source-sync table-check` checks that a table profile's table and user meet the
+table contract (`table_check`).
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import logging
 import os
 import random
 import signal
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
@@ -26,7 +28,7 @@ from typing import Annotated, Any
 import httpx
 from pydantic import Field
 
-from . import spec_check
+from . import spec_check, table_check
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots
 from ._syntax import ProfileRefused, canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
@@ -105,8 +107,10 @@ class _UntilStopped:
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().stored(arguments)
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        return await self._go().put(arguments)
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        return await self._go().put(arguments, timeout_s=timeout_s)
 
     async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().put_identities(arguments)
@@ -119,6 +123,30 @@ class _UntilStopped:
 
     async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().renew(arguments)
+
+    async def upload(
+        self,
+        *,
+        namespace: str,
+        source: str,
+        claim: str,
+        filename: str,
+        content_type: str,
+        sha256: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]:
+        # An upload the process is ended inside ends short: the server stores none of it.
+        return await self._go().upload(
+            namespace=namespace,
+            source=source,
+            claim=claim,
+            filename=filename,
+            content_type=content_type,
+            sha256=sha256,
+            size=size,
+            chunks=chunks,
+        )
 
 
 def parse_settings(raw: bytes) -> _Settings:
@@ -317,6 +345,7 @@ def parser() -> argparse.ArgumentParser:
     commands = entry.add_subparsers(dest="command", metavar="command")
     conformance_cli.add_parser(commands)
     spec_check.add_parser(commands)
+    table_check.add_parser(commands)
     return entry
 
 

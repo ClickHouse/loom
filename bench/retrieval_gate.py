@@ -501,7 +501,7 @@ def gate(
         b = {q: [float(other[q]["metrics"][metric])] for q in rows if q in other}
         clusters = {q: str(row.get("cluster", q)) for q, row in rows.items()}
         result = paired_score_gate(
-            a, b, clusters=clusters, min_delta_pp=margin_pp, seed=seed, expected=list(a)
+            a, b, judge=None, clusters=clusters, min_delta_pp=margin_pp, seed=seed, expected=list(a)
         )
         if isinstance(result, WithheldResult):
             out.append(ClassVerdict(kind, len(a), "withheld", result.reason, *(None,) * 5))

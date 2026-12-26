@@ -138,11 +138,13 @@ async def test_extract_auth_trusted_caller_without_obo_header_is_noop() -> None:
     assert out.impersonated_by == ""
 
 
-@pytest.mark.parametrize("header", ["-", " - ", "user:u-1", "unmapped:U1"])
+@pytest.mark.parametrize(
+    "header", ["-", " - ", "user:u-1", "unmapped:U1", "everyone", "public", " Public "]
+)
 async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: str) -> None:
-    """Fails when a trusted caller that names `-`, a grant principal or an unmapped person
-    is acted for, or served as itself: the request answers 403 AUTH_INSUFFICIENT with the
-    subject rule's reason."""
+    """Fails when a trusted caller that names `-`, a grant principal, the public principal
+    or an unmapped person is acted for, or served as itself: the request answers 403
+    AUTH_INSUFFICIENT with the subject rule's reason."""
     from fastapi import HTTPException
 
     from server.core import principals

@@ -848,6 +848,104 @@ async def test_keep_canonical_refuses_a_duplicate_locked_since_it_was_read(
     assert e.value.status_code == 423
 
 
+def _moved(
+    monkeypatch: pytest.MonkeyPatch, side: str = DUP, *, times: int = 1, **rewritten: Any
+) -> list[str]:
+    """The real delete by id over a `side` of the pair that changes, `times` over, between
+    the head it reads and its insert: the heads read hold `rewritten` from then on. Returns
+    the ids deleted."""
+    from server.memory.store import lifecycle
+
+    pair, deleted = _pair(), []
+    real = lifecycle.tombstone_by_id
+    _fake_store(monkeypatch, pair)
+    moves = 0
+
+    async def cascade(
+        _org: str, ids: list[str], *, skip: Any = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        nonlocal moves
+        head = pair[ids[0]]
+        if skip(head):
+            return []
+        if moves < times:
+            moves += 1
+            pair[side] = head.model_copy(update={"version": head.version + 2, **rewritten})
+            raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+        deleted.append(ids[0])
+        return [memory_change(head, head.version + 2)]
+
+    monkeypatch.setattr("server.memory.store.tombstone_by_id", real)
+    monkeypatch.setattr(lifecycle, "tombstone_cascade_by_ids", cascade)
+    return deleted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rewritten", "answer"),
+    [
+        ({"status": "active", "duplicate_of": "", "value": "another text"}, 404),
+        ({"lock_mode": "no_delete"}, 423),
+        ({"tags": ["touched"]}, 200),
+    ],
+    ids=["rewritten", "locked", "touched"],
+)
+async def test_keep_canonical_judges_a_duplicate_that_moved_before_its_delete_again(
+    monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], answer: int
+) -> None:
+    """Fails when a duplicate rewritten or locked between the read and the delete is
+    answered `duplicate_tombstoned` and announced, or when one that only moved is not
+    deleted."""
+    from server.memory.app import webhooks
+    from server.memory.app.dedup import handle_memory_dedup_resolve
+
+    deleted = _moved(monkeypatch, **rewritten)
+    announced: list[Any] = []
+
+    async def announce(changes: list[Any]) -> None:
+        announced.extend(changes)
+
+    monkeypatch.setattr(webhooks, "announce", announce)
+    if answer == 200:
+        out = await handle_memory_dedup_resolve(_resolve_input("keep_canonical"))
+        assert out.duplicate_tombstoned and deleted == [DUP] and len(announced) == 1
+        return
+    with pytest.raises(HTTPException) as e:
+        await handle_memory_dedup_resolve(_resolve_input("keep_canonical"))
+    assert e.value.status_code == answer and deleted == announced == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rewritten", "times", "gone"),
+    [
+        ({"value": "another text", "content_sha256": "b" * 64}, 1, False),
+        ({"tags": ["touched"]}, 1, True),
+        ({"tags": ["touched"]}, 10**6, False),
+    ],
+    ids=["rewritten", "touched", "touched_at_every_try"],
+)
+async def test_keep_duplicate_deletes_only_the_text_the_pair_was_read_with(
+    monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], times: int, gone: bool
+) -> None:
+    """Fails when a canonical rewritten while the call runs loses its new text, or when one
+    that stays is answered as deleted, or as a 503: with the flag cleared, the request sent
+    again finds no pair."""
+    from server.memory.app import webhooks
+    from server.memory.app.dedup import handle_memory_dedup_resolve
+
+    deleted = _moved(monkeypatch, CANON, times=times, **rewritten)
+    announced: list[Any] = []
+
+    async def announce(changes: list[Any]) -> None:
+        announced.extend(changes)
+
+    monkeypatch.setattr(webhooks, "announce", announce)
+    out = await handle_memory_dedup_resolve(_resolve_input("keep_duplicate"))
+    assert out.canonical_tombstoned is gone
+    assert deleted == ([CANON] if gone else []) and len(announced) == gone
+
+
 @pytest.mark.asyncio
 async def test_keep_duplicate_refuses_a_canonical_locked_since_it_was_read(
     monkeypatch: pytest.MonkeyPatch,
@@ -922,3 +1020,68 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
         assert call.sql != sql and "startsWith(source_uri, {wh_prefix:String})" in call.sql
         assert [tuple(pair) for pair in call.params["wh_pairs"]] == [("finance", SOURCE_ID)]
         assert SOURCE_ID not in call.sql
+
+
+@pytest.mark.asyncio
+async def test_the_duplicate_list_refuses_a_request_a_field_class_is_hidden_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the duplicate list, with `include_chunk_clusters` or without it, reads
+    a document or a chunk or names a title for a request a field class of the namespace
+    is hidden from: an admin under an audience, an agent of a bot, a person whose call
+    runs through a bot, or a person or a bot on a call a trusted caller carries; or when
+    it refuses the admin alone; or when the refusal names a value or a party of the
+    request."""
+    from server.auth import reach
+    from server.core.errors import AuthInsufficientError
+    from server.core.field_classes import Declaration
+    from server.knowledge.api.models_knowledge import KnowledgeDedupListInput
+    from server.knowledge.app.dedup import handle_knowledge_dedup_list
+    from server.knowledge.store import chunks as knowledge_repo
+    from tests.unit._field_class_world import parties_world, requests_with_another_party
+    from tests.unit.principals import acting_as, principal
+
+    title, reads = "Call with ACME-7", []
+
+    async def doc_clusters(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        reads.append((org, namespace))
+        return [
+            {
+                "content_sha256": "hash-1",
+                "doc_count": 2,
+                "docs": [
+                    ("doc-1", "doc://made-up/one", title, datetime(2026, 5, 18)),
+                    ("doc-2", "doc://made-up/two", title, datetime(2026, 5, 18)),
+                ],
+            },
+        ]
+
+    async def chunk_clusters(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        reads.append((org, namespace, "chunks"))
+        return []
+
+    monkeypatch.setattr(knowledge_repo, "find_doc_duplicate_clusters", doc_clusters)
+    monkeypatch.setattr(knowledge_repo, "find_chunk_duplicate_clusters", chunk_clusters)
+    parties_world(monkeypatch, [Declaration("a", "customer", "customer_id", "facet:t/customer")])
+    body = KnowledgeDedupListInput(org="org-a", namespace="a")
+    with_chunks = KnowledgeDedupListInput(org="org-a", namespace="a", include_chunk_clusters=True)
+
+    alone = principal("admin", org="org-a", namespaces=("a",), subject="ci", service_account=False)
+    with acting_as(alone):
+        out = await handle_knowledge_dedup_list(body)
+    assert [d["title"] for d in out.doc_clusters[0].docs] == [title, title]
+    assert reads == [("org-a", "a")]
+
+    reads.clear()
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.dedup_list", org="org-a", namespace="a"
+    )
+    for auth, bound in requests:
+        for sent in (body, with_chunks):
+            with acting_as(auth), reach.bound(bound):
+                with pytest.raises(AuthInsufficientError) as refused:
+                    await handle_knowledge_dedup_list(sent)
+            assert refused.value.extra["reason"] == "field_class_not_granted"
+            named = ("ACME-7", "helper", "group:g", "u1", "gateway")
+            assert not any(word in refused.value.message for word in named)
+    assert reads == []

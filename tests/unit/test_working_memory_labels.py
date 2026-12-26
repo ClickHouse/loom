@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import aliases, machines
-from server.core import label_scope, lease_writes, request_work
+from server.auth import aliases
+from server.core import instances, label_scope, lease_writes, request_work
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.set_ids import set_id
@@ -145,7 +145,7 @@ def _env(
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(labels, "record_write", record_write)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
 
 
 async def _labelled_r1(ctx: Any, declared: Any, **_: Any) -> LabelSet:
@@ -172,6 +172,24 @@ async def test_a_labelled_set_is_stored_in_the_shadow_and_retires_the_target_hea
     assert (retired["namespace"], retired["version"]) == ("c", row["version"])
     assert retired["tombstoned_at"] is not None and row["version"] > 10
     assert (out.label_checked, out.input_namespaces) == (True, ["r1"])
+
+
+async def test_a_labelled_write_makes_its_request_one_that_touched_a_labelled_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The block a labelled write stores is noted, so the request's ledger row keeps no
+    payload (`request_work.touched_labelled`); a plain write over a plain head is not."""
+
+    async def plain(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return _label()
+
+    for label_for_write, touched in ((_labelled_r1, True), (plain, False)):
+        ch = _CH([_row("c", 10, "plain")])
+        _env(monkeypatch, ch, admitted=True)
+        monkeypatch.setattr(labels, "label_for_write", label_for_write)
+        with request_work.bind(request_work.RequestWork()):
+            await wm.handle_working_memory_set_op(WorkingMemorySetInput(**IDENTITY, content="x"))
+            assert request_work.touched_labelled() is touched
 
 
 async def test_a_labelled_block_waits_for_every_build_to_read_both_names(
@@ -206,24 +224,28 @@ async def test_a_labelled_block_waits_for_every_build_to_read_both_names(
 async def test_a_stored_write_is_counted_by_what_its_label_rests_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a block stored without a label for want of a declared derivation is not
-    counted as a memory write is, or a write refused before its row is."""
+    """Fails when a block stored as content from outside Loom is not counted as a memory
+    write is, or a write refused before its row is."""
     ch = _CH([])
     _env(monkeypatch, ch, admitted=True)
-    counted: list[str] = []
-    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", counted.append)
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        labels.metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: counted.append((op, declaration)),
+    )
 
-    async def unchecked(ctx: Any, declared: Any, **_: Any) -> LabelSet:
-        return dataclasses.replace(_label(), checked=False, unchecked_reason="derivation_required")
+    async def external(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return dataclasses.replace(_label(), declaration="external")
 
-    monkeypatch.setattr(labels, "label_for_write", unchecked)
+    monkeypatch.setattr(labels, "label_for_write", external)
     await wm.handle_working_memory_set_op(WorkingMemorySetInput(**IDENTITY, content="x"))
     with pytest.raises(HTTPException):  # the fake holds no block to replace in
         await wm.handle_working_memory_replace_op(
             WorkingMemoryReplaceInput(**IDENTITY, old="x", new="y")
         )
 
-    assert counted == ["working_memory.set"]
+    assert counted == [("working_memory.set", "external")]
 
 
 class _TombstoneLost(_CH):
@@ -629,3 +651,36 @@ async def test_a_delete_retires_the_block_under_both_names(
     retired = ch.inserted
     assert sorted(r["namespace"] for r in retired) == ["c", SHADOW]
     assert len({r["version"] for r in retired}) == 1 and retired[0]["version"] > 9
+
+
+@pytest.mark.parametrize(
+    ("admitted", "touched"), [(True, True), (False, False)], ids=["served", "hidden"]
+)
+async def test_a_delete_of_a_served_labelled_block_makes_its_request_touch_one(
+    monkeypatch: pytest.MonkeyPatch, admitted: bool, touched: bool
+) -> None:
+    """Fails when the delete of a labelled block its caller is served leaves the request's
+    ledger row its key (`request_work.touched_labelled`), or the delete of one hidden
+    from the caller, which it is served none of, marks it."""
+    ch = _CH([_tombstone(_row("c", 5, "old")), _row(SHADOW, 7, "secret", entries=R1)])
+    _env(monkeypatch, ch, admitted=admitted)
+    with request_work.bind(request_work.RequestWork()):
+        out = await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**IDENTITY))
+        assert (out.deleted, request_work.touched_labelled()) == (touched, touched)
+
+
+async def test_a_replace_refused_over_a_labelled_head_makes_its_request_touch_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replace refused over a labelled head it is served, whose refusal names
+    the block, leaves the request's ledger row its key and the refusal's message."""
+    ch = _CH([_row(SHADOW, 7, "secret", entries=R1)])
+    _env(monkeypatch, ch, admitted=True)
+    with request_work.bind(request_work.RequestWork()):
+        with pytest.raises(HTTPException) as refused:
+            await wm.handle_working_memory_replace(
+                WorkingMemoryReplaceInput(**IDENTITY, old="absent", new="x"), label=_label()
+            )
+        assert refused.value.detail["code"] == "SUBSTRING_NOT_FOUND"
+        assert request_work.touched_labelled()
+    assert ch.events == []

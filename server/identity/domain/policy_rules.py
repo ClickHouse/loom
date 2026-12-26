@@ -53,7 +53,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from server.core.event_source import ALL_EVENTS
+from server.core.event_source import ALL_EVENTS, ARGS_WITHHELD
 
 log = logging.getLogger(__name__)
 
@@ -374,6 +374,9 @@ class CompiledLeaf:
     params: dict[str, Any]
     kind: str  # formerly | count_within | not_since | breadth_within
     unresolved: bool = False
+    # The statement counts the rows in the window whose arguments are withheld
+    # (`withheld`), which a leaf that compares arguments cannot match or rule out.
+    withheld: bool = False
 
 
 class RuleCompileError(ValueError):
@@ -388,7 +391,15 @@ def _resolve_arg(template: str, ctx: CallContext) -> str | None:
 
 
 def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> CompiledLeaf:
-    """Read coarse participation and ordinary predicates in one pinned statement."""
+    """Read coarse participation and ordinary predicates in one pinned statement. A leaf
+    that compares arguments (`args_equal`) also counts the rows in its window whose
+    arguments are withheld (`ARGS_WITHHELD`), that meet its `success` condition, that its
+    predicates did not match and that lack one of the arguments it compares, as
+    `withheld`: each may be a row it asks for, so the leaf's verdict is unknown unless no
+    number of them could change it (`history_policy`). A withheld row keeps its closed
+    labels, such as `hook_event`, and one that keeps every compared argument is judged by
+    them. One whose reference is unresolved is false whatever the rows hold, and reads
+    coarse participation alone."""
     key_clause, params = ctx.key_clause(leaf.key)
     params["p_secs"] = window_seconds(leaf.within)
     now = ctx.now_clause(params)
@@ -413,6 +424,20 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
         params[f"p_ak{i}"] = key
         params[f"p_av{i}"] = value
     ordinary = " AND ".join(predicates)
+    withheld = bool(leaf.args_equal) and not unresolved
+    counted = ""
+    if withheld:
+        # A withheld row that keeps every compared argument is judged by them as `n` judges
+        # it: only one that the predicates did not match and that lacks one of them may
+        # still be a row the leaf asks for.
+        params["p_withheld"] = ARGS_WITHHELD
+        lacks = " OR ".join(
+            f"NOT mapContains(args, {{p_ak{i}:String}})" for i in range(len(leaf.args_equal))
+        )
+        marked = f"args[{{p_withheld:String}}] = 'true' AND NOT ({ordinary}) AND ({lacks})"
+        if leaf.success is not None:
+            marked += " AND success = {p_success:Bool}"
+        counted = f", countIf({marked}) AS withheld"
     if isinstance(leaf, NotSince):
         params["p_left"] = list(leaf.operation)
         params["p_anchor"] = list(leaf.anchor)
@@ -423,17 +448,21 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
             "SELECT max(mirror_marked) AS protected_history, "
             f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_anchor:Array(String)}})"
             " AS anchor_ts, "
-            f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_left:Array(String)}}) AS left_ts "
-            f"FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
+            f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_left:Array(String)}}) AS left_ts"
+            f"{counted} FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
         )
-        return CompiledLeaf(sql=sql, params=params, kind="not_since", unresolved=unresolved)
+        return CompiledLeaf(
+            sql=sql, params=params, kind="not_since", unresolved=unresolved, withheld=withheld
+        )
     params["p_ops"] = list(leaf.operation)
     where.append("operation IN {p_ops:Array(String)}")
     sql = (
-        f"SELECT max(mirror_marked) AS protected_history, countIf({ordinary}) AS n "
+        f"SELECT max(mirror_marked) AS protected_history, countIf({ordinary}) AS n{counted} "
         f"FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
     )
-    return CompiledLeaf(sql=sql, params=params, kind=leaf.op, unresolved=unresolved)
+    return CompiledLeaf(
+        sql=sql, params=params, kind=leaf.op, unresolved=unresolved, withheld=withheld
+    )
 
 
 EXPOSURES_TABLE = "loom.memory_exposures"

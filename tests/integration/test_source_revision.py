@@ -66,11 +66,13 @@ def _contracts(base: str, token: str, org: str) -> dict[str, dict[str, Any]]:
     }
 
 
-def _qualified(base: str, worker: str, org: str) -> None:
-    """The assigned spec's first turn, whose report proves its words."""
-    first = _claimed(base, worker, org)
+def _qualified(base: str, worker: str, org: str, *, reader: str = "pages") -> dict[str, Any]:
+    """The assigned spec's first turn, by a worker of `reader`, whose report proves its
+    words: its claim."""
+    first = _claimed(base, worker, org, reader=reader)
     ended = _ended(base, worker, org, first["claim"], qualification=_report())
     assert ended["qualification"] == "stored"
+    return first
 
 
 def test_a_revision_is_approved_once_it_qualified_and_its_link_pattern_shows_proven(

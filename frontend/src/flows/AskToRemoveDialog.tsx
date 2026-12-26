@@ -1,9 +1,9 @@
 /**
  * Ask to remove… on a meeting transcript, a thread, a page that names who wrote its blocks
  * or a decision from a meeting or thread: the participant asks the namespace's admins to
- * keep the item out of Loom or to remove their words from it (`knowledge.reports.request_removal`, a viewer's op). The request reaches
- * the admins with the person's name and email, and the person follows it under Reports you
- * filed.
+ * keep the item out of Loom or to remove their words from it
+ * (`knowledge.reports.request_removal`, a viewer's op). The request reaches the admins
+ * with the person's name and email, and the person follows it under Reports you filed.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";

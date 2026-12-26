@@ -6,7 +6,8 @@ page with groups makes its namespace's mirror if it has none, as a document turn
 first upload with a list does. The last page counts the readers past the per-reader cap
 into the source's over-cap row, after a whole turn retired the groups it did not send,
 while the turn still holds the source's turn lease; the state write alone runs under the
-sources lease, with the turn proved again.
+sources lease, with the turn proved again and the page skipped there when a copy of it
+landed meanwhile, so its users and groups count once.
 
 A turn of the org's designated identity source writes its groups, people and directory
 aliases under the org's key instead (`org_identity`), each write under the sources lease
@@ -30,13 +31,12 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutIdentitiesInput,
     KnowledgeSourceWorkerPutIdentitiesOutput,
 )
-from server.knowledge.app import identity_stream, mirrors, org_identity
+from server.knowledge.app import identity_stream, org_identity
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.source_worker_turns import IDENTITIES, Turn, current
+from server.knowledge.app.source_worker_turns import IDENTITIES, Turn, current, with_mirror
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_bound_s
-from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.knowledge.store import sources as store
 from server.observability import metrics
 from server.observability.budget_shape import note_budget_shape
@@ -63,16 +63,6 @@ def _next_due(turn: Turn, detail: dict[str, Any], now: datetime) -> int:
     )
     identities = max(0, math.ceil((at - now).total_seconds()))
     return min(turn.documents_due_s(detail, now), identities)
-
-
-async def _with_mirror(turn: Turn) -> Turn:
-    """`turn` with its source's mirror, made now under the turn proved again when its
-    namespace has none: a mirrored source's groups are stored there."""
-    src = turn.src
-    if src.access != MIRRORED_ACCESS or turn.home:
-        return turn
-    mirror = await mirrors.ensure_mirror(src.org, src.namespace, still_current=turn.still_current)
-    return turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
 
 
 async def handle_knowledge_source_worker_put_identities(
@@ -107,6 +97,10 @@ async def handle_knowledge_source_worker_put_identities(
     )
     async with source_ops.sources_lease(input.org, input.namespace):
         turn = await current(input.org, input.namespace, name, input.claim, kind=IDENTITIES)
+        landed = schedule.identity_state(turn.detail)
+        if landed.turn == turn_id and input.seq <= landed.seq:
+            # A copy of the page landed while this one was written.
+            return KnowledgeSourceWorkerPutIdentitiesOutput(budget=share)
         now = utc_now()
         after = schedule.identities_put(
             turn.detail,
@@ -203,7 +197,7 @@ async def _groups(
         fit = page.fit
     else:
         if input.groups:
-            turn = await _with_mirror(turn)
+            turn = await with_mirror(turn)  # a mirrored source's groups are stored there
         fit = await identity_stream.write_groups(
             turn.src, input.groups, claimed_at, written, room=room
         )

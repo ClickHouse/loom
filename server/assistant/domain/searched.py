@@ -32,6 +32,7 @@ from server.core.read_envelope import (
     TrimmedReason,
     WithheldReason,
     coverage_notes,
+    coverage_withhold,
     finish_coverage,
     larger,
 )
@@ -47,9 +48,10 @@ SEARCH_FILTERS: Final[Mapping[str, tuple[str, ...]]] = {
     "search.query": ("sources", "kinds", "tags", "uri_prefix", "since", "until", "date"),
 }
 # The ops whose coverage blocks an answer's union joins: their answer carries the shared
-# block. `knowledge.get`'s `coverage` is a report of the document's extraction, not one.
+# block, a `live.query` answer one leg per call (`live:<namespace>/<live source>`).
+# `knowledge.get`'s `coverage` is a report of the document's extraction, not one.
 UNION_OPS: Final = frozenset(
-    {"knowledge.search", "memory.search", "insights.query", "search.query"}
+    {"knowledge.search", "memory.search", "insights.query", "search.query", "live.query"}
 )
 
 # How far each leg state falls short of a whole read: of one leg's entries in several
@@ -193,9 +195,21 @@ def _utc(value: Any) -> datetime | None:
         return None
 
 
-def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
+def coverage_union(
+    receipts: Iterable[ReceiptView],
+    extra_legs: Sequence[LegCoverage] = (),
+    *,
+    audience_withheld: int = 0,
+    narrowed: bool = False,
+) -> Coverage | None:
     """The union of the present-time coverage blocks of the `UNION_OPS` receipts, in the
-    summary view; None when none carries a block that reads as `Coverage`.
+    summary view, with `extra_legs`, the legs the answer reports that no receipt holds (a
+    live request refused for load, the live sources the request left out), each one more
+    entry of its leg, and `audience_withheld`, the items of tool results withheld whole
+    for the answer's audience, counted under `audience`; None with no block that reads as
+    `Coverage`, no leg and nothing withheld. `narrowed`: the answer was read for an
+    audience, so the summary names neither what it withheld for the audience nor a leg
+    read partly or skipped for it (`finish_coverage`).
 
     A leg takes the entry that falls furthest short of a whole read (`_LEG_RANK`), with
     its reason and details, the hits summed and the longest time; its namespaces join
@@ -213,7 +227,7 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
     are kept when every block holds the same one. A block that was not complete keeps
     the union incomplete."""
     blocks = [c for r in receipts if r.op in UNION_OPS and (c := _block(r.result)) is not None]
-    if not blocks:
+    if not blocks and not extra_legs and audience_withheld < 1:
         return None
     legs: dict[str, LegCoverage] = {}
     sources: dict[str, list[SourceCoverage]] = {}
@@ -221,10 +235,10 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
     trimmed: dict[TrimmedReason, int] = {}
     gaps: dict[str, Gap] = {}
     notes = CoverageNotes()
+    for leg in (*(leg for block in blocks for leg in block.legs), *extra_legs):
+        held = legs.get(leg.leg)
+        legs[leg.leg] = leg if held is None else _leg(held, leg)
     for block in blocks:
-        for leg in block.legs:
-            held = legs.get(leg.leg)
-            legs[leg.leg] = leg if held is None else _leg(held, leg)
         for name, listed in _by_name(block.sources).items():
             sources[name] = _sources(sources.get(name, []), listed)
         for reason, n in block.withheld.items():
@@ -248,6 +262,7 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
         source_notes_more=_most(b.source_notes_more for b in blocks),
         summary="",
     )
+    coverage_withhold(union, "audience", audience_withheld)
     coverage_notes(union, notes)
     return finish_coverage(
         union,
@@ -256,6 +271,7 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
         # Not a past-time read: a false `past_complete` keeps the union incomplete when a
         # block was, even for a part that block's summary view cut.
         past_complete=False if any(not b.complete for b in blocks) else None,
+        narrowed=narrowed,
     )
 
 

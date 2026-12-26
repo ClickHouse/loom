@@ -742,18 +742,18 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> Any:
     test's event loop: the real operations, handlers, gates and grant cache on a server
     that requires a token, over the store of the `ch` fixture."""
     import httpx
-    from fastapi import FastAPI
 
     from server.auth.context import set_current_auth
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "mcp_auth_mode", "required")
-    app = FastAPI()
+    app = HTTPApplication()
     app.include_router(http_transport.build_router())
     mcp.attach(app)
     transport = httpx.ASGITransport(app=app)

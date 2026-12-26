@@ -796,7 +796,7 @@ def test_the_graph_of_a_read_without_text_gets_what_the_budget_leaves_beside_the
     else:
         budget = ReplyBudget(chars, "call")
     with bind_budget(budget):
-        room = document_reads._graph_room(out, inp)
+        room = document_reads.graph_room(out, inp)
 
     assert room is not None
     empty = Graph(nodes=[], edges=[]).model_dump(mode="json")
@@ -982,7 +982,7 @@ async def test_a_graph_alone_that_fits_no_link_is_refused(world: LinkWorld) -> N
     out._projection = frozenset({"source_uri"}) | FETCH_ALWAYS
 
     with bind_budget(ReplyBudget(400, "call")):
-        room = document_reads._graph_room(out, inp)
+        room = document_reads.graph_room(out, inp)
         with pytest.raises(ReplyBudgetTooSmallError):
             item_links_read.answer_graph(walk, room, graph_only=True)
 
@@ -1003,7 +1003,7 @@ async def test_the_least_budget_a_graph_refusal_names_serves_the_call_sent_back(
     inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ISSUE, links={})
     walk = await item_links_read.read_links(inp, world.seed_row(ISSUE), call={})
     with bind_budget(ReplyBudget(400, "connection")):
-        room = document_reads._graph_room(out, inp)
+        room = document_reads.graph_room(out, inp)
         with pytest.raises(ReplyBudgetTooSmallError) as refused:
             item_links_read.answer_graph(walk, room, graph_only=True)
     least = refused.value.extra["min_reply_chars"]
@@ -1014,7 +1014,7 @@ async def test_the_least_budget_a_graph_refusal_names_serves_the_call_sent_back(
     )
     with bind_budget(ReplyBudget(least, "call")):
         graph = item_links_read.answer_graph(
-            walk, document_reads._graph_room(out, retry), graph_only=True
+            walk, document_reads.graph_room(out, retry), graph_only=True
         )
 
     assert graph.edges and graph.cut is not None

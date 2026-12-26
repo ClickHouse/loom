@@ -352,9 +352,11 @@ def test_a_parsed_column_type_leaves_no_name_in_the_parser_or_its_log(
     """An ad hoc CAST to an Enum or a named Tuple puts request text in a column type's
     name. The type parser caches every name it parses, an element's too, with no bound or
     expiry, and logs a base type it does not know with the whole name. Fails when the
-    decoder leaves such a name in the parser's cache or lets that record through."""
+    decoder leaves such a name in the parser's cache or lets that record through, or when
+    it removes a name another parse cached before."""
     from clickhouse_connect.datatypes import registry
 
+    registry.get_from_name("Int16")  # a name none of these types parses
     marker = f"mark{uuid.uuid4().hex[:12]}"  # a name no earlier parse cached
     types = [
         f"Enum8('{marker}' = 1, 'b' = 2)",
@@ -364,6 +366,7 @@ def test_a_parsed_column_type_leaves_no_name_in_the_parser_or_its_log(
     with caplog.at_level(logging.DEBUG):
         decode = clickhouse.decode_row(types)
     assert [name for name in registry.type_cache if marker in name] == []
+    assert "Int16" in registry.type_cache
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert marker not in logged
     assert f"a column type of {len(types[2])} characters" in logged

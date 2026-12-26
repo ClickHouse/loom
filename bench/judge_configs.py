@@ -17,11 +17,16 @@ fingerprint, an inline literal (a max_tokens, a label word) does, and a function
 counts only when it is named too. A harness keeps its prompt text in constants or files,
 its budgets in int constants, and its pinned judge model in a literal constant, so the pin
 never depends on the shell that computes it.
+
+A judge configured by a spec file each run names (`SPEC_JUDGES`) takes its models, prompt
+and rubric files and budgets from the spec; its entry names its code and constants as a
+registered judge's entry does, and its pin is that of the example spec it commits.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib
 import inspect
 import json
@@ -175,6 +180,19 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         scoring=("judge_rows", *_ACHAT_WIRE, "parse_verdict", "answer_score"),
         constants=_ACHAT_CONSTANTS,
     ),
+    "baseline_judged": JudgeSpec(
+        "bench.baseline_judged",
+        prompts=("RELEVANCE_SYSTEM", "PAIRWISE_SYSTEM"),
+        prompt_functions=("_text", "_sides", "render", "length_matched", "_cut"),
+        budgets=(
+            ("max_tokens", "JUDGE_MAX_TOKENS"),
+            ("doc_chars", "JUDGE_DOC_CHARS"),
+            ("answer_chars", "ANSWER_CHARS"),
+            ("attempts", "JUDGE_ATTEMPTS"),
+        ),
+        scoring=("grade_one", "compare", "compare_once", "_ask", *_ACHAT_WIRE, "_reply", "outcome"),
+        constants=("_GRADES", "_BETTER", "_JSON_OBJECT", *_ACHAT_CONSTANTS),
+    ),
     "beam": JudgeSpec(
         "bench.beam",
         models=("_PINNED_JUDGE",),
@@ -326,6 +344,101 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             f"{_DESIGN_RATIONALE}.llm:PROVIDER_TIMEOUT_S",
             f"{_DESIGN_RATIONALE}.llm:CHARS_PER_TOKEN_WORST",
             "bench._gate:JUDGED",
+            "bench._gate:_VOTES",
+            *_ACHAT_CONSTANTS,
+        ),
+    ),
+}
+
+# Judges configured by a spec file each run names, which holds their models, prompt and
+# rubric files and budgets. The entry names the rest: every function that builds a prompt,
+# sends a request or reads a reply on the way from an answer to its label, the constants
+# they read and the fixed budgets. The module's `pinned_config()` is the configuration of
+# the example spec it commits.
+SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
+    "claim_verifier": JudgeSpec(
+        "bench.claim_verifier",
+        prompt_functions=("load_prompts", "render", "claim_text", "render_claim", "render_results"),
+        budgets=(
+            ("extract_max_tokens", "EXTRACT_MAX_TOKENS"),
+            ("request_attempts", "REQUEST_ATTEMPTS"),
+            ("request_waits_429", "REQUEST_WAITS_429"),
+            ("evidence_pages_max", "EVIDENCE_PAGES_MAX"),
+        ),
+        scoring=(
+            "Verifier.judge_answer",
+            "Verifier._judge",
+            "Verifier._extract",
+            "Verifier._ask",
+            "_retried",
+            *_ACHAT_WIRE,
+            "json_object_text",
+            "kept_claims",
+            "Verifier._decision",
+            "claim_key",
+            "Verifier.cascade_claim",
+            "Verifier._windows",
+            "Verifier._fetch_windows",
+            "gold_evidence",
+            "fetched_document",
+            "evidence_windows",
+            "Verifier.checker_decision",
+            "GroundingChecker.scores",
+            "GroundingChecker._post",
+            "best_span",
+            "Verifier.tier_decision",
+            "seeded_orders",
+            "Verifier.decide_once",
+            "vote",
+            "stands",
+            "Verifier.verify_claim",
+            "bench.agent_loop:run_loop",
+            "bench.agent_loop:_payload",
+            "bench.agent_loop:_run_calls",
+            "bench.agent_loop:fit_result",
+            "bench.agent_loop:_trim_json_list",
+            "bench.agent_loop:_largest_list",
+            "bench.agent_loop:_text_of",
+            "VerifierDispatcher.call",
+            "VerifierDispatcher._refuse",
+            "sql_text",
+            "bench.agent_arms:mcp_text",
+            "bench.agent_arms:mcp_error",
+            "bench.agent_arms:as_claude_code_json",
+            "decide",
+            "_loom_failed",
+            "check_decision",
+            "_result_and_echo",
+            "_searched_completely",
+            "read_haystacks",
+            "normalized",
+            "answer_label",
+            "judgment_row",
+            "bench._gate:majority_label",
+            "bench._gate:normalize_label",
+        ),
+        constants=(
+            "VERIFIER_TOOLS",
+            "VERIFIER_EFFORT",
+            "CHECKER_TIMEOUT_S",
+            "DECIDED",
+            "EXCERPT_MIN",
+            "EXCERPT_MAX",
+            "REF_MAX",
+            "_WORD",
+            "TIERS",
+            "SQL_KEYS",
+            "REFUSALS",
+            "_OPENS_WITH_SQL",
+            "_UPPER_SQL",
+            "_JSON_ESCAPE",
+            "_UNESCAPED",
+            "_SLOT",
+            "bench.agent_arms:ERROR_EXCERPT_CHARS",
+            "bench.agent_loop:_CUT_MARKER_ROOM",
+            "bench.agent_loop:_NESTED_LIST_KEYS",
+            "bench._gate:JUDGED",
+            "bench._gate:_VOTES",
             *_ACHAT_CONSTANTS,
         ),
     ),
@@ -340,6 +453,7 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.acceptance.harness": "grades through bench/locomo_qa.py and its pinned judge",
     "bench.assistant_corpus": "grades each assistant answer by its citations, its searches, "
     "its counts or its abstention; no model grades",
+    "bench.baseline_replay": "runs the judged phase through bench/baseline_judged.py",
     "bench.conflict_resolver_scenario": "JUDGE holds the expected verdicts; calls no model",
     "bench.design_rationale.__main__": "the design_rationale command line: passes "
     "--judge-model to that judge",
@@ -357,8 +471,12 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.goal_report": "reports from stored judged labels and the judge's recorded calibration;"
     " calls no model",
     "bench.judge_calibration": "calibrates the locomo_qa judge through its judge_label and "
-    "the longmemeval judge through its _llm_judge",
+    "the longmemeval judge through its _llm_judge; --mode online-judge grades through the "
+    "online_answer_judge (answer_judge.grade)",
     "bench.judge_configs": "this registry; calls no model",
+    "bench.judges:FAKE_JUDGE_PREFIXES": "the stand-in model names a judged run refuses; calls "
+    "no model",
+    "bench.judges:require_real_judge": "refuses a stand-in judge model; calls no model",
     "bench.lme_full_context": "grades through the longmemeval judge",
     "bench.local_relation_extraction": "checks graph reads against the source; calls no model",
     "bench.matrix": "passes --judge-model to the harnesses it runs",
@@ -379,8 +497,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
 
 
 def judge_names() -> tuple[str, ...]:
-    """Every registered judge, the online one included."""
-    return (*sorted(REGISTRY), ONLINE_JUDGE)
+    """Every registered judge, the spec-file and online ones included."""
+    return (*sorted(REGISTRY), *sorted(SPEC_JUDGES), ONLINE_JUDGE)
 
 
 def logic_digest(*functions: Callable[..., Any]) -> str:
@@ -449,9 +567,18 @@ def config_of(name: str, *, models: Sequence[str] | None = None) -> JudgeConfig:
     missing or of the wrong kind."""
     if name == ONLINE_JUDGE:
         return _online_config(models)
+    if name in SPEC_JUDGES:
+        config: JudgeConfig = importlib.import_module(SPEC_JUDGES[name].module).pinned_config()
+        return config if models is None else dataclasses.replace(config, models=tuple(models))
     spec = REGISTRY.get(name)
     if spec is None:
         raise ValueError(f"no registered judge {name!r}: one of {', '.join(judge_names())}")
+    return config_from(spec, models=models)
+
+
+def config_from(spec: JudgeSpec, *, models: Sequence[str] | None = None) -> JudgeConfig:
+    """The configuration of the inputs `spec` names. `models` replaces the pinned models.
+    ValueError for a named object that is missing or of the wrong kind."""
     pinned = tuple(_constant(spec, n, str) for n in spec.models)
     prompts = [_constant(spec, n, str) for n in spec.prompts]
     prompt_functions = [_function(spec, n) for n in spec.prompt_functions]

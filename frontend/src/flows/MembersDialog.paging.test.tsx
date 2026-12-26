@@ -31,6 +31,8 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
     isAuthDisabled: vi.fn(() => false),
     listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
+    // A revoke's dry run that withholds no row: the confirm says nothing of rows.
+    revokeGrant: vi.fn(async () => ({ revoked: false, dry_run: true, withheld: [] })),
   };
 });
 

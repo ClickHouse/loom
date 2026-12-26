@@ -38,11 +38,13 @@ from server.code.app.grep_source import (
     CompleteContexts,
     ContextSource,
     collect_contexts,
+    marked_fragment,
     match_revisions,
     match_window_source,
     page_contexts,
     recover_page_context,
     recover_source_chunks,
+    recover_split_lines,
     verify_complete_contexts,
 )
 from server.code.app.search.shared import (
@@ -1008,7 +1010,11 @@ async def _read_line_matches(
     chunks = await recover_source_chunks(
         repo, org, ns, chunks, max_chars=_LINE_SCAN_MAX_CHARS, budget=budget
     )
-    spans = await _unit_spans(repo, org, ns, chunks)
+    # Combining fragments drops the headers and repeated rows that identify a split unit.
+    spans = await _unit_spans(repo, org, ns, chunks, budget=budget)
+    chunks = await recover_split_lines(
+        repo, org, ns, chunks, max_chars=_LINE_SCAN_MAX_CHARS, budget=budget
+    )
     # Scanning the chunk pool must not stall other requests on this worker.
     commits: dict[tuple[str, int], str] = {}
     priority_until = budget.until if priority_limit and budget is not None else None
@@ -1248,7 +1254,7 @@ async def _grep_neighbours(
 # LOOM_CODE_CHUNK_MAX_CHARS (6000) is 1.2 MB, so 2 MB leaves room for older, larger
 # chunks and still bounds the work one request can ask of a worker.
 _LINE_SCAN_MAX_CHARS = 2_000_000
-_GREP_LINE_MAPPING_VERSION = 2
+_GREP_LINE_MAPPING_VERSION = 3
 
 
 def _promote_pattern_hits(
@@ -1747,7 +1753,12 @@ async def _grep_page_by_rerun(
 
 
 async def _unit_spans(
-    repo: CodeRepo, org: str, ns: str, chunks: list[dict[str, Any]]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    chunks: list[dict[str, Any]],
+    *,
+    budget: code_deadline.Budget | None = None,
 ) -> dict[tuple[str, str], tuple[int, int]]:
     """(path, scope) -> (start_line, end_line) of the enclosing unit for the
     matched chunks, so a grep hit can say how big the function around it is
@@ -1755,7 +1766,7 @@ async def _unit_spans(
 
     A chunk normally IS the unit, so its own span answers. Oversized units
     are indexed as several windows, each carrying only its own span: those
-    are detected (continuation prefix, or two windows of one scope in the
+    are detected (a continuation marker or two windows of one scope in the
     result) and resolved to the symbol row's full span in one batched
     lookup — only then, so the common grep pays no extra query. Should the
     symbol lookup miss, the union of the fetched windows stands in."""
@@ -1774,14 +1785,30 @@ async def _unit_spans(
         else:
             spans[key] = (min(prev[0], start) if start else prev[0], max(prev[1], end))
             windowed.add(key)
-        if str(c.get("content") or "").startswith(continuation_prefixes()):
+        if marked_fragment(c) or str(c.get("content") or "").startswith(continuation_prefixes()):
             windowed.add(key)
         sym_ids.setdefault(key, []).extend(str(s) for s in (c.get("symbol_ids") or []) if s)
     ids = list(dict.fromkeys(s for key in windowed for s in sym_ids.get(key, [])))
     if not ids:
         return spans
-    # The span columns in one round trip
-    by_id = {str(r.get("symbol_id")): r for r in await repo.symbol_spans_by_ids(org, ns, ids)}
+    # Missing extent information must not cost the hits already fetched.
+    remaining = budget.left_ms() if budget is not None else None
+    if budget is not None and not remaining:
+        budget.drop("symbol spans skipped")
+        return spans
+    try:
+        async with asyncio.timeout(None if remaining is None else remaining / 1000):
+            rows = await repo.symbol_spans_by_ids(org, ns, ids)
+    except TimeoutError as exc:
+        if budget is None:
+            degradations.partial("code_index", "symbol_spans_timed_out", exc)
+        else:
+            budget.drop("symbol spans timed out")
+        return spans
+    except Exception as exc:  # noqa: BLE001 — a failed optional read must preserve exact hits
+        degradations.partial("code_index", "declaration_extents_unread", exc)
+        return spans
+    by_id = {str(r.get("symbol_id")): r for r in rows}
     for key in windowed:
         for sid in dict.fromkeys(sym_ids.get(key, [])):
             row = by_id.get(sid)
@@ -1791,7 +1818,9 @@ async def _unit_spans(
             # a single-line symbol row (compiler saw a declaration) is no
             # extent: the union of the fetched windows is the better answer
             if start and end > start and str(row.get("path") or key[0]) == key[0]:
-                spans[key] = (start, end)
+                # Python owns decorators above the parser's definition span.
+                first, last = spans[key]
+                spans[key] = (min(first, start) if first else start, max(last, end))
                 break
     return spans
 
@@ -1937,6 +1966,11 @@ async def _grep_message(
         literal = await _message_literal_fallback(
             repo, org, ns, input, route=route, started=started, scope=scope, budget=budget
         )
+    unit_spans = (
+        await _unit_spans(repo, org, ns, chunks, budget=budget)
+        if ranked and not (literal is not None and literal.matches)
+        else {}
+    )
     coverage = await asyncio.to_thread(_line_coverage_fields, chunks, budget, previous=literal)
     if literal is not None and literal.matches:
         as_of.end_window()  # the literal answer made its own block
@@ -1947,7 +1981,6 @@ async def _grep_message(
                 **coverage,
             }
         )
-    unit_spans = await _unit_spans(repo, org, ns, chunks) if ranked else {}
     matches = _statement_matches(ranked[:limit], unit_spans)
     if literal is not None:
         # the literal read traced this call and found no line either

@@ -19,9 +19,12 @@ One pass reads, derives and writes, over the heads it read: a head that moved be
 write starts the pass again, so an older pass never overwrites a newer status, and a pass
 that wrote is checked by the next. The call ends at the first pass that writes nothing,
 whether every row holds its status or the rows it would write are gone, and answers each
-status it wrote, though a concurrent write may have set another since. A status that keeps
-moving answers 503, retryable, and what was written stands. A status version carries the
-head's `source_class`, since the claim is unchanged, and the caller's `actor`.
+status it wrote, though a concurrent write may have set another since. A row that would be
+served in place of a protected memory its key holds under the other name keeps the tags it
+has (`protection_gate.rejudged_apart`), and the write that led to the status stands. A
+status that keeps moving answers 503, retryable, and what was written stands. A status
+version carries the head's `source_class`, since the claim is unchanged, and the caller's
+`actor`.
 
 What calls it: `experiment.record`, `hypothesis.record` and `memory.link` for the keys
 they wrote evidence or a status for; and `after_experiments` for every other write that
@@ -35,7 +38,7 @@ answers what the hook set during it beside its own.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import batched
@@ -69,6 +72,7 @@ from server.memory.store import (
     lifecycle,
     operator_edges,
     pg_memory,
+    protection_gate,
     refusals,
     write_versions_by_ids,
 )
@@ -117,8 +121,9 @@ async def _pass(
 ) -> dict[str, StatusSet | None] | None:
     """One pass: read, derive, and write over the heads read. The rows written, by memory
     id, each with its status set, or None for a row the caller's label scope leaves out;
-    None when it wrote nothing, every row holding its status or gone by the write. Raises
-    `_HeadMoved` before any write when a head was written since the read."""
+    None when it wrote nothing, every row holding its status, gone by the write or left for
+    a protected memory of its key. Raises `_HeadMoved` before any write when a head was
+    written since the read."""
     at = set(keys)
     with sequential_reads():
         edges = await operator_edges.evidence_into(org, namespace, keys)
@@ -162,16 +167,20 @@ async def _pass(
         batch[mid] = _status_set(row, new) if label_scope.admits(row, readable) else None
         return {"tags": new, "actor": actor}
 
-    await write_versions_by_ids(
-        org,
-        list(changed),
-        update,
-        namespace=namespace,
-        skip=skip,
-        exact=True,
-        strong=True,
-        carry=("tags", "memory_type"),
-    )
+    async def write(held: Callable[[MemoryRow], bool]) -> int:
+        batch.clear()  # what a refused write would have set
+        return await write_versions_by_ids(
+            org,
+            list(changed),
+            update,
+            namespace=namespace,
+            skip=lambda row: skip(row) or held(row),
+            exact=True,
+            strong=True,
+            carry=("tags", "memory_type"),
+        )
+
+    await protection_gate.rejudged_apart(write)
     # A pass that wrote nothing leaves nothing for a next pass to check.
     return batch or None
 

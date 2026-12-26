@@ -282,7 +282,7 @@ async def served_documents(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """The live document at each of `source_uris` the request is served, by address, as
-    `served_document` chooses one, with its version and label columns alone
+    `served_document` chooses one, with its version, revision and label columns alone
     (`documents_repo.head_reach`): one read of each name for every address, the names read
     at once. An address with no served document is absent. Each one served is noted for
     the request's audit rows that name its address (`audit_label.note`)."""

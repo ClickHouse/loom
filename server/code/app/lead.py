@@ -96,7 +96,6 @@ from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import estimate_json_tokens
 from server.core import ch, request_work
 from server.core.errors import NotFoundError
-from server.core.logging_config import request_id_var
 from server.core.shielded import shielded
 from server.observability import degradations
 from server.observability.budgets import effective_budget_ms
@@ -495,38 +494,15 @@ def _ops() -> dict[str, tuple[Any, Callable[[Any], Awaitable[Any]]]]:
 
 
 async def _policy(op: str, query: Any) -> bool:
-    """The history policy gate the transports run before `op`'s handler: False when an
-    enforcing rule denies. The leg is judged under the agent, user and session the ledger
-    row of the call that asked for it is filed under (`policy_gate.kept_labels`), as that
-    call is. A `breadth_within` leaf is bound to the leg query's agent and user, `-` for
-    an empty one, and to `-` for the session (`exposed_as`), the user without the white
-    space around it: the three a call of `op` sent directly binds it to. Where the
-    request holds no kept call (a pipeline, or the mode `off`) the three of `exposed_as`
-    are the labels too. The deny is returned, not raised: the gate is shielded and may
-    end after the wall cancelled its leg, when nothing awaits it (`asyncio.shield` drops
-    its callback once the outer wait is done), and an exception there would be left
-    unretrieved."""
-    from server.identity.app.policy_gate import PolicyForbiddenError, gate, kept_labels
+    """The history policy gate the transports run before `op`'s handler, asked as for a
+    call the lead makes on its caller's behalf (`policy_gate.admits_nested`): False when
+    an enforcing rule denies."""
+    from server.identity.app.policy_gate import admits_nested
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    exposed = (query.agent or "-", query.user_id or "-", "-")
-    labels = kept_labels()
-    if labels is None:
-        labels = dict(zip(("agent", "user_id", "session_id"), exposed, strict=True))
-    identity: dict[str, Any] = {
-        "org": query.org or "-",
-        "namespace": query.namespace or "-",
-        **labels,
-        "exposed_as": exposed,
-    }
-    raw_args = query.model_dump(exclude_defaults=True)
-    try:
-        await gate(
-            OPERATIONS_BY_NAME[op], identity, raw_args, request_id=request_id_var.get() or ""
-        )
-    except PolicyForbiddenError:
-        return False
-    return True
+    return await admits_nested(
+        OPERATIONS_BY_NAME[op], query, query.org or "-", query.namespace or "-"
+    )
 
 
 def _leg_paths(name: str, out: Any) -> list[str]:

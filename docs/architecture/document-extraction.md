@@ -960,26 +960,29 @@ breaks the contract fails it with `invalid_artifact`; an extractor that cannot b
 that is neither a result nor a refusal puts the job back with a growing delay (at most an hour) until
 `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS`. Nothing is published before every slow step has run, so a failed or cancelled job
 leaves the earlier revision serving. The job row records the chunk version a publish inserts before it writes the
-document row; when a run stops between the two, its retry, its failure or its next run retires those chunks. The
-document row names the job that wrote it (`ingestion_id`, kept by a metadata edit and a delete) and a rerun looks for
-any version row of the source that names it, so a text write since does not hide it, and a run that stopped mid-publish
-(still `processing` at the publish stage, which is saved with its chunk version), when a later write of the source (a
-text write, a metadata edit or a delete) has landed since and the job's row is not found (a merge may have folded it
-away), fails `revision_conflict` rather than perhaps publish its older file over that write; a job a retry put back to
-pending is not judged so. A document insert that failed transiently (its own timeout, or the source claim's deadline
-cutting it off) may still land, so the run stops there as a crash would and the job stays `processing` at its publish
-stage, its chunks live: the run leaves the job's lease to expire rather than release it, so no worker takes the job
-until the lease's TTL has run out on the server's clock, past the insert's own bound (a carried send's start window, a
-claimed statement's server-side limit and a commit margin), and by then the insert has landed or been stopped: the next
-run finishes it published when its row landed (whatever was written after it: a delete or a text write stands), fails it
-as overtaken as above, or retires the chunks; a rerun of a job that published finishes without publishing again or
-retiring the chunks it published. A cancel is a row of its own (`loom.knowledge_ingest_cancels`; under the Postgres
-authority the job's `cancel_requested_at` in `loom.knowledge_jobs`), never a version of the job's, which only the worker
-holding the job's lease writes; the worker reads it before the publish and when it takes the job, and a job whose own
-publish is found ends published whatever cancel came after. A pass runs one job under
-`LOOM_KNOWLEDGE_INGEST_MAX_PASS_SECONDS`, taking one source's jobs one at a time in the order they were asked (only the
-oldest open job of a source is offered, a stale one before any later one), and namespaces in turn (the one served
-longest ago first), and a run cut off at that deadline or by a stopped process counts toward the job's attempts.
+document row; when a run stops between the two, its retry, its failure or its next run retires those chunks. A run whose
+job row is gone (an erasure of its scope or a privacy purge of every version of its address deleted it) deletes the
+chunk version it saved as its own clock stamp and sent no document row for, with that version's dataset rows, and writes
+no retirement; a version numbered one past the row the run read is left as it is stored. The document row names the job
+that wrote it (`ingestion_id`, kept by a metadata edit and a delete) and a rerun looks for any version row of the source
+that names it, so a text write since does not hide it, and a run that stopped mid-publish (still `processing` at the
+publish stage, which is saved with its chunk version), when a later write of the source (a text write, a metadata edit
+or a delete) has landed since and the job's row is not found (a merge may have folded it away), fails
+`revision_conflict` rather than perhaps publish its older file over that write; a job a retry put back to pending is not
+judged so. A document insert that failed transiently (its own timeout, or the source claim's deadline cutting it off)
+may still land, so the run stops there as a crash would and the job stays `processing` at its publish stage, its chunks
+live: the run leaves the job's lease to expire rather than release it, so no worker takes the job until the lease's TTL
+has run out on the server's clock, past the insert's own bound (a carried send's start window, a claimed statement's
+server-side limit and a commit margin), and by then the insert has landed or been stopped: the next run finishes it
+published when its row landed (whatever was written after it: a delete or a text write stands), fails it as overtaken as
+above, or retires the chunks; a rerun of a job that published finishes without publishing again or retiring the chunks
+it published. A cancel is a row of its own (`loom.knowledge_ingest_cancels`; under the Postgres authority the job's
+`cancel_requested_at` in `loom.knowledge_jobs`), never a version of the job's, which only the worker holding the job's
+lease writes; the worker reads it before the publish and when it takes the job, and a job whose own publish is found
+ends published whatever cancel came after. A pass runs one job under `LOOM_KNOWLEDGE_INGEST_MAX_PASS_SECONDS`, taking
+one source's jobs one at a time in the order they were asked (only the oldest open job of a source is offered, a stale
+one before any later one), and namespaces in turn (the one served longest ago first), and a run cut off at that deadline
+or by a stopped process counts toward the job's attempts.
 
 ### Transcription jobs
 
@@ -1015,9 +1018,12 @@ A run (`ingest_run._transcribe`) counts its attempt and then, before any spend:
 
 1. judges an upload's job as the ingest queue does (the review and the org's documents limit, `_refuse_early`);
 2. reads the format's route (`extractors.media_route`): none fails `no_extractor`; when its capabilities cannot be read,
-   the checks of step 3 that need no route run (`app_media.held`): `original_gone` and `too_large` fail as with the
-   route up, a job its namespace's quota or spend share holds keeps that wait through the outage, and any other job
-   waits `extractor_unavailable`, one with a remote route and no price among them (`stt_unpriced` needs the route);
+   no call is sent and the run asks what needs no route (`ingest_run._route_down_wait`). A source media job's source is
+   read again first (`media_sources.require_source`): one paused or held by its environment tier waits `source_busy`, a
+   removed one ends `source_changed`, and a kind with no adapter fails `unsupported_source`. Then the checks of step 3
+   that need no route run (`app_media.held`): `original_gone` and `too_large` fail as with the route up, a job its
+   namespace's quota or spend share holds keeps that wait through the outage, and any other job waits
+   `extractor_unavailable`, one with a remote route and no price among them (`stt_unpriced` needs the route);
 3. admits the call (`app_media.admit`): a remote route with no `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` fails
    `stt_unpriced`; stored media past `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` fails `too_large` (an upload no longer stored
    fails `original_gone` first); a namespace whose audio seconds in the last 24 hours reach
@@ -1027,8 +1033,9 @@ A run (`ingest_run._transcribe`) counts its attempt and then, before any spend:
    audio quota or a spend total that cannot be read waits `quota_unread` (fail closed).
 
 It then streams the stored media to the route with its size, under a deadline of the length bound times the factor plus 300 s. While the call
-runs the job is read every 15 s: an erased job, a lost lease or a cancel cuts the call, which closes its stream so the
-transcriber frees its slot; every fourth read saves the run's own copy of the job, which keeps it from looking stale.
+runs the job is read every 15 s: a deleted job (an erasure's, or a privacy purge's of every version of its address), a
+lost lease or a cancel cuts the call, which closes its stream so the transcriber frees its slot; every fourth read
+saves the run's own copy of the job, which keeps it from looking stale.
 The transcript is held to `checked_transcript` off the event loop, and the call is booked whatever it holds
 (`app_media.ledger_row`: one `worker.knowledge_transcribe` row of the audio seconds, backend, model, cost and outcome, an
 awaited insert, never the best-effort event queue, so no booking is lost or late for the quota read; a store that
@@ -1092,10 +1099,13 @@ a route the format can go to declares it: its own route, else each media type's 
 5 s and, once unread, not read again for a minute (`loom.knowledge.stt.queue_age_seconds`, by `format` and `route` up or
 down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route down. The age counts only jobs
 a run could take: a job its namespace's quota or spend share holds back (`over_quota`, `over_budget`) waits whatever the
-route until its `next_attempt_at`, and keeps that wait when its recheck finds the route down (`app_media.held`); no pass
-takes a job of an org it refuses (suspended, being deleted or deleted: `org_registry.takes_work`, as the fill asks), so
-neither is in it, and a pass that cannot read the refused orgs reads no age. A job in a mirror records none of them, and
-the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+route until its `next_attempt_at`, and keeps that wait when its recheck finds the route down (`app_media.held`); a source
+media job whose source is paused or held by its environment tier waits `source_busy` the same way, as that recheck reads
+the source again first (`media_sources.require_source`), and one whose credential checkout did not answer waits
+`source_busy` until its next run (the write stage's `source_busy` waits are in the ingest lane, whose age is not read);
+no pass takes a job of an org it refuses (suspended, being deleted or deleted: `org_registry.takes_work`, as the fill
+asks), so none of them is in it, and a pass that cannot read the refused orgs reads no age. A job in a mirror records
+none of them, and the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
 
 ## Faults
 
@@ -1192,7 +1202,7 @@ by its name and the table's id.
 
 The ingest job writes each dataset after the chunks and before the source's claim: an empty catalog row, so a run that
 stops midway finds the rows it wrote, its rows in batches of 5,000 under a new snapshot (typed off the event loop, the
-job read again before each, so an erasure that deleted it stops the rest), then its catalog row, with the document
+job read again before each, so a delete of the job stops the rest), then its catalog row, with the document
 version the job's row takes. Nothing reads them until that row lands: a dataset is served while the source's live
 document row has the version it was published with, so the document row is the switch for the chunks and the datasets
 alike, and a text write or a delete of the source stops serving them at once. A metadata edit

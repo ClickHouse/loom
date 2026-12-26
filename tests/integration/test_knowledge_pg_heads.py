@@ -1411,7 +1411,8 @@ async def test_an_erasure_waits_for_a_writer_whose_delivery_the_worker_finished(
     await _publish_by(pg_conn, org, ns, "docs/own.md", "-", taken_over=False)
     await _publish_by(pg_conn, org, ns, "docs/taken-over.md", "-", taken_over=True)
     removed, leases = await steps_pg._erase_knowledge_once(org, [ns], None)
-    assert removed == 3 and len(leases) == 1 and -5 < leases[0] <= 0  # the settled one
+    # Both heads, the settled delivery and the text each publication kept.
+    assert removed == 5 and len(leases) == 1 and -5 < leases[0] <= 0  # the settled one
 
 
 async def test_a_user_erasure_waits_for_that_users_publication_another_write_replaced(
@@ -1435,7 +1436,8 @@ async def test_a_user_erasure_waits_for_that_users_publication_another_write_rep
     )
     await documents_repo.insert_one(bobs, admission=admitting(bobs), over=first)
     removed, leases = await steps_pg._erase_knowledge_once(org, None, "alice")
-    assert removed == 1 and len(leases) == 1 and -5 < leases[0] <= 0
+    # Her settled delivery and the text her publication kept.
+    assert removed == 2 and len(leases) == 1 and -5 < leases[0] <= 0
     assert (await _head(pg_conn, org, ns, uri))["version"] == bobs["version"]
 
 
@@ -1547,17 +1549,27 @@ async def test_a_full_read_leaves_a_head_that_owes_nothing_and_clickhouse_lacks(
 async def test_text_postgres_cannot_store_is_kept_exactly_and_the_document_deletes(
     call: Any, pg_conn: Any, org: str, ns: str
 ) -> None:
-    """A NUL in a document's text, which ClickHouse stores: the head keeps it (in base64
-    inside its row), a read serves it as written, and the document can be deleted."""
+    """A NUL in a document's title and text, which ClickHouse stores: the head keeps the
+    title and the publication's copy the text (each in base64 inside its row), a read
+    serves them as written, and the document can be deleted."""
     uri = "docs/nul.md"
     await call("knowledge.add", {"source_uri": uri, "title": "a\u0000b", "content": "x\u0000y"})
     got = await call("knowledge.get", {"source_uri": uri})
     assert (got["title"], got["content"]) == ("a\u0000b", "x\u0000y")
+    from server.knowledge.domain.sealed_documents import key_sql, open_document
     from server.knowledge.store import pg_documents
 
-    stored = (await _head(pg_conn, org, ns, uri))["row"]  # what a read before publish serves
-    assert "\u0000" not in str(stored["content"])
-    decoded = pg_documents.decode_row(stored)
+    title = (await _head(pg_conn, org, ns, uri))["row"]["title"]
+    copy = await pg_conn.fetchrow(
+        f"SELECT c.row, {key_sql('c')} AS content_key FROM loom.knowledge_published c "
+        "WHERE c.org = $1 AND c.namespace = $2 AND c.source_uri = $3",
+        org,
+        ns,
+        uri,
+    )
+    text = open_document(copy["row"], bytes(copy["content_key"]))["content"]
+    assert "\u0000" not in str(title) and "\u0000" not in str(text)
+    decoded = pg_documents.decode_row({"title": title, "content": text})
     assert (decoded["title"], decoded["content"]) == ("a\u0000b", "x\u0000y")
     out = await call("knowledge.delete", {"source_uri": uri})
     assert out["deleted"]

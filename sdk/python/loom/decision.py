@@ -14,8 +14,8 @@ waiting = await agent.decision.review_queue(origin="meeting", participant_mine=T
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.memory import SourceClass
@@ -53,11 +53,28 @@ class DecisionClient:
         source_resource_id: str = "",
         source_class: SourceClass | None = None,
         answered_via: str = "",
+        owner: str = "",
+        due: date | None = None,
+        evidence: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Returns {memory_key, record_id, superseded_prior, edges_written,
         depends_on_linked, depends_on_unknown, upstream_not_live, watches_upstream,
         notes_settled, answered_via, addressed_to, superseded_keys, supersedes_skipped,
-        resting_documents, resting_documents_total, ignored_args, next}.
+        resting_documents, resting_documents_total, people, ignored_args, degraded?,
+        next}.
+
+        `decision_maker`, `owner` and `due`: who decided, who carries the decision out
+        and the date they committed to. `people` holds them as stored, each with the
+        basis the server set (`stated`, `asserted`, `reviewed` or `self`): a basis is
+        never sent. `evidence`: up to 10 stored turns that state them, each
+        {"source_uri", "turn"} or {"source_uri", "offset_ms"}, with "namespace" for a
+        document outside the agent's namespace; a field they state is `stated`, any
+        other sent field `asserted`. `degraded` holds `decision_evidence: unread` when
+        the evidence could not be checked. `owner`, `due` and `evidence` need this
+        release on every server of the deployment: a server of an earlier release stores
+        none of the three and names them in `ignored_args`, so the call raises
+        `NotAppliedError` after the write, and this release refuses them with 503
+        `rollout_incomplete` while a server too old to keep them is live.
 
         `caused_by` and `influenced_by`: what prompted or shaped the decision; never
         flagged. `depends_on`: memory keys of facts that must stay true for the decision
@@ -120,6 +137,12 @@ class DecisionClient:
             payload["source_class"] = source_class
         if answered_via:
             payload["answered_via"] = answered_via
+        if owner:
+            payload["owner"] = owner
+        if due is not None:
+            payload["due"] = due.isoformat()
+        if evidence:
+            payload["evidence"] = [dict(ref) for ref in evidence]
         return await self._agent.transport.post("/v1/decision.record", payload)
 
     async def precedents(
@@ -188,8 +211,8 @@ class DecisionClient:
         `confirm`, `correct` and `reject` name the `content_sha256` you read
         (`memory.get_by_id`) in `if_match_sha256` and are refused with 409 when the text
         changed since. Writers of the decision's namespace confirm any decision; a person
-        whose verified email is on the meeting's or Slack conversation's participant list
-        confirms with read access.
+        whose verified email is on the participant list of the meeting or the chat, email or
+        issue thread confirms with read access.
 
         `correct` writes the `outcome`, `reasoning` or `alternatives` you give as a new
         version under the same key and confirms it; the category and scenario stay.
@@ -235,7 +258,7 @@ class DecisionClient:
     async def review_queue(
         self,
         *,
-        origin: Literal["meeting", "chat"] | None = None,
+        origin: Literal["meeting", "chat", "email", "issue"] | None = None,
         source: str = "",
         has_check_flags: bool | None = None,
         needs_evidence: bool | None = None,
@@ -248,16 +271,16 @@ class DecisionClient:
         limit: int = 20,
         cursor: str = "",
     ) -> dict[str, Any]:
-        """The meeting and Slack decisions of the agent's namespace that wait for a person,
-        newest meeting or conversation first. `origin` keeps one kind; `source` one
-        source's items; `source_uri` one meeting or conversation; `memory_key` one
-        decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
+        """The meeting, chat, email and issue decisions of the agent's namespace that wait
+        for a person, newest meeting or conversation first. `origin` keeps one kind;
+        `source` one source's items; `source_uri` one meeting or conversation; `memory_key`
+        one decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
         without (False) words to check or a request for evidence; `participant_mine` keeps
         the items you took part in. `window_days` (0: every date) bounds the item's date.
         `marked_wrong` lists the decisions whose mark stands instead, newest mark first,
-        filtered by `origin` or `memory_key` only. `include_quotes` serves each row's
-        other supporting quotes. Pass the answer's `next_cursor` back with the same
-        filters for the next page.
+        filtered by `origin` or `memory_key` only. `include_quotes` serves each row's other
+        supporting quotes. Pass the answer's `next_cursor` back with the same filters for
+        the next page.
 
         Returns {rows, total, participant_items, older_total, next_cursor, degraded};
         each row has the decision's memory_id, content_sha256 (what `review` names),

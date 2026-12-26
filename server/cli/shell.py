@@ -16,13 +16,20 @@ from server.cli._client import (
     add_client_options,
     connect,
     error_line,
+    json_headers,
     jwt_claims,
     not_signed_in,
+    option,
     print_notes,
+    printed_command,
+    refusal_code,
+    refusal_detail,
     refused_for_agent,
     renewed,
     run_notes,
+    sdk_words,
     server_shown,
+    undeclared_hint,
 )
 from server.cli._ingest_http import check_op
 from server.cli._ingest_sessions import (
@@ -65,9 +72,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     token, source = connect(args, own_client=True)
     if refused_for_agent(source):
         return 2
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = json_headers(token)
     # The token's org: authz checks the body's org against it.
     body = _search_body(args, args.org or str(jwt_claims(token).get("org") or "") or "dev")
 
@@ -84,10 +89,15 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 )
                 return 1
             if r.status_code != 200:
+                if refused := _type_refusal(args, r.status_code, r.content):
+                    print(f"  ✗ memory.search: {refused}", file=sys.stderr)
+                    return 1
                 line = error_line(r.status_code, r.reason_phrase, r.content)
                 print(f"  ✗ memory.search returned {line}", file=sys.stderr)
                 if r.status_code == 401 and not token:
                     print(not_signed_in(args), file=sys.stderr)
+                if hint := undeclared_hint(refusal_code(r.content)):
+                    print(hint, file=sys.stderr)
                 return 1
             try:
                 data = r.json()
@@ -129,6 +139,8 @@ def _search_body(args: argparse.Namespace, org: str) -> dict[str, Any]:
         body["since"] = args.since
     if args.until:
         body["until"] = args.until
+    if args.entity_type:
+        body["entity_type"] = args.entity_type
     if args.tags:
         body["tags"] = list(args.tags)
     if args.memory_type:
@@ -136,6 +148,39 @@ def _search_body(args: argparse.Namespace, org: str) -> dict[str, Any]:
     if args.explain:
         body["explain"] = True
     return body
+
+
+# What the server's entity-type refusals (`server.memory.app.type_filter`) name as the way
+# to list, add or accept entity types, each said here as the `loom ontology` command.
+_LIST_TYPES = 'namespace.list_ontology {kind: "entity_type"}'
+_ADD_TYPES = "namespace.register_ontology"
+_ACCEPT_TYPE = "an admin accepts it"
+
+
+def _type_refusal(args: argparse.Namespace, status: int, raw: bytes) -> str:
+    """The server's text of an `--entity-type` that names no accepted entity type in the
+    addressed namespace (422 `entity_type_unknown` or `entity_type_pending`), with the ops
+    it names and a pending type's accept said as `loom ontology` commands; '' for any other
+    answer. The rest of the text, the accepted types among it, is the server's."""
+    if status != 422:
+        return ""
+    detail = refusal_detail(raw)
+    if detail.get("reason") not in ("entity_type_unknown", "entity_type_pending"):
+        return ""
+    session, where = sdk_words(args), option("--namespace", args.namespace)
+    kind, apply = ["--kind", "entity_type"], [*where, "--apply"]
+    listing = printed_command(["loom", "ontology", "list", *kind], session, where)
+    add = printed_command(["loom", "ontology", "set", "NAME", *kind], session, apply)
+    accept = ["loom", "ontology", "accept", args.entity_type, *kind]
+    said_as = {
+        _LIST_TYPES: f"`{listing}`",
+        _ADD_TYPES: f"`{add}`",
+        _ACCEPT_TYPE: f"{_ACCEPT_TYPE} with `{printed_command(accept, session, apply)}`",
+    }
+    text = _one_line(detail.get("message"))
+    for said, command in said_as.items():
+        text = text.replace(said, command)
+    return text
 
 
 def _print_answer(data: dict[str, Any], args: argparse.Namespace) -> None:
@@ -195,7 +240,29 @@ def _print_text(
         print(f"  and {len(skipped) - _SKIPPED_NAMED} more")
     if skipped:
         print("  Pass a namespace above as --namespace to search it.")
+    _print_type_check(data, args.entity_type)
     print_notes(data)
+
+
+def _print_type_check(data: dict[str, Any], entity_type: str | None) -> None:
+    """What an `--entity-type` search's `type_check` says: the namespaces it did not search
+    and those it checked on the ranked hits alone, and whether it left out hits it could not
+    check."""
+    check = data.get("type_check")
+    if not isinstance(check, dict):
+        return
+    for namespace in _strings(check, "skipped"):
+        print(
+            f"  {entity_type} is not an accepted entity type in {_one_line(namespace)}; "
+            "not searched"
+        )
+    for namespace in _strings(check, "ranked_only"):
+        print(
+            f"  {entity_type} checked on the ranked hits alone in {_one_line(namespace)}, "
+            "so fewer hits may show"
+        )
+    if check.get("partial") is True:
+        print("  Some hits could not be type-checked and were left out.")
 
 
 def _strings(data: dict[str, Any], name: str) -> list[str]:
@@ -222,6 +289,8 @@ def _left_out(data: dict[str, Any]) -> dict[str, Any]:
         out["degraded"] = degraded
     if ignored := _strings(data, "ignored_args"):
         out["ignored_args"] = ignored
+    if isinstance(check := data.get("type_check"), dict):
+        out["type_check"] = check
     return out
 
 
@@ -252,11 +321,16 @@ async def _search_post(
 
 
 # The filter flags whose field a server that does not know it answers without.
-_FILTER_FLAGS = (("reviewed_only", "--reviewed-only"), ("since", "--since"), ("until", "--until"))
+_FILTER_FLAGS = (
+    ("reviewed_only", "--reviewed-only"),
+    ("since", "--since"),
+    ("until", "--until"),
+    ("entity_type", "--entity-type"),
+)
 
 
 def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
-    """Whether the server ignored `--reviewed-only`, `--since` or `--until`, and so
+    """Whether the server ignored `--reviewed-only`, `--since`, `--until` or `--entity-type`, and so
     answered unfiltered hits: says which on stderr, and in the `--json-agent` envelope,
     so that none is printed."""
     import json
@@ -346,7 +420,7 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
 def _hit_label(h: dict[str, Any]) -> str:
     """The one parenthetical a hit's line carries, as `loom_search` prints it
     (`served_label.line_label`): out of date, contradicted by a user, refuted or set
-    aside, undecided, an unconfirmed meeting or chat decision, or the hit's scope; "" for
+    aside, undecided, an unconfirmed discussion decision, or the hit's scope; "" for
     none."""
     from server.memory.domain import served_label
 
@@ -911,6 +985,12 @@ def _add_memory_search_parser(sub: Any) -> None:
         help="Only rows dated at or before this ISO 8601 time with an offset, by the same date.",
     )
     p_msearch.add_argument(
+        "--entity-type",
+        default=None,
+        metavar="TYPE",
+        help="Only rows naming an entity of this accepted entity type or one of its subtypes.",
+    )
+    p_msearch.add_argument(
         "--tag",
         action="append",
         dest="tags",
@@ -938,8 +1018,8 @@ def _add_memory_search_parser(sub: Any) -> None:
         action="store_true",
         help="Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope "
         "on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries "
-        "`private_results`, `namespaces_skipped`, `abstain`, `degraded` and `ignored_args` "
-        "when the answer has them.",
+        "`private_results`, `namespaces_skipped`, `abstain`, `degraded`, `ignored_args` "
+        "and `type_check` when the answer has them.",
     )
     p_msearch.set_defaults(func=_cmd_memory_search)
 

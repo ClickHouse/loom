@@ -6,12 +6,12 @@ of `label_store_cases.STORE_CASES` into the target: the head row is stored in th
 derived shadow with `r1` in its label, every row stored beside it (embeddings, chunks)
 carries the head's label set, the answer says so, and a person who reads the target and
 `r1` is served the head where a person who reads the target alone is not. A bulk write
-labels each entry on its own: an entry that declares `labels` is stored under them beside
-one that declares nothing, an entry whose label is too wide or cites a run the writer may
-not cite is refused alone, and an unreadable run record refuses the whole call before any
-write. An import proves its entries' labels with `labels_applied`, and its dry run answers
-each entry as the real run does. The cases read the stored rows from ClickHouse, so they
-skip under the Postgres authority.
+labels each entry on its own: an entry that declares `labels` is stored under them, and
+one that declares nothing after reading nothing, one whose label is too wide or one that
+cites a run the writer may not cite is refused alone; an unreadable run record refuses
+the whole call before any write. An import proves its entries' labels with
+`labels_applied`, and its dry run answers each entry as the real run does. The cases read
+the stored rows from ClickHouse, so they skip under the Postgres authority.
 """
 
 from __future__ import annotations
@@ -140,11 +140,15 @@ async def test_each_entry_of_a_bulk_add_is_labelled_on_its_own(
     declared, plain = reply["outcomes"]
     assert (declared["written"], declared["label_checked"]) == (True, True), reply
     assert declared["input_namespaces"] == [R1]
-    # A stable op stores a bot's undeclared entry unchecked, with the reason.
-    assert (plain["written"], plain["label_checked"]) == (True, False), reply
-    assert plain["label_unchecked_reason"] == "derivation_required"
+    # A bot's entry that declares nothing after reading nothing is refused alone.
+    assert (plain["written"], plain["outcome"]) == (False, "refused"), reply
+    assert (plain["refused"]["code"], plain["refused"]["reason"]) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+    )
+    assert "label_unchecked_reason" not in plain
     assert await _heads(w, "loom.documents", "source_uri", "notes/declared.md") == [(SHADOW, [R1])]
-    assert await _heads(w, "loom.documents", "source_uri", "notes/plain.md") == [(NS, [])]
+    assert await _heads(w, "loom.documents", "source_uri", "notes/plain.md") == []
 
 
 async def test_an_entry_its_label_refuses_is_refused_alone(

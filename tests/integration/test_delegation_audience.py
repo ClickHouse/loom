@@ -259,6 +259,7 @@ async def _remember(w: World, namespace: str, word: str, *, writer: str = "", **
         "agent": "a",
         "memory_key": f"note-{word}",
         "value": f"{word} {PHRASE}",
+        "wait_for_verdict": True,  # the searches that follow read it
         **fields,
     }
     r = await call_op(w, token, "memory.set", body)

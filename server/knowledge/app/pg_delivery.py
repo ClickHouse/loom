@@ -17,6 +17,9 @@ import logging
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
+
+from cryptography.exceptions import InvalidTag
 
 from server.core import ch_errors, org_registry, pg_lease
 from server.core.error_summary import error_summary
@@ -104,9 +107,10 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
             await _park_withheld(d)
             continue
         try:
+            row = await _opened(d)
             older = {d.source_uri} if d.targets & pg_documents.RETIRE_OLDER else frozenset()
             with pg_lease.leased(deadline):
-                await documents_repo.publish([d.document()], retire_older=older)
+                await documents_repo.publish([row], retire_older=older)
         except Exception as e:  # noqa: BLE001 — one delivery's failure holds back only itself
             cause = documents_repo.OlderNotRetired.unwrap(e)
             if isinstance(e, PublicationPending) or await ch_errors.refused_nothing(
@@ -124,6 +128,17 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
         published += 1
     await _focus_anchors(delivered)
     return len(claims), published, failed
+
+
+async def _opened(d: pg_documents.Delivery) -> dict[str, Any]:
+    """The row `d` publishes, opened. A claim whose statement began before a purge rotated
+    the source's key, and that locked the row once the rotation committed, holds the row
+    sealed again beside the old key (`pg_documents.rotate_keys`): the key read again opens
+    it. A row that opens under neither fails its own publish."""
+    try:
+        return d.document()
+    except InvalidTag:
+        return d._replace(content_key=await pg_documents.content_key(d)).document()
 
 
 async def _focus_anchors(delivered: dict[str, list[tuple[str, str]]]) -> None:

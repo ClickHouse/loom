@@ -44,8 +44,11 @@ STAGE_KEY = "bootstrap_stage"
 REMOTE_KEY = "repo_remote"
 # The state row a repair writes after it rewrites the name table at a fixed commit.
 NAME_TABLE_KEY = "name_table"
-# Pending reverse lookups. Their targets and continuation paths stay out of status.
+# Count the records owed after writes, queued files and unfinished reverse lookups.
+DEPENDENTS_OWED_KEY = "dependents_owed"
+DEPENDENTS_PENDING_KEY = "dependents_pending"
 DEPENDENTS_SCANS_KEY = "dependents_scans"
+REPAIR_KEYS = (DEPENDENTS_OWED_KEY, DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY)
 # Where a namespace's calibration took its probes: `namespace`, or, for the fixed
 # corpus, the chunk-stage stamp (`extractor_stamp_chunk`) its chunks were at then.
 CALIBRATION_SOURCE_KEY = "calibration_source"
@@ -231,19 +234,35 @@ def _texts(held: object) -> dict[str, str]:
 
 
 def recorded_settings(state: IndexState) -> dict[str, str]:
-    """The row-shaping settings `SHIPMENT_SETTINGS_KEY` records; empty when none are, or
-    the row is not what the apply writes."""
+    """The row-shaping settings `SHIPMENT_SETTINGS_KEY` records; empty when none are, when
+    the row is not what the apply writes, and once a pass of this deployment recorded
+    stamps after the snapshot that wrote it (`stamps_shipped`), as for `shipped_stamps`."""
+    if not stamps_shipped(state):
+        return {}
     return _texts(_recorded_object(state, SHIPMENT_SETTINGS_KEY))
+
+
+_STAGE_ROW = "extractor_stamp_"
+_LANGUAGE_ROW = "extractor_stamp_lang_"
 
 
 def stage_stamp_key(stage: str) -> str:
     """The state row that holds the extractor stamp of ingest stage `stage`."""
-    return f"extractor_stamp_{stage}"
+    return _STAGE_ROW + stage
 
 
 def language_stamp_key(family: str) -> str:
     """The state row that holds the extractor stamp of language family `family`."""
-    return f"extractor_stamp_lang_{family}"
+    return _LANGUAGE_ROW + family
+
+
+def stamps_held(state: IndexState) -> tuple[list[str], list[str]]:
+    """The stages and the language families `state` holds a stamp of, whichever build
+    wrote it. No stage name holds `_` (`PathsHeader`), so a family's row is never a stage's."""
+    held = [k for k, row in state.items() if k.startswith(_STAGE_ROW) and row.get("value")]
+    families = [k.removeprefix(_LANGUAGE_ROW) for k in held if k.startswith(_LANGUAGE_ROW)]
+    stages = [k.removeprefix(_STAGE_ROW) for k in held if not k.startswith(_LANGUAGE_ROW)]
+    return stages, families
 
 
 def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:

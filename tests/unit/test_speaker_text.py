@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from server.knowledge.domain import slack
@@ -25,6 +26,7 @@ from server.knowledge.domain.transcripts import (
     recording_turn_map,
     transcript_markdown,
 )
+from server.knowledge.domain.unfurl import Sections, append, carried
 
 WHEN = datetime(2026, 10, 2, 15, 0)
 ANA = Participant("Ana Ruiz", "ana@acme.com", "")
@@ -89,7 +91,13 @@ def test_a_section_heading_over_a_removed_turn_reads_its_first_kept_turn() -> No
     text, tm = _sectioned()
     assert text.startswith("# 00:00–00:08: Ana opens the planning")
     r = remove_turns(
-        text, tm, "Planning with Ana", turn_ids=_ana(tm), participants=[0], retitle_at=None
+        text,
+        tm,
+        "Planning with Ana",
+        turn_ids=_ana(tm),
+        participants=[0],
+        retitle_at=None,
+        unfurled=None,
     )
     assert "Ana opens" not in r.text and "Ana closes" not in r.text
     assert r.text.split("\n\n") == [
@@ -113,7 +121,13 @@ def test_a_section_heading_over_a_removed_turn_reads_its_first_kept_turn() -> No
 def test_a_retitle_names_no_one_and_clears_the_topic() -> None:
     text, tm = _sectioned()
     r = remove_turns(
-        text, tm, "Planning with Ana", turn_ids=_ana(tm), participants=[0], retitle_at=WHEN
+        text,
+        tm,
+        "Planning with Ana",
+        turn_ids=_ana(tm),
+        participants=[0],
+        retitle_at=WHEN,
+        unfurled=None,
     )
     assert r.title == "Meeting · 2026-10-02 15:00 UTC"
     assert (r.turn_map.topic, r.retitled) == ("", True)
@@ -122,10 +136,22 @@ def test_a_retitle_names_no_one_and_clears_the_topic() -> None:
 def test_a_rewrite_of_its_own_output_changes_nothing() -> None:
     text, tm = _sectioned()
     once = remove_turns(
-        text, tm, "Planning with Ana", turn_ids=_ana(tm), participants=[0], retitle_at=WHEN
+        text,
+        tm,
+        "Planning with Ana",
+        turn_ids=_ana(tm),
+        participants=[0],
+        retitle_at=WHEN,
+        unfurled=None,
     )
     twice = remove_turns(
-        once.text, once.turn_map, once.title, turn_ids=_ana(tm), participants=(), retitle_at=WHEN
+        once.text,
+        once.turn_map,
+        once.title,
+        turn_ids=_ana(tm),
+        participants=(),
+        retitle_at=WHEN,
+        unfurled=None,
     )
     assert (twice.text, twice.turn_map, twice.title) == (once.text, once.turn_map, once.title)
     assert (twice.turns_removed, twice.participants_removed) == (0, 0)
@@ -168,6 +194,7 @@ def test_a_meet_export_loses_the_name_from_its_title_and_attendees() -> None:
         turn_ids=_ana(tm),
         participants=[0],
         retitle_at=WHEN,
+        unfurled=None,
     )
     assert "Ana" not in r.text and "Ana" not in r.title
     paras = r.text.split("\n\n")
@@ -187,7 +214,9 @@ def test_a_meet_export_whose_only_attendee_goes_reads_the_placeholder() -> None:
     text = MEET_EXPORT.replace("Ana Ruiz, Ben Ode", "Ana Ruiz")
     tm = drive_export_turn_map(text, item_time=WHEN)
     assert tm is not None
-    r = remove_turns(text, tm, "t", turn_ids=_ana(tm), participants=[0], retitle_at=None)
+    r = remove_turns(
+        text, tm, "t", turn_ids=_ana(tm), participants=[0], retitle_at=None, unfurled=None
+    )
     paras = r.text.split("\n\n")
     assert paras[0] == "## **Planning with Ana Ruiz**"  # no retitle: the title stays
     assert paras[2] == PLACEHOLDER
@@ -195,7 +224,9 @@ def test_a_meet_export_whose_only_attendee_goes_reads_the_placeholder() -> None:
 
 def test_a_relabel_keeps_every_word_where_the_map_says() -> None:
     text, tm = _sectioned()
-    r = relabel_turns(text, tm, "Planning with Ana", turn_ids=_ana(tm), participants=[0])
+    r = relabel_turns(
+        text, tm, "Planning with Ana", turn_ids=_ana(tm), participants=[0], unfurled=None
+    )
     assert (r.turns_removed, r.participants_removed, r.retitled) == (2, 1, False)
     assert r.title == "Planning with Ana" and r.turn_map.topic == "Planning with Ana"
     assert r.turn_map.participants == (BEN,)
@@ -209,7 +240,9 @@ def test_a_relabel_keeps_every_word_where_the_map_says() -> None:
         ("Ben Ode", 0),
         ("Participant", -1),
     ]
-    again = relabel_turns(r.text, r.turn_map, r.title, turn_ids=_ana(tm), participants=())
+    again = relabel_turns(
+        r.text, r.turn_map, r.title, turn_ids=_ana(tm), participants=(), unfurled=None
+    )
     assert (again.text, again.turn_map, again.turns_removed) == (r.text, r.turn_map, 0)
 
 
@@ -217,7 +250,12 @@ def test_a_relabel_takes_the_name_out_of_a_meet_exports_attendees() -> None:
     tm = drive_export_turn_map(MEET_EXPORT, item_time=WHEN)
     assert tm is not None
     r = relabel_turns(
-        MEET_EXPORT, tm, "Planning with Ana Ruiz", turn_ids=_ana(tm), participants=[0]
+        MEET_EXPORT,
+        tm,
+        "Planning with Ana Ruiz",
+        turn_ids=_ana(tm),
+        participants=[0],
+        unfurled=None,
     )
     paras = r.text.split("\n\n")
     assert paras[0] == "## **Planning with Ana Ruiz**"  # the title is not a speaker key
@@ -227,7 +265,7 @@ def test_a_relabel_takes_the_name_out_of_a_meet_exports_attendees() -> None:
     alone = MEET_EXPORT.replace("Ana Ruiz, Ben Ode", "Ana Ruiz")
     tm = drive_export_turn_map(alone, item_time=WHEN)
     assert tm is not None
-    r = relabel_turns(alone, tm, "t", turn_ids=_ana(tm), participants=[0])
+    r = relabel_turns(alone, tm, "t", turn_ids=_ana(tm), participants=[0], unfurled=None)
     assert r.text.split("\n\n")[2] == "Participant"
 
 
@@ -237,7 +275,9 @@ def test_a_low_confidence_span_inside_a_removed_turn_goes_and_a_kept_one_moves()
     in_ana = (ana.char_start + 10, ana.char_start + 20, 0.4, 0)
     in_ben = (ben.char_start + 9, ben.char_start + 18, 0.3, 4000)
     tm = dataclasses.replace(tm, low_confidence=(in_ana, in_ben), confidence_available=True)
-    r = remove_turns(text, tm, "t", turn_ids=_ana(tm), participants=[0], retitle_at=None)
+    r = remove_turns(
+        text, tm, "t", turn_ids=_ana(tm), participants=[0], retitle_at=None, unfurled=None
+    )
     [(a, b, score, offset)] = r.turn_map.low_confidence
     assert (score, offset) == (0.3, 4000)
     assert r.text[a:b] == text[in_ben[0] : in_ben[1]]
@@ -245,7 +285,9 @@ def test_a_low_confidence_span_inside_a_removed_turn_goes_and_a_kept_one_moves()
 
 def test_a_turn_id_the_map_does_not_hold_and_an_index_out_of_range_remove_nothing() -> None:
     text, tm = _sectioned()
-    r = remove_turns(text, tm, "t", turn_ids=[99], participants=[7, -1], retitle_at=None)
+    r = remove_turns(
+        text, tm, "t", turn_ids=[99], participants=[7, -1], retitle_at=None, unfurled=None
+    )
     assert (r.text, r.turn_map, r.turns_removed, r.participants_removed) == (text, tm, 0, 0)
 
 
@@ -290,7 +332,14 @@ def test_a_cut_leaves_no_marker_and_reads_as_a_render_of_the_kept_messages() -> 
     # heading with it.
     messages, r = _thread([0, 1, 30])
     out = remove_turns(
-        r.text, r.turn_map, "t", turn_ids=[1, 2], participants=[], retitle_at=None, placeholder=""
+        r.text,
+        r.turn_map,
+        "t",
+        turn_ids=[1, 2],
+        participants=[],
+        retitle_at=None,
+        placeholder="",
+        unfurled=None,
     )
     assert out.text == _chat_render(messages[2:]).text
     assert PLACEHOLDER not in out.text and "3 Dec 2026" not in out.text
@@ -305,7 +354,14 @@ def test_a_cut_leaves_no_marker_and_reads_as_a_render_of_the_kept_messages() -> 
 def test_a_cut_inside_a_day_keeps_its_heading_and_the_text_between() -> None:
     messages, r = _thread([0, 1, 2])
     out = remove_turns(
-        r.text, r.turn_map, "t", turn_ids=[1], participants=[], retitle_at=None, placeholder=""
+        r.text,
+        r.turn_map,
+        "t",
+        turn_ids=[1],
+        participants=[],
+        retitle_at=None,
+        placeholder="",
+        unfurled=None,
     )
     # The day keeps a message: its heading stays, and so does Ana, who wrote the third.
     assert out.text == _chat_render(messages[1:]).text
@@ -321,7 +377,14 @@ def test_a_cut_inside_a_day_keeps_its_heading_and_the_text_between() -> None:
 def test_a_cut_of_its_own_output_changes_nothing() -> None:
     _, r = _thread([0, 1, 30])
     once = remove_turns(
-        r.text, r.turn_map, "t", turn_ids=[1, 2], participants=[], retitle_at=None, placeholder=""
+        r.text,
+        r.turn_map,
+        "t",
+        turn_ids=[1, 2],
+        participants=[],
+        retitle_at=None,
+        placeholder="",
+        unfurled=None,
     )
     twice = remove_turns(
         once.text,
@@ -331,6 +394,96 @@ def test_a_cut_of_its_own_output_changes_nothing() -> None:
         participants=[],
         retitle_at=None,
         placeholder="",
+        unfurled=None,
     )
     assert (twice.text, twice.turn_map) == (once.text, once.turn_map)
     assert twice.turns_removed == 0
+
+
+PLAN = "https://plans.example.com/export"
+AGENDA = "https://plans.example.com/demo"
+
+
+def _quoting() -> tuple[str, TurnMap, Sections]:
+    """A transcript whose turns each link a page quoted after its text: Ana's the plan,
+    Ben's the agenda."""
+    text = f"Ana Ruiz: The dates are in {PLAN} now.\n\nBen Ode: The demo agenda is at {AGENDA}."
+    fetched = [(PLAN, WHEN, "The export plan."), (AGENDA, WHEN, "The demo agenda.")]
+    content, sections = append(text, fetched, item_sha256="item", skipped={})
+    turn_map = paragraph_turn_map(content)
+    assert turn_map is not None and len(turn_map.turns) == 2  # a quoted page is no turn
+    return content, turn_map, sections
+
+
+def test_a_page_only_a_removed_turn_linked_goes_with_it() -> None:
+    """Fails when a page quoted for a link only the removed person's turn stated, or the
+    URL its header repeats, outlives the rewrite, or when the page a kept turn links loses
+    its range."""
+    content, tm, sections = _quoting()
+    agenda = sections.sections[1]
+    r = remove_turns(
+        content, tm, "t", turn_ids=_ana(tm), participants=[], retitle_at=None, unfurled=sections
+    )
+    assert PLAN not in r.text and "The export plan." not in r.text
+    assert isinstance(r.unfurled, Sections)
+    (s,) = r.unfurled.sections
+    assert (s.url, r.text[s.start : s.end]) == (AGENDA, content[agenda.start : agenda.end])
+    assert r.text.endswith(f"{AGENDA}.\n\n{content[agenda.start : agenda.end]}")
+    _kept_text_is_where_the_map_says(content, tm, r)
+    again = remove_turns(
+        r.text,
+        r.turn_map,
+        "t",
+        turn_ids=_ana(tm),
+        participants=[],
+        retitle_at=None,
+        unfurled=r.unfurled,
+    )
+    assert (again.text, again.unfurled) == (r.text, r.unfurled)
+    # A cut of both turns cuts both pages.
+    gone = remove_turns(
+        content,
+        tm,
+        "t",
+        turn_ids=[1, 2],
+        participants=[],
+        retitle_at=None,
+        placeholder="",
+        unfurled=sections,
+    )
+    assert (gone.text, gone.unfurled) == ("", None)
+
+
+def test_a_relabel_moves_every_page_with_the_text() -> None:
+    content, tm, sections = _quoting()
+    r = relabel_turns(content, tm, "t", turn_ids=_ana(tm), participants=[], unfurled=sections)
+    assert isinstance(r.unfurled, Sections)
+    assert [r.text[a:b] for a, b in r.unfurled.ranges()] == [
+        content[a:b] for a, b in sections.ranges()
+    ]
+
+
+def test_a_page_its_text_no_longer_linked_before_the_rewrite_stays() -> None:
+    """Fails when a rewrite cuts a page a person's edit left under its header after
+    removing its link: no turn the rewrite changed stated that link, so the page is
+    nobody's words and only the writer may delete it."""
+    content, _, sections = _quoting()
+    edited = content.replace(f" at {AGENDA}.", ".", 1)
+    head = SimpleNamespace(content=content, unfurl_json=sections.json(row_sha256="row"))
+    headed = carried(head, edited)
+    assert headed is not None and [s.url for s in headed.sections] == [PLAN, AGENDA]
+    tm = paragraph_turn_map(edited)
+    assert tm is not None
+    r = relabel_turns(edited, tm, "t", turn_ids=_ana(tm), participants=[], unfurled=headed)
+    assert isinstance(r.unfurled, Sections)
+    assert [r.text[a:b] for a, b in r.unfurled.ranges()] == [
+        edited[a:b] for a, b in headed.ranges()
+    ]
+    # Removing Ana's turn cuts the page she linked and keeps the one no turn links.
+    r = remove_turns(
+        edited, tm, "t", turn_ids=_ana(tm), participants=[], retitle_at=None, unfurled=headed
+    )
+    assert PLAN not in r.text and isinstance(r.unfurled, Sections)
+    (s,) = r.unfurled.sections
+    agenda = headed.sections[1]
+    assert (s.url, r.text[s.start : s.end]) == (AGENDA, edited[agenda.start : agenda.end])

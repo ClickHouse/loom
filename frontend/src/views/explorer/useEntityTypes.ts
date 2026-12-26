@@ -1,7 +1,15 @@
 import { useState } from "react";
-import { entityTypes, type EntityTypes } from "../../api";
+import { entityTypes, type EntityTypeOption, type EntityTypes } from "../../api";
 import { useAbortableEffect } from "../../lib/hooks";
 import { treeOrder } from "../structure/treeOrder";
+
+export const NO_TYPES = "No entity type is accepted. An admin accepts one in Settings → Structure.";
+export const TYPES_UNREAD = "Could not read the entity types.";
+
+/** An option's words: "microservice, a kind of service", or the name of a top-level type. */
+export function typeOptionText(t: EntityTypeOption): string {
+  return t.parent_type ? `${t.name}, a kind of ${t.parent_type}` : t.name;
+}
 
 export interface EntityTypesRead {
   /** The accepted types in tree order, with their counts; null until the read lands. */

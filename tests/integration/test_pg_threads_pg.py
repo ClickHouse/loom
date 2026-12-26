@@ -506,3 +506,95 @@ async def test_an_orgs_deletion_walks_its_thread_heads(dsn: str) -> None:
             break
     assert TABLE not in await org_scope.pg_counts("gone")
     assert await _heads("stays") == {("n", "t")}
+
+
+async def test_titles_serve_only_the_titles_the_label_scope_admits(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A title the titler wrote from turns that carry a removal is hidden from a reader the
+    removal's lapse leaves out, and every other title is served, read from Postgres's own
+    records."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    await _create("plain", title="Plain title")
+    read = await _create("removed")
+    async with pg.transaction() as conn:
+        titled = await pg_threads.set_title(
+            conn,
+            "o",
+            "n",
+            "removed",
+            seen=read.updated_at,
+            title="Removed title",
+            metadata=read.metadata,
+            reach_removed=["ops#5:public"],
+        )
+    assert titled is not None and titled.reach_removed == ("ops#5:public",)
+    pairs = [("n", "plain"), ("n", "removed")]
+    assert await pg_threads.titles("o", pairs) == {
+        ("n", "plain"): "Plain title",
+        ("n", "removed"): "Removed title",
+    }
+
+    async def lapsed(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=("n",), unheld={"n": ("ops#5:public",)})
+
+    monkeypatch.setattr(label_scope, "scope", lapsed)
+    assert await pg_threads.titles("o", pairs) == {("n", "plain"): "Plain title"}
+
+
+async def test_a_label_reach_blanks_the_titles_it_reaches_and_keeps_the_heads(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure of a label namespace reaches a thread through the removals its title
+    carries: the title goes, with them, in pages, each blanked head published, the leases
+    of the reached heads' running publications waited out, while the head's metadata stays
+    and no ledger mark is written, since the step runs again after a restore of either
+    store."""
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    for thread_id in ("t1", "t2", "plain"):
+        read = await _create(thread_id, metadata='{"team": "web"}')
+        if thread_id != "plain":
+            async with pg.transaction() as conn:
+                await pg_threads.set_title(
+                    conn,
+                    "o",
+                    "n",
+                    thread_id,
+                    seen=read.updated_at,
+                    title="Release plan",
+                    metadata=read.metadata,
+                    reach_removed=["ops#5:public"],
+                )
+    before = {j["id"] for j in await _jobs()}
+    # Every publication runs under a lease, as a claim leaves it: one of a blanked head may
+    # still send the titled version it read, so the reach waits out those leases alone.
+    await pg.execute(
+        "UPDATE loom.jobs SET state = 'running', lease_until = now() + interval '60 seconds' "
+        "WHERE org = 'o' AND kind = $1",
+        KIND,
+    )
+    waited: list[list[float]] = []
+
+    async def wait_out(leases: list[float]) -> None:
+        waited.append(leases)
+
+    monkeypatch.setattr(pg, "wait_out", wait_out)
+    reach = steps_pg.LabelReach((), ("ops#5:public",), None)
+    async with _saga("namespace", "ops") as erasure_id:
+        with mutations.step_scope("label_reached.erase"):
+            assert await steps_pg._untitle_reached("o", "n", reach) == 2
+        assert await pg_ledger.pg_steps("o", erasure_id) == set()
+    running = [j for j in await _jobs() if j["id"] in before]
+    reached = [j for j in running if j["payload"]["thread_id"] != "plain"]
+    (leases,) = waited
+    assert len(leases) == len(reached) > 0 and all(0 < s <= 60 for s in leases)
+    heads = {h: await pg_threads.fetch_head("o", "n", h) for h in ("t1", "t2", "plain")}
+    assert {h: (v.title, v.metadata, v.reach_removed) for h, v in heads.items() if v} == {
+        "t1": ("", '{"team": "web"}', ()),
+        "t2": ("", '{"team": "web"}', ()),
+        "plain": ("", '{"team": "web"}', ()),
+    }
+    published = [j for j in await _jobs() if j["id"] not in before]
+    assert sorted(j["payload"]["thread_id"] for j in published) == ["t1", "t2"]
