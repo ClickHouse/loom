@@ -421,7 +421,8 @@ def ranges_in_served(
     serves of the range: each end moved left by what the cuts before it removed, so a
     range a cut overlaps shrinks by the overlap. None for a range the cuts leave out
     whole, of which the read serves nothing; an empty range stays one. It undoes
-    `stored_span` for a range no cut overlaps. Each end bisects the cuts, so a page of ranges reads them once."""
+    `stored_span` for a range no cut overlaps. Each end bisects the cuts, so a page of
+    ranges reads them once."""
     if not cuts:
         return list(ranges)
     starts = [a for a, _ in cuts]
