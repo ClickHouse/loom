@@ -261,6 +261,7 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
 
     async def write(build: Any, **_kw: Any) -> tuple[None, Any, bool]:
         head = {
+            "namespace": "notes",
             "version": 12,
             "record_id": "22222222-2222-2222-2222-222222222222",
             "memory_id": None,
@@ -296,14 +297,11 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
     assert committed[0].record["source_class"] == "asserted"
 
 
-@pytest.mark.parametrize("removals", [(), ("k#3:default_label",)])
-async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
-    monkeypatch: pytest.MonkeyPatch, removals: tuple[str, ...]
-) -> None:
-    """Fails when the Postgres write folds over the head it read under the record lock by
-    the writer's class alone: a write that keeps a value of a copied head stores the
-    head's class, and its conflict rows and answer name it. A record whose writer's row
-    carries removals writes no conflict row, which every reader of the namespace reads."""
+def _under_postgres(
+    monkeypatch: pytest.MonkeyPatch, label: dict[str, Any] | None = None
+) -> list[Any]:
+    """Postgres record writes over one head of a `contact` record holding a copied name and
+    an email, whose writer's memory row carries `label`; what each commits."""
     import json
     from datetime import datetime
 
@@ -314,6 +312,7 @@ async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
 
     async def write(build: Any, **_kw: Any) -> tuple[None, Any, bool]:
         head = {
+            "namespace": "notes",
             "version": 12,
             "record_id": "22222222-2222-2222-2222-222222222222",
             "memory_id": None,
@@ -321,7 +320,7 @@ async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
             "created_at": datetime(2030, 1, 1),
             "source_class": "external",
         }
-        written = build(pg_records.Prior(head, []), 13)
+        written = build(pg_records.Prior(head, [], label), 13)
         committed.append(written)
         return None, written, False
 
@@ -340,11 +339,62 @@ async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
     monkeypatch.setattr(records, "_check_record_fields", lambda *_a: None)
     monkeypatch.setattr(pg_records, "write", write)
     monkeypatch.setattr(record_publish, "send_held", sent_held)
+    return committed
+
+
+@pytest.mark.parametrize("removals", [(), ("k#3:default_label",)])
+async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
+    monkeypatch: pytest.MonkeyPatch, removals: tuple[str, ...]
+) -> None:
+    """Fails when the Postgres write folds over the head it read under the record lock by
+    the writer's class alone: a write that keeps a value of a copied head stores the
+    head's class, and its conflict rows and answer name it. A record whose writer's row
+    carries removals writes no conflict row, which every reader of the namespace reads."""
+    committed = _under_postgres(monkeypatch)
     out = await records.write_record(_input(fields={"name": {"value": "Grace"}}), removals=removals)
     [written] = committed
     assert out.fold["filled_from_prior"] == ["email"]
     assert (written.record["source_class"], out.source_class) == ("external", "external")
     assert [c["source_class"] for c in written.conflicts] == ([] if removals else ["external"])
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_under_postgres_a_head_is_judged_by_its_writers_row(
+    monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when the Postgres write judges the head it folds onto by the head alone, which
+    holds no label column: over a head whose writer's row carries a removal (a mined
+    decision's), the write records conflict rows quoting the head's values, which every
+    viewer of the namespace reads; and a writer the removal leaves out is answered those
+    values in its fold, keeps them in its record and learns the head's version."""
+    import json
+
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    removal = "k#3:default_label"
+    if hidden:
+
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return LabelScope(targets=targets, unheld={"notes": (removal,)})
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+    label = {"input_namespaces": (), "label_set_id": 0, "reach_removed": (removal,)}
+    committed = _under_postgres(monkeypatch, label)
+    out = await records.write_record(_input(fields={"name": {"value": "Grace"}}))
+    [written] = committed
+    assert written.conflicts == [] and out.conflicts == 0
+    if not hidden:
+        assert out.fold["filled_from_prior"] == ["email"]
+        assert out.superseded_record_id == "22222222-2222-2222-2222-222222222222"
+        return
+    # Read as no head: nothing of it is folded, answered or kept.
+    assert (out.fold, out.superseded_record_id) == ({}, "")
+    assert json.loads(written.record["record_json"]) == {"name": "Grace"}
+    with pytest.raises(PreconditionFailedError) as refused:
+        await records.write_record(_input(if_record_version="12"))
+    assert refused.value.extra["current_version"] == ""
+    await records.write_record(_input(if_record_version="absent"))
 
 
 async def test_a_record_stores_its_writer_s_class_and_text_it_folds_the_stricter(

@@ -1273,13 +1273,16 @@ that names the function the leg enters at and how its rows are labelled:
   leaves out as it leaves out the row. A record write that carries a label, or folds over
   a record that does, writes no conflict row: `loom.memory_record_conflicts` has no label
   columns, and `memory.record.conflicts` serves it to every viewer of the namespace.
-  Under the Postgres memory authority a record head
-  holds no label column: a live record read judges a record by its writer's row
-  (`pg_records`), and the record history served from ClickHouse carries no removals yet.
-  A decision the document still states is revised, the next time the document is mined,
-  when its row lacks one of those removals; a row the run leaves as it is (pinned,
-  attested, edited or restored by a person, or with a recorded outcome) keeps the label
-  columns it has. When the label names a namespace (the document's own label does, or the
+  Under the Postgres memory authority a record head holds no label column: a live record
+  read judges a record by its writer's row (`pg_records`), and a record write judges the
+  head it replaces by that row too. It folds onto the head only when the request is
+  served the row, and quotes it in no conflict row when the row carries a label. The
+  record history served from ClickHouse carries no removals. A decision the document
+  still states is revised, the next time the document is mined, when its row lacks one of
+  those removals. The source sync does not mine a document again for this alone: on a
+  document unchanged since, `loom decisions extract` revises its decisions. A row the run
+  leaves as it is (pinned, attested, edited or restored by a person, or with a recorded
+  outcome) keeps the label columns it has. When the label names a namespace (the document's own label does, or the
   decisions go to another namespace whose readers do not all read the document's),
   nothing is mined and the run reports why: a decision's record is kept only beside its
   writer's row in the namespace itself, so a decision stored in the derived shadow would

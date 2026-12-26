@@ -117,18 +117,14 @@ async def env(ch_client, monkeypatch):
 
 
 async def _extract(person: str, into: str) -> Any:
+    """The person's document mined into `into`, as the CLI runs it; the run's report."""
     from server.memory.app.decision_extract import extract_document
     from server.memory.domain.provenance import cli_actor, pipeline_actor
 
-    # As the CLI runs it.
     with pipeline_actor(cli_actor("decisions")):
-        report = await extract_document(
+        return await extract_document(
             ORG, person, "design/storage.md", dry_run=False, repo="acme/widgets", into=into
         )
-    assert report.error == "", report.error
-    assert [r.action for r in report.records] == ["written"], report
-    assert any(f"exact -> {PATH}" in s for s in report.records[0].signals)
-    return report
 
 
 async def _for_file(namespace: str, tags: list[str], extra: list[str], auth: Any) -> list[Any]:
@@ -183,7 +179,10 @@ async def _assert_written(hit: Any, person: str) -> None:
 
 async def test_into_source_serves_the_decision_in_the_documents_namespace(env) -> None:
     trunk, person, tag = env
-    await _extract(person, "source")
+    report = await _extract(person, "source")
+    assert report.error == "", report.error
+    assert [r.action for r in report.records] == ["written"], report
+    assert any(f"exact -> {PATH}" in s for s in report.records[0].signals)
     hook_tags = [tag]
     (hit,) = await _for_file(person, hook_tags, [trunk], _auth(person))
     assert hit.namespace == person and tag in hit.tags
@@ -197,16 +196,20 @@ async def test_into_source_serves_the_decision_in_the_documents_namespace(env) -
 
 
 async def test_into_repo_mines_nothing_from_a_document_the_trunk_does_not_reach(
-    env: tuple[str, str, str],
+    env: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.memory.app.decision_extract import extract_document
-    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.core import instances
+    from server.settings import settings
+
+    async def current(migration: int) -> bool:
+        return True  # this process sends no heartbeat: every live build runs this one
 
     trunk, person, tag = env
-    with pipeline_actor(cli_actor("decisions")):
-        report = await extract_document(
-            ORG, person, "design/storage.md", dry_run=False, repo="acme/widgets", into="repo"
-        )
+    # Auth on: with auth off every caller reads every namespace, so no row is labelled.
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
+    report = await _extract(person, "repo")
     assert report.error.startswith(f"its decisions would be labelled {person}, "), report
     assert report.records == []
     reader = f"reader-{person}"
