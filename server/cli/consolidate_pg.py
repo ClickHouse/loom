@@ -22,7 +22,9 @@ the task counts are derived from the copied tasks.
 
 A source that still owes its ClickHouse a revision, a document, an audit row, a task
 event or a record write refuses the copy (`OWED`): the row it would send names the
-source's ClickHouse, whose copy this deployment already holds. The hourly partitions the
+source's ClickHouse, whose copy this deployment already holds. So does a write the source
+holds for its admission, which only the source's workers decide; a decided one is carried
+with its verdict, so `memory.held_status` answers for it here. The hourly partitions the
 rows of the journal and of the published document copies need are added first, under each
 table's partition lock, which the copy's session holds so no drop takes one before the
 copy commits (`HOURLY`)."""
@@ -93,6 +95,7 @@ CARRIED: frozenset[str] = frozenset(
         "legal_holds",
         "machine_identities",
         "memory_current",
+        "memory_held_writes",
         "memory_journal",
         "memory_journal_floor",
         "memory_redactions",
@@ -188,6 +191,9 @@ OWED: Mapping[str, tuple[str, str]] = {
     "mirror_deliveries": ("true", "security mirror rows not yet in its ClickHouse"),
     "knowledge_jobs": ("state IN ('pending', 'processing')", "document ingestions under way"),
     "erasure_ledger": ("completed_at IS NULL AND abandoned_at IS NULL", "erasures under way"),
+    # Only the source's workers decide a held write, and only an undecided one keeps its
+    # writer's claims (`principal`), whose signing key identity is the source's.
+    "memory_held_writes": ("verdict = 'held'", "writes held for their admission"),
     "org_deletions": ("true", "org deletions"),
     "jobs": (
         "kind = 'record.publish' AND state IN ('ready', 'running')",

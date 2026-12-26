@@ -871,6 +871,19 @@ def _labelled_revision(revision: Any) -> bool:
     return audit_label.label_of({c: revision[c] for c in columns}) is not None
 
 
+async def sealed_answer(conn: Any, org: str, key: str, body: Any) -> dict[str, str] | None:
+    """`body` sealed under the answer key of the claim (`org`, `key`), for a store in
+    `conn`'s transaction; None when the claim's row is gone."""
+    # Shared with the org's claims and stores, so an erasure's fence, which holds it alone,
+    # deletes the keys every store before it sealed under.
+    await pg.claim_lock(conn, org)
+    answer_key = (await answer_keys_for(conn, [(org, key)])).get((org, key))
+    if answer_key is None:
+        return None
+    # Through JSON once: a datetime or a model in the body becomes its text.
+    return _seal_answer(json.loads(json.dumps(body, default=str)), answer_key)
+
+
 async def _pg_store(
     org: str,
     key: str,
@@ -891,11 +904,8 @@ async def _pg_store(
         # In a transaction: its commit waits for the standby, so a failover keeps the
         # answer and a retry replays it instead of running the op again.
         async with pg.transaction() as conn:
-            # Shared with the org's claims and stores, so an erasure's fence, which holds it
-            # alone, deletes the keys every store before it sealed under.
-            await pg.claim_lock(conn, org)
-            answer_key = (await answer_keys_for(conn, [(org, key)])).get((org, key))
-            if answer_key is None:
+            sealed = await sealed_answer(conn, org, key, response_body)
+            if sealed is None:
                 return  # the claim's row was deleted: nothing is stored
             await conn.execute(
                 "UPDATE loom.idempotency SET state = 'done', status_code = $4, "
@@ -912,8 +922,7 @@ async def _pg_store(
                 key,
                 bound[2],
                 status_code,
-                # Through JSON once: a datetime or a model in the body becomes its text.
-                _seal_answer(json.loads(json.dumps(response_body, default=str)), answer_key),
+                sealed,
                 response_headers or {},
                 row_namespace or None,
                 handler_checks or None,

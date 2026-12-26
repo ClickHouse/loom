@@ -198,10 +198,10 @@ naming its path), so a misspelt predicate cannot widen a filter.
 call. Its `org` and `namespace` are the ones the gate admitted the call in, and the body is
 not read for them. A call addressed by a row's id is filed in the namespace that holds the
 row once the handler has admitted the caller on it: `memory.get_by_id`,
-`memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
-`decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
-erasure of a namespace or of a session, sent with a token or, on a single-user server, with
-none. `memory.copy_to` and
+`memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id,
+`memory.held_status`, `memory.redact`, `decision.review`, `blacklist.remove` of a
+namespace's pattern, and `erasure.status` of the erasure of a namespace or of a session,
+sent with a token or, on a single-user server, with none. `memory.copy_to` and
 `memory.cross_promote` are filed in the namespace they write to. A `memory.set` or
 `memory.pin` with `private: true` and a `memory.move_to_team` are filed in the person's own
 namespace, or under `-` while it is not known, and never in the team's

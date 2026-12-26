@@ -180,19 +180,21 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
     assert max(gaps) == ((2, 0) if found == "in no part" else (2, 1))
 
 
-@pytest.mark.parametrize("user_id", [None, "u"])
-async def test_a_page_locks_its_markers_and_late_rows_before_it_deletes_the_journal(
-    monkeypatch: pytest.MonkeyPatch, user_id: str | None
-) -> None:
-    """A drop copies a marked or late-stamped revision under a share lock on it, so the page
-    locks both, with its own predicate, before its journal delete: the copy commits first
-    and the delete reaches it, or it waits for the page."""
+def _last_page(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[str]]:
+    """A connection for `_erase_page` over one id, the scope's last, with no held write in
+    it, and the statements sent to it."""
     sent: list[str] = []
 
     class Connection:
         @contextlib.asynccontextmanager
         async def transaction(self) -> AsyncIterator[None]:
             yield
+
+        async def cursor(self, sql: str, *args: Any) -> AsyncIterator[Any]:
+            """No held write in the scope (`steps_pg._erase_held_writes`)."""
+            sent.append(sql)
+            for row in ():
+                yield row
 
         async def execute(self, sql: str, *args: Any) -> None:
             sent.append(sql)
@@ -219,7 +221,18 @@ async def test_a_page_locks_its_markers_and_late_rows_before_it_deletes_the_jour
     monkeypatch.setattr(steps_pg, "_earlier_run", nothing)
     monkeypatch.setattr(steps_pg, "_capture_history", nothing)
     monkeypatch.setattr(steps_pg.usage_counts, "apply", nothing)
-    await steps_pg._erase_page(Connection(), "o", ["n"], user_id, 10)
+    return Connection(), sent
+
+
+@pytest.mark.parametrize("user_id", [None, "u"])
+async def test_a_page_locks_its_markers_and_late_rows_before_it_deletes_the_journal(
+    monkeypatch: pytest.MonkeyPatch, user_id: str | None
+) -> None:
+    """A drop copies a marked or late-stamped revision under a share lock on it, so the page
+    locks both, with its own predicate, before its journal delete: the copy commits first
+    and the delete reaches it, or it waits for the page."""
+    conn, sent = _last_page(monkeypatch)
+    await steps_pg._erase_page(conn, "o", ["n"], user_id, 10)
 
     where_r = steps_pg._page_where("r.")
     if user_id is not None:
@@ -234,3 +247,20 @@ async def test_a_page_locks_its_markers_and_late_rows_before_it_deletes_the_jour
         sent.index(pg_followers.delete_followers_sql(where_r)),
     ]
     assert [deliveries, *at] == sorted([deliveries, *at])
+
+
+@pytest.mark.parametrize("reach", [None, steps_pg.LabelReach((7,), (), None)])
+async def test_only_a_namespace_s_last_page_without_a_label_reach_takes_every_held_write(
+    monkeypatch: pytest.MonkeyPatch, reach: steps_pg.LabelReach | None
+) -> None:
+    """The last page of a namespace's erasure takes every write still held in its
+    namespaces, but a label reach's takes only those over the heads it reaches: the rest of
+    the namespace stays (`delete_pg_reached`)."""
+    conn, sent = _last_page(monkeypatch)
+    _, _, last = await steps_pg._erase_page(conn, "o", ["n"], None, 10, reach=reach)
+
+    assert last
+    held = [sql for sql in sent if "FROM loom.memory_held_writes" in sql]
+    every = "WHERE org = $1 AND namespace = ANY($2::text[]) AND verdict = 'held'"
+    namespace_wide = [sql for sql in held if sql.endswith(every)]
+    assert held and len(namespace_wide) == (reach is None)

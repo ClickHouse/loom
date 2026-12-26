@@ -2089,6 +2089,7 @@ jobs:
           tests/integration/test_pg_authority.py
           tests/integration/test_control_state_live_ch.py
           tests/integration/test_pg_connection_budget.py
+          tests/integration/test_pg_held_writes.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_worker_boundary_requirements.py
           tests/integration/test_mcp_worker_pg_erasure.py
@@ -2805,6 +2806,7 @@ jobs:
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_pg_held_writes.py
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.

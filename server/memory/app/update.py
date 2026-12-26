@@ -27,6 +27,7 @@ from server.core.errors import (
     ChecksRequiredError,
     IdempotentConflictError,
     PreconditionFailedError,
+    ProviderUnavailableError,
 )
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
@@ -49,6 +50,7 @@ from server.memory.app import (
     after_write,
     graph_holders,
     graph_write_marks,
+    held_writes,
     labels,
     pin_guard,
     restates,
@@ -91,7 +93,13 @@ from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.domain.trust import attests, row_content_sha256
-from server.memory.store import early_admission, key_write_lock, pg_memory, protection_gate
+from server.memory.store import (
+    early_admission,
+    key_write_lock,
+    pg_memory,
+    pg_publish,
+    protection_gate,
+)
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
@@ -231,8 +239,15 @@ async def _supersede_and_probe(
     await after_write.await_followups(jobs)
 
 
+async def handle_memory_update_by_id_op(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+    """The `memory.update_by_id` op: the update, holding a revision that can be held
+    (`held_writes`)."""
+    with pg_publish.watching():
+        return await handle_memory_update_by_id(input, holds=True)
+
+
 async def handle_memory_update_by_id(
-    input: MemoryUpdateByIdInput, *, in_namespace: str | None = None
+    input: MemoryUpdateByIdInput, *, in_namespace: str | None = None, holds: bool = False
 ) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
@@ -241,7 +256,8 @@ async def handle_memory_update_by_id(
     Embedding row is also rewritten when the memory_type is searchable,
     so memory.search picks up the new content. `in_namespace`: the namespace an
     in-process caller read the row in, written there and in no other holder of the id.
-    Returns updated=False when memory_id doesn't resolve to a live row.
+    Returns updated=False when memory_id doesn't resolve to a live row. With `holds` (the
+    op's), a revision `held_writes` can hold is held instead of failing.
     """
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import (
@@ -280,8 +296,13 @@ async def handle_memory_update_by_id(
     await gate_row("memory.update_by_id")
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
-    with _value_carried(input.value is not None):
-        out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    try:
+        with _value_carried(input.value is not None):
+            out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    except ProviderUnavailableError as e:  # an update reaches no admission deadline
+        if not holds:
+            raise
+        return await held_writes.hold_update_by_id(input, existing, e)
     if not out.updated:
         return _no_live_row()
     if notes and out._states_facts:
@@ -1380,7 +1401,6 @@ async def _commit_revision(
     `own`: the caller's revision, which commits the request's idempotency key with it, so
     a resend whose answer was lost replays it (`idempotency._committed_hit`)."""
     from server.memory.app import pg_admission
-    from server.memory.store import pg_publish
 
     owed = pg_memory.SEARCH_DOC if emb_rows else 0
     try:
@@ -1405,8 +1425,6 @@ async def _commit_revision(
 
 async def _publish_revision(committed: pg_memory.Committed) -> pg_lease.PublicationPending | None:
     """A committed revision published with its search document: the failure, as pending."""
-    from server.memory.store import pg_publish
-
     try:
         await pg_publish.publish(committed)
     except pg_lease.PublicationPending as e:

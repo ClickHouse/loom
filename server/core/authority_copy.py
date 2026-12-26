@@ -133,6 +133,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "record_fields": "empty by design",
     "knowledge_reports": "empty by design",
     "corrections": "empty by design",
+    # Nothing is held under the ClickHouse authority.
+    "memory_held_writes": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",

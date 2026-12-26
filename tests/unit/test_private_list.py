@@ -16,6 +16,7 @@ from server.auth.jwt import AuthInfo
 from server.core.ch import NoRoom
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import (
+    HeldWriteVersion,
     MemoryGetInput,
     MemoryGetOutput,
     MemoryListInput,
@@ -291,6 +292,30 @@ async def test_a_note_got_by_its_key_has_the_budget_of_both_reads(
     out = await handlers.handle_memory_get_op(ASKED)
     assert (out.found, out.private, out.namespace) == (True, True, HOME)
     assert current_budget_shape() == "private"
+
+
+async def test_a_note_got_by_its_key_carries_no_write_held_to_the_teams_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write held to the team's key belongs to the team's answer, which the note replaces:
+    the note is a row of the person's own namespace."""
+    held = HeldWriteVersion(held_id="h", held_at=datetime(2026, 1, 1, tzinfo=UTC))
+
+    async def heads(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [{"agent": "helper"}]
+
+    async def get(
+        input: MemoryGetInput, *, with_held_version: bool = False, **_: Any
+    ) -> MemoryGetOutput:
+        if input.namespace == HOME:
+            return MemoryGetOutput(found=True, held_version=held if with_held_version else None)
+        return MemoryGetOutput(found=False, held_version=held if with_held_version else None)
+
+    _Lists(monkeypatch)
+    monkeypatch.setattr(private_notes, "heads", heads)
+    monkeypatch.setattr(handlers, "handle_memory_get", get)
+    out = await handlers.handle_memory_get_op(ASKED)
+    assert (out.found, out.private, out.held_version) == (True, True, None)
 
 
 @pytest.mark.parametrize(

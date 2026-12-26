@@ -436,6 +436,7 @@ OpName = Literal[
     "memory.get",
     "memory.get_by_id",
     "memory.health",
+    "memory.held_status",
     "memory.history",
     "memory.import",
     "memory.import_curated",
@@ -1065,6 +1066,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.get",
     "memory.get_by_id",
     "memory.health",
+    "memory.held_status",
     "memory.history",
     "memory.import",
     "memory.import_curated",
@@ -5899,6 +5901,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.held_status": OpSpec(
+        "memory.held_status",
+        "MemoryHeldStatusInput",
+        "MemoryHeldStatusBody",
+        "MemoryHeldStatusOutput",
+        True,
+        "viewer",
+        "experimental",
+        50,
+        False,
+        True,
+    ),
     "memory.history": OpSpec(
         "memory.history",
         "MemoryHistoryInput",
@@ -9800,6 +9814,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
     "memory.health": {"reply_offset": "", "audience": "audience"},
+    "memory.held_status": {"reply_offset": ""},
     "memory.history": {"reply_offset": "", "audience": "audience"},
     "memory.import_curated": {"audience": "audience"},
     "memory.inspect": {"reply_offset": "", "audience": "audience"},
@@ -10207,6 +10222,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_memory_get": "memory.get",
     "loom_memory_get_by_id": "memory.get_by_id",
     "loom_memory_health": "memory.health",
+    "loom_memory_held_status": "memory.held_status",
     "loom_memory_history": "memory.history",
     "loom_memory_import": "memory.import",
     "loom_memory_import_curated": "memory.import_curated",
@@ -35796,6 +35812,7 @@ class MemoryGetOutput(TypedDict, total=False):
     namespace: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
+    held_version: NotRequired[Optional["HeldWriteVersion"]]
     memory_id: NotRequired[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     memory_type: NotRequired[Optional[str]]
@@ -35871,6 +35888,15 @@ class MemoryGetOutput(TypedDict, total=False):
     shared: NotRequired[Optional[bool]]
     embedding_models: NotRequired[Optional[list[str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
+
+
+class HeldWriteVersion(TypedDict, total=False):
+    'A write to the key still held for its admission (`admission: "held"`).'
+
+    held_id: Required[str]
+    held_at: Required[str]  # date-time as ISO-8601 text
+    content_sha256: NotRequired[str]
+    operation: NotRequired[str]
 
 
 class EventRef(TypedDict, total=False):
@@ -38128,6 +38154,48 @@ class MemoryHealthIdentity(TypedDict, total=False):
     swept_at: NotRequired[Optional[str]]
 
 
+class MemoryHeldStatusInput(TypedDict, total=False):
+    "What became of a held memory write: still held, or its admission's verdict."
+
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: Required[str]
+    held_id: Required[str]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+
+
+class MemoryHeldStatusBody(TypedDict, total=False):
+    "What became of a held memory write: still held, or its admission's verdict."
+
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    held_id: Required[str]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+
+
+class MemoryHeldStatusOutput(TypedDict, total=False):
+    found: Required[bool]
+    held_id: NotRequired[str]
+    status: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: NotRequired[str]
+    operation: NotRequired[str]
+    content_sha256: NotRequired[str]
+    reason: NotRequired[str]
+    held_at: NotRequired[Optional[str]]
+    decided_at: NotRequired[Optional[str]]
+    memory_id: NotRequired[str]
+    version: NotRequired[int]
+    detail: NotRequired[str]
+
+
 class MemoryHistoryInput(TypedDict, total=False):
     "Enumerate the version history of one memory_key. Returns rows"
 
@@ -39585,6 +39653,8 @@ class MemorySetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     recorded_conversation_note: NotRequired[str]
+    admission: NotRequired[str]
+    held_id: NotRequired[str]
 
 
 class OlderNote(TypedDict, total=False):
@@ -41813,6 +41883,8 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
     ontology_notes: NotRequired[list["OntologyNote"]]
+    admission: NotRequired[str]
+    held_id: NotRequired[str]
 
 
 class MemoryUserCorrectionsAcceptInput(TypedDict, total=False):

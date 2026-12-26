@@ -389,6 +389,7 @@ module ClickHouse
         "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow include_reviews include_shared include_embedding_models with_entity_types include_per_item].freeze, %w[org namespace memory_key].freeze),
         "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org memory_id known_as_of as_of stated_dates_only omit_high_value include_reviews with_entity_types include_per_item].freeze, %w[org memory_id].freeze),
         "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id silent_after_days top_k events_only correction_weeks include_per_item].freeze, %w[org namespace].freeze),
+        "memory.held_status" => OpSpec.new("memory.held_status", "memory", "held_status", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org held_id user_id session_id].freeze, %w[org held_id].freeze),
         "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id memory_key limit since until cursor include_per_item].freeze, %w[org namespace agent memory_key].freeze),
         "memory.import" => OpSpec.new("memory.import", "memory", "import", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id entries dry_run].freeze, %w[org namespace agent entries].freeze),
         "memory.import_curated" => OpSpec.new("memory.import_curated", "memory", "import_curated", false, false, "writer", "experimental", %w[audience org namespace content source_uri heading_level extra_tags include_per_item].freeze, %w[org namespace content].freeze),
@@ -924,6 +925,7 @@ module ClickHouse
         "memory.extraction_status" => { "reply_offset" => "" }.freeze,
         "memory.extraction_status_mine" => { "reply_offset" => "" }.freeze,
         "memory.health" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "memory.held_status" => { "reply_offset" => "" }.freeze,
         "memory.history" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.import_curated" => { "audience" => "audience" }.freeze,
         "memory.inspect" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -3732,6 +3734,13 @@ module ClickHouse
         # Required: org, namespace.
         def health(body = nil, request_options: nil, **fields)
           call_op("memory.health", body, fields, request_options)
+        end
+
+        # `memory.held_status` (viewer, read-only, experimental).
+        # What became of a held memory write: still held, or its admission's verdict.
+        # Required: org, held_id.
+        def held_status(body = nil, request_options: nil, **fields)
+          call_op("memory.held_status", body, fields, request_options)
         end
 
         # `memory.history` (viewer, read-only, experimental).

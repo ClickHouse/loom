@@ -167,6 +167,16 @@ fn memory_set() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.set:recorded_conversation_note"
     );
+    assert_eq!(
+        encoded["admission"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.set:admission"
+    );
+    assert_eq!(
+        encoded["held_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.set:held_id"
+    );
 }
 #[test]
 fn memory_pin() {
@@ -300,6 +310,16 @@ fn memory_pin() {
         encoded["recorded_conversation_note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.pin:recorded_conversation_note"
+    );
+    assert_eq!(
+        encoded["admission"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.pin:admission"
+    );
+    assert_eq!(
+        encoded["held_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.pin:held_id"
     );
 }
 #[test]
@@ -3035,6 +3055,77 @@ fn memory_get_by_id() {
     );
 }
 #[test]
+fn memory_held_status() {
+    let value: clickhouse_loom::MemoryHeldStatusInput =
+        serde_json::from_str("{\"org\":\"sample\",\"held_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryHeldStatusOutput =
+        serde_json::from_str("{\"found\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["held_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:held_id"
+    );
+    assert_eq!(
+        encoded["status"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:status"
+    );
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:namespace"
+    );
+    assert_eq!(
+        encoded["memory_key"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:memory_key"
+    );
+    assert_eq!(
+        encoded["operation"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:operation"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:content_sha256"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:reason"
+    );
+    assert_eq!(
+        encoded["held_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.held_status:held_at"
+    );
+    assert_eq!(
+        encoded["decided_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.held_status:decided_at"
+    );
+    assert_eq!(
+        encoded["memory_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:memory_id"
+    );
+    assert_eq!(
+        encoded["version"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.held_status:version"
+    );
+    assert_eq!(
+        encoded["detail"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.held_status:detail"
+    );
+}
+#[test]
 fn memory_update() {
     let value: clickhouse_loom::MemoryUpdateInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\"}",
@@ -3146,6 +3237,16 @@ fn memory_update_by_id() {
         encoded["ontology_notes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.update_by_id:ontology_notes"
+    );
+    assert_eq!(
+        encoded["admission"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.update_by_id:admission"
+    );
+    assert_eq!(
+        encoded["held_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.update_by_id:held_id"
     );
 }
 #[test]

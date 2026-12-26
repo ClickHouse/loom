@@ -8,7 +8,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.instances import fleet_at_cached
@@ -20,9 +20,13 @@ from server.memory.domain.provenance import (
     pipeline_actor_var,
     pipeline_capture_origin_var,
     pipeline_session_owner_var,
+    source_class_for,
 )
 from server.memory.store import protection_gate
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.memory.api.models_crud import MemorySetInput
 
 
 def writer_actor(fallback: str = "") -> str:
@@ -193,3 +197,18 @@ async def stored_evidence_class(declared: str | None) -> str | None:
     if declared is None or not await evidence_stored():
         return None
     return declared
+
+
+def set_source_trace(input: MemorySetInput) -> str:
+    """The source trace a `memory.set` commit stores: the server's own trace
+    (`MemorySetInput._trace`) standing in for the caller's."""
+    return input._trace or input.source_trace
+
+
+def set_source_class(input: MemorySetInput) -> str:
+    """The source class a `memory.set` commit stamps: from the op and its source trace
+    (`set_source_trace`); the body may only downgrade it to derived, external or
+    imported."""
+    return source_class_for(
+        default="asserted", requested=input.source_class, source_trace=set_source_trace(input)
+    )

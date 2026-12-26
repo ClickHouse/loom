@@ -482,6 +482,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("subjects", "text[]"),
         ),
     ),
+    # Writes held for a later admission, with no ClickHouse copy.
+    Batch("loom.memory_held_writes", (("held_id", "uuid"),)),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

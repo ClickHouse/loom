@@ -68,6 +68,14 @@ _JOURNAL_BUCKET_KEYS: Final = SealedColumn(
     listed=False,
     why_unlisted="a month key that seals personal ids in governance journal records",
 )
+# Under the Postgres memory authority, the signing key identity the undecided held writes'
+# claims keep (`pg_held.reseal_signing`).
+HELD_WRITES: Final = "loom.memory_held_writes.principal"
+# What `--check-open` says of the held writes it names: nothing is entered again.
+HELD_REFUSED: Final = (
+    f"  the {HELD_WRITES} values are held writes' signing key identities: a held write's "
+    "admission refuses it, and its writer sends it again, with nothing to enter again"
+)
 
 
 def _keys(table: str) -> tuple[str, ...]:
@@ -257,13 +265,15 @@ async def reseal_all(
 
 async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, list[str]]]:
     """`STORED_PG`'s values that open only with the previous root, sealed again (unless
-    `dry_run`): per table and column how many, and the keys of the rows neither root opens.
-    Each table is walked in pages of `_PG_BATCH` rows in key order, each page read and its
-    changes written in one transaction, so a run holds one page, and one cut short keeps the
-    pages it wrote. A row is written only while it still holds the value read, so an edit
-    made meanwhile, sealed under the new root, stands. Nothing without the Postgres
-    authority."""
+    `dry_run`), then the held writes' signing key identities (`pg_held.reseal_signing`): per
+    table and column how many, and the keys of the rows neither root opens. Each table is
+    walked in pages of `_PG_BATCH` rows in key order, so a run holds one page; each of
+    `STORED_PG`'s pages is read and its changes written in one transaction, so a run cut
+    short keeps the pages it wrote, and each held write is written in a statement of its
+    own. A row is written only while it still holds the value read, so an edit made
+    meanwhile, sealed under the new root, stands. Nothing without the Postgres authority."""
     from server.core import pg
+    from server.memory.store import pg_held
 
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
@@ -276,6 +286,9 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
         counts[f"{entry.table}.{entry.column}"] = n
         if unopened:
             lost[f"{entry.table}.{entry.column}"] = unopened
+    counts[HELD_WRITES], held_lost = await pg_held.reseal_signing(dry_run=dry_run, page=_PG_BATCH)
+    if held_lost:
+        lost[HELD_WRITES] = held_lost
     return counts, lost
 
 
@@ -710,7 +723,10 @@ async def _reseal(ch: Any, args: argparse.Namespace) -> int:
         )
     names = secrets_at_rest.root_names()
     for where, keys in lost.items():
-        print(f"! {where}: opens under no root ({names}), enter it again: {', '.join(keys)}")
+        # Nothing to enter again for a held write: a build that admits held writes refuses
+        # it, and its writer sends it again (this build admits none).
+        advice = "refused at admission" if where == HELD_WRITES else "enter it again"
+        print(f"! {where}: opens under no root ({names}), {advice}: {', '.join(keys)}")
     if args.check and (any(counts.values()) or pending or grants):
         print("✗ values still open only with LOOM_SEALING_SECRET_PREVIOUS", file=sys.stderr)
         return 1
@@ -776,9 +792,10 @@ async def _stored_values(
     keys joined by '/', and the value. An entry whose table or column the live schema lacks
     holds no value, and a removed row's leftover (`clear_retired`) is no stored value: no
     build reads it, and the reseal clears it. The month keys of a governance journal on the
-    bucket follow the tables', and under the Postgres authority the sessions' refresh grants
-    come last."""
+    bucket follow the tables', and under the Postgres authority the held writes' signing key
+    identities and then the sessions' refresh grants come last."""
     from server.core import pg
+    from server.memory.store import pg_held
 
     frozen = pg.enabled()
     left = limit
@@ -801,6 +818,12 @@ async def _stored_values(
             if left is not None:
                 left -= 1
             yield _JOURNAL_BUCKET_KEYS, False, period, sealed
+    held = pg_held.SIGNING_COLUMN
+    if (held.table, held.column) in in_pg and left != 0:
+        async for row in pg_held.sealed_signings(_PG_BATCH, left):
+            if left is not None:
+                left -= 1
+            yield held, False, f"{row['org']}/{row['held_id']}", str(row["sealed"])
     if (_GRANTS.table, _GRANTS.column) not in in_pg or left == 0:
         return
     async for grant in _pg_grants(left):
@@ -914,6 +937,8 @@ def _cmd_check_open(args: argparse.Namespace) -> int:
         # ClickHouse-only, the reseal rewrites them as any other value.
         if pg.enabled() and f"{_GRANTS.table}.{_GRANTS.column}" in named:
             print(GRANTS_LAPSE)
+        if HELD_WRITES in named:
+            print(HELD_REFUSED)
         if named:
             print("✗ stored values remain that do not open under the sealing root", file=sys.stderr)
             return 1
