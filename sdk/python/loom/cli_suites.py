@@ -99,9 +99,9 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
@@ -110,6 +110,8 @@ from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_memory import _write_owner_only
 from loom.cli_proposals import _age
 from loom.cli_reports import _table
+
+_T = TypeVar("_T")
 
 LIST_OP = "knowledge.suites.list"
 GET_OP = "knowledge.suites.get"
@@ -670,17 +672,24 @@ def render_would_record(body: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _in_session(
+    args: argparse.Namespace, base_url: str | None, go: Callable[[Any], Awaitable[_T]]
+) -> _T:
+    """What `go` returns, its calls made on `--namespace` in one stored session."""
+
+    async def run() -> _T:
+        async with _session(args, base_url) as agent:
+            return await go(agent)
+
+    return asyncio.run(run())
+
+
 def _ask(
     args: argparse.Namespace, base_url: str | None, op: str, body: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The answer of one call of `op` on `--namespace` with the stored session."""
-
-    async def go() -> dict[str, Any]:
-        async with _session(args, base_url) as agent:
-            answer: dict[str, Any] = await agent.call(op, body)
-            return answer
-
-    return asyncio.run(go())
+    answer: dict[str, Any] = _in_session(args, base_url, lambda agent: agent.call(op, body))
+    return answer
 
 
 def _printed(args: argparse.Namespace, answer: Mapping[str, Any], lines: Sequence[str]) -> int:

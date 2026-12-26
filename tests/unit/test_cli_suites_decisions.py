@@ -5,7 +5,7 @@ items, and `report` prints its figures against the gate.
 These tests fail when a body holds a field nobody gave or lacks one the operation needs,
 when a write runs without `--apply`, when a command needs a task id, when `--list` stops
 before the last page or `--claim` before it took what it was asked or read every set
-left, when a submit sends a version other than the one the file or `--if-version` names
+left, when `--claim` answers that none is left beside the sets it took, when a submit sends a version other than the one the file or `--if-version` names
 or revisions other than the file's, when the file `--out` writes is not the label and
 the set's revisions read or is readable by others, when a refusal hides its lines or its
 words, when a server a release behind is not named as such, when a usage error sends a
@@ -25,7 +25,7 @@ from typing import Any
 
 import httpx
 import pytest
-from annotated_types import Ge, Le
+from annotated_types import Ge, Le, MaxLen
 from loom import cli, cli_suites_decisions
 from loom.cli_apply import APPLY_HINT
 from pydantic import BaseModel
@@ -174,11 +174,12 @@ class _Server:
     is its output model's. `sample` is what `get`, `draw` and `close` answer (a close
     closes it) and `report` what `report` answers; `task_state` is the label task's,
     `held` the items `list` answers a page of sets at a time by set id and `claim`
-    answers, or one by one the (items, `next_cursor`) answers `claims` holds; `item` what
+    answers, or one by one the (items, `next_cursor`) answers `claims` holds, `none_left`
+    when one took nothing and names no set to read on from; `item` what
     `get` answers for one item, with the caller's label and version. A label or
     adjudication replaces them when it names that version and the revision `held` pins
     of each item it is read from, else is refused as the operation refuses it.
-    `refusals` refuses one operation."""
+    `refusals` refuses one operation with its detail, an object or a bare text."""
 
     def __init__(self) -> None:
         self.sample = _sample()
@@ -193,7 +194,7 @@ class _Server:
         self.item = _item()
         self.version = 0
         self.label: list[Any] = []
-        self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
+        self.refusals: dict[str, tuple[int, object]] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def ops(self) -> list[str]:
@@ -253,7 +254,10 @@ class _Server:
             self.item["state"] = "labelled"
         if asked.action in ("get", "label", "adjudicate"):
             items = [{**self.item, "label": self.label, "label_version": self.version}]
-        answer = DecisionLabelOutput(task_id=TASK, task_state="open", items=items, next_cursor=more)
+        none_left = asked.action == "claim" and not items and not more
+        answer = DecisionLabelOutput(
+            task_id=TASK, task_state="open", items=items, none_left=none_left, next_cursor=more
+        )
         return 200, answer.model_dump(mode="json")
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -305,7 +309,7 @@ def test_a_draw_without_apply_prints_the_rule_with_the_servers_defaults(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "would draw a decision sample in team by this rule:",
-        "  origins    all five (default)",
+        "  origins    every origin (default)",
         "  decisions  100 per origin (default)",
         "  documents  30 per origin (default)",
         "  linked     each document's set adds up to 3 documents linked to it (default)",
@@ -353,6 +357,10 @@ def test_a_draw_sends_every_option_it_was_given_and_only_those(
         "  sources    wiki, eng-chat",
         "  seed       4821",
     ]
+    # The widest window the rule takes is a plan too.
+    widest = ["--since", "2026-01-01", "--until", "2027-01-02"]
+    code, out, _ = _run(capsys, "sample", *widest, "--json")
+    assert (code, json.loads(out)["rule"]["until"]) == (0, "2027-01-02T00:00:00+00:00")
     assert server.calls == []
     code, out, err = _run(capsys, "sample", *options, "--apply")
     assert (code, err) == (0, "")
@@ -546,6 +554,16 @@ def test_a_claim_reads_on_until_it_took_n_sets_or_none_is_left(
     code, out, _ = _run(capsys, "label", "--claim", "3", "--apply", "--json")
     assert [item["item_id"] for item in json.loads(out)["items"]] == [ITEM]
     assert server.calls[-1] == (LABEL, {**SCOPE, **body, "count": 3})
+    # The last claim took nothing and answers that none is left: the answer printed holds
+    # the set an earlier claim took, so some was.
+    server.claims = [([_item()], "stop-1"), ([], "")]
+    code, out, _ = _run(capsys, "label", "--claim", "2", "--apply", "--json")
+    answer = json.loads(out)
+    assert ([item["item_id"] for item in answer["items"]], answer["none_left"]) == ([ITEM], False)
+    server.claims = [([], "stop-1"), ([], "")]
+    code, out, _ = _run(capsys, "label", "--claim", "2", "--apply", "--json")
+    answer = json.loads(out)
+    assert (answer["items"], answer["none_left"]) == ([], True)
 
 
 def test_item_prints_its_references_turns_and_your_label_with_its_version(
@@ -793,6 +811,16 @@ def test_a_label_that_does_not_fit_its_item_prints_each_line_of_the_refusal(
         f"loom suites: [PRECONDITION_FAILED] {changed}",
         "  reason: item_changed",
     ]
+    # A pointer to a drifted item: each item the refusal names is printed under it.
+    pointed = "an item a pointer names changed after it was labelled: point to another item"
+    server.refusals[LABEL] = (409, {**refused, "message": pointed, "items": [LINKED]})
+    code, out, err = _run(capsys, "label", "--item", ITEM, "--submit", path, "--apply")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        f"loom suites: [PRECONDITION_FAILED] {pointed}",
+        "  reason: item_changed",
+        f"  item {LINKED} changed after it was labelled",
+    ]
 
 
 def test_release_without_apply_names_the_set_and_releases_nothing(
@@ -889,15 +917,25 @@ def test_a_report_with_no_origin_below_the_gate_says_so() -> None:
         (["report"], SAMPLE),
     ],
 )
+@pytest.mark.parametrize(
+    "detail",
+    # A server that answers a route it lacks itself, and a build or proxy whose 404 names
+    # no code.
+    [{"code": "UNKNOWN_OP", "message": "unknown operation"}, "Not Found"],
+)
 def test_a_server_a_release_behind_is_named_in_one_sentence(
-    server: _Server, capsys: pytest.CaptureFixture[str], args: list[str], op: str
+    server: _Server, capsys: pytest.CaptureFixture[str], args: list[str], op: str, detail: object
 ) -> None:
-    unknown = {"code": "UNKNOWN_OP", "message": f"unknown operation {op}"}
-    server.refusals[op] = (404, unknown)
+    server.refusals[op] = (404, detail)
     code, out, err = _run(capsys, *args)
     older = "This server does not have decision labelling yet."
     assert (code, out, err) == (1, "", f"loom suites decisions {args[0]}: {older}\n")
     assert server.ops() == [op]
+    # A 404 of the operation itself, for a task it does not hold, is its own words.
+    missing = "no decision sample task with this id in the namespace"
+    server.refusals[op] = (404, {"code": "RESOURCE_NOT_FOUND", "message": missing})
+    code, out, err = _run(capsys, *args)
+    assert (code, err) == (1, f"loom suites: [RESOURCE_NOT_FOUND] {missing}\n")
 
 
 @pytest.mark.parametrize(
@@ -907,6 +945,13 @@ def test_a_server_a_release_behind_is_named_in_one_sentence(
         (["sample", "--status", "--seed", "4"], "the rule's options go with a draw"),
         (["sample", "--close", "--no-linked"], "the rule's options go with a draw"),
         (["sample", "--status", "--apply"], "--status only reads: it takes no --apply"),
+        # A window the rule cannot take: past its widest, empty, or from a start alone that
+        # is more than its widest before now or after it.
+        (["sample", "--since", "2026-01-01", "--until", "2027-01-02T00:00:01"], "at most 366"),
+        (["sample", "--since", "2027-01-02", "--until", "2027-01-02"], "--since must be before"),
+        (["sample", "--since", "2000-01-01"], "--since must be before --until (default: now)"),
+        (["sample", "--since", "9999-01-01"], "--since must be before --until (default: now)"),
+        (["sample", *["--source", "wiki"] * 33], "a draw takes at most 32 --source names"),
         (["label", "--item", ITEM, "--precision"], "--precision goes with --list or --claim"),
         (["label", "--list", "--release"], "--submit and --release name their item with --item"),
         (["label", "--item", ITEM, "--adjudicate"], "--adjudicate and --if-version go with"),
@@ -1022,6 +1067,8 @@ def test_the_defaults_and_bounds_are_the_servers() -> None:
     assert _bounds(SampleRuleIn, "precision_per_origin") == (0, stated.PRECISION_MAX)
     assert _bounds(SampleRuleIn, "documents_per_origin") == (0, stated.DOCUMENTS_MAX)
     assert _bounds(SampleRuleIn, "seed") == (0, stated.SEED_MAX)
+    sources = SampleRuleIn.model_fields["sources"].metadata
+    assert [m.max_length for m in sources if isinstance(m, MaxLen)] == [stated.SOURCES_MAX]
     assert _bounds(DecisionLabelInput, "count") == (1, stated.CLAIM_MAX)
     assert _bounds(DecisionLabelInput, "limit") == (1, stated.LIST_PAGE)
     assert _bounds(DecisionLabelInput, "if_version") == (0, None)

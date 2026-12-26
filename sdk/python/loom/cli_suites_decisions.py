@@ -41,38 +41,41 @@ the decisions, then `--submit FILE` sends them with the file's `if_version`, or
 `--if-version N`, and its `revisions`; `-` reads the file from standard input, and
 `--adjudicate` sends it as the item's adjudication. A label saved since the file was
 read refuses the submit, as does an item of the set pinned at another revision since:
-read the item again. `--release` gives back the set that holds the item, every item of
-it, and voids your labels in it.
+read the item again. A decision that points to an item whose document changed since it
+was labelled is refused too, each such item named: point to another item of the set.
+`--release` gives back the set that holds the item, every item of it, and voids your
+labels in it.
 
 `report` computes the task's figures per origin and per source, each with its counts,
 its Wilson 95% interval and its state, stores them as the task's latest report and
 prints them with the origins below the gate. It changes no setting, source or default,
 so it takes no `--apply`.
 
-`--json` prints the operation's answer. Without `--apply`, a draw, `--close`,
-`--claim`, `--submit` and `--release` print what they would do, or with `--json` the
-body `--apply` would send, and send no write.
+`--json` prints the operation's answer; `--list` and `--claim`, which call it until
+they are done, print one answer that holds every call's items. Without `--apply`, a
+draw, `--close`, `--claim`, `--submit` and `--release` print what they would do, or with
+`--json` the body `--apply` would send, and send no write.
 
 Exit 0 when a read or a dry run was printed and when a write was taken. Exit 1 when the
 server refused the call or the call failed, and when the server does not have the
-operations. Exit 2 for a usage error, before any request.
+operations. Exit 2 for a usage error, before any request; a number past its bound, a
+window the rule cannot take and more `--source` names than it takes are usage errors.
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_corrections import _mapping
-from loom.cli_curator import _line, _plural, _session
+from loom.cli_curator import _line, _plural
 from loom.cli_memory import _write_owner_only
 from loom.cli_reports import _table
 from loom.cli_suites import (
@@ -80,6 +83,7 @@ from loom.cli_suites import (
     _ask,
     _check_out,
     _fail,
+    _in_session,
     _printed,
     _read_object,
     _rows,
@@ -91,8 +95,6 @@ from loom.cli_suites import _action as _suites_action
 from loom.cli_worklist import _between
 from loom.errors import LoomError, PreconditionFailed
 
-_T = TypeVar("_T")
-
 SAMPLE_OP = "knowledge.suites.decision_sample"
 LABEL_OP = "knowledge.suites.decision_label"
 # The origins a sample draws from; the operation refuses any other.
@@ -103,6 +105,7 @@ PRECISION_DEFAULT, PRECISION_MAX = 100, 500
 DOCUMENTS_DEFAULT, DOCUMENTS_MAX = 30, 200
 LINKED_MAX = 3
 WINDOW_DAYS_DEFAULT, WINDOW_DAYS_MAX = 90, 366
+SOURCES_MAX = 32
 SEED_MAX = 2**53 - 1
 CLAIM_MAX = 10
 # The most sets one page of `list` reads, the operation's bound.
@@ -113,7 +116,7 @@ OLDER_SERVER = "This server does not have decision labelling yet."
 # The fields of a rule, each with its label and what the server takes when a draw
 # leaves it out.
 _RULE_FIELDS = (
-    ("origins", "origins", "all five"),
+    ("origins", "origins", "every origin"),
     ("precision_per_origin", "decisions", f"{PRECISION_DEFAULT} per origin"),
     ("documents_per_origin", "documents", f"{DOCUMENTS_DEFAULT} per origin"),
     ("linked", "linked", f"each document's set adds up to {LINKED_MAX} documents linked to it"),
@@ -200,7 +203,8 @@ def _sample_parser(actions: Any) -> None:
         "--origins",
         type=_origins,
         metavar="LIST",
-        help=f"the origins to draw, comma-separated, of {', '.join(ORIGINS)} (default: all five)",
+        help=f"the origins to draw, comma-separated, of {', '.join(ORIGINS)} "
+        "(default: every origin)",
     )
     rule.add_argument(
         "--precision",
@@ -239,8 +243,8 @@ def _sample_parser(actions: Any) -> None:
         dest="sources",
         action="append",
         metavar="NAME",
-        help="draw from this source; repeatable (default: every source that is not rolling "
-        "and mines decisions or is mirrored)",
+        help=f"draw from this source; repeatable, up to {SOURCES_MAX} (default: every source "
+        "that is not rolling and mines decisions or is mirrored)",
     )
     rule.add_argument(
         "--seed",
@@ -549,10 +553,27 @@ def _rule(args: argparse.Namespace) -> dict[str, Any]:
     return rule | ({"linked": False} if args.no_linked else {})
 
 
+def _check_rule(rule: Mapping[str, Any]) -> None:
+    """Refuse, before any request, a rule the operation refuses whatever the namespace
+    holds: a window that is empty or wider than `WINDOW_DAYS_MAX` days, ending now when
+    the run gives `since` alone, or more than `SOURCES_MAX` sources."""
+    if "since" in rule:
+        since = datetime.fromisoformat(rule["since"])
+        until = datetime.fromisoformat(rule["until"]) if "until" in rule else datetime.now(UTC)
+        if not since < until <= since + timedelta(days=WINDOW_DAYS_MAX):
+            raise _Usage(
+                f"--since must be before --until (default: now), at most {WINDOW_DAYS_MAX} "
+                "days before it"
+            )
+    if len(rule.get("sources", ())) > SOURCES_MAX:
+        raise _Usage(f"a draw takes at most {SOURCES_MAX} --source names")
+
+
 def _draw(args: argparse.Namespace, base_url: str | None) -> int:
     if args.task is not None:
         raise _Usage("--task goes with --status or --close: a draw makes a new task")
     rule = _rule(args)
+    _check_rule(rule)
     body = {"action": "draw", **({"rule": rule} if rule else {})}
     if args.dry_run and args.json:
         return _would_send(body)
@@ -622,18 +643,6 @@ def _check_label(args: argparse.Namespace) -> None:
         raise _Usage("--apply goes with --claim, --submit or --release: the others only read")
 
 
-def _in_session(
-    args: argparse.Namespace, base_url: str | None, go: Callable[[Any], Awaitable[_T]]
-) -> _T:
-    """What `go` returns, its calls made in one session."""
-
-    async def run() -> _T:
-        async with _session(args, base_url) as agent:
-            return await go(agent)
-
-    return asyncio.run(run())
-
-
 def _past(cursor: str) -> dict[str, str]:
     """The `cursor` a call reads on from; none for the first call."""
     return {"cursor": cursor} if cursor else {}
@@ -664,7 +673,8 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
 async def _claimed(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
     """`claim` until it took `count` sets or read every set left: one claim reads a
     bounded run of the sets and names the one it stopped at, for the next to read on
-    from. The last answer with every claim's items."""
+    from. The last answer with every claim's items, and `none_left` only when the last
+    read every set left and no claim took one."""
     items: list[Mapping[str, Any]] = []
     taken: set[object] = set()
     cursor = ""
@@ -676,7 +686,8 @@ async def _claimed(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
         taken |= {item.get("set_id") for item in claimed}
         cursor = str(answer.get("next_cursor") or "")
         if not cursor or len(taken) >= body["count"]:
-            return {**answer, "items": items}
+            none_left = bool(answer.get("none_left")) and not items
+            return {**answer, "items": items, "none_left": none_left}
 
 
 def _claim(args: argparse.Namespace, base_url: str | None) -> int:
@@ -844,6 +855,10 @@ def _submit(args: argparse.Namespace, base_url: str | None) -> int:
         reason = e.detail.get("reason")
         if reason == "stale" or (reason == "item_changed" and e.detail.get("revisions")):
             return _read_again(args, what, e)
+        # A pointer to a drifted item: the refusal names each such item.
+        drifted = e.detail.get("items")
+        for item in drifted if isinstance(drifted, list) else []:
+            e.add_note(f"item {item} changed after it was labelled")
         raise
     item = _one(args, answer)
     saved = _line(item.get("label_version") or 0)
@@ -904,7 +919,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     try:
         return _RUNNERS[args.decisions_action](args, base_url)
     except LoomError as e:
-        if e.code == "UNKNOWN_OP":
+        if cli_output.op_not_served(e):
             return _fail(args, OLDER_SERVER)
         lines = e.detail.get("lines")
         for line in lines if isinstance(lines, list) else []:

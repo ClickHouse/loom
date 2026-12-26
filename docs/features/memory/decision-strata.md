@@ -279,7 +279,9 @@ fires on it; closing the task, or its expiry, takes its namespace out of the cou
 
 `loom suites decisions` runs a task from the SDK's CLI. Every action takes `--json`, a
 write is a dry run until `--apply`, and no command needs the task id: `--task` defaults
-to the open task for `label`, and to the latest one for `sample` and `report`.
+to the open task for `label`, and to the latest one for `sample` and `report`. With
+`--json`, `--list` and `--claim` print one answer that holds the items of every call
+they made.
 
 The measurement owner draws the sample and follows it:
 
@@ -315,9 +317,10 @@ the file's `revisions` and `if_version`, or the version `--if-version` names, an
 the file to the version the command prints before the next change. A submit of an older
 version is refused as stale, and one whose label is read from an item pinned since at
 another revision as `item_changed`; for either, the command prints how to read the
-saved label into another file, to move your edits to it. `--claim N --precision` claims
-mined decisions, which `loom review` reviews, and `--release` gives back the set that
-holds an item.
+saved label into another file, to move your edits to it. A decision that points to an
+item whose document changed since it was labelled is refused with each such item named:
+point to another item of the set. `--claim N --precision` claims mined decisions, which
+`loom review` reviews, and `--release` gives back the set that holds an item.
 
 The measurement owner then reports, and closes the task once it is done:
 
@@ -329,8 +332,8 @@ $ loom suites decisions sample --namespace <ns> --close --apply
 `report` prints a table per origin, each figure with its counts, value, interval and
 state, then the figures per source, the origins below the gate and the origins Loom's
 public stratum passed. It changes no setting, so it takes no `--apply`. Against a server
-that does not have these operations, each command prints "This server does not have
-decision labelling yet." and exits 1.
+that does not have these operations, each command that calls the server prints "This
+server does not have decision labelling yet." and exits 1.
 
 ## Expiry, erasure and privacy removal
 
