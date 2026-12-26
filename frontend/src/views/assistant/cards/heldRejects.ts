@@ -2,9 +2,10 @@
 // has no clock (components/Toast.tsx), so a reject is held for the toast's lifetime and never
 // a timer's, and Undo is true for as long as it shows. A draft names no stored entry, so no
 // later write could undo a sent reject: it is held instead. Each batch is settled once: by
-// Undo, which sends nothing, or by the first of these, which sends it one write at a time:
-// its toast leaving, a read of its card, the card going away, and the page going away. A
-// later decision of a name drops it from every batch, so no held reject is sent after it.
+// Undo, which sends nothing, or by the first of these: its toast leaving, a read of its card
+// and the card going away, which send it one write at a time, and the page going away, which
+// starts every write at once. A later decision of a name drops it from every batch, so no
+// held reject is sent after it.
 import { decideOntologyDraft, type TuneProposal } from "../../../api";
 import { dismissToast } from "../../../components/Toast";
 
@@ -82,9 +83,11 @@ async function sendEach(batch: HeldBatch): Promise<void> {
 const KEEPALIVE_BYTES = 64 * 1024;
 
 /** The page is going: every held reject is started at once with keepalive, in order until
- *  the keepalive budget is used (a reject not sent costs its draft coming back on the next
- *  read), and its toast is removed, so a page restored from the back-forward cache shows no
- *  Undo for writes already sent. */
+ *  the keepalive budget is used, and its toast is removed, so a page restored from the
+ *  back-forward cache shows no Undo for writes already sent. A page that is gone runs no
+ *  code to send one after another, so the rejects of one namespace wait for its vocabulary
+ *  claim side by side, and one kept past the claim's wait is refused (503). A reject not
+ *  sent or refused costs its draft coming back on the next read. */
 function sendOnPageHide(): void {
   // A batch being sent goes on as it is.
   const writes = [...batches]

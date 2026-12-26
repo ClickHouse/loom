@@ -429,6 +429,52 @@ def test_an_entity_type_is_sent_and_its_type_check_printed(
     assert parsed.entity_type == "account"
 
 
+@pytest.mark.parametrize(
+    ("reason", "message", "line"),
+    [
+        (
+            "entity_type_unknown",
+            "No entity type acount in 'n'. Accepted types: account; namespace.list_ontology "
+            '{kind: "entity_type"} lists them all.',
+            "no accepted entity type acount in n; `loom ontology list --kind entity_type --org o "
+            "--server http://x --namespace n` lists them",
+        ),
+        (
+            "entity_type_pending",
+            "acount is pending in 'n'; an admin accepts it before it can filter.",
+            "acount is pending in n; accept it with `loom ontology accept acount --kind "
+            "entity_type --org o --server http://x --namespace n --apply`",
+        ),
+    ],
+)
+def test_an_entity_type_refusal_names_the_loom_ontology_command(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    reason: str,
+    message: str,
+    line: str,
+) -> None:
+    """Fails when an `--entity-type` that names no accepted type prints the server's text,
+    which names the ops that list and accept types, in place of the CLI's commands."""
+    import httpx
+
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": message,
+        "reason": reason,
+        "entity_type": "acount",
+    }
+
+    async def _post(self: Any, url: str, json: dict[str, Any], headers: Any) -> httpx.Response:
+        return httpx.Response(422, json={"detail": detail})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _post)
+    assert shell._cmd_memory_search(_search_args(entity_type="acount")) == 1
+    printed = capsys.readouterr()
+    assert printed.err == f"  ✗ memory.search: {line}\n"
+    assert printed.out == ""
+
+
 def test_an_ignored_entity_type_prints_no_hit_and_exits_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

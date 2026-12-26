@@ -1918,6 +1918,50 @@ def test_a_spelling_an_own_verb_stores_names_that_verbs_retire(
     assert code == 1 and "loom ontology retire" not in err
 
 
+def test_a_register_refused_over_the_seed_inverse_names_both_ways_out(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `set` refused over the inverse a seed relation takes from the seed, which
+    an own verb stores, names no command for either way out its text gives: no `loom
+    ontology` command sends an inverse."""
+    server = wired(BLOCKS)
+    text = (
+        "Not registered: blocks takes the inverse blocked_by from the seed, and blocked_by "
+        "would be stored as the same verb as the relation blocked_by; retire blocked_by, or "
+        "give blocks an inverse of its own ('' for none)."
+    )
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": text,
+        "reason": "relation_spelling_taken",
+        "field": "inverse",
+        "other": "blocked_by",
+        "other_kind": "relation_verb",
+        "other_origin": "namespace",
+    }
+    server.refusal = (422, {"detail": detail})
+    code, _, err = _run(capsys, "set", "blocks", "--add-alias", "stops", "--apply")
+    assert code == 1
+    assert text in err
+    assert (
+        "retire blocked_by with `loom ontology retire blocked_by --kind relation_verb --org "
+        "acme --namespace billing --apply`"
+    ) in err
+    assert (
+        'this command sends no inverse: add one ("" for none) to the register_ontology body '
+        "it prints with --json and no --apply, and send that body with `loom call "
+        "namespace.register_ontology --data @FILE --org acme --namespace billing`"
+    ) in err
+    assert "inverse" not in server.bodies(REGISTER)[-1]
+    # an alias the save sends, held by a seed relation: neither note
+    server.refusal = (
+        422,
+        {"detail": {**detail, "field": "aliases[0]", "other": "fixes", "other_origin": "seed"}},
+    )
+    code, _, err = _run(capsys, "set", "blocks", "--add-alias", "fixes", "--apply")
+    assert code == 1 and "loom ontology retire" not in err and "loom call" not in err
+
+
 def test_an_inherited_action_on_an_older_server_is_said_as_such(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:

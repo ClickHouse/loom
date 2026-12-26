@@ -19,11 +19,14 @@ from server.cli._client import (
     json_headers,
     jwt_claims,
     not_signed_in,
+    option,
     print_notes,
+    printed_command,
     refusal_code,
     refused_for_agent,
     renewed,
     run_notes,
+    sdk_words,
     server_shown,
     undeclared_hint,
 )
@@ -85,6 +88,9 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 )
                 return 1
             if r.status_code != 200:
+                if refused := _type_refusal(args, r.status_code, r.content):
+                    print(f"  ✗ memory.search: {refused}", file=sys.stderr)
+                    return 1
                 line = error_line(r.status_code, r.reason_phrase, r.content)
                 print(f"  ✗ memory.search returned {line}", file=sys.stderr)
                 if r.status_code == 401 and not token:
@@ -141,6 +147,40 @@ def _search_body(args: argparse.Namespace, org: str) -> dict[str, Any]:
     if args.explain:
         body["explain"] = True
     return body
+
+
+def _type_refusal(args: argparse.Namespace, status: int, raw: bytes) -> str:
+    """The line of an `--entity-type` that names no accepted entity type in the addressed
+    namespace (422 `entity_type_unknown` or `entity_type_pending`), naming the `loom
+    ontology` command that lists or accepts entity types where the server's text names its
+    ops; '' for any other answer."""
+    import json
+
+    if status != 422:
+        return ""
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(detail, dict):
+        return ""
+    reason, spelling, namespace = detail.get("reason"), args.entity_type, args.namespace
+    where = option("--namespace", namespace)
+    if reason == "entity_type_pending":
+        accept = ["loom", "ontology", "accept", spelling, "--kind", "entity_type"]
+        command = printed_command(accept, sdk_words(args), [*where, "--apply"])
+        return (
+            f"{_one_line(spelling)} is pending in {_one_line(namespace)}; "
+            f"accept it with `{command}`"
+        )
+    if reason == "entity_type_unknown":
+        listing = ["loom", "ontology", "list", "--kind", "entity_type"]
+        command = printed_command(listing, sdk_words(args), where)
+        return (
+            f"no accepted entity type {_one_line(spelling)} in {_one_line(namespace)}; "
+            f"`{command}` lists them"
+        )
+    return ""
 
 
 def _print_answer(data: dict[str, Any], args: argparse.Namespace) -> None:
