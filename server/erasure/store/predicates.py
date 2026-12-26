@@ -13,7 +13,9 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
+import functools
 import re
+import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -433,6 +435,48 @@ def pg_names_user(principal: str, param: str) -> str:
 _PUNCTUATION = re.compile(r"([!-/:-@\[-`{-~])")
 
 
+def _simple_fold(c: str) -> str:
+    """The character `c` folds to under Unicode's simple case folding, by which RE2 reads
+    `(?i)`: its case fold when that is one character, else its lower case when that is
+    (`ẞ` folds to `ß`), else `c` itself (`İ`)."""
+    for case in (c.casefold(), c.lower()):
+        if len(case) == 1:
+            return case
+    return c
+
+
+@functools.cache
+def _case_classes() -> dict[str, str]:
+    """Each character beyond ASCII that folds alike with another (`_simple_fold`), with the
+    bracket of every character that folds as it does: `É` and `é` both give `[Éé]`, and
+    the Kelvin sign gives the bracket of `K`, `k` and itself. Read once, over every code
+    point."""
+    classes: dict[str, set[str]] = {}
+    for point in range(sys.maxunicode + 1):
+        c = chr(point)
+        if (fold := _simple_fold(c)) != c:
+            classes.setdefault(fold, {fold}).add(c)
+    return {
+        c: "[" + "".join(sorted(members)) + "]"
+        for members in classes.values()
+        for c in members
+        if not c.isascii()
+    }
+
+
+def _any_case(spelling: str) -> str:
+    """`spelling` as ClickHouse and Postgres read it alike under `(?i)`: ASCII punctuation
+    escaped, and each character beyond ASCII written as the bracket of its case class
+    (`_case_classes`). RE2 reads such a bracket as it reads the character alone, and
+    Postgres, which folds ASCII letters alone under "C", then finds every other case of it
+    too. A spelling of ASCII alone is written as before."""
+    escaped = _PUNCTUATION.sub(r"\\\1", spelling)
+    if escaped.isascii():
+        return escaped
+    classes = _case_classes()
+    return "".join(classes.get(c, c) for c in escaped)
+
+
 # What ends a `resolve:` marker: the ` | ` before the next one (`conflicts.settle`), the
 # marker of a later move (`MOVE_MARK`) or the end of the trace. A line of its reason does not.
 _MARKER_END = "|".join((r" \| ", MOVE_MARK.replace("\n", r"\n"), "$"))
@@ -449,9 +493,10 @@ def resolver_pattern(spellings: Iterable[str]) -> str:
     the name is never `sa`: the expression checks the characters it consumes, as RE2 has no
     lookbehind. A reason is free text: a spelling in it right before what ends a marker ends
     the match there, so that name is rewritten and the marker's own `<by>`, with no
-    `resolve:` left ahead of it, waits for the step's next run. `spellings` holds at least
-    one."""
-    names = "|".join(_PUNCTUATION.sub(r"\\\1", s) for s in sorted(set(spellings)))
+    `resolve:` left ahead of it, waits for the step's next run. Each spelling is written
+    so that Postgres, reading the pattern under "C" (`pg_resolved`), finds a capital beyond
+    ASCII as RE2 does (`_any_case`). `spellings` holds at least one."""
+    names = "|".join(_any_case(s) for s in sorted(set(spellings)))
     if not names:
         raise ValueError("a resolver pattern names a spelling")
     kinds = f"(?:{HUMAN_PREFIX}(?:{USER})?|{PROCESS_PREFIX})?"
@@ -462,6 +507,15 @@ def resolver_pattern(spellings: Iterable[str]) -> str:
 
 # The marker `resolver_pattern` matched with `<erased>` in place of the name.
 RESOLVER_ERASED = f"\\1{ERASED}\\2"
+
+
+def pg_resolved(trace: str) -> str:
+    """In Postgres, the trace `trace` (SQL text) read under "C", whatever the database's
+    locale, as `resolver_pattern` is written for: a match against it or a rewrite of it
+    then finds a capital beyond ASCII by its bracket alone, as RE2 does."""
+    return f'({trace}) COLLATE "C"'
+
+
 # A memory version whose trace names the user as who settled a conflict, with
 # `resolver_pattern` bound as `{resolver}`, and the trace with each such name rewritten.
 RESOLVED_BY_USER = "match(source_trace, {resolver:String})"

@@ -1426,14 +1426,19 @@ def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A user's label sets count by a person entry naming the user under any spelling, as
-    the step deletes them, so one written since under the user's address counts; a spelling
-    Postgres cannot store is left out. The rerun's check reads the spellings for the step."""
+    the step deletes them, so one written since under the user's address counts, its
+    capital beyond ASCII too; a spelling Postgres cannot store is left out. The rerun's
+    check reads the spellings for the step."""
     from server.core import pg
     from server.erasure.store import steps_pg
 
     asked: list[tuple[str, tuple[Any, ...]]] = []
 
     class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+            asked.append((sql, args))
+            return [{"v": "U1@EXÄMPLE.com"}]
+
         async def fetchval(self, sql: str, *args: Any) -> int:
             asked.append((sql, args))
             return 1
@@ -1446,15 +1451,16 @@ def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
     after = _now()
     step = {"pg_label_state.delete"}
     assert step <= steps_pg.SPELLING_STEPS
-    spellings = ["u1@example.com", "u\x00"]
+    spellings = ["u1@exämple.com", "u\x00"]
     count = steps_pg.pg_written_after("o", "user_id", "U1", after, step, spellings=spellings)
     assert asyncio.run(count) == 1
     assert asked == [
+        (steps_pg._LABEL_SET_WIDE, ("o",)),
         (
             "SELECT count(*) FROM loom.label_sets WHERE org = $1 AND "
             f"{steps_pg._LABEL_SET_OF_SPELLINGS} AND first_at > $3",
-            ("o", ["u1", "u1@example.com"], after),
-        )
+            ("o", ["u1", "u1@exÄmple.com", "u1@exämple.com"], after),
+        ),
     ]
 
 

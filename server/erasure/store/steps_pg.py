@@ -143,6 +143,7 @@ from server.erasure.store.predicates import (
     RESOLVER_ERASED,
     label_actors,
     pg_names_user,
+    pg_resolved,
     resolver_pattern,
 )
 from server.knowledge.domain import corrections as correction_rules
@@ -1917,18 +1918,41 @@ WITH gone AS (
 )
 SELECT count(*) FROM gone
 """
-# A set that holds a person entry, plain (`user:<P>`), kept (`user:<P>#kept`) or in a bot's
-# form (`user:<P>/<bot>`), whose person, lower-cased and without the `#0` an older build's
-# write appends (`label_scope.person_of`), is the spelling bound as $2 (`_LABEL_SET_OF_USER`:
-# a step's page), or one of the lower-cased spellings bound as $2 (`_LABEL_SET_OF_SPELLINGS`:
-# a census, a dated count). Each binds `_person_spellings`, so the counts and the delete agree.
+# A label entry `e.v` that names a person, plain (`user:<P>`), kept (`user:<P>#kept`) or
+# in a bot's form (`user:<P>/<bot>`), and that person, folded under "C" and without the
+# `#0` an older build's write appends (`label_scope.person_of`).
+_ENTRY_FOLDED = pg_registry.folded("e.v")
+_PERSON_ENTRY = f"starts_with({_ENTRY_FOLDED}, 'user:')"
+_ENTRY_PERSON = f"split_part(regexp_replace(substr({_ENTRY_FOLDED}, 6), '#(0|kept)$', ''), '/', 1)"
+# A set whose person entry names the name bound as $2 (`_LABEL_SET_OF_USER`: a step's page),
+# or one of the names bound as $2 (`_LABEL_SET_OF_SPELLINGS`: a census, a dated count). Each
+# binds `_label_set_names`, so the counts and the delete agree.
 _LABEL_SET_NAMING = (
-    "EXISTS (SELECT 1 FROM unnest(input_namespaces) AS e(v) WHERE starts_with(lower(e.v),"
-    " 'user:') AND split_part(regexp_replace(substr(lower(e.v), 6), '#(0|kept)$', ''), '/', 1)"
-    " {person})"
+    "EXISTS (SELECT 1 FROM unnest(input_namespaces) AS e(v) "
+    f"WHERE {_PERSON_ENTRY} AND {_ENTRY_PERSON} {{person}})"
 )
-_LABEL_SET_OF_USER = _LABEL_SET_NAMING.format(person="= lower($2::text)")
+_LABEL_SET_OF_USER = _LABEL_SET_NAMING.format(person="= $2::text")
 _LABEL_SET_OF_SPELLINGS = _LABEL_SET_NAMING.format(person="= ANY($2::text[])")
+# The persons the label sets of org $1 name that are longer in bytes than in characters,
+# each once: what `pg_spellings.widened` widens a user's names by.
+_LABEL_SET_WIDE = (
+    f"SELECT DISTINCT {_ENTRY_PERSON} AS v FROM loom.label_sets, unnest(input_namespaces) AS e(v)"
+    f" WHERE org = $1 AND {_PERSON_ENTRY} AND octet_length(e.v) > length(e.v)"
+)
+
+
+async def _label_set_names(
+    conn: Any, org: str, user_id: str, spellings: Sequence[str]
+) -> list[str]:
+    """The names a user's label sets are matched by, read on `conn`: the user id and the
+    user's spellings (`_person_spellings`), widened by the persons the org's label sets
+    name beyond ASCII, so a person entry matches as ClickHouse-only's lowerUTF8 matches it
+    (`pg_spellings`). With no name, nothing is read."""
+    names = _person_spellings(user_id, spellings)
+    if not names:
+        return names
+    persons = [str(r["v"]) for r in await conn.fetch(_LABEL_SET_WIDE, org)]
+    return pg_spellings.widened(names, persons)
 
 
 async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -1950,9 +1974,13 @@ async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence
 async def delete_pg_label_sets_by_user(org: str, user_id: str, spellings: Sequence[str]) -> int:
     """The label sets that hold a person entry of one of the user's spellings, lower-cased
     (`folded_spellings`), in every shadow of the org."""
-    names = _person_spellings(user_id, spellings)
-    if pg.unstorable((org, user_id)) or not names:
+    if pg.unstorable((org, user_id)):
         return 0  # no row holds what Postgres cannot store
+    # The org's label sets: their own connection, with no statement timeout.
+    async with pg.dedicated(session_class="long") as conn:
+        names = await _label_set_names(conn, org, user_id, spellings)
+    if not names:
+        return 0
     return await _erase_in_pages(org, _DELETE_LABEL_SETS, _LABEL_SET_OF_USER, names, user_id)
 
 
@@ -2774,7 +2802,8 @@ def pg_people() -> dict[str, str]:
         f"({_pg_names_user(WRITER, '$3')} AND (namespace, memory_id) NOT IN "
         "(SELECT * FROM unnest($5::text[], $6::uuid[])))"
     )
-    named = " OR ".join([*acts, writer, f"(row->>'{RESOLVER}') ~ $4"])
+    marked = pg_resolved(f"row->>'{RESOLVER}'") + " ~ $4"
+    named = " OR ".join([*acts, writer, marked])
     return {"knowledge_heads": pg_document_person("$3"), "memory_current": f"({named})"}
 
 
@@ -2826,7 +2855,7 @@ def _names_principal(table: str, column: str, made: str, alias: str = "") -> str
     if column == WRITER:
         where, n = _pg_names_user(column, "$2", row), 4
     else:
-        where, n = f"({row}->>'{column}') ~ $3", 6
+        where, n = pg_resolved(f"{row}->>'{column}'") + " ~ $3", 6
     where += (
         f" AND ({alias}namespace, {alias}memory_id) IN "
         f"(SELECT * FROM unnest(${n}::text[], ${n + 1}::uuid[]))"
@@ -2873,7 +2902,7 @@ def _erased_principals(table: str, made: str, alias: str = "") -> str:
     for c in MEMORY_PRINCIPALS:
         value = f"{row}->>'{c}'"
         erased = (
-            f"regexp_replace({value}, $3, '{RESOLVER_ERASED}', 'g')"
+            f"regexp_replace({pg_resolved(value)}, $3, '{RESOLVER_ERASED}', 'g')"
             if c == RESOLVER
             else _pg_erased(value)
         )
@@ -5843,7 +5872,7 @@ async def _scope_label_state(
         sets = await conn.fetchval(
             f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}",
             org,
-            _person_spellings(str(arg), spellings),
+            await _label_set_names(conn, org, str(arg), spellings),
         )
         return {"pg:loom.label_sets": int(sets or 0)}
     out: dict[str, int] = {}
@@ -6044,20 +6073,23 @@ def _subjects_written(
     ]
 
 
-def _label_sets_written(
-    user_id: str, steps: set[str], spellings: Sequence[str]
+async def _label_sets_written(
+    org: str, user_id: str, steps: set[str], spellings: Sequence[str]
 ) -> list[tuple[str, list[str]]]:
     """The statement counting a user's label sets written after $3, those that name the
-    user under any of the spellings bound as $2, as `delete_pg_label_sets_by_user` deletes
-    them, with those spellings; none when `steps` leaves that step out."""
-    if PG_CENSUS["pg:loom.label_sets"] not in steps:
+    user under any of the names bound as $2, as `delete_pg_label_sets_by_user` deletes
+    them, with those names (`_label_set_names`, read on a connection of their own); none
+    when `steps` leaves that step out or Postgres cannot store the org or the user."""
+    if PG_CENSUS["pg:loom.label_sets"] not in steps or pg.unstorable((org, user_id)):
         return []
+    async with pg.dedicated(session_class="long") as conn:
+        names = await _label_set_names(conn, org, user_id, spellings)
     at = _WRITE_TIMES["loom.label_sets"]
     sql = (
         f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}"
         f" AND {at} > $3"
     )
-    return [(sql, _person_spellings(user_id, spellings))]
+    return [(sql, names)]
 
 
 async def pg_written_after(
@@ -6135,7 +6167,7 @@ async def pg_written_after(
         else [
             *_access_writes(org, str(scope_value), steps, spellings),
             *_subjects_written(str(scope_value), steps, spellings),
-            *_label_sets_written(str(scope_value), steps, spellings),
+            *await _label_sets_written(org, str(scope_value), steps, spellings),
         ]
     )
     if not held:
