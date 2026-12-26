@@ -781,6 +781,7 @@ class AssistantFeedbackSubmitInput(BaseModel):
     run_id: str = Field(
         ...,
         pattern=RUN_ID_PATTERN,
+        examples=["assistant-0123456789abcdef0123456789abcdef"],
         description="The answer's run id: `run_id` on assistant.ask, `id` on the chat stream.",
     )
     label: AnswerLabel = Field(

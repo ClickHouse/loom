@@ -22326,6 +22326,20 @@ in ClickHouse as before.
      `tests/integration/test_sign_in_reaches_restricted.py` check N's side; the
      mixed-version gate does not check this rule.
 
+915. **`knowledge.get` serves turn ranges in the text it serves** (no migration, nothing
+     stored): N's read with `include_turns` serves each turn's `char_start` and
+     `char_end`, and each low-confidence span's, in the `content` it answers, which leaves
+     the hidden passages out, and lists no turn those passages hold whole. N-1 serves the
+     turn map's offsets into the stored text and every turn of the page. Both builds serve
+     the same `content`, so the ranges differ only for a document with a passage a default
+     read leaves out: N's slice it, N-1's do not past the first such passage. A turns
+     cursor is bound to the revision alone and counts the map's turns on both builds, so
+     a client that reads its pages from both reads each page once, in order, and each
+     page places its turns as the build that answered it does. A person's read with
+     `include_hidden`, and a read of a document with no such passage, answer the same on
+     both builds. A rollback needs no step. `tests/unit/test_knowledge_get_turns.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
