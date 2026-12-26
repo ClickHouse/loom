@@ -15,7 +15,7 @@ reaches a conversation without the post's metadata. A chart that cannot be drawn
 posted, and every chart while `charts.enabled` is off, posts its rows instead, and a
 chart Loom left out adds a line to the answer (`dropped_lines`). Once Delete removed the
 answer, no further chart posts, and one that posted meanwhile is deleted too
-(`feedback.answer_deleted`).
+(`feedback.delete_charts_if_answer_gone`).
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from loom.assistant import AssistantChart
 from PIL import Image, ImageDraw, ImageFont
 
-from loom_chat_app import feedback, inventory, logs, metrics
+from loom_chat_app import feedback, inventory, logs, metrics, sources
 from loom_chat_app.adapters.base import PlatformError, Target
 from loom_chat_app.loom_client import AnswerResult
 from loom_chat_app.renderer import ir
@@ -95,6 +95,8 @@ _XY_NEEDED: Final = frozenset({"x", "y"})
 _XY_CHANNELS: Final = frozenset({"x", "y", "color", "xOffset"})
 
 Fault = Literal["spec", "series", "values", "render", "timeout"]
+# How a chart went: its image posted, its rows posted, or nothing, its answer deleted.
+Posting = Literal["posted", "rows", "deleted"]
 Scalar = str | int | float | bool | None
 XType = Literal["ordinal", "temporal", "quantitative"]
 Shape = Literal["circle", "square", "triangle", "diamond", "cross", "ring"]
@@ -358,16 +360,9 @@ def _number_label(v: float) -> str:
 
 
 def _time(value: Scalar) -> float | None:
-    """A time as epoch seconds: ISO-8601 text, a trailing Z read as UTC."""
-    if not isinstance(value, str):
-        return None
-    try:
-        t = datetime.fromisoformat(
-            value.removesuffix("Z") + ("+00:00" if value.endswith("Z") else "")
-        )
-    except ValueError:
-        return None
-    return (t if t.tzinfo else t.replace(tzinfo=UTC)).timestamp()
+    """ISO-8601 text as epoch seconds, a time with no offset read as UTC."""
+    t = sources.utc_time(value) if isinstance(value, str) else None
+    return t.timestamp() if t else None
 
 
 def _number(value: Scalar) -> float | None:
@@ -421,9 +416,8 @@ def _x_axis(model: _Model, left: float, right: float) -> _XAxis:
 
     times = [datetime.fromtimestamp(t, UTC) for t in placed]
     monthly = all((t.day, t.hour, t.minute, t.second) == (1, 0, 0, 0) for t in times)
-    shown = [
-        (scale(t.timestamp()), f"{t:%b %Y}" if monthly else f"{t.day} {t:%b %Y}") for t in times
-    ]
+    label = sources.month_label if monthly else sources.day_label
+    shown = [(scale(t.timestamp()), label(t)) for t in times]
     return _XAxis(tuple(None if v is None else scale(v) for v in values), _thinned(shown, width), 0)
 
 
@@ -672,16 +666,15 @@ async def post_charts(
     on. A chart whose answer was deleted before it posted ends the charts."""
     place = runner.progress_place(turn)
     for chart in answer.charts:
-        reason = await _post_chart(runner, turn, answer, chart, target, place, enabled=enabled)
-        result = "deleted" if reason is None else "rows" if reason else "posted"
-        logs.info(
-            "chart", turn_id=turn.turn_id, run_id=answer.run_id, result=result, reason=reason or ""
+        result, reason = await _post_chart(
+            runner, turn, answer, chart, target, place, enabled=enabled
         )
-        if reason is None:
+        logs.info("chart", turn_id=turn.turn_id, run_id=answer.run_id, result=result, reason=reason)
+        if result == "deleted":
             return
     if answer.charts:
         # A Delete that read the record before the last chart was recorded missed it.
-        await feedback.answer_deleted(runner, turn.turn_id)
+        await feedback.delete_charts_if_answer_gone(runner, turn.turn_id)
 
 
 async def _post_chart(
@@ -693,13 +686,13 @@ async def _post_chart(
     place: ir.Place | None,
     *,
     enabled: bool,
-) -> str | None:
+) -> tuple[Posting, str]:
     """Post one chart once it is drawn, unless its answer was deleted by then, which also
-    deletes a chart posted before it; "" once its image posted, else why it posted as
-    rows, None when the answer is gone."""
+    deletes a chart posted before it: how it went, and why it posted as rows when it
+    did."""
     png, fault = await _draw(chart) if enabled else (None, "off")
-    if await feedback.answer_deleted(runner, turn.turn_id):
-        return None
+    if await feedback.delete_charts_if_answer_gone(runner, turn.turn_id):
+        return "deleted", ""
     if png is not None:
         title, alt = chart.title[:POST_TITLE_CHARS], alt_text(chart)
         try:
@@ -711,11 +704,12 @@ async def _post_chart(
             await runner.post(
                 turn, target, "chart_image", vars, part="chart", run_id=answer.run_id, place=place
             )
-            return ""
+            return "posted", ""
         except PlatformError as e:
             logs.warning("chart_upload_failed", turn_id=turn.turn_id, error=e.code)
             fault = "upload"
-    return await _post_rows(runner, turn, answer, chart, target, place, fault)
+    await _post_rows(runner, turn, answer, chart, target, place, fault)
+    return "rows", fault
 
 
 async def _draw(chart: AssistantChart) -> tuple[bytes | None, str]:
@@ -739,8 +733,8 @@ async def _post_rows(
     target: Target,
     place: ir.Place | None,
     reason: str,
-) -> str:
-    """Post the chart's rows under the entry for `reason`; `reason`, counted."""
+) -> None:
+    """Post the chart's rows under the entry for `reason`, counted."""
     entry = _ROWS_ENTRY.get(reason, "chart_failed")
     metrics.CHART_FALLBACKS.add(1, {"reason": reason})
     table, more = rows_table(chart)
@@ -755,4 +749,3 @@ async def _post_rows(
         )
     except PlatformError as e:
         logs.warning("chart_rows_failed", turn_id=turn.turn_id, error=e.code)
-    return reason

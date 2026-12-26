@@ -1,18 +1,28 @@
 // The dashboard draws the chat app's chart point for point: the chat app's recorded chart
 // (chat_app/tests/fixtures/answers/chart.json) is drawn as each mark, and each drawn mark
-// carries one value row of the spec, in order. The chat app's half is
-// chat_app/tests/test_charts.py. The file is absent from a frontend-only checkout, which
+// carries one value row of the spec, in order. Both clients also give the same chart words
+// (chat_app/tests/fixtures/chart_words.json): the line for a chart left out, a chart's
+// accessible name and the marker shapes. The chat app's half is
+// chat_app/tests/test_charts.py. The files are absent from a frontend-only checkout, which
 // skips this.
 import { afterEach, describe, expect, it } from "vitest";
 import { type ChartMark, chartOf } from "../../api/assistantChat";
 import { cleanup, render, screen } from "../../test/rtl";
 import { repositoryText } from "../../test/opNames";
-import { AnswerChart } from "./AnswerChart";
+import { AnswerChart, type ChartModel, DroppedCharts, MARKERS, REASON_WORDS, chartLabel } from "./AnswerChart";
 
 type Value = { x: string | number; y: string | number; color?: string };
 type Spec = { data: { values: Value[] }; mark: { type: ChartMark }; encoding: Record<string, unknown> };
 
+type Words = {
+  dropped: Record<string, string>;
+  labels: { mark: ChartMark; x: string; y: string; color: string | null; points: number; label: string }[];
+  markers: string[];
+};
+
 const fixtureText = await repositoryText("chat_app", "tests/fixtures/answers/chart.json");
+const wordsText = await repositoryText("chat_app", "tests/fixtures/chart_words.json");
+const words = wordsText === null ? null : (JSON.parse(wordsText) as Words);
 
 /** The recorded spec drawn as `mark`, its encoding as the server writes one for that mark. */
 function asMark(spec: Spec, mark: ChartMark): Spec {
@@ -41,4 +51,36 @@ describe("the chat app's chart in the dashboard", () => {
       expect(drawn).toEqual(spec.data.values.map((v) => [String(v.x), String(v.y), v.color ?? ""]));
     },
   );
+});
+
+describe("the chart words the chat app gives too", () => {
+  it.skipIf(words === null)("says why each chart was left out, and a reason it does not know generally", () => {
+    if (words === null) return;
+    expect(Object.keys(words.dropped)).toEqual(expect.arrayContaining(Object.keys(REASON_WORDS)));
+    render(<DroppedCharts dropped={Object.keys(words.dropped).map((reason) => ({ title: "t", reason }))} />);
+    const lines = screen.getAllByText(/^A chart was left out: /).map((p) => p.textContent);
+    expect(lines).toEqual(Object.values(words.dropped));
+  });
+
+  it.skipIf(words === null)("names a chart by its mark, axes, series and points", () => {
+    if (words === null) return;
+    for (const { mark, x, y, color, points, label } of words.labels) {
+      const model: ChartModel = {
+        title: "",
+        mark,
+        xTitle: x,
+        yTitle: y,
+        colorTitle: color,
+        xType: "ordinal",
+        rows: [],
+        series: [""],
+      };
+      expect(chartLabel(model, points)).toBe(label);
+    }
+  });
+
+  it.skipIf(words === null)("draws the same marker shapes from the fourth series on", () => {
+    if (words === null) return;
+    expect(MARKERS).toEqual(words.markers);
+  });
 });

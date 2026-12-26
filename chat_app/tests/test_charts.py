@@ -10,6 +10,7 @@ import dataclasses
 import io
 import json
 import socket
+import threading
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -18,11 +19,12 @@ from typing import Any
 import pytest
 from core.turns import both_passes, in_channel, mention, put, turn
 from fake_loom import FakeLoom
-from loom.assistant import AssistantChart
-from loom_chat_app import charts, metrics
+from loom.assistant import AssistantChart, ChartDropped
+from loom_chat_app import charts, inventory, metrics
 from loom_chat_app.adapters.base import PlatformError, Target
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
+from loom_chat_app.loom_client import AnswerResult
 from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
 from PIL import Image, features
@@ -30,8 +32,10 @@ from PIL import Image, features
 # The posting cases run on the embedded store alone: what they check is not the store's.
 EMBEDDED = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
-FIXTURE = Path(__file__).parent / "fixtures" / "answers" / "chart.json"
-EVENT: dict[str, Any] = json.loads(FIXTURE.read_text(encoding="utf-8"))
+FIXTURES = Path(__file__).parent / "fixtures"
+EVENT: dict[str, Any] = json.loads((FIXTURES / "answers" / "chart.json").read_text("utf-8"))
+# The chart words the dashboard gives too (frontend/src/views/assistant/AnswerChart.tsx).
+WORDS: dict[str, Any] = json.loads((FIXTURES / "chart_words.json").read_text("utf-8"))
 ROWS: list[dict[str, Any]] = EVENT["chart"]["spec"]["data"]["values"]
 THREAD = Target("channel-1", "m1")
 
@@ -111,6 +115,22 @@ def test_a_gap_breaks_a_line_and_draws_no_point() -> None:
     assert sum(isinstance(d, charts.Marker) for d in drawn.drawn) == 3
 
 
+@pytest.mark.parametrize(
+    ("times", "labels"),
+    [
+        (["2026-01-01", "2026-03-01T00:00:00Z"], ["Jan 2026", "Mar 2026"]),
+        (["2026-01-15", "2026-02-03T09:30:00+02:00"], ["15 Jan 2026", "3 Feb 2026"]),
+    ],
+)
+def test_a_time_axis_names_each_month_or_each_day_in_utc(
+    times: list[str], labels: list[str]
+) -> None:
+    timed = {"x": {"field": "x", "type": "temporal", "title": "month"}}
+    drawn = charts.layout(of("line", [{"x": t, "y": 1} for t in times], **timed))
+    shown = [d.text for d in drawn.drawn if isinstance(d, charts.Words) and d.anchor == "mt"]
+    assert shown == labels
+
+
 def test_the_y_axis_spans_zero_on_ticks_of_one_two_or_five() -> None:
     assert charts.nice_ticks(0, 18) == [0, 5, 10, 15, 20]
     assert charts.nice_ticks(-3, 7) == [-4, -2, 0, 2, 4, 6, 8]
@@ -148,13 +168,19 @@ def test_words_that_break_a_line_draw_on_one() -> None:
     assert charts.render_png(broken).startswith(b"\x89PNG")
 
 
-def test_the_alt_text_names_the_mark_the_axes_and_the_points() -> None:
-    assert charts.alt_text(chart()) == "Bar chart of count by month, 12 points."
-    assert charts.alt_text(of("arc", ARC)) == "Pie chart of escalations by region, 3 points."
-    one = of("point", ROWS[:1], **COLOR)
-    assert charts.alt_text(dataclasses.replace(one, color="team")) == (
-        "Point chart of count by month, by team, 1 point."
-    )
+@pytest.mark.parametrize("case", WORDS["labels"], ids=lambda c: c["label"])
+def test_the_alt_text_is_the_dashboard_s_name_of_the_chart(case: dict[str, Any]) -> None:
+    named = chart(**{k: case[k] for k in ("mark", "x", "y", "color", "points")})
+    assert charts.alt_text(named) == case["label"]
+
+
+def test_a_chart_with_no_point_count_counts_its_rows() -> None:
+    uncounted = dataclasses.replace(of("arc", ARC), points=0)
+    assert charts.alt_text(uncounted) == "Pie chart of escalations by region, 3 points."
+
+
+def test_series_from_the_fourth_draw_the_dashboard_s_markers() -> None:
+    assert list(charts.MARKERS) == WORDS["markers"]
 
 
 @pytest.mark.parametrize(
@@ -211,18 +237,13 @@ def test_the_rows_show_at_most_twenty_and_count_the_rest() -> None:
     assert (table.header, table.rows[1], more) == (("month", "count"), ("day-1", "1"), 5)
 
 
-def test_each_reason_a_chart_was_left_out_adds_its_line() -> None:
-    from loom.assistant import ChartDropped
-    from loom_chat_app.loom_client import AnswerResult
-
-    reasons = ["too_many_points", "rows_cut", "something_new"]
-    dropped = tuple(ChartDropped("t", r) for r in reasons)
+def test_each_reason_a_chart_was_left_out_adds_the_dashboard_s_line() -> None:
+    lines: dict[str, str] = WORDS["dropped"]
+    assert inventory.words("chart_dropped").keys() - {"other"} <= lines.keys()
+    dropped = tuple(ChartDropped("t", reason) for reason in lines)
     answer = AnswerResult("x", "run-1", "ok", (), charts_dropped=dropped)
-    assert [ir.plain_blocks((b,)) for b in charts.dropped_lines(answer)] == [
-        "A chart was left out: it had more points than one chart may plot.",
-        "A chart was left out: the query's rows were cut, so it would have missed some.",
-        "A chart was left out: it could not be drawn.",
-    ]
+    shown = [ir.plain_blocks((b,)) for b in charts.dropped_lines(answer)]
+    assert shown == list(lines.values())
 
 
 # The posting cases: a turn in a public conversation answered in its thread, or under
@@ -331,6 +352,34 @@ async def test_a_chart_that_cannot_be_drawn_posts_its_rows(
     assert second["more"] == ""
     assert platform.files == []
     assert fallbacks == {"spec": 1, "render": 1}
+
+
+@EMBEDDED
+async def test_a_chart_not_drawn_within_the_bound_posts_its_rows(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    fallbacks: Counter[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_channel(platform, "public")
+    fake_loom.charts = [EVENT["chart"]]
+    released = threading.Event()
+
+    def stuck(drawn: AssistantChart) -> bytes:
+        released.wait(5)
+        return b"png"
+
+    monkeypatch.setattr(charts, "RENDER_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(charts, "render_png", stuck)
+    try:
+        done = await mention(store, platform, make_runner())
+    finally:
+        released.set()
+    assert entries(platform) == [("answer", THREAD), ("chart_failed", THREAD)]
+    assert "upload" not in platform.calls and platform.files == []
+    assert done.state == "posted" and fallbacks == {"timeout": 1}
 
 
 @EMBEDDED

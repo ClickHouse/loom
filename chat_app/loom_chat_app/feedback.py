@@ -16,11 +16,13 @@ replicas may still send them out of order. The voter's first recorded vote on a 
 thanked privately, once per process.
 
 Delete removes the answer's messages and its charts, files included, for everyone; only
-the asker or a workspace admin, read afresh at each click, may. Once the turn's row aged
-out, only an admin may, and only the clicked message goes. A Delete clicked while the
-answer's charts still post forgets only what it deleted and reads the record again; the
-charts' poster checks before each chart and after the last whether the answer is gone
-(`answer_deleted`), so no chart outlives its answer with no button to remove it.
+the asker or a workspace admin, read afresh at each click, may. The clicked message, the
+one with the buttons, goes last and only once the rest went, so a post the platform kept
+still has a Delete to click. Once the turn's row aged out, only an admin may, and only the
+clicked message goes. A Delete clicked while the answer's charts still post forgets only
+what it deleted and reads the record again; the charts' poster checks before each chart
+and after the last whether the answer is gone (`delete_charts_if_answer_gone`), so no
+chart outlives its answer with no button to remove it.
 
 No log line or metric carries a voter or a clicker, and no note is logged or stored.
 """
@@ -316,9 +318,9 @@ class Feedback:
             await self._private(vote.target, vote.user_id, "feedback_thanks", {})
 
     async def on_delete(self, ev: PlatformEvent) -> None:
-        """Delete the answer's messages and charts for the asker or a workspace admin;
-        anyone else is told so privately. Past the turn's retention, the clicked message
-        alone, for an admin."""
+        """Delete the answer's messages and charts for the asker or a workspace admin, the
+        clicked one last; anyone else is told so privately. Past the turn's retention, the
+        clicked message alone, for an admin."""
         ref = _ref(ev.value)
         if ref is None or not ev.requester:
             return
@@ -339,12 +341,16 @@ class Feedback:
             await self._deleted(ev, ref, "refused" if allowed is False else "failed")
             return
         turn_id = turn.turn_id if turn is not None else None
-        done = await delete_posts(
-            self._runner, turn_id, _posts(turn) or [Posted(ev.conversation, ev.key)]
+        clicked = Posted(ev.conversation, ev.key)
+        # The clicked message carries the buttons: kept until the rest went, it still offers
+        # Delete for whatever the platform kept.
+        rest = [posted for posted in _posts(turn) if posted != clicked]
+        done = await delete_posts(self._runner, turn_id, rest) and await delete_posts(
+            self._runner, turn_id, [clicked]
         )
         if done and turn_id is not None:
             # A chart recorded while those went shows in a second read; one recorded after
-            # it finds the answer gone and deletes itself (`answer_deleted`).
+            # it finds the answer gone and deletes itself (`delete_charts_if_answer_gone`).
             done = await delete_posts(
                 self._runner, turn_id, _posts(await self._store.turn(turn_id))
             )
@@ -414,11 +420,11 @@ async def delete_posts(runner: Runner, turn_id: str | None, posts: Sequence[Post
     return len(deleted) == len(posts)
 
 
-async def answer_deleted(runner: Runner, turn_id: str) -> bool:
-    """Whether Delete removed the answer of a turn that still posts its charts. The charts
-    that Delete missed are deleted here, as no button is left to remove them: a Delete
-    reads the record again once it forgot the answer, so a chart it missed was recorded
-    after that read, and this check follows each chart's record."""
+async def delete_charts_if_answer_gone(runner: Runner, turn_id: str) -> bool:
+    """Delete the charts Delete missed once it removed the turn's answer, as no button is
+    left to remove them; whether the answer is gone. A Delete reads the record again once
+    it forgot the answer, so a chart it missed was recorded after that read, and this
+    check follows each chart's record."""
     turn = await runner.store.turn(turn_id)
     if turn is None or any(item.get("part") == "answer" for item in _held(turn)):
         return False

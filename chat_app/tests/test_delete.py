@@ -177,24 +177,40 @@ async def test_an_admin_check_that_fails_says_so_and_deletes_nothing(
     assert platform.deleted == [] and deletions == {"failed": 1}
 
 
-async def test_a_delete_the_platform_refuses_keeps_what_is_left_for_the_next_click(
+@pytest.mark.parametrize("refused", ["file", "chart_image", "answer"])
+async def test_a_delete_the_platform_refuses_keeps_the_buttons_for_the_next_click(
     store: Store,
     platform: MemoryPlatform,
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
     deletions: Counter[str],
+    monkeypatch: pytest.MonkeyPatch,
+    refused: str,
 ) -> None:
     runner = make_runner()
     tid, answer = await charted(store, platform, fake_loom, runner)
-    platform.fail["delete"] = [PlatformError("ratelimited", retryable=True)]
+    [chart] = [p for p in platform.posts if p.payload.entry == "chart_image"]
+    kept = {"file": platform.files[0].posted, "chart_image": chart.posted}.get(
+        refused, answer.posted
+    )
+    real, refusals = platform.delete, [PlatformError("ratelimited", retryable=True)]
+
+    async def refusing_once(posted: Posted) -> None:
+        if posted == kept and refusals:
+            raise refusals.pop()
+        await real(posted)
+
+    monkeypatch.setattr(platform, "delete", refusing_once)
     await Feedback(runner).handle(delete(answer, "member-1"))
     assert deletions == {"failed": 1}
-    # The answer the platform kept stays recorded; the chart's file and message went.
-    [kept] = (await turn(store, tid)).marks["posted"]
-    assert kept["key"] == answer.posted.key
+    # The post the platform kept stays recorded, and the answer stays with its buttons.
+    held = {item["key"] for item in (await turn(store, tid)).marks["posted"]}
+    assert held == {answer.posted.key, kept.key}
+    assert answer in platform.posts
     await Feedback(runner).handle(delete(answer, "member-1"))
     assert [p.payload.entry for p in platform.posts] == ["delete_failed"]
     assert platform.files == [] and (await turn(store, tid)).marks["posted"] == []
+    assert deletions == {"failed": 1, "deleted": 1}
 
 
 async def test_past_the_turn_s_retention_an_admin_deletes_only_the_clicked_message(

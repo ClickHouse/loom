@@ -842,7 +842,8 @@ count of rows left out; a spec whose data holds no list of rows posts the header
 With `charts.enabled` off every chart posts as rows (`chart_rows`).
 `loom.chat_app.chart_fallbacks{reason}` counts each, and a chart never fails its answer.
 A chart Loom left out adds a line to the answer's tail, its reason in the dashboard's
-words.
+words. Both clients' tests hold those lines, a chart's accessible name and the marker
+shapes to the same cases (`chat_app/tests/fixtures/chart_words.json`).
 
 ## Feedback and delete
 
@@ -873,9 +874,10 @@ sent is acknowledged at intake, then handled by `feedback.Feedback` apart from t
 - **Delete** is allowed to the asker and to a workspace admin, read afresh at each click
   (`delete_refused`, `delete_failed` when the read fails). It deletes the answer's
   messages and charts, files included, from `marks.posted`, a post already gone
-  counting as deleted, and forgets there only those it deleted, so one the platform
-  kept is found by the next click. Once the turn's row aged out only an admin may, and
-  only the clicked message goes.
+  counting as deleted, and forgets there only those it deleted. The clicked message,
+  the one with the buttons, goes last and only once all the others went, so a post the
+  platform kept is found by the next click. Once the turn's row aged out only an admin
+  may, and only the clicked message goes.
 - **Delete while the charts post.** Delete reads `marks.posted` again once it forgot
   the answer and deletes what was recorded since. The charts' poster reads it before
   each chart and after the last: once the answer is gone it posts no further chart and

@@ -118,9 +118,9 @@ The [chart](../../chat_app/chart/README.md) in `chat_app/chart` runs the image
    ```
 
    `values.yaml` sets the image, `config` (the app's config file), the Secrets' names
-   and the egress: the resolvers, HTTPS to the platform's API and to Loom, and in
-   Postgres mode the database. `config` names the bot and the namespaces it was
-   registered on, the home namespace first:
+   and the egress: the resolvers, HTTPS to the platform's API, to its file upload host,
+   where chart images go, and to Loom, and in Postgres mode the database. `config`
+   names the bot and the namespaces it was registered on, the home namespace first:
 
    ```yaml
    config:
@@ -518,9 +518,10 @@ after `store.retention_days` or by [`chat-app forget`](#erasure-requests).
 `loom.chat_app.answer_feedback{value}` counts the votes,
 `loom.chat_app.deletions{result}` the clicks on Delete, and
 `loom.chat_app.chart_fallbacks{reason}` the charts posted as rows: a rise in `upload`
-says the platform refuses or fails the app's uploads. A missing `files:write` shows
-instead as readiness failing with `missing_scope:files:write`, and no question is
-answered.
+says the platform refuses or fails the app's uploads, or the egress does not reach its
+file upload host, which the log line `chart_upload_failed` then names as `unreachable`.
+A missing `files:write` shows instead as readiness failing with
+`missing_scope:files:write`, and no question is answered.
 
 ## Commands and Home
 
