@@ -25,18 +25,24 @@ class Method:
     verb: Literal["GET", "POST_JSON", "POST_FORM"] = "POST_FORM"
 
 
+_CONVERSATIONS_READ: Final = frozenset({"channels:read", "groups:read", "im:read", "mpim:read"})
+_USERS_READ: Final = frozenset({"users:read", "users:read.email"})
+
 METHODS: Final[Mapping[str, Method]] = MappingProxyType(
     {
         "apps.connections.open": Method("app", frozenset()),
         "auth.test": Method("bot", frozenset()),
         "chat.postEphemeral": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "chat.postMessage": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
-        "conversations.info": Method(
-            "bot", frozenset({"channels:read", "groups:read", "im:read", "mpim:read"}), "GET"
+        "conversations.history": Method("bot", frozenset({"im:history"}), "GET"),
+        "conversations.info": Method("bot", _CONVERSATIONS_READ, "GET"),
+        "conversations.members": Method("bot", _CONVERSATIONS_READ, "GET"),
+        "conversations.replies": Method(
+            "bot", frozenset({"channels:history", "groups:history", "im:history"}), "GET"
         ),
-        "conversations.replies": Method("bot", frozenset({"im:history"}), "GET"),
         "reactions.add": Method("bot", frozenset({"reactions:write"})),
-        "users.info": Method("bot", frozenset({"users:read", "users:read.email"}), "GET"),
+        "users.info": Method("bot", _USERS_READ, "GET"),
+        "users.list": Method("bot", _USERS_READ, "GET"),
     }
 )
 

@@ -6726,8 +6726,8 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
 
 def test_a_postgres_restore_replays_the_session_postgres_steps_alone() -> None:
     """A session's raw turns are ClickHouse's, which a Postgres restore leaves, but for its
-    extraction jobs; those, its thread head, its message heads and its run reads are in
-    Postgres, and the restore can bring them back."""
+    extraction jobs; those, its thread head, its message heads, its run reads and their
+    item entries are in Postgres, and the restore can bring them back."""
     replayed = [n for n, _ in replay._replayed("session", "postgres")]
     assert replayed == [
         "pg_cell_jobs.delete",

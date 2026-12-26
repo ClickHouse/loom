@@ -2286,8 +2286,9 @@ async def residue_census(
     `contact_keys` the entity person keys of the user's verified emails. Bucket objects
     are not counted here: see `object_residue`, which a namespace scope's verify and
     `evidence_census` add. A session scope counts in Postgres the thread head, the
-    message heads, the extraction jobs and the runs' reads alone, and in a pre-copy
-    nothing. Decision statements: a short count passes an erasure with rows live."""
+    message heads, the extraction jobs, the runs' reads and their item entries alone, and
+    in a pre-copy nothing. Decision statements: a short count passes an erasure with rows
+    live."""
     with decision_reads():
         named = await _user_named(org, scope_type, spellings, ch=ch)
         out = await table_residue(

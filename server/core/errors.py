@@ -2469,6 +2469,9 @@ class BackendUnavailableError(LoomServerError):
     unwrapped the sealing root (LOOM_SEALING_KMS_KEY): resend once it answers. A signer of
     audit notes answers it with `reason: "audit_key_unavailable"` and a 5 s wait while no
     audit key is active or its private part does not open there.
+    `knowledge.source.locate` answers it when a stored row, a keep-out entry, an exclusion
+    list, a listing's unread row or the caller's access plan that decides its answer could
+    not be read: nothing partial is answered; resend the call.
 
     The proof is not read when it runs past its deadline, when the store could not answer
     one of its statements (no connection, every pooled connection in use, or a state of

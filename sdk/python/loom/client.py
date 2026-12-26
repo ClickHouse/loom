@@ -2574,6 +2574,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.live", body, **options),
         )
 
+    async def source_locate(
+        self, body: _ops.KnowledgeSourceLocateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceLocateOutput:
+        """`knowledge.source.locate`."""
+        return cast(
+            "_ops.KnowledgeSourceLocateOutput",
+            await self._agent.call("knowledge.source.locate", body, **options),
+        )
+
     async def source_parse_links(
         self, body: _ops.KnowledgeSourceParseLinksBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceParseLinksOutput:

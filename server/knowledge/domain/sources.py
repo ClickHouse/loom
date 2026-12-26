@@ -30,7 +30,7 @@ from typing import Any, Final, Literal, NamedTuple
 from pydantic import BaseModel
 
 from server.core import github_values
-from server.core.errors import BadConfigError, ValidationError
+from server.core.errors import BadConfigError, NotFoundError, ValidationError
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
@@ -541,6 +541,13 @@ class KnowledgeSource:
     # `same_registration`.
     tier: str = ""
     tier_override: str = ""
+
+
+def source_not_found(namespace: str, name: str) -> NotFoundError:
+    """The 404 every source op answers for a source `namespace` does not hold."""
+    return NotFoundError(
+        f"no document source {shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
+    )
 
 
 def normalize_name(name: str) -> str:
@@ -2811,6 +2818,7 @@ __all__ = [
     "slack_mirrored",
     "source_id_tag",
     "source_metadata",
+    "source_not_found",
     "source_tag",
     "source_tags",
     "stale_walk_keys",

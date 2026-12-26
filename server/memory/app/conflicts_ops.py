@@ -33,6 +33,7 @@ from server.memory.api.models_conflicts import (
     ConflictsResolveInput,
     ConflictsResolveOutput,
     _AllowlistRow,
+    _ClaimOrder,
     _ConflictBulkResult,
     _ConflictCandidateMemory,
     _ConflictRevisionSuggestion,
@@ -142,20 +143,24 @@ async def conflict_backlog(
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
     repo: Any = None,
+    label: label_scope.LabelScope | None = None,
     ch: Any = None,
     op: str = "conflicts.list",
 ) -> dict[str, dict[str, int]] | None:
-    """The conflicted rows by resolver state and source (`mentor.brief` reads it too); None
-    when the read fails, noted under `op`."""
+    """The conflicted rows by resolver state and source, under the label scope `label`, or
+    the request's with none (`mentor.brief` reads it too, under its own, from the store
+    with `ch`); None when the read fails, noted under `op`."""
     from server.memory.store import conflicts as conflicts_repo
 
     try:
         if repo is not None:
             split: dict[str, dict[str, int]] = await repo.count_conflict_backlog(
-                org, namespace, scope=scope
+                org, namespace, scope=scope, label=label
             )
             return split
-        return await conflicts_repo.count_conflict_backlog(org, namespace, scope=scope, ch=ch)
+        return await conflicts_repo.count_conflict_backlog(
+            org, namespace, scope=scope, label=label, ch=ch
+        )
     except Exception as e:  # noqa: BLE001 — the counts beside the split still answer
         degradations.partial(op, "backlog_unread", e)
         log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)
@@ -179,6 +184,65 @@ async def conflicted_count(org: str, namespace: str) -> int | None:
         log.warning("memory.health: conflicted count failed for %s/%s: %s", org, namespace, e)
         return None
     return total
+
+
+async def _attach_claim_order(
+    input: ConflictsListInput, raw: list[dict[str, Any]], rows: list[_ConflictRow]
+) -> None:
+    """Date the current values of visible pairs together. A metadata edit
+    changes the version without changing when a fact was asserted."""
+    from server.memory.app import conflict_resolver
+    from server.memory.domain import conflict_resolution
+
+    if input.fields and "claim_order" not in input.fields:
+        return
+    claims = [
+        {
+            "memory_id": row.memory_id,
+            "version": row.version,
+            "content_sha256": row.content_sha256,
+            "valid_at": data.get("valid_at"),
+        }
+        for data, row in zip(raw, rows, strict=True)
+        if row.conflict_with and row.content_sha256 and not row.pinned and row.sensitivity != HIGH
+    ]
+    if not claims:
+        return
+    try:
+        # not a setting: a listing waits this long for the claim dates a bulk update needs;
+        # without them it answers, and each pair is decided on its own
+        async with asyncio.timeout(0.75):
+            order = await conflict_resolver._assertion_order(input.org, input.namespace, claims)
+    except Exception as e:  # noqa: BLE001 — manual review stays available without a bulk suggestion
+        degradations.partial("conflicts.list", "claim_order_unread", e)
+        return
+    visible = {r.memory_id: r for r in rows}
+    restored: dict[str, dict[str, int]] = {}
+    for undo in order.undos:
+        item = visible.get(undo.memory_id)
+        if (
+            not item
+            or item.content_sha256 != undo.content_sha256
+            or undo.superseded_by not in item.conflict_with
+        ):
+            continue
+        peers = restored.setdefault(item.memory_id, {})
+        peers[undo.superseded_by] = max(peers.get(undo.superseded_by, 0), undo.version)
+    for data, row in zip(raw, rows, strict=True):
+        times = order.when.get(row.memory_id)
+        if times:
+            holds, asserted = times
+            dated = data.get("valid_at")
+            row.claim_order = _ClaimOrder(
+                effective_ns=str(holds),
+                restored={
+                    peer: str(v)
+                    for peer, v in restored.get(row.memory_id, {}).items()
+                    if v > asserted
+                },
+                asserted_ns=str(asserted),
+                dated_day=conflict_resolution.written_at(holds, dated) if dated is not None else "",
+            )
 
 
 async def handle_conflicts_list(
@@ -242,6 +306,8 @@ async def handle_conflicts_list(
         )
         for r in served
     ]
+    with sequential_reads() if input.fresh else nullcontext():
+        await _attach_claim_order(input, served, out_rows)
     # The review queue answers within its budget: a decision's trust read gets 40 ms.
     await apply_page_trust(
         input.org,

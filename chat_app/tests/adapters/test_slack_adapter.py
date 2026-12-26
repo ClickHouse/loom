@@ -272,10 +272,103 @@ async def test_find_post_keeps_only_the_app_s_own_answer_post_for_the_turn() -> 
     assert all(p["include_all_metadata"] == "true" and p["ts"] == "171.1" for p in pages)
 
 
-async def test_find_post_at_the_top_of_a_conversation_asks_nothing() -> None:
+async def test_find_post_at_the_top_of_a_conversation_reads_its_newest_messages() -> None:
+    newest_first = [
+        _post("171.6", OWN_BOT, "turn-1", "note"),
+        _post("171.5", OWN_BOT, "turn-1", "answer"),
+        _post("171.4", "B-other", "turn-1", "answer"),
+        _post("171.3", OWN_BOT, "turn-2", "answer"),
+    ]
+    api = Api(
+        **{
+            "auth.test": [ok(bot_id=OWN_BOT)],
+            "conversations.history": [ok(messages=newest_first)],
+        }
+    )
+    [found] = await adapter(api).find_post(Target("D1", ""), "turn-1")
+    assert found.posted == Posted("D1", "171.5")
+    [sent] = api.sent("conversations.history")
+    assert sent == {"channel": "D1", "include_all_metadata": "true", "limit": "100"}
+
+
+async def test_find_post_in_a_direct_conversation_not_yet_named_asks_nothing() -> None:
     api = Api()
-    assert await adapter(api).find_post(Target("D1", ""), "turn-1") == []
+    assert await adapter(api).find_post(Target.dm("U1"), "turn-1") == []
     assert api.requests == []
+
+
+async def test_a_post_to_a_person_lands_in_their_direct_conversation() -> None:
+    api = Api(**{"chat.postMessage": [ok(channel="D9", ts="171.2")]})
+    posted = await adapter(api).post(
+        Target.dm("U1"), answer("Deploys freeze on Fridays."), metadata=METADATA
+    )
+    assert posted == Posted("D9", "171.2")
+    [body] = api.sent("chat.postMessage")
+    assert body["channel"] == "U1" and "thread_ts" not in body
+
+
+async def test_members_reads_every_page_of_a_conversation() -> None:
+    api = Api(
+        **{
+            "conversations.members": [
+                ok(members=["U1", "U2"], response_metadata={"next_cursor": "page-2"}),
+                ok(members=["U3"], response_metadata={"next_cursor": ""}),
+            ]
+        }
+    )
+    assert await adapter(api).members(ConversationRef("T1", "C1")) == ["U1", "U2", "U3"]
+    pages = api.sent("conversations.members")
+    assert [(p["channel"], p.get("cursor")) for p in pages] == [("C1", None), ("C1", "page-2")]
+
+
+async def test_members_of_a_conversation_past_the_page_bound_fail_the_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter.MEMBERS_PAGES", 2)
+    more = ok(members=["U1"], response_metadata={"next_cursor": "next"})
+    api = Api(**{"conversations.members": lambda r: more})
+    with pytest.raises(PlatformError, match="too_many_members"):
+        await adapter(api).members(ConversationRef("T1", "C1"))
+    assert len(api.sent("conversations.members")) == 2
+
+
+async def test_everyone_reads_the_directory_as_persons() -> None:
+    confirmed = {"email": "ana@example.com"}
+    api = Api(
+        **{
+            "users.list": [
+                ok(
+                    members=[
+                        {"id": "U1", "is_email_confirmed": True, "profile": confirmed},
+                        {"id": "U2", "is_restricted": True},
+                    ],
+                    response_metadata={"next_cursor": "page-2"},
+                ),
+                ok(members=[{"id": "B1", "is_bot": True}, {"name": "no id"}]),
+            ]
+        }
+    )
+    people = await adapter(api).everyone()
+    assert [(p.user_id, p.email_verified, p.is_guest, p.is_bot) for p in people] == [
+        ("U1", True, False, False),
+        ("U2", False, True, False),
+        ("B1", False, False, True),
+    ]
+    sent = api.sent("users.list")
+    assert [(p.get("cursor"), p["limit"]) for p in sent] == [(None, "1000"), ("page-2", "1000")]
+
+
+async def test_a_directory_past_the_page_bound_fails_its_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter.DIRECTORY_PAGES", 2)
+    more = ok(members=[{"id": "U1"}], response_metadata={"next_cursor": "next"})
+    api = Api(**{"users.list": lambda r: more})
+    with pytest.raises(PlatformError, match="too_many_people") as refused:
+        await adapter(api).everyone()
+    # No later read can succeed: the directory waits a period before the next.
+    assert not refused.value.retryable
+    assert len(api.sent("users.list")) == 2
 
 
 def test_a_long_answer_is_cut_at_a_line_break_and_counted() -> None:
@@ -442,7 +535,7 @@ async def test_a_direct_conversation_is_shared_when_its_other_party_is_from_else
 
 async def test_a_private_post_goes_to_the_asker_alone_in_the_thread() -> None:
     api = Api(**{"chat.postEphemeral": [ok(message_ts="171.3")]})
-    payload = inventory.render(adapter(Api()), "not_set_up", {})
+    payload = inventory.render(adapter(Api()), "delivered_pointer", {})
     await adapter(api).post_private(Target("C1", "171.1"), "U1", payload)
     [body] = api.sent("chat.postEphemeral")
     assert (body["channel"], body["user"], body["thread_ts"]) == ("C1", "U1", "171.1")

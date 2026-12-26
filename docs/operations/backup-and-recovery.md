@@ -1004,6 +1004,10 @@ says; then:
    Postgres restore, with `--apply`, deletes it where it deletes the head.
    The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
    that text.
+   After a Postgres restore, until the reconcile ended, such a head that still owes
+   ClickHouse its row is not served by a read of its namespace's own document while
+   ClickHouse holds no row of its address: the document reads as missing, and a write or
+   a delete of its source is refused (409, or `conflict` with `expected_revision`).
    A record holds the version of the head its removal read: a document written at the
    address above that version is not the purged document's, so its head is kept, its
    delivery is sent, and the reconcile of a ClickHouse restore publishes it, or, past the
@@ -1242,10 +1246,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step the
   restored ledger row does not record. A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step, its thread and message head steps and its run reads step
+  extraction jobs step, its thread and message head steps and its two run reads steps
   (`pg_cell_jobs.delete`, `pg_threads.delete`, `pg_conversation_states.delete`,
-  `pg_run_reads.delete`) alone; `loom erasure-re-verify` counts a failed one by its
-  session, and `--resume` runs it again;
+  `pg_run_reads.delete`, `pg_run_read_items.delete`) alone; `loom erasure-re-verify`
+  counts a failed one by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head

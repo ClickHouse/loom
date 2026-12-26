@@ -9,22 +9,26 @@ The checks, in the order they run:
 2. `connect`: the origin answers the session's first statement.
 3. `readonly`: the session's `readonly` setting is 2.
 4. `grants`: every grant of the user, its roles' included, is a reader's (`grants`).
-5. `columns`: each mapped column exists, of a type ADMITTED_TYPES names for it, and
-   each other column a field profile keeps exists, whatever its type.
-6. `access_columns`: a namespace profile reads from a table with no access column, or
+5. `columns`: each mapped column outside OBJECT_COLUMNS exists, of a type
+   ADMITTED_TYPES names for it, and each other column a field profile keeps exists,
+   whatever its type.
+6. `object_columns`: each column of an object row a manifest maps, the optional
+   `recording_link`, `started_at` and `participants` included, exists, of a type
+   ADMITTED_TYPES names for it, such as an unsigned integer for `size_bytes`.
+7. `access_columns`: a namespace profile reads from a table with no access column, or
    says it reads none (`acl_columns: ignore`).
-7. `clock`: no row a listing names has an `updated_at` ahead of the table server's
+8. `clock`: no row a listing names has an `updated_at` ahead of the table server's
    clock by more than CLOCK_SKEW_S, so a listing by time names every row.
-8. `unique_id`: no two current rows a listing names share an id.
-9. `snapshot_count`: a snapshot listing's count is the scope's `count()`.
-10. `access_freshness`: how many per-document rows are served to nobody for an access
+9. `unique_id`: no two current rows a listing names share an id.
+10. `snapshot_count`: a snapshot listing's count is the scope's `count()`.
+11. `access_freshness`: how many per-document rows are served to nobody for an access
     list that is missing or older than the profile's lag; never a failure.
-11. `object_endpoint`: a manifest's objects are read at hosts that resolve to an address
+12. `object_endpoint`: a manifest's objects are read at hosts that resolve to an address
     the profile allows, with a credential file that reads.
-12. `object_rows`: the sampled rows of a manifest match their objects, each read whole;
+13. `object_rows`: the sampled rows of a manifest match their objects, each read whole;
     a failed row's id and reason are a detail line of the one finding.
 
-A turn runs 2 to 7 before its first read and 8 at the start of a full listing; a failure
+A turn runs 2 to 8 before its first read and 9 at the start of a full listing; a failure
 ends the turn with the check's code (KIT_CODES). A failure's text names a column, a type,
 a grant or a host, never a row's value or a user's name; only `object_rows` names a row,
 by its id.
@@ -40,7 +44,7 @@ from typing import Any, Final, Literal, NamedTuple
 from .._syntax import escaped_for_terminal
 from ..sync_types import ReaderCode
 from .grants import review_grants
-from .table_contract import ACCESS_COLUMNS, row_mime
+from .table_contract import ACCESS_COLUMNS, OBJECT_COLUMNS, row_mime
 
 Status = Literal["PASS", "FAIL", "INFO"]
 
@@ -96,6 +100,7 @@ KIT_CODES: Final[Mapping[str, ReaderCode]] = {
     "grants": "tool_not_allowed",
     "access_columns": "tool_not_allowed",
     "columns": "mapping_changed",
+    "object_columns": "mapping_changed",
     "clock": "protocol",
     "unique_id": "protocol",
 }
@@ -219,9 +224,11 @@ def judge_columns(
     """One FAIL for each column of `mapped` (logical name -> column) that `described`
     (column -> type) does not hold, or holds as a type ADMITTED_TYPES does not name for
     it, and for each column of `kept`, those a field profile reads besides, that it does
-    not hold, whatever its type; one PASS when there is none. A table that shows no
-    column at all fails once, naming why that is likely: `system.columns` lists the
-    columns of a table only to a user that may read it."""
+    not hold, whatever its type; one PASS when there is none. The columns of an object
+    row (OBJECT_COLUMNS) are judged the same way under a check of their own,
+    `object_columns`, which passes or fails apart. A table that shows no column at all
+    fails once, naming why that is likely: `system.columns` lists the columns of a table
+    only to a user that may read it."""
     if not described:
         return [
             Finding(
@@ -231,29 +238,44 @@ def judge_columns(
                 "missing, or the user holds no SELECT on it",
             )
         ]
-    failed = []
-    for logical, column in mapped.items():
-        found = described.get(column)
-        if found is None:
-            unlisted = f"{logical} ({column}) is {_UNLISTED}"
-            failed.append(Finding("columns", "FAIL", unlisted))
-        elif not admitted(logical, found):
-            allowed = ", ".join(ADMITTED_TYPES[logical])
-            failed.append(
-                Finding("columns", "FAIL", f"{logical} ({column}) is {found}; admitted: {allowed}")
-            )
+    plain = {k: v for k, v in mapped.items() if k not in OBJECT_COLUMNS}
+    objects = {k: v for k, v in mapped.items() if k in OBJECT_COLUMNS}
+    failed = _type_failures("columns", plain, described)
     others = sorted(set(kept) - set(mapped.values()))
     failed += [
         Finding("columns", "FAIL", f"kept column {column} is {_UNLISTED}")
         for column in others
         if column not in described
     ]
-    if failed:
-        return failed
-    text = f"{len(mapped)} mapped columns have admitted types"
+    besides = " besides the object columns" if objects else ""
+    text = f"{len(plain)} mapped columns{besides} have admitted types"
     if others:
         text += ", and every other column the field profile keeps exists"
-    return [Finding("columns", "PASS", text)]
+    findings = failed or [Finding("columns", "PASS", text)]
+    if objects:
+        objects_text = f"{len(objects)} object columns have admitted types"
+        findings += _type_failures("object_columns", objects, described) or [
+            Finding("object_columns", "PASS", objects_text)
+        ]
+    return findings
+
+
+def _type_failures(
+    check: str, mapped: Mapping[str, str], described: Mapping[str, str]
+) -> list[Finding]:
+    """A FAIL of `check` for each column of `mapped` that `described` does not hold, or
+    holds as a type ADMITTED_TYPES does not name for it."""
+    failed = []
+    for logical, column in mapped.items():
+        found = described.get(column)
+        if found is None:
+            failed.append(Finding(check, "FAIL", f"{logical} ({column}) is {_UNLISTED}"))
+        elif not admitted(logical, found):
+            allowed = ", ".join(ADMITTED_TYPES[logical])
+            failed.append(
+                Finding(check, "FAIL", f"{logical} ({column}) is {found}; admitted: {allowed}")
+            )
+    return failed
 
 
 def judge_access_columns(access: str, acl_columns: str, described: Mapping[str, str]) -> Finding:

@@ -85,7 +85,6 @@ from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
     ErasureRunningError,
-    NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     SourcePausedError,
@@ -950,9 +949,7 @@ def _require_kind(kind: str) -> None:
 async def _source_or_404(org: str, namespace: str, name: str) -> KnowledgeSource:
     src = await store.get_source(org, namespace, domain.normalize_name(name))
     if src is None:
-        raise NotFoundError(
-            f"no document source {domain.shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
-        )
+        raise domain.source_not_found(namespace, name)
     return src
 
 
@@ -5711,10 +5708,7 @@ async def _source_to_remove(input: KnowledgeSourceRemoveInput, name: str) -> Kno
         # A retired source (removed keeping its documents, or retired with its namespace).
         src = await store.latest_source(input.org, input.namespace, name)
     if src is None:
-        raise NotFoundError(
-            f"no document source {domain.shown(name)} in {input.namespace!r}",
-            code="SOURCE_NOT_FOUND",
-        )
+        raise domain.source_not_found(input.namespace, name)
     await require_manager(src)
     return src
 

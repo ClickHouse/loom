@@ -21,6 +21,7 @@ class _FakeConflictsRepo:
     def __init__(self) -> None:
         self.counts = 0
         self.backlog_reads = 0
+        self.labels: list[Any] = []
         self.lists = 0
 
     async def count_review(self, org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
@@ -28,9 +29,10 @@ class _FakeConflictsRepo:
         return 4, 2, 3
 
     async def count_conflict_backlog(
-        self, org: str, namespace: str, scope: Any = None
+        self, org: str, namespace: str, scope: Any = None, label: Any = None
     ) -> dict[str, dict[str, int]]:
         self.backlog_reads += 1
+        self.labels.append(label)
         return {
             "pending_judgement": {"plugin_captured": 1, "caller_written": 0, "unknown": 0},
             "resolver_judged": {"plugin_captured": 0, "caller_written": 1, "unknown": 0},
@@ -138,7 +140,7 @@ async def test_an_overtaken_count_does_not_put_its_old_number_back(
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 
@@ -180,7 +182,7 @@ async def test_a_decision_elsewhere_lets_a_fresh_count_replace_the_cached_one(
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 
@@ -244,7 +246,7 @@ async def test_a_read_before_a_decision_caches_nothing_after_the_cap_drops_its_t
         return 0, seen, 0
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 
@@ -413,3 +415,14 @@ async def test_a_failed_backlog_read_still_answers_the_counts_and_a_decision_rea
         conflicts_repo, "acme", "team", conflicts_mod.WHOLE_NAMESPACE, fresh=True
     )
     assert (total, split, backlog_reads) == (3, None, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_read_through_a_repo_keeps_the_label_scope_it_was_given() -> None:
+    """Fails when `conflict_backlog` reads through `repo` under the request's label scope in
+    place of the one its caller passed, which would count rows that scope leaves out."""
+    fake = _FakeConflictsRepo()
+    given: Any = object()
+    assert await conflicts_mod.conflict_backlog("acme", "team", repo=fake, label=given)
+    assert await conflicts_mod.conflict_backlog("acme", "team", repo=fake)
+    assert fake.labels == [given, None]

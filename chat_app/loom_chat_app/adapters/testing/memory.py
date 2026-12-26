@@ -1,8 +1,9 @@
-"""A chat platform held in memory: conversations, messages, people, posts with their
-payload and metadata, private posts, marks, acks, an event queue, the scopes the app uses
-and is granted, and how long its connection has been down. Tests drive it through
-`emit`, `conversations`, `messages`, `people`, the `*_error` fields, `scopes`, `granted`,
-`down_s`, `posts`, `marks` and `lookups`."""
+"""A chat platform held in memory: conversations and their members, messages, people,
+posts with their payload and metadata, private posts, marks, acks, an event queue, the
+scopes the app uses and is granted, and how long its connection has been down. Tests
+drive it through `emit`, `conversations`, `members_of`, `messages`, `people`, the `*_error`
+fields, `scopes`, `granted`, `down_s`, `posts`, `marks` and `lookups`. A person's direct
+conversation with the app is `dm_conversation(user_id)`."""
 
 from __future__ import annotations
 
@@ -45,6 +46,15 @@ def render(doc: ir.Document) -> ir.Payload:
 DIRECT = ConversationInfo("direct", external=False)
 
 
+def dm_conversation(user_id: str) -> str:
+    """The conversation a `Target.dm` post to `user_id` lands in."""
+    return f"dm-{user_id}"
+
+
+def target_conversation(target: Target) -> str:
+    return target.conversation or dm_conversation(target.dm_user)
+
+
 @dataclass(frozen=True)
 class MemoryPost:
     target: Target
@@ -68,6 +78,10 @@ class MemoryPlatform:
     # A conversation not listed is a direct conversation with the app.
     conversations: dict[str, ConversationInfo] = field(default_factory=dict)
     conversation_error: PlatformError | None = None
+    # A conversation's member ids; one not listed has none.
+    members_of: dict[str, list[str]] = field(default_factory=dict)
+    members_error: PlatformError | None = None
+    people_error: PlatformError | None = None  # raised by every directory read when set
     posts: list[MemoryPost] = field(default_factory=list)
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     acks: list[PlatformEvent] = field(default_factory=list)
@@ -111,6 +125,19 @@ class MemoryPlatform:
             raise self.conversation_error
         return self.conversations.get(ref.conversation, DIRECT)
 
+    async def members(self, ref: ConversationRef) -> list[str]:
+        self.lookups["members"] += 1
+        if self.members_error is not None:
+            raise self.members_error
+        return list(self.members_of.get(ref.conversation, ()))
+
+    async def everyone(self) -> list[Person]:
+        """The people `people` lists: one not listed is a `member` no directory names."""
+        self.lookups["people"] += 1
+        if self.people_error is not None:
+            raise self.people_error
+        return list(self.people.values())
+
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
 
@@ -119,7 +146,7 @@ class MemoryPlatform:
     ) -> Posted:
         if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
             raise TypeError("post only inventory payloads")
-        posted = Posted(target.conversation, f"post-{len(self.posts) + 1}")
+        posted = Posted(target_conversation(target), f"post-{len(self.posts) + 1}")
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
         return posted
 
@@ -134,6 +161,8 @@ class MemoryPlatform:
             self.marks.append((ref, mark))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
+        if not target.conversation:  # a `Target.dm`: nothing names its conversation
+            return []
         return [
             FoundPost(p.posted, p.metadata.get("seq", ""))
             for p in self.posts

@@ -244,19 +244,19 @@ wrote its state, a worker subject's turn at its last commit, and a worker turn t
 past its bound without one, which the source's next claim folds in under the sources
 lease and records as `failed`. A fold that fails is logged and counted
 (`loom.source.pass_records`, `result` `unfolded`) and never fails the claim. The count is
-of failed folds, not of lost turns. A fold whose write was not answered may have landed;
-otherwise the state still names the lapsed turn. A later claim then folds it again if the
-new turn's worker dies before its first commit, and a claim retried after a failure past
-its fold, such as its budget lease, can count the same turn again. Once the new turn
-commits, the lapsed turn's counts are lost: it records no pass, and the listing's
-progress drops its pages and documents. A source whose
-copies live in its namespace's mirror, native or assigned, records its counts in a row
-under the mirror and only its codes and times in a row under its own namespace, so no
-count read off a mirror's copies leaves it. The rows are inserted after the turn's leases
-are released, and only once every live replica runs the migration that adds the table,
-since an older build's namespace erasure has no step for it; an insert that fails is
-logged and counted (`loom.source.pass_records`) and never fails the turn. The namespace
-erasure deletes the rows under the namespace and those under its mirrors
+of failed folds, not of lost turns. A fold whose write was not answered may have landed,
+keeping its counts in the listing with no pass recorded; otherwise the state still names
+the lapsed turn. A later claim then folds it again if the new turn's worker dies before
+its first commit, and a claim retried after a failure past its fold, such as its budget
+lease, can count the same turn again. Once the new turn commits, the lapsed turn's counts
+are lost: it records no pass, and the listing's progress drops its pages and documents.
+A source whose copies live in its namespace's mirror, native or assigned, records its
+counts in a row under the mirror and only its codes and times in a row under its own
+namespace, so no count read off a mirror's copies leaves it. The rows are inserted after
+the turn's leases are released, and only once every live replica runs the migration that
+adds the table, since an older build's namespace erasure has no step for it; an insert
+that fails is logged and counted (`loom.source.pass_records`) and never fails the turn.
+The namespace erasure deletes the rows under the namespace and those under its mirrors
 (`knowledge_source_passes.delete`).
 
 The source's current listing lives in its sync state beside the full-listing time
@@ -402,6 +402,117 @@ failed insert keeps the summary the source had and never fails the turn. The nam
 erasure deletes the rows of the namespace and of its mirrors (`knowledge_sources.retire`).
 The metric `loom.source.unread_items` counts the items each record did not read, by
 `reason`, once the sync state that holds the record is written (`recorded`).
+
+### Check a link
+
+`knowledge.source.locate` (`server/knowledge/app/source_locate.py`) tells a namespace
+admin where Loom stands on up to 20 links or stored addresses, read from stored state
+alone: it calls no upstream. Each entry answers each distinct document it names, at most
+16, with `more` set past that or when a read by stored link reached its bound of 17 rows,
+in this order:
+
+1. The documents its link forms name (`resolve`, `server/knowledge/domain/source_locate.py`):
+   a page or file store's link forms (`source_links.document_addresses`), a code host's
+   issue or pull request (`github.link_addresses`: the address its segment names, then
+   the other, since the two share one sequence of numbers), and for a chat message link
+   its thread, its day and its channel's prefix in each workspace a chat source of the
+   namespace reads. A source that keeps a copy per source gets the forms with its suffix
+   (`mirror_uri`); the plain forms stay for any other source of the kind, or for none.
+   A link pasted with no scheme on a host a native kind's links live on reads as an https
+   link (`source_links.web_link`). Any other entry that is not an http(s) link is a stored
+   address, owned by the one source whose address form it is.
+2. The copy each source assigned to a worker subject keeps of the id its approved link
+   pattern takes from the link (`source_contract.link_id`), at the address it stores
+   that copy at (`assigned_source.copy_uri`). Only a pattern whose fixture check passed
+   under the digest of the spec the source runs counts (`conformance.link_pattern_for`):
+   a revision's pattern counts once a namespace admin approved the revision.
+3. The documents whose stored `source_link` is the link: the namespace's, then the
+   mirror's copies, each in address order. Such a match stands while its newest row,
+   deleted or not, still stores the link.
+
+Each address answers the first state that holds:
+
+| State         | When                                                                                                                                                                                                                      | `reason`                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `excluded`    | an active person-erasure entry keeps the document out whole, and no live head holds it                                                                                                                                    | `person`                                                                                 |
+| `excluded`    | its source's exclusion list names the address                                                                                                                                                                             | `excluded`, with `rule_id` `exclude_list`                                                |
+| `retired`     | its head is deleted                                                                                                                                                                                                       | the removal's cause; empty for none                                                      |
+| `withheld`    | a live copy in the namespace of a source assigned to a worker subject whose worker has not verified it within the bound ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified))               | `unverified_copy`; `stale_copy` past `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` |
+| `withheld`    | a live document in the namespace of a native source whose admin chose withhold, while its deletion clock is past its bound or unknown                                                                                     | `deletion`                                                                               |
+| `withheld`    | to a platform admin, a live mirror copy whose source's last listing started longer ago than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, or never                                                                           | `acl_stale`                                                                              |
+| `indexed`     | a live head                                                                                                                                                                                                               | empty                                                                                    |
+| the listing's | its source's last complete full listing recorded it unread: `excluded`, `ignored_label`, `creator_excluded` and `shared_channel` read `excluded`, `pending_notice` `pending`, `acl_stale` `withheld`, the rest `not_seen` | the unread reason, with its rule and `seen_at`                                           |
+| `not_seen`    | none of these                                                                                                                                                                                                             | `not_listed`                                                                             |
+
+Each `withheld` test is the one search applies before it serves a copy. A document in
+the namespace is judged as a fetch by address judges it (`copy_freshness.withheld_for`,
+then `kept` with `strict`): a copy is left out while its source's stamp is past the bound,
+and a native source's document while its source is withheld under its deletion clock. A
+mirror copy is judged by the rules the access plan uses (`source_access.copy_current`,
+`listing_counts`): a crawl's listing counts only for its current generation, and a copy
+of a source assigned to a worker subject is judged by its own access list, `withheld`
+while the list's `checked_at` is older than that source's bound. Copy stamps, withhold
+cards, their sources' clocks or the documents' tags that cannot be read answer 503, never
+`indexed`.
+
+`holders` lists every active keep-out entry that holds the address, oldest first, by id
+and date, with `whole` false for an entry that keeps out only the person's turns of a
+document that stays stored. Entries are read from the namespace's own, a mirror copy's
+address included, since a person erasure writes one in each namespace it covers and none
+in a mirror. Each address is looked up in the keep-out entries and the exclusion list
+where a write tests it: a sync tests a copy at its stored address, suffix included, and a
+worker's put tests a worker copy at its address in the namespace (`assigned_uri`),
+without the suffix its mirrored source stores it under. An entry that names no document
+answers `unrecognised`, never `not_seen`, since a document purged whole has no row left:
+with what to give instead (the document's address, or a link pattern in the source's
+spec), the native kind whose host the link is on when that kind's forms name nothing,
+the sources that run a spec and read no link pattern from it (`sources_without_pattern`,
+a declared pattern whose fixture check has not passed among them), and `more` when a
+read by stored link reached its bound.
+
+A match read per item, a mirrored source's document or a copy in the mirror, is shown to
+a namespace admin in full only when the admin's access check admits a live copy of it, as
+a fetch by address admits one (`ReadPlan.check`). The check asks no source: a copy past
+its source's recheck age, which only a live recheck serves, is not admitted
+(`ReadPlan.past_age`). Search also leaves out a copy shared org-wide or by link whose list
+does not name the reader (`ReadPlan.discoverable`); locate does not, since an exact link
+or address names the document as a fetch's address does.
+Otherwise it answers its source, its kind and its listing state alone
+(`catalog_card.visible_item`), the same whether or not Loom stores the item. A mirror copy
+named only by its stored link is taken only once the check admits it, checked 64 rows at
+a time as mirror search checks its candidates, so a copy the admin may not read changes
+neither the copies shown nor `more`. A platform admin sees every state and address; with
+sign-in off no caller is one, so a match read per item answers its listing state alone.
+Any other admin is shown the shared unread rows of the namespace alone, as the unread
+list shows them ([what Loom has not read](#what-loom-has-not-read)).
+
+A failed read of a stored row, a keep-out entry, an exclusion list, an unread row, the
+withhold state or the caller's access plan answers 503 with nothing partial: a keep-out list
+read as empty would answer `excluded` as `not_seen`. So does a set of addresses held by
+more than `erasure_keep_out_max_entries` active entries. Any other failure is a fault of
+the build and answers 500.
+
+The stored-link lookup reads `loom.documents` by `source_link`, which the
+`source_link_bloom` skip index (migration 440) narrows; a part written before the
+migration is read whole until a merge rewrites it, and each read stops after 10 seconds.
+When many of a link's mirror copies are hidden from a caller below platform admin, the
+stream checks each of them before the caller's own copies fill the pool, so it can reach
+its 10 second bound; the call then answers 503 rather than a partial answer.
+Under the Postgres authority the lookup reads the ClickHouse projection, so a document
+committed and not yet published is found by its link forms or its address, and by its
+stored link once its delivery lands.
+
+A call about one source (`source`, the command's `--source`) resolves only that source's
+forms and link pattern, so a link of a kind the source does not read names no document
+and no kind. It reads by stored link only that source's documents, and drops a match
+whose head names another source. An entry whose every match is dropped that way, or an
+address in another source's form (its copy address, or a copy stored under its suffix),
+answers `unrecognised` with words that say so. An entry that names nothing of the source answers
+words that speak of that source alone, since no other source's documents were read.
+`loom knowledge source locate ENTRY... [--source NAME] [--json]` prints a line per
+match; in the dashboard, a source's Coverage section holds **Check a link**, which sends
+the entries with no `source`. The op's ledger row counts the entries (`out_entries`) and
+the matches by state (`out_states`), never a link or an address.
 
 ### A repository's own documents in a collection
 

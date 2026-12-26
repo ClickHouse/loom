@@ -864,6 +864,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.item_links:co_mentions",
+            # the code plane's closing catch-up (`closing.catch_up`, in the PR history
+            # worker), over records under `code:closing/` that carry no label columns
+            "server.knowledge.store.item_links:derivation_totals",
+            "server.knowledge.store.item_links:derivations_by_prefix",
             "server.knowledge.store.item_links:mention_forms_since",
         ),
         _BACKGROUND,

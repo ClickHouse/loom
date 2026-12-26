@@ -455,7 +455,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_state.head_facts": "writer",
     # a github source's board step, in a sync worker's turn: each member link and tombstone
     # copies its owner head's revision and label columns, and a withheld copy is still
-    # stored; a links read serves none of its links (`item_links_read.visible`)
+    # stored; a links read serves none of its links (`item_links_read.visible`). Its live
+    # heads also decide the board's member and pending counts, numbers that name no document
     "knowledge.app.github_boards._heads": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
     # the title of the one item `_admitted_item` admitted, which applied the bound
