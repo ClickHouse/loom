@@ -25761,6 +25761,8 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
         assert served(w.lacking) == (False, False, False, 0)
         assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
         assert served(w.holding) == (True, True, True, 1)
+        if w.audience:
+            lapse.read_beside_the_audience(w)
 
 
 # ── assistant answer sets (docs/architecture/answer-sets.md) ─────────────────

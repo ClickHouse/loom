@@ -56,6 +56,8 @@ pytestmark = pytest.mark.slow
 
 _KEY = "plan_goals"
 _TEXT = "The quarterly plan names three goals for the team."
+# A row of `t` written from nothing, which carries no removal.
+_OPEN = {"memory_key": "office_hours", "value": "The office opens at nine."}
 _MEMORY = frozenset({"loom.memory", "loom.memory_embeddings"})
 # A grant change binds every process at its next watermark poll, and a read.
 _POLL_S = float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 5.0
@@ -370,8 +372,7 @@ def _hidden_in_place(w: World, ch_client: Any, *, within: float = _POLL_S) -> No
     the world's audience where one is set, is served no row of the key, by key, list or
     search, its id read answers as for an id no row holds, and each scan tests the
     removals; the reader who holds `n` is served it under the plain filter; the row is
-    stored as it was. Where an audience is set, `lacking` for no audience reads `n` as
-    everyone in the org does, and is still served the row."""
+    stored as it was."""
     time.sleep(within)
     assert not w.listed(w.lacking) and not w.found(w.lacking) and not w.searched(w.lacking)
     assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
@@ -383,13 +384,23 @@ def _hidden_in_place(w: World, ch_client: Any, *, within: float = _POLL_S) -> No
     for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
         assert any(carried_by), (op, carried_by)
     assert w.listed(w.holding) and w.found(w.holding)
-    if w.audience:
-        assert _KEY in post(w.base, w.lacking, "memory.list", at).text
     assert '"found":true' in w.by_id(w.holding, w.memory_id).replace(" ", "")
     calls = {"memory.list": post(w.base, w.holding, "memory.list", at)}
     for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
         assert not any(carried_by), op
     assert _stored(ch_client, w.org, w.t) == [w.entry]
+    if w.audience:
+        read_beside_the_audience(w)
+
+
+def read_beside_the_audience(w: World) -> None:
+    """A read for the world's audience is served a row of `t` that carries no removal, so
+    the row it is not served is hidden and not merely out of its reach; and `lacking` for no
+    audience, who reads `n` as everyone in the org does, is still served that row."""
+    owner = person(w.org, [w.t], w.owner_subject, "admin")
+    ok(w.base, owner, "memory.set", {**_at(w.org, w.t), **_OPEN, "labels": []})
+    assert w.listed(w.lacking, key=_OPEN["memory_key"])
+    assert _KEY in post(w.base, w.lacking, "memory.list", _at(w.org, w.t)).text
 
 
 def test_revoking_everyone_hides_the_rows_written_from_the_collection(

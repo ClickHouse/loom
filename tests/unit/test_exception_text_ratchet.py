@@ -110,8 +110,8 @@ BASELINE = {
     # and quotes no value.
     "server/core/governance_replay.py": 1,
     "server/core/runtime_files.py": 1,
-    # The upgrade floor's refusal keeps KeeperRequired's Loom-written text, which the run
-    # prints for the operator.
+    # The upgrade floor's refusal keeps KeeperRequired's text, which can hold the driver's
+    # error: the run prints it for the operator, and no op answers it.
     "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
