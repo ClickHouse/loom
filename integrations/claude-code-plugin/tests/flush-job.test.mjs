@@ -547,12 +547,24 @@ test("an inline ok lists by the save tag and writes done", async () => {
   ]);
 });
 
-test("rows the write kept in the person's own memories are counted from its answer, which the list may not return", async () => {
-  const { job, events } = saveJob();
-  const { post } = fakePost({ "memory.list": () => listed() });
-  const kept = { key: "k9", withheld: { reason: "derived_from_mirror", kept_in: { namespace: "me", user_id: "u" } } };
-  await report(job, answer(200, { written: [kept, { key: "k1" }] }), post);
-  assert.deepEqual(events(), [{ e: "done", id: SAVE_ID, n: 0, proposed: 0, titles: [], keys: [], aside: 1, at: T0 }]);
+test("rows the write kept in the person's own memories are named by its answer, which the list may not return", async () => {
+  const kept = {
+    memory_key: "k9",
+    withheld: { reason: "derived_from_mirror", kept_in: { namespace: "me", user_id: "u" } },
+  };
+  const answer200 = answer(200, { written: [kept, { memory_key: "k1" }] });
+  // The list returned none of them.
+  let { job, events } = saveJob();
+  await report(job, answer200, fakePost({ "memory.list": () => listed() }).post);
+  assert.deepEqual(events(), [
+    { e: "done", id: SAVE_ID, n: 0, proposed: 0, titles: [], keys: [], unlisted: 1, at: T0 },
+  ]);
+  // The list returned the kept row: it is one of the kept rows, not one more.
+  ({ job, events } = saveJob());
+  await report(job, answer200, fakePost({ "memory.list": () => listed({ memory_key: "k9", value: "A" }) }).post);
+  assert.deepEqual(events(), [
+    { e: "done", id: SAVE_ID, n: 1, proposed: 0, titles: [{ t: "A", scope: "" }], keys: ["k9"], aside: 1, at: T0 },
+  ]);
 });
 
 test("the list body carries the window's identity and finds rows written under the capture's session_id", async () => {
@@ -620,6 +632,31 @@ test("a deferred reply writes queued, polls status every 15 s, then lists", asyn
       ["done", 1],
     ],
   );
+});
+
+test("a done batch whose list reads no per-item row and finds nothing writes unknown", async () => {
+  const done = () => answer(200, { batches: [{ queue_id: "q1", status: "done" }] });
+  for (const [perItem, entries, outcome] of [
+    [false, [], ["unknown", undefined]],
+    [false, [row("k1", "Kept")], ["done", 1]],
+    ["own", [], ["done", 0]],
+  ]) {
+    const { job, events } = saveJob();
+    const { post } = fakePost({ "memory.extraction_status_mine": done, "memory.list": () => listed(...entries) });
+    const clock = fakeClock();
+    await runReport(job, answer(200, { deferred: true, queue_id: "q1" }), {
+      post,
+      now: clock.now,
+      sleep: clock.sleep,
+      deadline: T0 + 600_000,
+      perItem,
+    });
+    assert.deepEqual(
+      events().map((e) => [e.e, e.n]),
+      [outcome],
+      String(perItem),
+    );
+  }
 });
 
 test("a failed batch, or a queue id the server does not know for the token, writes unknown at once", async () => {

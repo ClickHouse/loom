@@ -19,6 +19,7 @@ import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.naming import shadow_of
 from server.core.principals import personal_name
 from server.identity.api.models import (
     NamespaceDeleteInput,
@@ -739,10 +740,10 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
     import server.memory.store as store
 
     ch, inp, written, audited = _held_restore(wire, monkeypatch)
-    read: list[Any] = []
+    read: list[list[Any]] = []
 
     async def _heads(keys: list[Any], **_: Any) -> dict[Any, Any]:
-        read.extend(keys)
+        read.append(list(keys))
         return {
             k: store.MemoryRow(
                 memory_id="44444444-4444-4444-4444-444444444444",
@@ -761,6 +762,7 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
                 expires_at=None,
             )
             for k in keys
+            if k[1] == NS
         }
 
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
@@ -768,8 +770,12 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
     out = await namespace_snapshot.handle_namespace_restore(inp)
 
     assert out.restored is True and written == [1] and len(audited) == 1
-    # Only the head of the row the suites would hold is read.
-    assert read == [(ORG, NS, "a", "-", "-", _HELD_KEY)]
+    # Only the head of the row the suites would hold is read, then once the rows are in the
+    # key's version under the target's derived shadow, which holds none.
+    assert read == [
+        [(ORG, NS, "a", "-", "-", _HELD_KEY)],
+        [(ORG, shadow_of(NS), "a", "-", "-", _HELD_KEY)],
+    ]
     assert [r["active"] for r in ch.rows_for("loom.namespaces")] == [True]
 
 

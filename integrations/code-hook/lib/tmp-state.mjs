@@ -165,10 +165,11 @@ export const OFF_RECORD_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 // once their client exits) and the code hook's event files (lib/code-events.mjs keeps
 // their lines until the server has them, and drops them after seven days), and the
 // recalled-key and code-trace stashes named by session id. An offhold file's two
-// extensions keep it out of this pattern (sweepOffhold).
+// extensions, and those of the session rule's hold (lib/session-protection.mjs),
+// keep them out of this pattern (sweepOffhold).
 const STATE_FILE_RE =
   /^loom-(?!mcp-project-|code-events)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/;
-const OFFHOLD_FILE_RE = /^loom-offhold-[0-9a-f]{12}\.hold\.json$/;
+const OFFHOLD_FILE_RE = /^loom-(?:offhold|protecthold)-[0-9a-f]{12}\.hold\.json$/;
 // An offhold's temporary file, left by a process that stopped before its rename.
 const OFFHOLD_TMP_RE = /^loom-offhold-[0-9a-f]{12}\.hold\.json\.\d+\.[0-9a-f]{6}\.tmp$/;
 
@@ -203,10 +204,11 @@ export function sweepStaleStateFiles({ tmp = os.tmpdir(), maxAgeMs = STALE_STATE
   return removed;
 }
 
-/** Remove an offhold file (lib/session-lineage.mjs) once it can hold no live
- *  session off: after OFF_RECORD_KEEP_MS, or after STALE_STATE_MS when the
- *  transcript it names, which existed when it was written, is gone. A fresh
- *  one is never read, and one that does not parse waits for the long bound. */
+/** Remove an offhold file (lib/session-lineage.mjs), or a session rule's hold
+ *  (lib/session-protection.mjs), once it can hold no live session: after
+ *  OFF_RECORD_KEEP_MS, or after STALE_STATE_MS when the transcript it names,
+ *  which existed when it was written, is gone. A fresh one is never read, and
+ *  one that does not parse waits for the long bound. */
 function sweepOffhold(file, { uid, now }) {
   try {
     const st = fs.lstatSync(file);

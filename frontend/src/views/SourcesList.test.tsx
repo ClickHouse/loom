@@ -26,6 +26,26 @@ import { MAIN, openRailItem } from "../layout/Sidebar";
 import { entry } from "../test/libraryCollections";
 import { must } from "../test/must";
 import { SourcesList } from "./SourcesList";
+// Loaded with the file: the list and its tabs import each dialog and panel on its first
+// use, and a test's time bound is not for that first load.
+import "../flows/AssignedSourceEdit";
+import "../flows/EditSourceItemsDialog";
+import "../flows/KnowledgeSourceDialog";
+import "../flows/PauseSourceDialog";
+import "../flows/PlaceLegalHoldDialog";
+import "../flows/RateBudgetDialog";
+import "../flows/SourceDetailsDialog";
+import "../flows/SourcePrivacyDialog";
+import "../flows/SourcePushDialog";
+import "../flows/SourceRetentionDialogs";
+import "../flows/WorkerAccounts";
+import "../flows/WorkerCapabilities";
+import "../flows/WorkerProfilesDialog";
+import "../flows/WorkerSourceEdit";
+import "../flows/WorkerSourceLinkDialog";
+import "./Catalogue";
+import "./SourceDestination";
+import "./SourceHeldPanel";
 
 // A failed read of the document sources shows the error, its request id and a Retry that
 // reads them again; a reader who cannot manage the sources gets no section at all.
@@ -292,6 +312,18 @@ describe("SourcesList", () => {
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
       sources: [{ ...LISTED.sources[0]!, items: [{ type: "folder", id: "f1" }] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).getByRole("menuitem", { name: "Push notifications" })).toBeInTheDocument();
+  });
+
+  it("offers Push notifications on a chat source, which takes Standard Webhooks", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, kind: "slack", items: [{ type: "channel", id: "C0123456" }] }],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
@@ -1212,6 +1244,11 @@ describe("SourcesList", () => {
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
     ).toEqual(["Edit assignment", "Sync now", "Privacy and retention…", "Retire"]);
+    // Its copies live in the namespace: it takes retention and a first-run window.
+    expect(within(mine).getByRole("menuitem", { name: "Privacy and retention…" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     // Its copies always go with it: the dialog says so and offers no choice.
     await userEvent.click(within(mine).getByRole("menuitem", { name: "Retire" }));
     expect(await screen.findByText(/removes the copies it wrote/)).toBeInTheDocument();
@@ -1341,7 +1378,7 @@ describe("SourcesList", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     const notes = (await screen.findByRole("button", { name: "notes" })).closest("li")!;
     expect(within(notes).getByTestId("access-counts")).toHaveTextContent(
-      "4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list",
+      "4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no usable list",
     );
     expect(within(notes).getByRole("link", { name: /What to do/ })).toHaveAttribute(
       "href",
@@ -1352,6 +1389,44 @@ describe("SourcesList", () => {
     expect(within(handbook).queryByTestId("access-counts")).toBeNull();
     const other = screen.getByRole("button", { name: "viewer-notes" }).closest("li")!;
     expect(within(other).queryByTestId("access-counts")).toBeNull();
+  });
+
+  // Fails when an assigned source read from a manifest of bucket objects does not show its
+  // objects by type and how many failed, with each reason in words, or shows a line at 0.
+  it("shows an assigned source's objects by type and the objects that failed", async () => {
+    const turn = { ...ASSIGNED_NOTES.sync, documents_seen: 20, changed: 10, unconverted: 5 };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...ASSIGNED_NOTES,
+          sync: {
+            ...turn,
+            unconverted_reasons: { object_missing: 1, object_mismatch: 2, object_refused: 1, object_outside: 1 },
+            objects_audio: 3,
+            objects_video: 0,
+            objects_document: 12,
+            pending_transcription: 4,
+          },
+        },
+        { ...ASSIGNED_HANDBOOK, sync: { ...turn, unconverted_reasons: { too_large: 5 }, objects_audio: 0 } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const notes = (await screen.findByRole("button", { name: "notes" })).closest("li")!;
+    expect(within(notes).getByText("Objects: 3 audio, 12 documents")).toBeInTheDocument();
+    expect(within(notes).getByText("Failed objects: 5")).toBeInTheDocument();
+    const counts = within(notes).getByText(
+      "20 documents listed · 10 written · 5 not converted · 4 waiting for transcription",
+    );
+    await userEvent.hover(counts);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("object refused by its bucket: 1");
+    expect(tip).toHaveTextContent("object outside the profile's buckets: 1");
+    const handbook = screen.getByRole("button", { name: "handbook" }).closest("li")!;
+    expect(handbook).not.toHaveTextContent("Objects:");
+    expect(handbook).not.toHaveTextContent("Failed objects");
+    expect(handbook).not.toHaveTextContent("waiting for transcription");
   });
 
   it("says an assigned source's copies were removed because nobody checked its connection", async () => {
@@ -3767,6 +3842,35 @@ describe("a source's retention", () => {
       if (action) expect(within(viewed).queryByRole("button", { name: action })).toBeNull();
       cleanup();
     }
+  });
+
+  // Fails when a source held for its environment tier names neither tier, or when Set the
+  // tier is offered to a viewer.
+  it("says a held source's tiers, with Set the tier for an admin", async () => {
+    const held = listed({
+      sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason: "tier_mismatch" },
+      tier: "staging",
+      tier_check: { state: "mismatch", tier: "staging", deployment_tier: "production" },
+    });
+    const line = "Sync stopped: tier staging does not match this production deployment.";
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(held);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    expect(within(r).getByText(line, { exact: false })).toBeInTheDocument();
+    expect(within(r).getByRole("button", { name: "Set the tier" })).toBeInTheDocument();
+    cleanup();
+    useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "acme", roles: ["viewer"] } });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const viewed = await row();
+    expect(within(viewed).getByText(line, { exact: false })).toBeInTheDocument();
+    expect(within(viewed).queryByRole("button", { name: "Set the tier" })).toBeNull();
+    cleanup();
+    // An assigned source's row says what it waits for: here the stopped line, once.
+    const assigned = { kind: "mcp", credential_mode: "worker", worker_subject: "sa:fleet:scout", managed_by: "sa:ops" };
+    sources.listKnowledgeSources.mockResolvedValue(listed({ ...held.sources[0]!, ...assigned }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(within(await row()).getByText(line, { exact: false })).toBeInTheDocument();
   });
 
   // Fails when Check again does not ask for a sync, or the list is not read again.

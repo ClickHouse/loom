@@ -108,8 +108,11 @@ def test_an_assignment_with_modes_or_lag_bounds_alone_is_served_and_names_them()
 # Fails when a server without `contract` refuses a done commit that declares one, which
 # would fail the worker's turn, or serves it without naming the field.
 def test_a_done_commit_declaring_a_contract_is_served_and_names_it_ignored() -> None:
-    # A build without `contract` has no `revision_contract` either.
-    behind = _behind("knowledge.source.worker.commit", ("contract", "revision_contract"))
+    # A build without `contract` has no `revision_contract` or `table_contract` either:
+    # both came after it.
+    behind = _behind(
+        "knowledge.source.worker.commit", ("contract", "revision_contract", "table_contract")
+    )
     args = {
         "org": "acme",
         "namespace": "fleet-scout",

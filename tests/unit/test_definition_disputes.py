@@ -23,6 +23,7 @@ from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
 from server.memory.app import definition_disputes as disputes
 from server.memory.app.sensitivity_level import ON_LOOP_CHARS
 from server.memory.domain import definition_disputes as domain
+from server.memory.domain import prompt_fence
 from server.memory.domain.definition_check import SharedDefinition, Source, source_lapse
 from server.memory.domain.definition_disputes import Claim, dispute_candidates, name_groups
 from server.memory.domain.promotion_source import promotion_source
@@ -223,6 +224,53 @@ async def test_two_definitions_of_one_name_with_different_text_are_one_dispute(
     assert _shape(out) == [(["active user"], ["definition/a", "definition/b"])]
     assert [c.body for c in out.disputes[0].claims] == [THIRTY["body"], NINETY["body"]]
     assert (out.compared, out.skipped, out.capped, out.unread_names) == (2, 0, False, [])
+
+
+@pytest.mark.parametrize(
+    ("stored", "named_class"),
+    [
+        ("", "imported"),
+        ("a-class-of-a-later-build", "imported"),
+        ("imported", "imported"),
+        ("external", "external"),
+        ("asserted", "asserted"),
+        ("derived", "derived"),
+        ("extracted", "extracted"),
+        ("observed", "observed"),
+    ],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "asserted",
+        "derived",
+        "extracted",
+        "observed",
+    ],
+)
+def test_a_claim_names_its_heads_class_for_the_fence(stored: str, named_class: str) -> None:
+    """Every read that serves a claim serves this class, and a reader fences the claim's
+    text by it. Fails when a head that stores no class, or one this build does not
+    know, makes a claim a reader takes for text written in Loom."""
+    claim = _claim("definition/a", THIRTY, source_class=stored)
+    assert claim is not None and claim.source_class == named_class
+
+
+async def test_a_dispute_read_serves_an_unclassed_heads_claim_so_that_a_reader_fences_it(
+    namespace: dict[str, Any],
+) -> None:
+    """`memory.definitions.disputes` renders no text of its own, so the class it serves a
+    claim under is all a reader fences the claim by. Fails when the claim of a head that
+    stores no class is served so that a reader leaves its text as written."""
+    _put(namespace, ("definition/a", THIRTY), source_class="asserted")
+    _put(namespace, ("definition/b", NINETY), source_class="")
+    out = await _read()
+    assert [c.source_class for c in out.disputes[0].claims] == ["asserted", "imported"]
+    answer, _ = prompt_fence.fence_untrusted(out.model_dump(mode="json"), "nonce")
+    written, copied = answer["disputes"][0]["claims"]
+    assert written["body"] == THIRTY["body"]
+    assert copied["body"].startswith("<<data body nonce>>") and NINETY["body"] in copied["body"]
 
 
 def test_two_definitions_sharing_a_term_and_an_alias_are_served_once() -> None:

@@ -19,6 +19,7 @@ import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { assignRefusal, PROBLEM_LABEL, STATE_LABEL, stateTone } from "../../lib/stewardship";
 import { axeViolations } from "../../test/axe";
+import { phoneLayout } from "../../test/phone";
 import { generatedOpsText } from "../../test/opNames";
 import { StewardshipPanel } from "./Stewardship";
 
@@ -224,6 +225,409 @@ describe("the Stewardship tab", () => {
     );
   });
 
+  it("offers active groups used for reviews, even from the item dialog outside the queue", async () => {
+    seed("admin");
+    vi.mocked(listStewardship).mockResolvedValueOnce({
+      ...LIST,
+      items: [
+        ...ITEMS,
+        item("old", { steward: "group:closed", problem: "group_inactive" }),
+        item("invoice", { steward: "group:ops" }),
+      ],
+    });
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    const group = await screen.findByRole("option", { name: /group:ops/i });
+    expect(group).toHaveTextContent("Group");
+    expect(screen.queryByRole("option", { name: /closed/ })).toBeNull();
+    expect(picker).toHaveAccessibleDescription(/identity provider/);
+    await userEvent.type(picker, "ops");
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(picker).toHaveValue("group:ops");
+    expect(picker).toHaveAccessibleDescription(/Only the backup owner/);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(assignStewardship).toHaveBeenCalledWith(
+        SCOPE,
+        { kind: "memory", key: "refund-window", agent: "-" },
+        { steward: "group:ops", review_every_days: 90 },
+      ),
+    );
+  });
+
+  it.each([true, false])("waits for review groups before announcing no match (group found %s)", async (found) => {
+    seed("admin");
+    vi.mocked(listGrants).mockResolvedValueOnce({
+      rows: [{ subject: "alice@example.com", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+    });
+    let land!: (value: StewardshipList) => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    expect(await screen.findByRole("option", { name: /alice@example/ })).toBeVisible();
+    await userEvent.type(picker, "ops");
+    expect(screen.queryByText(/No matching|No eligible/)).toBeNull();
+    expect(screen.getByText("Loading groups…")).toBeVisible();
+    await userEvent.clear(picker);
+    await userEvent.type(picker, "group:ops");
+    expect(screen.getByText("Loading groups…")).toBeVisible();
+    await act(async () => land({ ...LIST, items: found ? ITEMS : [] }));
+    expect(screen.queryByText("Loading groups…")).toBeNull();
+    expect(screen.queryByText(/No matching|No eligible/)).toBeNull();
+    await userEvent.clear(picker);
+    await userEvent.type(picker, "ops");
+    if (found) {
+      expect(screen.getByRole("option", { name: /group:ops/ })).toBeVisible();
+      expect(screen.queryByText(/No matching|No eligible/)).toBeNull();
+    } else {
+      expect(screen.getByText(/No matching/)).toBeVisible();
+    }
+  });
+
+  it("waits for groups from grants after the assignments arrive", async () => {
+    seed("admin");
+    let land!: (value: Awaited<ReturnType<typeof listGrants>>) => void;
+    vi.mocked(listGrants).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    expect(await screen.findByRole("option", { name: /group:ops/ })).toBeVisible();
+    await userEvent.type(picker, "group:network");
+    expect(screen.getByText("Loading groups…")).toBeVisible();
+    await act(async () =>
+      land({
+        rows: [{ subject: "group:network", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+      }),
+    );
+    expect(screen.getByRole("option", { name: /group:network/ })).toBeVisible();
+    expect(screen.queryByText("Loading groups…")).toBeNull();
+  });
+
+  it("stops waiting for a stalled second grant page and keeps the typed group", async () => {
+    seed("admin");
+    vi.mocked(listGrants)
+      .mockResolvedValueOnce({ rows: [], next_cursor: "next" })
+      .mockImplementationOnce(
+        (_id, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+          }),
+      );
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      dialog();
+      const picker = await screen.findByRole("combobox", { name: "Review owner" });
+      await userEvent.click(picker);
+      expect(await screen.findByRole("option", { name: /group:ops/ })).toBeVisible();
+      expect(listGrants).toHaveBeenCalledWith(SCOPE, expect.objectContaining({ cursor: "next" }));
+      await userEvent.type(picker, "group:network");
+      expect(screen.getByText("Loading groups…")).toBeVisible();
+      act(() => deadline.abort());
+      timeout.mockRestore();
+      await waitFor(() => expect(screen.queryByText("Loading groups…")).toBeNull());
+      expect(screen.queryByText(/Could not load members|No matching/)).toBeNull();
+      expect(picker).toHaveValue("group:network");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(assignStewardship).toHaveBeenCalledWith(
+          SCOPE,
+          { kind: "memory", key: "refund-window", agent: "-" },
+          { steward: "group:network", review_every_days: 90 },
+        ),
+      );
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("keeps a typed group usable if the member lookup fails", async () => {
+    seed("admin");
+    vi.mocked(listGrants).mockRejectedValueOnce(new Error("Unavailable"));
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    expect(await screen.findByText(/Could not load members/)).toBeVisible();
+    await userEvent.type(picker, "group:network");
+    expect(screen.queryByText(/Could not load members|Loading groups|No matching/)).toBeNull();
+    expect(picker).toHaveValue("group:network");
+  });
+
+  it("keeps the selected group when the member names arrive after the first arrow press", async () => {
+    seed("admin");
+    let land!: (value: Awaited<ReturnType<typeof listGrants>>) => void;
+    vi.mocked(listGrants).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    const group = await screen.findByRole("option", { name: /group:ops/ });
+    await userEvent.keyboard("{ArrowDown}");
+    expect(picker).toHaveAttribute("aria-activedescendant", group.id);
+    const scroll = vi.spyOn(group, "scrollIntoView");
+    try {
+      await act(async () =>
+        land({
+          rows: [{ subject: "alice@example.com", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+        }),
+      );
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      scroll.mockRestore();
+    }
+    const alice = await screen.findByRole("option", { name: /alice@example.com/ });
+    expect(alice).toBeVisible();
+    // Reflow can put a new option under a stationary pointer after the list scrolls.
+    await act(async () => {
+      alice.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(group).toHaveAttribute("aria-selected", "true");
+    expect(picker).toHaveAttribute("aria-activedescendant", group.id);
+    await userEvent.keyboard("{Enter}");
+    expect(picker).toHaveValue("group:ops");
+  });
+
+  it.each([true, false])("does not submit when the highlighted group disappears (assigned %s)", async (assigned) => {
+    seed("admin");
+    vi.mocked(listGrants).mockResolvedValueOnce({
+      rows: [{ subject: "group:ops", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+    });
+    let land!: (value: StewardshipList) => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(getStewardship).mockResolvedValue(
+      assigned ? { found: true, item: item("refund-window") } : { found: false },
+    );
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    if (assigned) await waitFor(() => expect(picker).toHaveValue("ana@example.com"));
+    await userEvent.click(picker);
+    await userEvent.clear(picker);
+    const group = await screen.findByRole("option", { name: /group:ops/ });
+    await userEvent.keyboard("{ArrowDown}");
+    expect(picker).toHaveAttribute("aria-activedescendant", group.id);
+    await act(async () => land({ ...LIST, items: [item("old", { steward: "group:ops", problem: "group_inactive" })] }));
+    expect(group).not.toBeInTheDocument();
+    expect(picker).not.toHaveAttribute("aria-activedescendant");
+    await userEvent.keyboard("{Enter}");
+    expect(assignStewardship).not.toHaveBeenCalled();
+    expect(picker).toHaveFocus();
+  });
+
+  it.each([true, false])("drops an inactive group on a fresh item read (in queue %s)", async (inQueue) => {
+    seed("admin");
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item("refund-window", { steward: "group:ops", problem: "group_inactive" }),
+    });
+    vi.mocked(listGrants).mockResolvedValueOnce({
+      rows: ["group:ops", "group:network"].map((subject) => ({
+        subject,
+        role: "writer" as const,
+        status: "active" as const,
+        granted_at: "",
+        granted_by: "",
+      })),
+    });
+    if (inQueue) {
+      render(<StewardshipPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for refund-window" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Change owner…" }));
+    } else {
+      vi.mocked(listStewardship).mockRejectedValueOnce(new Error("List not available"));
+      dialog();
+    }
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await waitFor(() => expect(picker).toHaveValue("group:ops"));
+    await userEvent.click(picker);
+    expect(await screen.findByRole("option", { name: /group:network/ })).toBeVisible();
+    expect(screen.queryByRole("option", { name: /group:ops/ })).toBeNull();
+    expect(picker).toHaveValue("group:ops");
+    expect(assignStewardship).not.toHaveBeenCalled();
+  });
+
+  it("waits for the owner count while clearing a server filter", async () => {
+    seed("admin");
+    render(<StewardshipPanel />);
+    const owners = await screen.findByRole("button", { name: "Filter by review owner" });
+    await userEvent.click(owners);
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
+    const problems = screen.getByRole("button", { name: "Problems only" });
+    vi.mocked(listStewardship).mockResolvedValueOnce({ ...LIST, items: [ITEMS[0]] });
+    await userEvent.click(problems);
+    expect(await screen.findByRole("button", { name: "Clear filters" })).toBeVisible();
+    expect(owners).toHaveAccessibleDescription(/0 items assigned to group ops/);
+    let land!: (value: StewardshipList) => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    await userEvent.click(problems);
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+    expect(owners).toHaveAccessibleDescription(/Updating reviews for group ops/);
+    expect(screen.queryByText(/0 items assigned to group ops/)).toBeNull();
+    await act(async () => land(LIST));
+    expect(owners).toHaveAccessibleDescription(/1 item assigned to group ops/);
+    expect(screen.getByRole("button", { name: "on-call-rota" })).toBeVisible();
+  });
+
+  it.each(["filtered", "truncated"])("keeps known group status while supplementing a %s register", async (kind) => {
+    seed("admin");
+    const target = item("team-limit", { state: "overdue" });
+    const partial = {
+      ...LIST,
+      truncated: kind === "truncated",
+      items: [
+        target,
+        item("runbook", { steward: "group:ops", state: "overdue" }),
+        item("retired", { steward: "group:closed", state: "overdue", problem: "group_inactive" }),
+      ],
+    };
+    vi.mocked(getStewardship).mockResolvedValue({ found: true, item: target });
+    vi.mocked(listGrants).mockResolvedValueOnce({
+      rows: ["group:closed", "group:network"].map((subject) => ({
+        subject,
+        role: "writer" as const,
+        status: "active" as const,
+        granted_at: "",
+        granted_by: "",
+      })),
+    });
+    if (kind === "filtered") vi.mocked(listStewardship).mockResolvedValueOnce(LIST);
+    vi.mocked(listStewardship).mockResolvedValueOnce(partial);
+    let finish!: () => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          finish = () => {
+            if (kind === "filtered") reject(new Error("Read timed out"));
+            else resolve({ ...LIST, items: [item("extra", { steward: "group:billing" })] });
+          };
+        }),
+    );
+    render(<StewardshipPanel />);
+    if (kind === "filtered") {
+      const group = await screen.findByRole("group", { name: "State" });
+      await userEvent.click(within(group).getByRole("button", { name: "Overdue" }));
+    }
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for team-limit" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Change owner…" }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Review owner" }));
+    expect(await screen.findByRole("option", { name: /group:network/ })).toBeVisible();
+    const checkKnown = () => {
+      expect.soft(screen.queryByRole("option", { name: /group:ops/ })).not.toBeNull();
+      expect.soft(screen.queryByRole("option", { name: /group:closed/ })).toBeNull();
+    };
+    checkKnown();
+    expect(listStewardship).toHaveBeenCalledTimes(kind === "filtered" ? 3 : 2);
+    await act(async () => finish());
+    if (kind === "truncated") expect(await screen.findByRole("option", { name: /group:billing/ })).toBeVisible();
+    checkKnown();
+  });
+
+  it("reuses the visible groups in the queue when changing an owner", async () => {
+    seed("admin");
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item("refund-window", { assigned_by: "human:ana@example.com" }),
+    });
+    render(<StewardshipPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for refund-window" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Change owner…" }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Review owner" }));
+    expect(screen.getByText(/by ana@example.com/)).toBeVisible();
+    await userEvent.click(await screen.findByRole("option", { name: /group:ops/ }));
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("combobox", { name: "Review owner" })).toHaveValue("group:ops");
+  });
+
+  it.each([true, false])("keeps focus when the last row leaves the owner filter (moved %s)", async (moved) => {
+    seed("admin");
+    vi.mocked(getStewardship).mockResolvedValue({ found: true, item: ITEMS[1] });
+    render(<StewardshipPanel />);
+    const owners = await screen.findByRole("button", { name: "Filter by review owner" });
+    await userEvent.click(owners);
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
+    const row = screen.getByRole("button", { name: "on-call-rota" });
+    row.focus();
+    await userEvent.keyboard("{Enter}");
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await waitFor(() => expect(picker).toHaveValue("group:ops"));
+    await userEvent.clear(picker);
+    await userEvent.type(picker, "ana@example.com");
+    await userEvent.tab();
+    let land!: (value: StewardshipList) => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(row).toHaveFocus());
+    const mine = screen.getByRole("button", { name: "Mine" });
+    if (moved) mine.focus();
+    await act(async () => land({ ...LIST, truncated: true, items: [item("on-call-rota", { agent: "support" })] }));
+    expect(row).not.toBeInTheDocument();
+    await waitFor(() => expect(moved ? mine : owners).toHaveFocus());
+    expect(owners).toHaveAccessibleDescription(/0 items assigned to group ops/);
+    expect(owners).toHaveAccessibleDescription(/first 500/);
+    expect(screen.getByText(/The owner filter checks only these items/)).toBeVisible();
+  });
+
+  it("filters assigned owners separately from the person responsible under Mine", async () => {
+    seed("writer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
+    const owners = screen.getByRole("button", { name: "Filter by review owner" });
+    await userEvent.click(owners);
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(owners).toHaveAccessibleDescription(/1 item assigned to group ops/);
+    expect(within(table).getByText("on-call-rota")).toBeVisible();
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    await userEvent.click(owners);
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "ana@example.com" }));
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).queryByText("on-call-rota")).toBeNull();
+    await userEvent.click(owners);
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "No owner" }));
+    expect(within(table).getByText("sla-hours")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Mine" }));
+    expect(owners).toHaveTextContent("All owners");
+    await waitFor(() =>
+      expect(listStewardship).toHaveBeenLastCalledWith(SCOPE, expect.objectContaining({ mine: true })),
+    );
+  });
+
   it("lists the current person first and lets an admin pick a writer from a later page", async () => {
     seed("admin");
     const owner = {
@@ -256,7 +660,9 @@ describe("the Stewardship tab", () => {
     await userEvent.click(picker);
     const list = await screen.findByRole("listbox", { name: "Review owners" });
     const entries = within(list).getAllByRole("option");
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(5);
+    expect(entries[4]).toHaveTextContent("group:ops");
+    expect(entries[4]).toHaveTextContent("Group");
     expect(entries[0]).toHaveTextContent("o@example.com (you)");
     expect(entries[0]).toHaveTextContent("Admin");
     expect(entries[1]).toHaveTextContent("alice@example.com");
@@ -281,6 +687,85 @@ describe("the Stewardship tab", () => {
     );
   });
 
+  it.each(["key", "history", "review", "menu"])(
+    "keeps focus on the same row's %s across layout changes",
+    async (action) => {
+      const resize = phoneLayout(false);
+      try {
+        seed("writer");
+        render(<StewardshipPanel />);
+        const table = await screen.findByRole("table", { name: "Owners & review dates" });
+        const row = () => within(within(table).getAllByRole("row")[2]);
+        const key = () => row().getByRole("button", { name: "on-call-rota" });
+        const control = () =>
+          action === "key"
+            ? key()
+            : row().getByRole("button", {
+                name:
+                  action === "history"
+                    ? "Review history"
+                    : action === "menu"
+                      ? /Actions for on-call-rota/
+                      : /Review memory on-call-rota/,
+              });
+        control().focus();
+        expect(control()).toHaveFocus();
+        for (const phone of [true, false]) {
+          await resize(phone);
+          expect(row().getAllByRole("cell")).toHaveLength(phone ? 2 : 7);
+          await waitFor(() => expect(control()).toHaveFocus());
+          expect(key().tabIndex).toBe(0);
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("leaves focus with the person when it moves off a row during a layout change", async () => {
+    const resize = phoneLayout(false);
+    try {
+      seed("writer");
+      render(
+        <>
+          <StewardshipPanel />
+          <button type="button">Next panel</button>
+        </>,
+      );
+      const next = screen.getByRole("button", { name: "Next panel" });
+      (await screen.findByRole("button", { name: "on-call-rota" })).focus();
+      await resize(true);
+      next.focus();
+      await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      expect(next).toHaveFocus();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps each owner, review action and history under the item on a phone", async () => {
+    phoneLayout();
+    try {
+      seed("writer");
+      const { container } = render(<StewardshipPanel />);
+      const table = await screen.findByRole("table", { name: "Owners & review dates" });
+      const rows = within(table).getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(4);
+      const cells = within(rows[1]).getAllByRole("cell");
+      expect(cells).toHaveLength(2);
+      expect(cells[0]).toHaveTextContent("on-call-rota");
+      expect(cells[0]).toHaveTextContent("Only lead@example.com sees this under Mine.");
+      expect(within(cells[0]).getByRole("button", { name: /Review memory on-call-rota/ })).toBeVisible();
+      expect(within(cells[0]).getByRole("button", { name: "Review history" })).toBeVisible();
+      expect(within(rows[0]).getByText("No steward")).toBeVisible();
+      expect(within(rows[2]).getByText("Item unavailable")).toBeVisible();
+      expect(within(rows[2]).queryByRole("button", { name: /Review memory/ })).toBeNull();
+      expect(await axeViolations(container)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Fails when the tab draws from anything but its own read, or drops a column of it.
   it("reads on open", async () => {
     seed("admin");
@@ -291,7 +776,7 @@ describe("the Stewardship tab", () => {
     expect(vi.mocked(listStewardship).mock.calls[0][1]).toMatchObject({ mine: false, problemsOnly: false, limit: 500 });
     // The counts cover the namespace, whatever is listed.
     expect(
-      screen.getByText("4 items tracked for review. No review recorded 3 · Item unavailable 1 · No steward 1"),
+      screen.getByText("4 items tracked for review. 3 unreviewed · 1 unavailable · 1 without an owner"),
     ).toBeVisible();
     expect(screen.getByText("Backup owner: lead@example.com")).toBeVisible();
     const rows = within(table).getAllByRole("row").slice(1);
@@ -301,6 +786,7 @@ describe("the Stewardship tab", () => {
     expect(within(rows[0]).getByText("falls to lead@example.com")).toBeVisible();
     // A group by its id, and the agent when the row has one.
     expect(within(rows[1]).getByText("group ops")).toBeVisible();
+    expect(within(rows[1]).getByText("Only lead@example.com sees this under Mine.")).toBeVisible();
     expect(within(rows[1]).getByText("support")).toBeVisible();
     // A missing item says so in place of a state.
     expect(within(rows[2]).getByText("Item unavailable")).toBeVisible();
@@ -346,6 +832,18 @@ describe("the Stewardship tab", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("shows when a group has no personal review assignment", async () => {
+    seed("writer");
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      fallback_steward: "",
+      items: [item("roster", { steward: "group:ops", responsible: "" })],
+    });
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
+    expect(within(table).getByText("No one sees this under Mine.")).toBeVisible();
+  });
+
   // Fails when a filter runs in the browser over the listed rows instead of on the server.
   it("sends Mine and Problems only to the server, and says when nothing matches", async () => {
     seed("writer");
@@ -358,6 +856,7 @@ describe("the Stewardship tab", () => {
     await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
     expect(vi.mocked(listStewardship).mock.calls[1][1]).toMatchObject({ mine: true, problemsOnly: false });
     expect(mine).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Group membership alone/)).toHaveTextContent("backup owner");
     // Items exist, none match: not the empty state.
     expect(await screen.findByRole("button", { name: "Clear filters" })).toBeVisible();
     expect(screen.queryByText("No review owners yet")).toBeNull();
@@ -406,6 +905,9 @@ describe("the Stewardship tab", () => {
     const steward = await within(box).findByRole("combobox", { name: "Review owner" });
     expect(steward).toHaveValue("lead@example.com");
     expect(steward).not.toHaveAccessibleDescription(/group:<id>/);
+    await userEvent.click(steward);
+    expect(within(box).queryByRole("option", { name: /group:ops/ })).toBeNull();
+    expect(listStewardship).toHaveBeenCalledTimes(1);
     await userEvent.clear(steward);
     await userEvent.type(steward, "group:ops");
     expect(within(box).getByText("Choose a person as the backup owner.")).toBeVisible();
@@ -432,7 +934,7 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     expect(
       await screen.findByText(
-        "4 items tracked for review. Overdue 4 · Steward has no writer grant 2 · Nobody to act 2",
+        "4 items tracked for review. 4 overdue · 2 where the owner lacks write access · 2 without an owner who can act",
       ),
     ).toBeVisible();
     cleanup();
@@ -443,7 +945,7 @@ describe("the Stewardship tab", () => {
     });
     seed("admin");
     render(<StewardshipPanel />);
-    expect(await screen.findByText("4 items tracked for review. Overdue 4")).toBeVisible();
+    expect(await screen.findByText("4 items tracked for review. 4 overdue")).toBeVisible();
   });
 
   // Fails when a write made from the memory drawer over the tab leaves the register as it

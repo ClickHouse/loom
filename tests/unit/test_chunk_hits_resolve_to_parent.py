@@ -92,12 +92,24 @@ def test_handler_puts_the_parent_on_the_wire_at_every_conversion() -> None:
 
 
 class _CH:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = rows
+    def __init__(
+        self, rows: list[dict[str, Any]], classes: dict[str, list[str]] | None = None
+    ) -> None:
+        self.rows, self.classes = rows, classes or {}
         self.calls: list[dict[str, Any]] = []
+        self.sqls: list[str] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         self.calls.append(params or {})
+        self.sqls.append(sql)
+        if "FROM loom.memory_embeddings FINAL" in sql:
+            # the read of the chunks' parent classes (`with_parent_classes`)
+            keys = (params or {})["keys"]
+            return [
+                {"memory_key": k, "parent_classes": c, "parent_unattested_external": 0}
+                for k, c in self.classes.items()
+                if k in keys
+            ]
         return self.rows
 
 
@@ -144,6 +156,58 @@ async def test_memory_get_resolves_a_memory_set_chunk_id(monkeypatch: pytest.Mon
     # the read asked loom.memory_chunks for the whole session id, not "memory.set"
     assert ch.calls[0]["sid"] == "memory.set:lesson_0c5d"
     assert (ch.calls[0]["lo"], ch.calls[0]["hi"]) == (0, 1)
+
+
+def _chunk(index: int, parent: str, trace: str = "") -> dict[str, Any]:
+    return {
+        "chunk_index": index,
+        "content": f"passage {index}",
+        "parent_memory_key": parent,
+        "embedding_dim": 2,
+        "source_url": trace,
+    }
+
+
+_PARENTS = {"own": ["asserted"], "said": ["extracted"], "copied": ["asserted", "imported"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "served"),
+    [
+        ([_chunk(0, "own", "memory.set:own"), _chunk(1, "said")], ""),
+        ([_chunk(0, "copied"), _chunk(1, "own")], "imported"),
+        # a neighbour copied from outside Loom makes the passage copied
+        ([_chunk(0, "own"), _chunk(1, "fetched")], "external"),
+        # an OKF import's chunk, or one an evidence import stored with its default
+        # source, under a parent written in Loom
+        ([_chunk(0, "own", "okf:sessions/s.md")], "imported"),
+        ([_chunk(0, "own", "okf-import")], "imported"),
+        # a chunk whose parent the read finds no live row of, or that names none
+        ([_chunk(0, "gone")], "imported"),
+        ([_chunk(0, "")], "imported"),
+    ],
+)
+async def test_memory_get_of_a_chunk_names_the_class_of_its_passage(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], served: str
+) -> None:
+    """A chunk's passage, its neighbours included, names the copied class of the strictest
+    of its chunks' parents and traces: the chunk read selects each chunk's trace, and one
+    keyed read after it names the classes of the parent keys it returned."""
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers as M
+
+    ch = _CH(rows, {**_PARENTS, "fetched": ["external"]})
+    monkeypatch.setattr(M, "get_client", lambda: ch)
+    out = await M._get_chunk_with_neighbors(
+        MemoryGetInput(org="o", namespace="n", agent="a", memory_key="chunk:s1:0")
+    )
+    assert out.found is True and out.source_class == served
+    chunk_sql, *class_sql = ch.sqls
+    assert "source_url" in chunk_sql and "memory_embeddings" not in chunk_sql
+    parents = sorted({r["parent_memory_key"] for r in rows} - {""})
+    assert [c["keys"] for c in ch.calls[1:]] == ([parents] if parents else [])
+    assert all("groupUniqArray(source_class) AS parent_classes" in sql for sql in class_sql)
 
 
 # ------------------------------------------------------------- bulk_get

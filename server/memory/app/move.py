@@ -202,6 +202,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
         char_limit=source.char_limit,
         sensitivity=str(getattr(source, "sensitivity", "") or ""),  # type: ignore[arg-type]
         classify=False,
+        wait_for_verdict=True,  # the move reads whether the row merged, and into which
     )
 
 
@@ -487,7 +488,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         # holds at the new key, which belong to that row's claim.
         with (
             org_quota.retiring(0 if input.keep_redirect else 1),
-            review_policy.replacing(),
+            review_policy.require_publication(),
             _conflicts.renaming(source.memory_key),
             state_writer(RESERVED),
             # A moved hypothesis keeps the status it carries.

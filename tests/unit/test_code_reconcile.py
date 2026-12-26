@@ -135,7 +135,7 @@ async def test_worker_reconcile_is_interval_gated_and_writes_the_state_row(monke
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 3600)
-    # the dependents drain (default on) has its own test in
+    # the reconcile's dependents step (default on) has its own tests in
     # test_code_ingest_dependents.py; this one is about the interval gate
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
 

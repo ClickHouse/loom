@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, jobs, leases, pg
+from server.core import governance_journal, jobs, leases, pg, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -240,10 +240,11 @@ async def _promotion_admission(
                 floor = await shared_repo.newest_shared_vector_version(
                     source.org, source.namespace, target_key
                 )
-        publication = await stack.enter_async_context(
-            refusals.source_publication(get_client(), source, target_key)
-        )
-        yield _Held(publication, source, floor)
+        async with refusals.source_publication(get_client(), source, target_key) as publication:
+            yield _Held(publication, source, floor)
+        if pg.enabled():
+            # The head committed as the publication closed, before the claim's release.
+            request_work.note_accepted()
 
 
 async def _write_shared(
@@ -625,6 +626,8 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
                 # Under the promotions' claim, reading what a promotion before it wrote.
                 await stack.enter_async_context(_definition_claim(input.org, input.namespace))
             retired = await _retire_head(input, definition=definition, bound_s=bound_s)
+            if retired is not None:
+                request_work.note_accepted()
         if retired is None:
             # No live head, so no commit: nothing is recorded, as on ClickHouse.
             governance_journal.removed_nothing()

@@ -55,23 +55,33 @@ test("the session rule's root is named once in the shell, for the children start
   const tmp = folder(t);
   const envFile = path.join(tmp, "session-env.sh");
   const root = { base: tmp, id: "0b5f0a2e-6c1d-4e8f-9a3b-7c2d1e0f4a5b" };
+  const kept = { root, protected: false };
   const opts = { env: { CLAUDE_ENV_FILE: envFile }, platform: "linux", client: "claude-code" };
-  assert.equal(exportProtection(root, opts), true);
-  assert.equal(exportProtection(root, opts), true);
+  assert.equal(exportProtection(kept, opts), true);
+  assert.equal(exportProtection(kept, opts), true);
   assert.equal(
     fs.readFileSync(envFile, "utf8"),
-    `export LOOM_SESSION_PROTECTION='${root.id}'  # loom: session protection root\n`,
+    `export LOOM_SESSION_PROTECTION_ROOT='${root.id}'  # loom: session protection root\n`,
   );
-  // Nothing under Codex, on Windows, with no file or for no root.
+  // A start whose state could not be kept names it unkept, which its children read flagged.
+  assert.equal(exportProtection({ root: null, protected: true }, opts), true);
+  assert.equal(
+    fs.readFileSync(envFile, "utf8").split("\n").at(-2),
+    "export LOOM_SESSION_PROTECTION_ROOT='unkept'  # loom: session protection root",
+  );
+  // Nothing is due under Codex, on Windows, with no file, or where no root is kept.
   for (const other of [
     { ...opts, client: "codex" },
     { ...opts, platform: "win32" },
     { ...opts, env: {} },
   ]) {
-    assert.equal(exportProtection(root, other), false);
+    assert.equal(exportProtection(kept, other), true);
   }
-  assert.equal(exportProtection(null, opts), false);
-  assert.equal(exportProtection({ base: tmp, id: "x'; rm -rf ~; '" }, opts), false);
+  assert.equal(exportProtection({ root: null, protected: false }, opts), true);
+  // A value the shell would run, or a file that cannot be written: the children would start clean.
+  assert.equal(exportProtection({ root: { base: tmp, id: "x'; rm -rf ~; '" }, protected: false }, opts), false);
+  const unwritable = { ...opts, env: { CLAUDE_ENV_FILE: path.join(tmp, "missing", "env.sh") } };
+  assert.equal(exportProtection(kept, unwritable), false);
 });
 
 test("the run id line quotes the id and is marked as Loom's", () => {

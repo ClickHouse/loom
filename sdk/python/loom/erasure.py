@@ -25,6 +25,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from loom._not_applied import not_applied, not_applied_error
+from loom.errors import LoomError, NotAppliedError
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -224,6 +225,29 @@ def search_commands(forms: Sequence[str]) -> str:
     return _SEARCH_SCRIPT + "".join(f"search {_quoted(f)}\n" for f in forms if _printable(f))
 
 
+# The words of a one-document Remove (`suppressions_remove` with `address`), the same on
+# the dashboard and the CLI: what letting the document back does, asked before it runs.
+REMOVE_DIALOG = (
+    "Loom keeps this document out while its source's version holds the erased person's "
+    "identifiers or names, and stores it again by itself at its next sync once they are "
+    "gone. Letting it back now stores it at its next sync as it then reads, the person's "
+    "identifiers and names included, unless another erasure's entry also holds it, which "
+    "Check a link names. Agree this with your privacy owner first."
+)
+# The server's refusal of a one-document Remove confirmed with the entry id, which a
+# server that does not know `address` would take as a removal of the whole entry.
+CONFIRM_IS_ENTRY_ID = (
+    "A one-document Remove is confirmed with the document's address, not the entry id: "
+    "send the address as confirm. Nothing was removed."
+)
+# A server a release behind does not know `address`: it refuses the address as the
+# confirmation (`CONFIRM_REQUIRED`) and removes nothing.
+N1_REMOVE_WORDS = "This server cannot remove one document yet; nothing was removed."
+# An entry's `documents_held_out` the server could not read (null), the same on the
+# dashboard and the CLI: never shown as no document kept out whole.
+HELD_OUT_UNREAD = "documents kept out whole not counted (the count could not be read)"
+
+
 def _added(values: Sequence[str], more: Sequence[str]) -> list[str]:
     """`values` then each of `more` not already among them, order kept."""
     out: list[str] = []
@@ -391,9 +415,11 @@ class ErasureClient:
         preview_sha256: str = "",
     ) -> dict[str, Any]:
         """Submit an erasure request. Returns the request payload with steps. `reference`
-        is the request's ticket id, which status and list show; never the person's name
-        or email. `preview_sha256`, for scope_type speaker only, is the hash the speaker
-        preview answered (`request_speaker_from_preview` sends it from a saved preview)."""
+        is the request's ticket id, which status and list show and which the admins of a
+        legal hold's namespace read while the hold keeps a document the erasure reaches;
+        never the person's name or email. `preview_sha256`, for scope_type speaker only, is
+        the hash the speaker preview answered (`request_speaker_from_preview` sends it from
+        a saved preview)."""
         payload = {
             "org": self._agent.org,
             "scope_type": scope_type,
@@ -422,8 +448,9 @@ class ErasureClient:
         """Erase the words a speaker preview answered: posts
         `speaker_request_from_preview(...)`. The answer is `in_progress`; follow it with
         `status`. PRECONDITION_FAILED `preview_stale` when the person's words in a
-        selected document or an added row changed since the preview, or the preview holds
-        an added row the caller may not read: preview again. OVERLOADED
+        selected document or an added row changed since the preview, the preview holds
+        an added row the caller may not read, or the preview expired or was made before an
+        upgrade: preview again. OVERLOADED
         `rollout_incomplete` until every server runs a version that erases a person the
         way this one does: try again in a minute."""
         body = speaker_request_from_preview(
@@ -640,21 +667,42 @@ class ErasureClient:
         return await self._agent.transport.post("/v1/erasure.suppressions_list", payload)
 
     async def suppressions_remove(
-        self, *, namespace: str, entry_id: str, confirm: str
+        self, *, namespace: str, entry_id: str, confirm: str, address: str | None = None
     ) -> dict[str, Any]:
         """Stop keeping one erased person's words out of `namespace`'s later syncs.
         `confirm` is the entry id again. Documents already rewritten stay as they are;
         the answer's `returns` says what comes back. `removed` is False for an entry
-        already removed."""
-        return await self._agent.transport.post(
-            "/v1/erasure.suppressions_remove",
-            {
-                "org": self._agent.org,
-                "namespace": namespace,
-                "entry_id": entry_id,
-                "confirm": confirm,
-            },
-        )
+        already removed.
+
+        With `address` (a link or a stored address), let only that document back in at
+        its next sync: `confirm` is the address again, which the server compares with
+        it. The entry id as `confirm` raises ValueError (`CONFIRM_IS_ENTRY_ID`) before
+        any request, since a server a release behind would remove the whole entry; that
+        server's refusal of the address (`CONFIRM_REQUIRED`) raises `NotAppliedError` in
+        `N1_REMOVE_WORDS`, nothing removed: resending with the entry id would remove the
+        whole entry."""
+        body = {
+            "org": self._agent.org,
+            "namespace": namespace,
+            "entry_id": entry_id,
+            "confirm": confirm,
+        }
+        if address is None:
+            return await self._agent.transport.post("/v1/erasure.suppressions_remove", body)
+        if confirm == entry_id:
+            raise ValueError(CONFIRM_IS_ENTRY_ID)
+        try:
+            return await self._agent.transport.post(
+                "/v1/erasure.suppressions_remove", {**body, "address": address}
+            )
+        except LoomError as e:
+            if e.code != "CONFIRM_REQUIRED":
+                raise
+            # The request id finds the refusal in the server's ledger. The older server's
+            # detail stays behind: its message asks for the entry id as the confirmation.
+            err = NotAppliedError(N1_REMOVE_WORDS, ("address",))
+            err.request_id, err.status = e.request_id, e.status
+            raise err from e
 
     # Last in the class: below it `list` names this method in annotations.
     async def list(
@@ -677,4 +725,13 @@ class ErasureClient:
         return await self._agent.transport.post("/v1/erasure.list", payload)
 
 
-__all__ = ["CHAT_KIND", "ErasureClient", "ExportPages", "speaker_request_from_preview"]
+__all__ = [
+    "CHAT_KIND",
+    "CONFIRM_IS_ENTRY_ID",
+    "HELD_OUT_UNREAD",
+    "N1_REMOVE_WORDS",
+    "REMOVE_DIALOG",
+    "ErasureClient",
+    "ExportPages",
+    "speaker_request_from_preview",
+]

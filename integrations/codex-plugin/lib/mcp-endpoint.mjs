@@ -41,11 +41,15 @@ export function parseToolset(value) {
   return known ? parts.join("+") : null;
 }
 
+/** `includePerItem` of an endpoint whose `include_per_item` is none of `own`,
+ *  `false` and `true`. */
+export const INVALID_PER_ITEM = "invalid";
+
 /** A complete endpoint, its control-plane base and the explicitly requested roster.
  *  Missing/unknown toolsets use the server's setting, which the client cannot infer.
  *  `includePerItem` is what the connection's automatic reads ask of per-item
  *  content (`?include_per_item=`, beside `toolset`): true, false or "own", null
- *  where the URL names none or another value. */
+ *  where the URL names none, INVALID_PER_ITEM where it names another value. */
 export function parseEndpoint(value) {
   try {
     const text = String(value || "").trim();
@@ -71,7 +75,7 @@ export function parseEndpoint(value) {
       schemaProfile,
       mode,
       includePerItem: url.searchParams.has("include_per_item")
-        ? perItemValue(url.searchParams.get("include_per_item"))
+        ? (perItemValue(url.searchParams.get("include_per_item")) ?? INVALID_PER_ITEM)
         : null,
     };
   } catch {

@@ -19,6 +19,7 @@ from server.memory.app import copy_ops as copy_ops
 from server.memory.app import ops as ops
 from server.memory.store import MemoryRow
 from server.operations.base import Role
+from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.single_user import NOT_LOCAL, serve
 
 _MID = "11111111-1111-1111-1111-111111111111"
@@ -58,6 +59,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         return None
 
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _insert)
+    unlabelled_copies(monkeypatch)
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _documented)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", _noop)
     monkeypatch.setattr("server.observability.audit.emit", _noop)

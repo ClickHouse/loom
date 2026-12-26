@@ -143,7 +143,8 @@ async def user_facts(
 ) -> list[dict[str, Any]]:
     """The user's current facts, most confident and most recently changed first, at
     most `limit`; each dated by when it became true, else when it last changed, with
-    its writer (`actor`) and `version`, whom a builder's model call is for. Under
+    its writer (`actor`), `version` and label columns: whom a builder's model call is for,
+    and what `labels.derive_from` reads. Under
     Postgres only those the authority still serves at the version read
     (`lifecycle.served_rows`): a change ClickHouse has not published (a delete, a
     rewrite, a status, a label, a redaction) is not sent to the model."""
@@ -160,7 +161,7 @@ async def user_facts(
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, org, namespace, agent, user_id, session_id,
-               memory_key, value, actor, version, redacted_at,
+               memory_key, value, actor, version, redacted_at, label_set_id, reach_removed,
                toString(coalesce(valid_at, updated_at)) AS since
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -186,23 +187,26 @@ async def sources_digest(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> tuple[str, int]:
-    """The user's sources digest and count now; ('', 0) when there are none. A fact
-    compared with the digest the profile was built at, which the worker reads over every
-    source: it is read by the namespace's names alone, and serves no source."""
+    """The user's sources digest and count now; ('', 0) when there are none. It is
+    compared with the digest a profile was built at, so it reads what the worker builds
+    from (`users_behind`, `user_facts`): the namespace's own rows, whichever labelled rows
+    the caller may read beside them. It serves no source."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "uid": user_id, "types": STRUCTURED_TYPES}
-    sql = await label_scope.filled(
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "uid": user_id,
+        "types": STRUCTURED_TYPES,
+    }
+    row = await ch.query_one(
         f"""
         SELECT {SOURCES_DIGEST} AS digest, count() AS n
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND /*key*/
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND user_id = {{uid:String}} AND {CURRENT_FACTS}{scope_and(scope, params)}
         """,
-        params,
-        org=org,
-        targets=[namespace],
+        params=params,
     )
-    row = await ch.query_one(sql, params=params)
     if not row or not int(row["n"]):
         return "", 0
     return str(row["digest"]), int(row["n"])

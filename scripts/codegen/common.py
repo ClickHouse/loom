@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -18,11 +18,12 @@ from typing import TYPE_CHECKING, Any, get_args
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
+    from server.core.refusals import Refusal
     from server.operations.base import Operation
 
 ROOT = Path(__file__).resolve().parents[2]
 
-_WORD_SPLIT = re.compile(r"[._\-\s]+")
+_WORD_SPLIT = re.compile(r"[._\-+\s]+")
 _NON_IDENT = re.compile(r"[^A-Za-z0-9_]")
 # A Markdown code span: a run of backticks up to the next run of the same length.
 CODE_SPAN = r"(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
@@ -177,6 +178,22 @@ def stores_content_ops() -> list[str]:
     return sorted(op.name for op in ALL_OPERATIONS if op.stores_content)
 
 
+def reason_classes(rows: Sequence[Refusal] | None = None) -> dict[str, str]:
+    """Each refusal reason with an SDK class of its own (`server.core.refusals`), with that
+    class, sorted by reason. A class extends the class of one code, so a row whose code is
+    another raises ValueError: the SDKs would raise a class the code does not answer."""
+    from server.core.refusals import REFUSALS, SDK_CLASS_CODES
+
+    out: dict[str, str] = {}
+    for row in REFUSALS if rows is None else rows:
+        if not row.sdk_class:
+            continue
+        if SDK_CLASS_CODES[row.sdk_class] != row.code:
+            raise ValueError(f"{row.reason}: {row.sdk_class} cannot carry code {row.code}")
+        out[row.reason] = row.sdk_class
+    return dict(sorted(out.items()))
+
+
 # How `APPLIED_FIELDS` writes a field of each item of a request's `entries` list.
 _EACH_ENTRY = "entries[]."
 
@@ -263,17 +280,39 @@ def reply_chars_max() -> int:
     return REPLY_CHARS_WIRE_MAX
 
 
+def contract_fields(op: Operation) -> tuple[str, ...]:
+    """The request fields of an op with a contract that a server a release behind names
+    in `ignored_args`, sorted: every top-level input field but those `ignored_args` never
+    names (the identity and transport keys, `arguments.CARRIED_KEYS`) and those marked
+    deprecated, which a server accepts and may name while they go. A required field stays:
+    a server a contract behind does not know one that a contract rise added, and names it."""
+    from server.operations.arguments import CARRIED_KEYS, wire_fields
+
+    return tuple(
+        sorted(
+            name
+            for name, info in wire_fields(op.input_model).items()
+            if not info.deprecated and name not in CARRIED_KEYS
+        )
+    )
+
+
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each
     entry's), each proof is one of its output's, and a field of each entry names a proof,
     since a server that does not know it drops it without naming it. ValueError names the
-    first entry that is not so. After the table's rows, every op whose input takes
-    `ReplyResume` gets `reply_offset` with no proof (a continuation a server a release
-    behind serves from the start names it in `ignored_args`), and every content read
-    (`Operation.returns_content`) gets `"audience": "audience"` (its answer echoes the
-    audience it was read for)."""
-    from server.operations.applied_fields import APPLIED_FIELDS
+    first entry that is not so, and the first field of `UNCHECKED_CONTRACT_FIELDS` that is
+    not one of the `contract_fields` of an op with a contract, that its row checks, or that
+    gives no reason. After the table's rows, every op whose input takes `ReplyResume` gets
+    `reply_offset` with no proof (a continuation a server a release behind serves from the
+    start names it in `ignored_args`), every content read (`Operation.returns_content`)
+    gets `"audience": "audience"` (its answer echoes the audience it was read for), and
+    every op with a contract gets each of its `contract_fields` the row does not hold and
+    `UNCHECKED_CONTRACT_FIELDS` does not name, with no proof: a server a release behind
+    names a field of a pinned op it does not know in `ignored_args`, so a client raises for
+    every such field that went unapplied, whatever the server table says."""
+    from server.operations.applied_fields import APPLIED_FIELDS, UNCHECKED_CONTRACT_FIELDS
     from server.operations.content import returns_content
     from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
     from server.operations.reply_shape import ReplyResume
@@ -292,12 +331,29 @@ def applied_fields() -> dict[str, dict[str, str]]:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
+    for name, fields in UNCHECKED_CONTRACT_FIELDS.items():
+        where, op = "UNCHECKED_CONTRACT_FIELDS:", OPERATIONS_BY_NAME.get(name)
+        if op is None or not op.contract:
+            raise ValueError(f"{where} {name} is no op with a contract")
+        for field, reason in fields.items():
+            if field not in contract_fields(op):
+                raise ValueError(f"{where} {name} has no contract field {field}")
+            if field in APPLIED_FIELDS.get(name, {}):
+                raise ValueError(f"{where} APPLIED_FIELDS checks {name} {field}")
+            if not reason:
+                raise ValueError(f"{where} {name} {field} gives no reason")
     table = {name: dict(fields) for name, fields in APPLIED_FIELDS.items()}
     for op in sorted(ALL_OPERATIONS, key=lambda op: op.name):
         if issubclass(op.input_model, ReplyResume):
             table.setdefault(op.name, {})["reply_offset"] = ""
         if returns_content(op):
             table.setdefault(op.name, {})["audience"] = "audience"
+        if op.contract:
+            row = table.setdefault(op.name, {})
+            unchecked = UNCHECKED_CONTRACT_FIELDS.get(op.name, {})
+            for field in contract_fields(op):
+                if field not in unchecked:
+                    row.setdefault(field, "")
     return table
 
 

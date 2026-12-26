@@ -16,11 +16,13 @@ from server.core import bm25
 from server.core.ch import sequential_reads
 from server.core.cursors import decode_cursor, encode_cursor
 from server.core.errors import AuthInsufficientError
+from server.core.ifc import copied_class
 from server.core.naming import named
 from server.knowledge.app.evidence_recall import recall_page
 from server.knowledge.app.session_reach import session_reach
 from server.memory.api.models_temporal import MemoryRecallInput, MemoryRecallOutput, _RecallTurn
 from server.memory.domain import recall as svc
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
 
@@ -109,6 +111,8 @@ async def handle_memory_recall(input: MemoryRecallInput) -> MemoryRecallOutput:
                 content=shown,
                 truncated=truncated,
                 matched_tokens=int(r.get("matched") or 0),
+                # A turn kept before turns stored a class names none: read as copied.
+                source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
             )
         )
 

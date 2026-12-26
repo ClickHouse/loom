@@ -49,6 +49,7 @@ from server.knowledge.domain.mcp_worker_source import WORKER_COPIES, copied_at
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import sources as store
 from server.knowledge.store.documents import DocumentRow, PageDocument
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -122,7 +123,7 @@ class _Copy:
             kind=source_fields.origin_kind(
                 meta, worker_copy=True, mcp_copy=self.resource is not None
             ),
-            document_id=_text(meta.get("source_document_id")),
+            document_id=_text(meta.get(source_fields.DOCUMENT_ID_KEY)),
             synced_at=self.synced_at(detail),
             uploaded_by=_text(meta.get("source_worker_subject")),
         )
@@ -201,7 +202,7 @@ def _worker_copies(reads: Iterable[_Read], writers: Writers) -> list[tuple[_Copy
         if (c := _copy_of(r)) is None:
             continue
         actor, meta = writers.get((c.namespace, c.uri), ("", {}))
-        if actor == SYNC_WORKER_ACTOR and _text(meta.get("source_document_id")):
+        if actor == SYNC_WORKER_ACTOR and _text(meta.get(source_fields.DOCUMENT_ID_KEY)):
             out.append((c, meta))
     return out
 
@@ -295,7 +296,7 @@ async def _written(org: str, rows: Sequence[tuple[_Read, str, dict[str, Any]]]) 
                 read=r,
                 name=name,
                 kind=source_fields.origin_kind(meta),
-                document_id=_text(meta.get("source_document_id"))
+                document_id=_text(meta.get(source_fields.DOCUMENT_ID_KEY))
                 or _text(meta.get("ingested_from")),
                 state=state,
             )
@@ -388,9 +389,9 @@ async def of_document(
     same sync state, so the hit and the read of its document name the same origin. None
     for a document no source wrote, which reads nothing."""
     stored = (row.namespace, row.source_uri)
-    read = _Read(
-        namespace, source_uri, stored if mirrored else None, tuple(row.tags), row.source_class
-    )
+    # The class a hit of the document names (`search._provenance`), so both read one origin.
+    named = fenced_class(row.source_class)
+    read = _Read(namespace, source_uri, stored if mirrored else None, tuple(row.tags), named)
     origin = (await _origins(org, [read], {stored: (row.actor, metadata)})).get(read)
     return origin[0] if origin is not None else None
 

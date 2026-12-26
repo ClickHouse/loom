@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -1576,6 +1577,74 @@ async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
         return await _matched_many_postgres(conn, probes)
 
 
+# The texts `refused_whole_texts` hashes between two yields to the event loop: a page's
+# hashes hold the loop for one such stretch at a time, and a caller's time bound can
+# cut them.
+# not a setting: it bounds how long the event loop is held, never what is answered.
+_HASHED_AT_ONCE = 100
+
+
+async def refused_whole_texts(
+    ch: _CHClient, org: str, ns: str, texts: Sequence[tuple[str, str]]
+) -> list[bool]:
+    """For each `(user_id, text)`, whether the refusal scopes of that user in `ns` hold
+    `text` as a whole deleted value: the `value` fingerprint a deletion records a row
+    under, in the scopes `_IN_SCOPES` reads, a point deletion's among them. An exact
+    lookup, for a read: no run of a text is hashed and no size or anchor is read, so a
+    text that respells or only contains a deleted one is not held here, though the
+    write fence refuses it. Each text is hashed once, the event loop yielded every
+    `_HASHED_AT_ONCE` of them. One ClickHouse statement for every text, and one more
+    for each further 64 KB of fingerprints or of user ids; under Postgres one
+    connection, and one statement for each `_PG_PAIRS` pairs of user and fingerprint.
+    It takes no lease, lock or transaction and does not wait on an unfinished
+    erasure."""
+    if not texts:
+        return []
+    # Where each digest stands in `texts`: under its user, and under any user.
+    own: dict[tuple[str, str], list[int]] = {}
+    shared: dict[str, list[int]] = {}
+    for at, (user, text) in enumerate(texts):
+        if at and at % _HASHED_AT_ONCE == 0:
+            await asyncio.sleep(0)
+        digest = sha256_value(text)
+        own.setdefault((user, digest), []).append(at)
+        shared.setdefault(digest, []).append(at)
+    users = sorted({user for user, _ in own})
+    # Each scope that holds one of the digests, as `_HOLDER` names it.
+    held: list[tuple[str, str, str]] = []
+    if pg.enabled():
+        pairs: dict[_Pair, bool] = {(user, ("value", 0, digest)): True for user, digest in own}
+        every = {("namespace", "")} | {
+            (kind, user) for kind in ("identity", "erased_identity", "user_id") for user in users
+        }
+        async with pg.connection() as conn:
+            for chunk in _chunked(pairs):
+                legs = _legs(pairs, chunk, every, width=3)
+                for r in await conn.fetch(_PG_CANDIDATES, org, ns, *legs):
+                    held.append((str(r["held_kind"]), str(r["holder"]), str(r["digest"])))
+    else:
+        with sequential_reads():
+            for uids in chunks(users):
+                among = set(uids)
+                asked = {("value", 0, digest) for user, digest in own if user in among}
+                for batch in chunks(sorted(asked)):
+                    rows = await ch.query_all(
+                        f"SELECT DISTINCT {_HOLDER}, toString(digest) AS hash {_IN_SCOPES} "
+                        "AND (kind, memory_refusals.units, digest) IN "
+                        "{candidates:Array(Tuple(String,UInt32,FixedString(64)))}",
+                        params={"org": org, "ns": ns, "uids": uids, "candidates": batch},
+                    )
+                    held += [(str(r["held_kind"]), str(r["holder"]), str(r["hash"])) for r in rows]
+    refused = [False] * len(texts)
+    for held_kind, holder, digest in held:
+        # The namespace's own scope reaches every user, any other scope its holder
+        # (`_reached`, for a probe that is not erasure-only).
+        places = shared.get(digest) if held_kind == "namespace" else own.get((holder, digest))
+        for at in places or ():
+            refused[at] = True
+    return refused
+
+
 async def without_forgotten[T](
     ch: _CHClient, items: Sequence[T], rows: Sequence[Mapping[str, Any]]
 ) -> tuple[list[T], list[T]]:
@@ -1652,7 +1721,7 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                 )
 
 
-def _holds(head: Mapping[str, Any], digest: str) -> bool:
+def holds(head: Mapping[str, Any], digest: str) -> bool:
     """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
     verification, a restore) or as its text holds it (every write), which differ where
     the JSON column does not render the object as written. Never the head's stored hash:
@@ -1697,7 +1766,7 @@ async def _embedding_sources(
         if (
             head is not None
             and head.get("tombstoned_at") is None
-            and _holds(head, digest)
+            and holds(head, digest)
             and row.get("status", "active") == head.get("status", "active")
         ):
             accepted.append(row)

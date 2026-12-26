@@ -386,7 +386,7 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `run_id` | `str` | `''` | The run whose reads and report are listed; "" or "-" names none. |
-| `request_id` | `str` | `''` | List what this one request served instead of a run: the id its answer carried. |
+| `request_id` | `str` | `''` | List what this one request served instead of a run, by the id its answer carried: your own receipts, and every reader's where you administer the namespace. |
 | `namespaces` | `list[str]` | *(computed)* | Also list what the run was served from these namespaces (`@me` is the end user's personal collection). |
 | `include_content` | `bool` | `False` | True adds, to each revision, the text the run was served where the history still holds it (`match`, `served`) and, to each item, what it says now (`now`); at most 200 items. |
 | `keys` | `list[str]` | *(computed)* | Only the items with these keys (memory keys, document URIs, skill names), at most 200; empty lists every item. |
@@ -395,7 +395,7 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id; `items` is then empty. |
+| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id that is the caller's to list; `items` is then empty. |
 | `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a version the record holds for the item), `not_recorded` (reported, no record: not… |
 | `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all (200 with `include_content`), and 32 recorded (content hash, version) pairs of each: those of the version its report… |
 | `coverage` | `Coverage \| None` | What the answer covers and every reason it may be incomplete: a run with no receipt is never `complete`, so an empty list is not read as "nothing was served". |

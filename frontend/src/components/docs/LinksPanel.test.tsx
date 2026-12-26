@@ -113,21 +113,14 @@ describe("LinksPanel", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reads no links until it is opened, then the default view with `links: {}` and one line of text", async () => {
+  it("reads no links until it is opened, then the default view with `links: {}` and the graph alone", async () => {
     const fetchMock = stubGet(byAuthority);
     render(<LinksPanel place={PLACE} sourceUri={URI} />);
     expect(linkReads(fetchMock)).toEqual([]);
     await openLinks();
     await screen.findByText("Batch price lookups");
     expect(linkReads(fetchMock)).toEqual([
-      {
-        include_per_item: true,
-        org: "acme",
-        namespace: "team",
-        source_uri: URI,
-        links: {},
-        lines: { start: 1, end: 1 },
-      },
+      { include_per_item: true, org: "acme", namespace: "team", source_uri: URI, links: {}, fields: ["source_uri"] },
     ]);
   });
 
@@ -183,7 +176,10 @@ describe("LinksPanel", () => {
   });
 
   it("shows a node's cut at a limit and reads on with its `next` as given, the focus going to the row it added; a hub is not expanded", async () => {
-    const more = { op: "knowledge.get", arguments: { namespace: "team", source_uri: URI, links: { cursor: "c1" } } };
+    const more = {
+      op: "knowledge.get",
+      arguments: { namespace: "team", source_uri: URI, links: { cursor: "c1" }, fields: ["source_uri"] },
+    };
     const hubNext = {
       op: "knowledge.get",
       arguments: { namespace: "team", source_uri: "big.md", links: { depth: 1 } },
@@ -215,12 +211,7 @@ describe("LinksPanel", () => {
     expect(showMore).toHaveAccessibleDescription("More links");
     await userEvent.click(showMore);
     await screen.findByText("Cart spec");
-    expect(linkReads(fetchMock).at(-1)).toEqual({
-      ...more.arguments,
-      include_per_item: true,
-      org: "acme",
-      lines: { start: 1, end: 1 },
-    });
+    expect(linkReads(fetchMock).at(-1)).toEqual({ ...more.arguments, include_per_item: true, org: "acme" });
     expect(rows()).toHaveLength(2);
     expect(screen.queryByText("More links")).toBeNull();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
@@ -250,7 +241,7 @@ describe("LinksPanel", () => {
   it("reads on past the node cap from the graph's `next`, the focus on Show more until its cut is gone", async () => {
     const call = (cursor: string) => ({
       op: "knowledge.get",
-      arguments: { namespace: "team", source_uri: URI, links: { cursor }, fields: ["source_uri", "graph"] },
+      arguments: { namespace: "team", source_uri: URI, links: { cursor }, fields: ["source_uri"] },
     });
     const capped = (next: string) => ({ truncated: true, cut: { reason: "nodes" as const, next: call(next) } });
     const first = graphOf([node("a.md", "Alpha")], [edge("a.md", "references")], capped("n1"));
@@ -266,12 +257,7 @@ describe("LinksPanel", () => {
     expect(showMore).toHaveAccessibleDescription("Stopped at the node limit.");
     await userEvent.click(showMore);
     await screen.findByText("Beta");
-    expect(linkReads(fetchMock).at(-1)).toEqual({
-      ...call("n1").arguments,
-      include_per_item: true,
-      org: "acme",
-      lines: { start: 1, end: 1 },
-    });
+    expect(linkReads(fetchMock).at(-1)).toEqual({ ...call("n1").arguments, include_per_item: true, org: "acme" });
     // The page left a cut: its Show more stays, and keeps the focus.
     expect(showMore).toHaveFocus();
     await userEvent.click(showMore);
@@ -342,15 +328,44 @@ describe("LinksPanel", () => {
     await vi.waitFor(() => expect(rows()).toHaveLength(1));
     await userEvent.click(screen.getByRole("checkbox", { name: "backported_as" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("relation backported_as is not registered here");
-    // The filter goes back to the relations last served, and the list stays.
-    await vi.waitFor(() => expect(linkReads(fetchMock).at(-1)?.links).toEqual({ relations: ["fixed_by"] }));
-    await vi.waitFor(() => expect(rows()).toEqual(["Batch price lookupsfixed_by · incoming"]));
+    // The filter goes back to the relations last served, whose list stayed: no read again.
+    expect(rows()).toEqual(["Batch price lookupsfixed_by · incoming"]);
+    await vi.waitFor(() => expect(rowOf("Batch price lookups").closest("[aria-busy]")).toBeNull());
+    expect(linkReads(fetchMock).map((b) => b.links)).toEqual([
+      {},
+      { relations: ["fixed_by"] },
+      { relations: ["fixed_by", "backported_as"] },
+    ]);
     expect(screen.getByRole("checkbox", { name: "fixed_by" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "backported_as" })).not.toBeChecked();
     // The next change of the controls clears the words.
     await userEvent.click(screen.getByRole("button", { name: "All relations" }));
     await vi.waitFor(() => expect(rows()).toHaveLength(3));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the links listed, marked busy, while a change of the controls is read", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Body;
+        if (body.links?.authority === "all") await held;
+        return json(byAuthority(body));
+      }),
+    );
+    render(<LinksPanel place={PLACE} sourceUri={URI} />);
+    await openLinks();
+    await screen.findByText("Cart spec");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Show leads" }));
+    await vi.waitFor(() => expect(rowOf("Cart spec").closest("[aria-busy]")).not.toBeNull());
+    expect(rows()).toHaveLength(2);
+    release();
+    expect(await screen.findByText("Standup notes")).toBeInTheDocument();
+    expect(rowOf("Cart spec").closest("[aria-busy]")).toBeNull();
   });
 
   it("reads the direction picked", async () => {

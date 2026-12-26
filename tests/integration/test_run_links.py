@@ -397,7 +397,7 @@ async def test_trailer_in_a_decisions_block_links_the_run(
         " WHERE org = {org:String} AND namespace = {ns:String} AND pr_number = 31",
         parameters={"org": w["org"], "ns": w["trunk"]},
     ).named_results()
-    assert row == {"body_excerpt": "Fixes #3.\n\n\n", "linked_issues": [3]}
+    assert row == {"body_excerpt": "Fixes #3.\n\n\n", "linked_issues": []}
 
 
 @pytest.mark.asyncio

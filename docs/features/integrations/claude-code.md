@@ -560,9 +560,9 @@ recall, the file lookups, the prompt rows, the brief lookups, capture review, th
 what a save kept and the code hook's lookups) sends `include_per_item` as the
 `automatic_per_item` option says, with the header `X-Loom-Read: automatic`. The two
 rendered blocks, `decision.pr_block` and the count-only `memory.instructions_plan`, carry
-the header and no field; the run ledger's marks and the captures that answer no content
-carry neither. A Loom tool the agent calls and a command it runs from its shell carry
-neither, so the server's defaults apply to them.
+the header and no field; the run ledger's marks, the captures that answer no content and
+the round-trip probe of `/v1/health` carry neither. A Loom tool the agent calls and a
+command it runs from its shell carry neither, so the server's defaults apply to them.
 
 | `automatic_per_item` | What the automatic reads return                                                                             |
 | -------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -590,25 +590,45 @@ not deny them. The flag holds for:
 - the session's subagents, whose hooks name the session;
 - a session resumed or compacted from it, which keeps its id, and one forked from it,
   which shares the state of the session it was made from;
-- a `claude -p` started from its shell, which inherits `LOOM_SESSION_PROTECTION` from the
-  file Claude Code reads before the session's shell commands (not on Windows).
+- a `claude -p` started from its shell, which inherits `LOOM_SESSION_PROTECTION_ROOT` from
+  the file Claude Code reads before the session's shell commands (not on Windows), and one
+  that resumes another session from there, which is flagged with it.
 
 A child that sees an answer with the flag flags the session it was started from as well,
-since they share the state. `loom: on-record` does not lift the flag, and `loom: save` and
-`loom: work` answer with the same line. The state is content-free and private to your user,
-in `~/.loom/session-protection/v1`; state that cannot be read counts as flagged. The state
-of a session never flagged is removed after 90 days, and a flagged session's is kept. On
-Windows, where the plugin cannot confirm that the state is private, it keeps none: an
-automatic answer that served per-item content is withheld from its hook instead, and a
-Loom tool's answer holds only the hooks that read it.
+since what the child answers lands in that session: a `claude -p` and a fork share its
+state, and a session resumed from its shell, which keeps state of its own, flags the
+session's state too whenever it is flagged itself. A session also starts flagged when a
+session it descends from is flagged or its state cannot be read, and when it is a fork of a
+session the plugin cannot name. `loom: on-record` does not lift the flag: it answers with the same line, and where you
+also switched the session off the record, it lifts that switch, so the agent's Loom tools
+work again. `loom: save` and `loom: work` answer with the same line. The state is
+content-free and private to your user, in `~/.loom/session-protection/v1`; state that
+cannot be read counts as flagged. A start that
+cannot name the state in the session's shell file says once that a `claude -p` started from
+that shell does not share the session's rule. A start that cannot keep the
+session's state holds the session through a file in the temp directory, which its hooks and
+the sessions forked from it read as flagged, and says why at every start, naming the
+directory and what it needs; `loom doctor --client` checks that directory and what it
+holds, and names the entry to fix. The state of a session never flagged is removed 90 days
+after its last start, and a flagged session's is kept; state the plugin did not bind to a session, such as the Python
+SDK's, is left alone. On
+Windows, where the plugin cannot confirm that the state is private, it keeps none there: the
+file in the temp directory alone holds a flagged session, which its later hooks, its resume
+and the sessions forked from it read as flagged. A `claude -p` started from its shell does
+not read that file, so an automatic answer that served per-item content is also withheld
+from its hook.
 
 A forked session's run begins with the run of the session it was made from as
 `parent_run`, so what that run read counts as this run's. Where the server refuses the link
 (a parent run it does not find, or a chain too long), the begin is sent again without it.
 
-The report of a `loom: save` counts the memories the save kept in your own memories alone
-from the write's answer (`withheld.kept_in`): its list of what the save kept reads
-per-item rows as `automatic_per_item` says.
+The report of a `loom: save` says which of the memories it kept are in your own memories
+alone, as the write's answer names them (`withheld.kept_in`), and the answer to
+`loom: save "<sentence>"` says so after the key it kept. Its list of what the save kept
+reads per-item rows as `automatic_per_item` says, so with `false` it counts those memories
+apart from the ones it lists. A save the server extracts later has no such answer: with
+`false`, its report counts only the memories its list returns, and where the list returns
+none, it says Loom could not confirm what the save kept.
 
 ## Requirements
 
@@ -686,7 +706,7 @@ plugin, not the server.
 | `pr_decisions`            | `true`                                                                                                                           | `false` stops the offer of a pull request's decisions block after `gh pr create` and `gh pr edit` (`LOOM_PR_DECISIONS=off`, then `"pr_decisions": "off"` in `~/.loom/config.json`, come first; [decisions blocks in pull requests](#decisions-blocks-in-pull-requests))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `working_tree`            | `note`                                                                                                                           | `send` checks code answers against the source files you changed, whose text goes to your Loom server (same as `LOOM_WORKING_TREE=send`, which outranks the option; [code answers and your edits](#code-answers-and-your-edits)); any other word sends nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `code_repo`               | empty                                                                                                                            | the repository whose code index a session uses outside any git checkout, or in a checkout with no index (same as `LOOM_CODE_REPO`, which outranks the option; [the MCP entry and its header helper](#the-mcp-entry-and-its-header-helper))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `automatic_per_item`      | `own`                                                                                                                            | `own`, `false` or `true`: what the reads the plugin makes on its own ask of per-item content; with `true`, a session whose read serves an item sends nothing more on its own (same as `LOOM_AUTOMATIC_PER_ITEM`, which outranks the option; [per-item content in automatic reads](#per-item-content-in-automatic-reads))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `automatic_per_item`      | `own`                                                                                                                            | `own`, `false` or `true`: what the reads the plugin makes on its own ask of per-item content; any answer that serves an item, the agent's own Loom tool calls included, makes the session send nothing more on its own, and `true` lets the plugin's own reads serve one too (same as `LOOM_AUTOMATIC_PER_ITEM`, which outranks the option; [per-item content in automatic reads](#per-item-content-in-automatic-reads))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, or
 `?toolset=coding%2Bcontext` for the read tools beside the coding tools
@@ -1200,7 +1220,9 @@ the answer share: pointers that have not arrived by then are skipped. A searched
 that reads as a bug report has `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) instead, whatever
 the first variable says, and a repository lookup that is not cached can end up to
 1.5 s past either bound on a slow server
-([the pick](#model-picked-pointers-for-a-bug-report)). A search with no semantic leg
+([the pick](#model-picked-pointers-for-a-bug-report)). Under `LOOM_PROMPT_PLAN=compact`
+no search asks for the pick, and a bug report keeps the first variable's bound
+([compact code pointers](#what-a-prompt-gets)). A search with no semantic leg
 (a server with no embedding model, or a vector leg that failed or missed its deadline)
 reads `medium` (confidence 0.5), so it sends no search pointer but the first pick of an
 answer the pick worded `high` or `medium`. `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends search pointers for
@@ -1377,19 +1399,19 @@ looked up again. A record is printed once per session and agent context as well:
 prompt gave whole, or one printed with the same line in another file's block, is left out
 of a later block, and a block with nothing else to print is not added. A record's line
 says the state of its code in that file, so a record whose code changed in a second file
-is printed there. A team rule, a decision and a constraint are printed under every file
-they name: the block's first line is what says the rule holds for that file. So is a
-record the server prints with lines under it, its check lines or the other definitions
-of a disputed definition: the hook leaves out a line of one text line only. A compaction
-clears what was printed, and before an edit a record printed more than
-`LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
-server that names the rows a block prints (`printed` on `memory.for_file`); a block from
-one that does not is added whole. An empty answer does not count while the checkout's
-last repository
-lookup is one the server did not answer: a fork whose parent only the server names is
-then asked for by its own id alone, so the file is looked up again at its next read or
-edit. Reads look up at most three files per call and 40 per session, not counting those
-the server did not answer, and none is looked up while the session's recall is
+is printed there. A record the server prints with lines under it, its check lines or the
+other definitions of a disputed definition, is left out with those lines only after
+another file's block printed them: the prompt gives the record's own text. A team rule,
+a decision and a constraint are printed under every file they name: the block's first
+line is what says the rule holds for that file. A compaction clears what was printed,
+and before an edit a record printed more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
+printed again. Leaving a record out needs a server that names the rows a block prints
+(`printed` on `memory.for_file`); a block from one that does not is added whole. An
+empty answer does not count while the checkout's last repository lookup is one the
+server did not answer: a fork whose parent only the server names is then asked for by
+its own id alone, so the file is looked up again at its next read or edit. Reads look up
+at most three files per call and 40 per session, not counting those the server did not
+answer, and none is looked up while the session's recall is
 [paused](#what-a-prompt-gets).
 
 Every lookup of a file in the checkout also asks for the document sections that cover it
@@ -1865,14 +1887,16 @@ as before, and are labelled from the same run once they read it.
   connection, so the new session cites the run of the session it cleared. A run is cited
   once its begin was answered, and still after the session ends.
 - **The reads.** The reads recorded under the run label its writes: the connection's tool
-  calls, and the hooks' memory reads (the SessionStart primer, prompt and subagent recall,
-  the prompt rows, the file lookups), which send it as `X-Loom-Run-Id`. After a `/clear` the
-  hooks' reads go under the cleared session's run, as the connection's tool calls do, so
-  `run.reliance` lists what they served under that run. The server records a read under a
-  run only once the run began. In a session that opened its own connection, the SessionStart
-  primer and the hooks' reads at its first prompt go out before the run's begin and label no
-  write: a write that restates what only they served carries none of their namespaces, also
-  in a target whose `label_person_writes` setting is on. With the default
+  calls, and the hooks' memory reads (the SessionStart primer, prompt, subagent and error
+  recall, the prompt rows, the file lookups), which send it as `X-Loom-Run-Id`. After a
+  `/clear` the hooks' reads go under the cleared session's run, as the connection's tool
+  calls do, so `run.reliance` lists what they served under that run. A memory window names
+  as its `run_id` the run these reads go under, by which the server finds the memories a
+  [user correction](../memory/user-corrections.md) can name. The server records a
+  read under a run only once the run began. In a session that opened its own connection, the
+  SessionStart primer and the hooks' reads at its first prompt go out before the run's begin
+  and label no write: a write that restates what only they served carries none of their
+  namespaces, also in a target whose `label_person_writes` setting is on. With the default
   `LOOM_PROMPT_RECALL=first`, such a session's one recall is made at the first prompt that
   qualifies, so what it served labels a write only when that is a later prompt. After a
   `/clear` a cited run has begun, so the reads of the new session's primer and first prompt
@@ -2326,11 +2350,93 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   remote's, a fork's parent's or the one `code_repo` names; it also looks up a checkout
   whose entry has lapsed. `--config prompt_pack=off`, or `LOOM_PROMPT_PACK=off`, sends no
   prompt to the code index: the agent still has the code tools, and
-  [the instruction block](#the-instruction-block) says when to search. The hook has only
-  the prompt's text to search with, and no rule it can apply tells a list that names the
-  code a task changes from one that does not, so the pointers are candidates to check.
+  [the instruction block](#the-instruction-block) says when to search. The pointers are candidates to check.
   A pipeline with no plugin builds the same block with the SDK or `loom pointers`
   ([the recipe](../../guides/issue-code-pointers.md)).
+- **Compact code pointers.** Set `LOOM_PROMPT_PLAN=compact` to try a smaller automatic
+  lookup in either coding plugin. The code hook skips ordinary conversation, requests
+  about earlier sessions and self-contained fenced snippets. A request such as
+  `Fix src/cart.py:80` asks for one definition without its body. A named caller or
+  impact request reads one hop. `Fix src/cart.py:80 and find the nearest test`
+  asks `code.edit_context` for a `local_read` plan with a 600-token budget.
+  It suggests up to seven lines to read locally and a test location if one
+  fits. The hook skips ambiguous answers and answers without a verified
+  plan, including those from a server without `local_read` support.
+  It never includes the source in this pointer. `Trace the call path from checkout to persist`
+  asks for a static path and points at its first call site if the server returns one.
+  A code question without a clear target can still run a search with an embedding.
+  The search asks for one candidate without a model pick or a cause sentence.
+  The hook omits the test command and drops an answer over 480 UTF-8 bytes or two
+  lines. Both limits apply to the added code context, excluding hook framing and
+  separate memory recall. Explicit tool calls keep their own budgets. Leave the
+  variable unset for the usual behavior. The existing scope and off switches
+  still apply.
+- **Active files in compact searches.** Set `LOOM_PROMPT_FOCUS=on` with
+  `LOOM_PROMPT_PLAN=compact` to let recent reads and edits break close ties. Both
+  plugins send up to eight repository-relative source paths in `code.search`'s
+  `focus_paths`. Only the checkout's own index qualifies, even with
+  `LOOM_PROMPT_PACK=on`. The hook needs a cached `code.index_status` answer for
+  the indexed commit both when recording a path and when using it. Git must have
+  the file at that revision. The hook skips paths that need redaction, files
+  outside the indexed prefixes and calls by subagents. For a shell read, it
+  compares the output locally with files up to 256 KiB and needs a matching
+  source line. For a Codex patch, only added or modified files in the tool's
+  success message qualify.
+  A private file under the temporary directory keeps the paths, file metadata,
+  timestamps and a hash of the scope. Under Claude Code it also keeps the ranges
+  read and a hash of each call; under Codex it keeps those only with
+  `LOOM_PROMPT_OVERLAP=on` or `LOOM_PROMPT_REUSE=on`. It holds no source or
+  command output. Entries expire after ten minutes and stop matching after an
+  edit or change of checkout, revision, server, namespace or token. Off-record
+  calls leave earlier hints alone. A session start, compaction or session end
+  clears the list. With `LOOM_PROMPT_REUSE=on`, a `Read`, or in Codex a `cat` or
+  `sed`, clears the earlier entries too when it failed, left no range to keep or
+  read no source file the indexed commit holds: a cut `Read` result or one of
+  more than 2,000 lines leaves no range.
+  For a bare edit request such as `Fix src/cart.py:80`, the hook can skip its
+  automatic location lookup when the previous turn's last tool result, an
+  inline `Read`, contains that line. It checks the numbered range against the
+  unchanged file, its Git blob and the last 128 KiB of the session transcript,
+  including the assistant turn that follows the result. A missing transcript,
+  a cut result, a shell read or a request to check again keeps the lookup.
+  Explicit tools still run.
+- **Reusing a read across turns.** With `LOOM_PROMPT_PLAN=compact`, set
+  `LOOM_PROMPT_REUSE=on` to skip the automatic lookup for a bare edit such
+  as `Fix src/cart.py:80` when a completed turn already supplied that line.
+  The hook checks inline numbered `Read` output or, in Codex, the successful
+  output of a single-file `cat` or `sed`. It applies the same checkout, scope,
+  expiry and file checks as active files and keeps at most four reads per
+  file. The latest read covering the line must match in full. A cut result,
+  an edit, a context reset or a compaction calls for a fresh lookup. So do
+  requests such as `Please double-check src/cart.py:80`. The option works
+  without sending active paths and never blocks a tool call.
+  To observe decisions in a disposable session, set `LOOM_PROMPT_RECEIPTS=on`.
+  A private file under the temporary directory records the client, route,
+  outcome, whether the prompt asks for a read or recheck and the pointer
+  size in bytes. The filename contains a hash of the session ID. These
+  records stay local and contain no prompts, paths or tool output.
+- **Overlap in compact searches.** With `LOOM_PROMPT_PLAN=compact`, set
+  `LOOM_PROMPT_OVERLAP=on` to prefer a range the session has seen less of.
+  A verified read lets the hook ask for two candidates without bodies and
+  show one. For each candidate, the hook reduces its score locally by up to
+  5%, in proportion to the lines already seen. Intersecting reads count each
+  line once. Only two independent locations in a complete hybrid answer for
+  the same commit can change places. Named targets and requests to check
+  again keep their order. The option never skips a lookup or a local read.
+  The hook uses the same private file and expiry checks as active files.
+  It keeps up to four read receipts per file for eight files and checks
+  the inline results on the completed conversation branch in the last
+  128 KiB of transcript. Each range must match the local file and the indexed
+  Git blob. Files over 256 KiB, truncated results and results saved elsewhere
+  do not qualify. The ranges stay local. Only `LOOM_PROMPT_FOCUS=on` sends
+  active paths to the index.
+- **Graph ranking in compact searches.** Set `LOOM_PROMPT_CONNECTIVITY` to
+  `support`, `pagerank` or `weighted` with `LOOM_PROMPT_PLAN=compact` to try
+  graph ranking on structural questions such as “Which functions connect
+  checkout to order dispatch?” The server needs independent matches to start
+  the walk. A partial search keeps its label. The result is a candidate to
+  inspect. Use the call path request above for a directed path. All compact
+  search options are off by default and work independently.
 - **The search starts no model call but the query's embedding and, for a bug report,
   the pick and its cause sentence.** The request names `llm_legs: "none"` and, for a
   prompt that does not read as a bug report, `rerank: "none"`, as
@@ -2600,9 +2706,10 @@ the hooks redact before sending are in [data handling](#data-handling).
 
 Where a prompt gets code pointers ([`prompt_pack`](#what-a-prompt-gets)), one that reads
 as a bug report (twelve words or more, or the vocabulary of a failure) is searched with
-`rerank: "builtin:pick"`: on a server that names a pick model, one call of it reads the
-prompt against one line for each of the first 100 ranked units, puts the definitions it
-would change first and says one word for how sure it is
+`rerank: "builtin:pick"`, except under `LOOM_PROMPT_PLAN=compact`: on a server that
+names a pick model, one call of it reads the prompt against one line for each of the
+first 100 ranked units, puts the definitions it would change first and says one word for
+how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
 The hook reads that word, `pick_confidence`:
 
@@ -2652,28 +2759,29 @@ with no sentence leaves the block as it is: a `medium` answer, a model that coul
 a call the server skipped, cut or lost, and a server that sends none. The hook prints a
 sentence of at most 600 characters, the most the server serves, and drops a longer one.
 
-- **The server names the model, and is the one switch.** Set
-  `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
-  makes no pick and says no word, and a bug report gets the pointers any other prompt
-  would, in the search's own time. The plugin has no option for the pick.
-- **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on
-  every server, where other prompts have 2.5 s. A bug report here is a prompt the hook
+- **The server names the model, and outside `LOOM_PROMPT_PLAN=compact` is the one
+  switch.** Set `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A
+  server without it makes no pick and says no word, and a bug report gets the
+  pointers any other prompt would, in the search's own time. The plugin has no option
+  for the pick alone: under `LOOM_PROMPT_PLAN=compact` no search asks for it
+  ([compact code pointers](#what-a-prompt-gets)).
+- **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on every
+  server, where other prompts have 2.5 s. A bug report here is a prompt the hook
   searches for: a named question asks for no pick and keeps
-  `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as. With a pick model the prompt waits two
-  to three seconds more for the model call, and the server pays for about 7,000 input
-  tokens. The cause sentence after a `high` pick is a second call inside the same
-  bound: the prompt waits for that call too, which reads at most 6,000 characters of
-  the request and 9,000 of code and answers in at most 150 tokens. The server starts
-  it only with 2.6 s of its deadline left after the
-  pick, which with this bound is a repository lookup, a search and a pick that ended
-  within about 3.1 s;
-  otherwise the pointers come without the sentence. An install that wants it more
-  often raises this variable. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug
-  report: an install that
-  set it lower to keep prompts quick, or higher for a slow link, sets this variable
-  too. Set under about 2.9 s plus what the repository lookup and the search take, it
-  leaves no time for a pick: the server starts one only with 2.6 s of its deadline
-  left, and the bug report then gets the ranking with no word.
+  `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as, and so does every prompt under
+  `LOOM_PROMPT_PLAN=compact`. With a pick model the prompt waits two to three seconds
+  more for the model call, and the server pays for about 7,000 input tokens. The cause
+  sentence after a `high` pick is a second call inside the same bound: the prompt
+  waits for that call too, which reads at most 6,000 characters of the request and
+  9,000 of code and answers in at most 150 tokens. The server starts it only with
+  2.6 s of its deadline left after the pick, which with this bound is a repository
+  lookup, a search and a pick that ended within about 3.1 s; otherwise the pointers
+  come without the sentence. An install that wants it more often raises this variable.
+  `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug report: an install that set it
+  lower to keep prompts quick, or higher for a slow link, sets this variable too. Set
+  under about 2.9 s plus what the repository lookup and the search take, it leaves no
+  time for a pick: the server starts one only with 2.6 s of its deadline left, and the
+  bug report then gets the ranking with no word.
 - **A slow repository lookup can pass the bound.** The prompt waits no longer than its
   bound where the repository lookup is cached. A lookup that is asked gives each of its
   requests 500 ms at least, whatever is left of the bound, so on a slow server the hook
@@ -2739,7 +2847,7 @@ Beyond the off switches in the table:
 | `LOOM_PROMPT_PACK_TOP_K`               | `3`                       | pointers per prompt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS`          | `2500`                    | the bound of a prompt that asks for no pick: the repository lookup and the answer of its code pointers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `LOOM_PROMPT_PACK_MIN_CONF`            | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label, which a pick worded `high` or `medium` passes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`     | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`     | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits; under `LOOM_PROMPT_PLAN=compact` no search asks for the pick, and a bug report keeps `LOOM_PROMPT_PACK_TIMEOUT_MS`                                                                                                                                                                                                                                                                                                              |
 | `LOOM_FILE_CONTEXT_TTL_MIN`            | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_FILE_CONTEXT_DOCS`               | `on`                      | `off`: no document sections after a read, no edit lines and no documents-off notice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_FILE_CONTEXT_DOC_TOKENS`         | `300`                     | token budget of one file's document sections, 0 to 2,000                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

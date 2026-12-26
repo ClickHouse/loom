@@ -7,7 +7,10 @@
 //   sent    {id, trigger, n, at, exit_at?}  a hand-off that dispatched; exit_at, the
 //                                           latest its flusher runs, only for a save
 //   queued  {id, queue_id, at}              a deferred reply (runFlushJob)
-//   done    {id, n, proposed, titles, keys, at}  what a save kept (runReport)
+//   done    {id, n, proposed, titles, keys, aside?, unlisted?, at}  what a save kept
+//                                           (runReport); aside: the listed rows it kept in
+//                                           the person's own memories alone; unlisted:
+//                                           such rows the list did not return
 //   failed  {id, reason, denied?, at}       a save the server refused (denied: a 401
 //                                           or 403) or was never reached
 //   unknown {id, at}                        a save whose outcome could not be learned
@@ -121,6 +124,8 @@ export function queuedSince(events, since) {
   return [...ids];
 }
 
+const keyOf = (entry) => String(entry?.memory_key ?? "");
+
 /** A list entry's title: its value (its JSON when not a string, its key when
  *  withheld), first line, cut to 60 characters with "…" when cut; and where it
  *  applies when that is one session or one branch. */
@@ -132,24 +137,33 @@ function titleOf(entry) {
   return { t: chars.length > TITLE_CHARS ? `${chars.slice(0, TITLE_CHARS).join("")}…` : chars.join(""), scope };
 }
 
-/** How many rows a write's answer `body` says were kept in the person's own
- *  memories alone (`withheld.kept_in`), on its written rows or on the answer. */
-export function asideOf(body) {
-  const rows = Array.isArray(body?.written) ? body.written : [];
-  const n = rows.filter((row) => row?.withheld?.kept_in).length;
-  return n || (body?.withheld?.kept_in ? 1 : 0);
+/** The keys of the rows a write's answer `body` says were kept in the person's own
+ *  memories alone (`withheld.kept_in`): its written rows', else the answer's own. */
+export function asideKeys(body) {
+  const keptAside = (row) => Boolean(row?.withheld?.kept_in);
+  const rows = (Array.isArray(body?.written) ? body.written : []).filter(keptAside);
+  return (rows.length ? rows : [body].filter(keptAside)).map(keyOf);
 }
 
 /** A done event's fields for the memory.list `entries` of a save's rows:
  *  the rows kept and those held for review (`status: "proposed"`), and the
- *  first kept rows' titles and keys. */
-export function keptOf(entries) {
+ *  first kept rows' titles and keys. Of the rows the write kept in the person's
+ *  own memories alone (`aside`, asideKeys'), `aside` counts the kept rows listed
+ *  and `unlisted` those the list did not return at all, which a list that reads
+ *  no per-item rows leaves out; one held for review counts as held alone. */
+export function keptOf(entries, aside = []) {
   const kept = entries.filter((e) => e?.status !== "proposed");
+  const keptKeys = new Set(kept.map(keyOf));
+  const listed = new Set(entries.map(keyOf));
+  const shown = aside.filter((key) => keptKeys.has(key)).length;
+  const unlisted = aside.filter((key) => !listed.has(key)).length;
   return {
     n: kept.length,
     proposed: entries.length - kept.length,
     titles: kept.slice(0, TITLES_MAX).map(titleOf),
-    keys: kept.slice(0, KEYS_MAX).map((e) => String(e?.memory_key ?? "")),
+    keys: kept.slice(0, KEYS_MAX).map(keyOf),
+    ...(shown && { aside: shown }),
+    ...(unlisted && { unlisted }),
   };
 }
 
@@ -194,45 +208,60 @@ export const failedLine = (reason) =>
 // A 401 or 403 fails again, so no retry is promised.
 const deniedLine = (reason) => `Loom: the save failed (${reason}); this token cannot save here, so nothing was kept.`;
 
-/** The rows saves kept in the person's own memories alone (`aside`), counted from
- *  the write's answer: a list that reads no per-item rows does not return them. */
-export function asideLine(n) {
+const DREW = "content not every reader here may see";
+
+/** The sentence after a kept line, `aside` of whose `n` rows went to the person's
+ *  own memories alone; "" for none. */
+export function asideOfKept(aside, n) {
+  if (!aside) return "";
+  if (aside >= n) {
+    return n === 1
+      ? `It is in your own memories only: it drew on ${DREW}.`
+      : `They are in your own memories only: they drew on ${DREW}.`;
+  }
+  return aside === 1
+    ? `1 of them is in your own memories only: it drew on ${DREW}.`
+    : `${aside} of them are in your own memories only: they drew on ${DREW}.`;
+}
+
+/** The `n` rows saves kept in the person's own memories alone that their lists did
+ *  not return, counted from the write's answer; `also` after a kept line. */
+export function asideLine(n, also = false) {
+  const kept = also ? "Loom also kept" : "Loom kept";
   return n === 1
-    ? "Loom kept 1 memory from your save in your own memories only: it drew on content not every reader here may see."
-    : `Loom kept ${n} memories from your save in your own memories only: they drew on content not every reader here may see.`;
+    ? `${kept} 1 memory from your save in your own memories only: it drew on ${DREW}.`
+    : `${kept} ${n} memories from your save in your own memories only: they drew on ${DREW}.`;
 }
 
 /** The sentences for the saves whose outcome is `done`, and the keys they kept. */
 function doneSentences(done) {
-  const aside = done.reduce((n, d) => n + d.aside, 0);
-  const { sentences, keys } = listedSentences(done, aside);
-  return { sentences: aside ? [...sentences, asideLine(aside)] : sentences, keys };
-}
-
-/** doneSentences' for what the saves' lists returned; `aside` rows are no empty save. */
-function listedSentences(done, aside) {
   if (done.length === 1) {
     const [d] = done;
     const sentences = [];
-    if (d.n) sentences.push(keptLine(d));
+    if (d.n) sentences.push(keptLine(d), asideOfKept(d.aside, d.n));
+    if (d.unlisted) sentences.push(asideLine(d.unlisted, d.n > 0));
     if (d.proposed) sentences.push(reviewLine(d.proposed));
-    if (!d.n && !d.proposed && !aside) sentences.push(NONE_LINE);
-    return { sentences, keys: d.keys.slice(0, KEYS_MAX) };
+    if (!d.n && !d.proposed && !d.unlisted) sentences.push(NONE_LINE);
+    return { sentences: sentences.filter(Boolean), keys: d.keys.slice(0, KEYS_MAX) };
   }
-  const kept = done.reduce((n, d) => n + d.n, 0);
-  const proposed = done.reduce((n, d) => n + d.proposed, 0);
+  const total = (field) => done.reduce((n, d) => n + d[field], 0);
+  const kept = total("n");
+  const proposed = total("proposed");
+  const unlisted = total("unlisted");
   const titles = titleList(
     done.filter((d) => d.n).flatMap((d) => d.titles),
     kept,
   );
   const parts = [
     kept ? `kept ${kept} ${kept === 1 ? "memory" : "memories"}: ${titles}` : "",
-    done.some((d) => !d.n && !d.proposed && !d.aside) ? "nothing new to keep" : "",
+    done.some((d) => !d.n && !d.proposed && !d.unlisted) ? "nothing new to keep" : "",
   ].filter(Boolean);
   // Two saves held by review alone say so once, with no empty sentence before it.
   const sentences = parts.length ? [`Loom, from your last ${done.length} saves: ${parts.join("; ")}.`] : [];
+  if (kept) sentences.push(asideOfKept(total("aside"), kept));
+  if (unlisted) sentences.push(asideLine(unlisted, kept > 0));
   if (proposed) sentences.push(reviewSeveralLine(proposed, done.length));
-  return { sentences, keys: [...new Set(done.flatMap((d) => d.keys))].slice(0, KEYS_MAX) };
+  return { sentences: sentences.filter(Boolean), keys: [...new Set(done.flatMap((d) => d.keys))].slice(0, KEYS_MAX) };
 }
 
 /** A done event's counts and lists, with a malformed field read as empty. */
@@ -240,6 +269,7 @@ const doneOf = (ev) => ({
   n: Math.max(0, Number(ev.n) || 0),
   proposed: Math.max(0, Number(ev.proposed) || 0),
   aside: Math.max(0, Number(ev.aside) || 0),
+  unlisted: Math.max(0, Number(ev.unlisted) || 0),
   titles: Array.isArray(ev.titles) ? ev.titles : [],
   keys: Array.isArray(ev.keys) ? ev.keys : [],
 });

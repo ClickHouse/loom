@@ -48,7 +48,8 @@ async fn seed(namespace: &str) -> (Client, Client) {
                         .agent("forged")
                         .user_id("forged")
                         .session_id("forged")
-                        .run_id("forged"),
+                        .run_id("forged")
+                        .wait_for_verdict(true), // the search below reads it
                 )
                 .await
                 .unwrap();

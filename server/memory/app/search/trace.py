@@ -34,6 +34,7 @@ from server.memory.app.search.shared_definitions import without_withheld_definit
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_sql import reads_whole_namespace
+from server.memory.domain.search_types import hit_row
 
 
 async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
@@ -64,6 +65,12 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
         # Nor the date check, which dates a row by its head: the copies the leg reads would
         # trace rows memory.search drops, and leave out rows it serves.
         raise ValidationError("since and until are not served by memory.search_trace")
+    if input.entity_type is not None:
+        # Nor the type check, which alone makes a typed search's rows exact.
+        raise ValidationError(
+            "entity_type is not served by memory.search_trace: it scores the vector leg and "
+            "runs no type check"
+        )
     if len(input.entity_filter) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())
@@ -106,7 +113,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     # The check memory.search makes, so a trace serves no withheld definition either.
     served = await without_withheld_definitions(input.org, input.namespace, fresh)
     for h in served:
-        request_work.note_served(str(getattr(h, "namespace", "") or input.namespace))
+        # The namespace the row is in: a labelled row's shadow, whose sets the run takes.
+        request_work.note_served(hit_row(h, input.namespace)[0])
     results: list[_SearchTraceHit] = []
     for i, h in enumerate(served, start=1):
         results.append(

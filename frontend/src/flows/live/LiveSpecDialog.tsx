@@ -1,17 +1,20 @@
 /**
  * Set a live source's spec and approve it by its digest. Step one sends the spec's JSON,
- * typed or read from a file; step two shows what approving changes, operation by
+ * typed or read from a file, with the admin's attestation of each POST operation of a
+ * mapped spec that it only reads; step two shows what approving changes, operation by
  * operation, and the hosts it lets the source reach, and approves the whole digest of that
  * answer, never one read again. Opened from a pending spec, it starts at step two. A
  * digest refused as no longer pending gives way to the spec pending now, or to step one.
  * Approving runs the spec's golden check on the source, up to 60 s.
  */
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   approveLiveSpec,
   setLiveSpec,
+  type LiveCatalogueChange,
   type LiveCheckItem,
   type LiveHeaderChange,
   type LiveOpChange,
@@ -27,8 +30,12 @@ import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import {
   ALREADY_ACTIVE,
+  ATTEST_POSTS_LEGEND,
+  ATTEST_POSTS_LINE,
+  attestPostLabel,
   CHECKING,
   NO_OPERATION_CHANGES,
+  postOperations,
   refusalChecks,
   refusalFindings,
   refusalReason,
@@ -44,6 +51,7 @@ interface Review {
   digest: string;
   changes: LiveOpChange[];
   header: LiveHeaderChange | null;
+  catalogueChanges: LiveCatalogueChange[];
   hostsAdded: string[];
   setBy: string;
   setAt: string | null;
@@ -59,6 +67,7 @@ const reviewOf = (pending: LivePendingSpec): Review => ({
   digest: pending.digest,
   changes: pending.diff.changes,
   header: pending.diff.header,
+  catalogueChanges: pending.diff.catalogue_changes ?? [],
   hostsAdded: pending.hosts_added,
   setBy: pending.set_by,
   setAt: pending.set_at,
@@ -94,6 +103,10 @@ export function LiveSpecDialog({
   const [findings, setFindings] = useState<string[]>([]);
   const [checks, setChecks] = useState<LiveCheckItem[] | null>(null);
   const [approved, setApproved] = useState(false);
+  // The POST operations of a mapped spec the admin attests only read.
+  const [attested, setAttested] = useState<string[]>([]);
+  // Parsed again only when the spec text changes, not on every render.
+  const posts = useMemo(() => postOperations(text), [text]);
 
   const send = async () => {
     if (busy) return;
@@ -112,12 +125,15 @@ export function LiveSpecDialog({
     setTextError(null);
     setFindings([]);
     try {
-      const a = await setLiveSpec(id, row.name, spec as Record<string, unknown>);
+      const a = await setLiveSpec(id, row.name, spec as Record<string, unknown>, {
+        attestReadPosts: attested.filter((op) => posts.includes(op)),
+      });
       if (!mounted.current) return;
       setReview({
         digest: a.digest,
         changes: a.changes,
         header: a.header,
+        catalogueChanges: a.catalogue_changes ?? [],
         hostsAdded: a.hosts_added,
         setBy: "",
         setAt: null,
@@ -202,7 +218,7 @@ export function LiveSpecDialog({
               <p className="m-0 text-sm">{ALREADY_ACTIVE}</p>
             ) : (
               <SpecDiffView
-                diff={{ changes: review.changes, header: review.header }}
+                diff={{ changes: review.changes, header: review.header, catalogue_changes: review.catalogueChanges }}
                 hostsAdded={review.hostsAdded}
                 empty={NO_OPERATION_CHANGES}
               />
@@ -233,6 +249,22 @@ export function LiveSpecDialog({
                   </li>
                 ))}
               </ul>
+            )}
+            {posts.length > 0 && (
+              <fieldset className="m-0 space-y-2 border-0 p-0">
+                <legend className="text-sm font-medium">{ATTEST_POSTS_LEGEND}</legend>
+                <p className="m-0 text-xs text-text-muted">{ATTEST_POSTS_LINE}</p>
+                {posts.map((op) => (
+                  <Checkbox
+                    key={op}
+                    label={attestPostLabel(op)}
+                    checked={attested.includes(op)}
+                    onCheckedChange={(v) =>
+                      setAttested((a) => (v === true ? [...a.filter((x) => x !== op), op] : a.filter((x) => x !== op)))
+                    }
+                  />
+                ))}
+              </fieldset>
             )}
             <div>
               <Button type="secondary" htmlType="button" iconLeft="upload" onClick={() => file.current?.click()}>

@@ -191,8 +191,8 @@ def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
 
 
 async def held_set(org: str, namespace: str) -> HeldSet:
-    """What the namespace's active holds cover, or in a mirror what its namespace's
-    holds cover there. HoldsUnreadable as `_active_holds`."""
+    """What the namespace's active holds cover, or in a mirror or a derived shadow what
+    its namespace's holds cover there. HoldsUnreadable as `_active_holds`."""
     return held_set_in(namespace, await _active_holds(org, namespace))
 
 
@@ -295,8 +295,11 @@ async def assert_not_held(
     deleted one at its address in `namespace` without its source tags (`move_over`):
     LegalHoldError naming every held one, worded for a namespace admin (who reads the
     holds) or anyone else (who reads none) and for the `named` documents the call names
-    (`uris` by default). HoldsUnreadableError, worded by `verb`, when the holds cannot be
-    read. None for `caller_is_admin` asks the caller's role only when something is held.
+    (`uris` by default). A request narrowed to an audience is worded as anyone else's,
+    whoever the caller and the audience are, as the hold ops answer no such request
+    (`NARROW_REFUSED_PREFIXES`). HoldsUnreadableError, worded by `verb`, when the holds
+    cannot be read. None for `caller_is_admin` asks the caller's role only when something
+    is held.
     `prior_names` adds, per address, the source names of the row the caller read to its
     ClickHouse head's: under the Postgres authority a committed row may not be published
     there yet. `scope`, the request's label scope: a head it does not admit reads as
@@ -324,10 +327,14 @@ async def assert_not_held(
     hits = _covered(held, uris, presence)
     if not hits:
         return
-    admin = not is_mirror_name(holder) and (
-        caller_is_admin
-        if caller_is_admin is not None
-        else bool(await authz.row_reach(org, holder, Role.ADMIN))
+    admin = (
+        not is_mirror_name(holder)
+        and not reach.narrowed()
+        and (
+            caller_is_admin
+            if caller_is_admin is not None
+            else bool(await authz.row_reach(org, holder, Role.ADMIN))
+        )
     )
     named = len(uris) if named is None else named
     if admin and named == 1 and not presence:

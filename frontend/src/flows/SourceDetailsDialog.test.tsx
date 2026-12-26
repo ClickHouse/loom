@@ -24,7 +24,7 @@ import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
-import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
+import { FIRST_COMPLETE, LAST_COMPLETE, PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
 import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
 import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
 import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
@@ -122,8 +122,7 @@ describe("SourceDetailsDialog", () => {
         "Participants: unavailable. Add the scope meeting:read:list_past_participants:admin to the Zoom app and rotate the credential.",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("Recording links")).toBeInTheDocument();
-    expect(screen.getByText("Off")).toBeInTheDocument();
+    expect(screen.getByText("Recording links").nextElementSibling).toHaveTextContent(/^Off$/);
   });
 
   it("says how many of a source's transcripts place each turn in time, and nothing for none", async () => {
@@ -375,7 +374,7 @@ describe("SourceDetailsDialog", () => {
     expect(await screen.findByText("The documents are not available to you.")).toBeInTheDocument();
     expect(screen.getAllByText("Not available to you")).toHaveLength(3);
     expect(screen.queryByText("Never synced")).toBeNull();
-    expect(screen.queryByText("No document yet.")).toBeNull();
+    expect(screen.queryByText("No document is served now.")).toBeNull();
   });
 
   it("shows a crawl source's withheld details as not available, not as never synced", async () => {
@@ -761,7 +760,7 @@ describe("SourceDetailsDialog", () => {
     const row = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
     expect(row).toHaveTextContent("acme/api: Read; 12 copies, 5 of them pull requests");
     expect(
-      within(row).getByText("Reading the earlier pull requests over the next passes (listed from 2026-03-01 on)."),
+      within(row).getByText("Reading the earlier pull requests over the next passes (listed up to 2026-03-01 so far)."),
     ).toBeInTheDocument();
   });
 
@@ -1150,7 +1149,7 @@ describe("SourceDetailsDialog", () => {
       sync: { ...OWNED.sync, status: "", last_synced_at: "" },
     });
     collection();
-    await screen.findByText("No document yet.");
+    await screen.findByText("No document is served now.");
     expect(rowLines("Permissions")).toEqual([
       "Not listed yet. Nobody can read the copies until the first sync completes.",
     ]);
@@ -1996,6 +1995,22 @@ describe("a source's exclusion list", () => {
     expect(within(row("Reads")).getByRole("button", { name: "Show 3 more" })).toBeInTheDocument();
   });
 
+  // Fails when a table or push source's details hide that its documents are derived or
+  // that it notifies its owner on erasure, show the webhook's id, or show either row for a
+  // card that holds neither (a viewer is answered no owner webhook).
+  it("an assigned source's details say whether it is derived and notifies its owner", async () => {
+    const { baseElement } = open({ ...ASSIGNED, reader: "push", card: { derived: true, owner_webhook: "wh-7" } });
+    await section("Excluded");
+    expect(row("Derived")).toHaveTextContent("Rows are produced from Loom reads; each declares what it came from.");
+    expect(row("Erasure notice")).toHaveTextContent("Notifies its owner on erasure.");
+    expect(baseElement).not.toHaveTextContent("wh-7");
+    cleanup();
+    open({ ...ASSIGNED, reader: "push", card: { derived: false, owner_webhook: null } });
+    await section("Excluded");
+    expect(screen.queryByText("Derived", { selector: "dt" })).toBeNull();
+    expect(screen.queryByText("Erasure notice", { selector: "dt" })).toBeNull();
+  });
+
   // Fails when an assigned source's details list no way to its documents where the page
   // lists them, offer one where it does not, or call the page before the dialog closed.
   it("an assigned source sends its reader to the Library", async () => {
@@ -2385,20 +2400,50 @@ describe("the details' sections by role", () => {
     expect(sectionHeadings()).toEqual(["Overview", "Coverage"]);
     for (const name of ["Overview", "Coverage"]) expect(screen.getByRole("region", { name })).toBeInTheDocument();
     const coverage = screen.getByRole("region", { name: "Coverage" });
-    // A server without the field sends no progress.
+    // A server without the fields sends no progress and no complete listing.
     expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent("—");
+    expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
+    expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
     expect(within(coverage).queryByRole("button")).toBeNull();
     // The documents stay in Overview.
     expect(within(screen.getByRole("region", { name: "Overview" })).getByText("Runbook")).toBeInTheDocument();
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
+  // Fails when a source still backfilling shows a complete listing, or a reader is not
+  // shown how far its listing has come and at what rate.
+  it("a backfilling source shows its progress and no complete listing yet", async () => {
+    open(READER, {
+      progress: {
+        engine: "table",
+        documents_done: 40,
+        documents_total_estimate: 120000,
+        rate_per_hour: 1210,
+        listing_ended_at: "",
+      },
+      sync: { ...DETAIL.sync, first_full_at: "", last_full_at: "" },
+    });
+    await screen.findByRole("heading", { name: "Overview" });
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "40 of ~120,000 documents so far · 1,210/h",
+    );
+    expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
+    expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
+  });
+
   // Fails when a section leaves its place in the order, or an empty section says nothing.
   it("an admin sees every section in order, each saying when it has nothing yet", async () => {
-    const { baseElement } = open(ADMIN, { progress: { summary: "1,200 of 3,000 files read" } });
+    const { baseElement } = open(ADMIN, {
+      progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
+      sync: { ...DETAIL.sync, first_full_at: "2026-02-01T08:00:00+00:00", last_full_at: "2026-03-01T12:30:00+00:00" },
+    });
     await screen.findByRole("heading", { name: "Overview" });
     expect(sectionHeadings()).toEqual(["Overview", "Coverage", "Contract", "Access", "Content", "Jobs"]);
-    expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("1,200 of 3,000 files read");
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    expect(coverage).toHaveTextContent("1,200 of ~3,000 documents so far");
+    expect(coverage).toHaveTextContent("First complete listing");
+    expect(coverage).toHaveTextContent("Last complete listing");
     expect(screen.getByRole("region", { name: "Contract" })).toHaveTextContent(
       "No contract details for this source yet.",
     );

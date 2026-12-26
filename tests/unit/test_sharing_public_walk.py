@@ -10,11 +10,12 @@ import pytest
 
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache
+from server.core import grant_cache, pg
 from server.core.grant_cache import GrantMap
 from server.core.principals import EVERYONE, PUBLIC
 from server.identity.store import grants as grants_store
 from server.operations.base import Role, grant_rank
+from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
 PARENT, CHILD = "col-p", "col-p-docs"
@@ -127,3 +128,78 @@ def test_a_public_row_outside_the_shared_tree_counts_for_nothing(org: dict[str, 
 def test_a_grant_listing_counts_a_public_row_as_shared() -> None:
     assert f"'{PUBLIC}'" in grants_store._SHARED_WIDER
     assert f"'{PUBLIC}'" in grants_store._PG_SHARED_WIDER
+
+
+def test_a_lineage_s_reach_counts_public_on_the_collection_alone() -> None:
+    """Fails when `reach_map` counts a public grant on an ancestor toward a collection
+    under it, or one on the collection above viewer: the journal of a move would then
+    record the public reaching rows the read rule never serves it."""
+    grants = [
+        (PARENT, PUBLIC, VIEWER),
+        (PARENT, "user:ada@example.com", ADMIN),
+        (CHILD, "user:ada@example.com", VIEWER),
+        (CHILD, "user:bo@example.com", 0),
+    ]
+    assert sharing.reach_map(CHILD, grants) == {"user:ada@example.com": ADMIN}
+    on_parent = [g for g in grants if g[0] == PARENT] + [(PARENT, "Public", ADMIN)]
+    assert sharing.reach_map(PARENT, on_parent) == {
+        PUBLIC: VIEWER,
+        "Public": VIEWER,
+        "user:ada@example.com": ADMIN,
+    }
+    assert sharing.reach_map(CHILD, []) == {}
+
+
+def test_a_move_journals_no_reach_of_the_public_under_a_public_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the reach `collection.move` journals for each parent counts the public's
+    grant on the parent toward the moved collection, or leaves out the collection's own
+    grants: a move under a collection granted to the public would then record the public
+    reaching the moved one, which the read rule never serves it, and a detach would miss
+    what the collection keeps of its own; or when the two sides' grants take more than one
+    read."""
+    from server.core import governance_fields
+    from server.identity.app import collections
+
+    q, d, open_only = "col-q", "col-d", "col-open"
+    rows = [
+        {"namespace": q, "subject": PUBLIC, "rank": VIEWER},
+        {"namespace": q, "subject": EVERYONE, "rank": VIEWER},
+        {"namespace": open_only, "subject": PUBLIC, "rank": VIEWER},
+        {"namespace": d, "subject": "group:g", "rank": ADMIN},
+    ]
+    tree = sharing.Tree(parent={q: "", open_only: "", d: ""})
+
+    async def load_tree(org: str) -> sharing.Tree:
+        return tree
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [r for r in rows if r["namespace"] in params["nss"]]
+
+    monkeypatch.setattr(sharing, "load_tree", load_tree)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = RecordingCH().on("loom.namespace_grants", answer).install(monkeypatch)
+    rule = governance_fields.GOVERNED_FIELDS[("loom.collections", "parent")]
+
+    def moved(old: str, new: str) -> tuple[Any, Any, set[str]]:
+        ch.calls.clear()
+        stored, row = asyncio.run(
+            collections._moved(
+                ORG, {"namespace": d, "parent": old}, {"namespace": d, "parent": new}
+            )
+        )
+        # Both sides' grants in one read, the collection's own once.
+        (read,) = ch.calls
+        assert read.params["nss"] == sorted({d, old, new} - {""})
+        effects, _ = governance_fields.effect_of(rule, stored["parent"], row["parent"])
+        return stored["parent"], row["parent"], effects
+
+    own = {"group:g": ADMIN}
+    assert moved("", q) == (("", own), (q, {**own, EVERYONE: VIEWER}), {"widening"})
+    assert moved(q, "") == ((q, {**own, EVERYONE: VIEWER}), ("", own), {"restrictive"})
+    assert moved("", open_only) == (("", own), (open_only, own), set())
+    # The collection's own public grant stands, the same, on both sides.
+    rows.append({"namespace": d, "subject": PUBLIC, "rank": VIEWER})
+    before, after, effects = moved("", q)
+    assert before[1][PUBLIC] == after[1][PUBLIC] == VIEWER and effects == {"widening"}

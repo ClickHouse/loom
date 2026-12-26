@@ -1,4 +1,5 @@
-"""The wire fixture the worker package's tests read is the turn ops' own schemas.
+"""The wire fixture the worker package's tests read is the turn ops' own schemas, and
+the worker waits for a batch as long as its op declares.
 
 The worker package never imports the server, so its tests validate what the sync engine
 sends against `source_worker/tests/fixtures/worker_ops.json`: the JSON Schema of each
@@ -9,14 +10,21 @@ differs from the op models. Regenerate it for an intended change to an op:
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 from pathlib import Path
 from typing import Any
 
-from server.knowledge.api.ops_source_worker import OPERATIONS
+import pytest
 
-_FIXTURE = Path(__file__).parents[2] / "source_worker" / "tests" / "fixtures" / "worker_ops.json"
+from server.knowledge.api.ops_source_worker import (
+    OPERATIONS,
+    knowledge_source_worker_put_batch,
+)
+
+_WORKER = Path(__file__).parents[2] / "source_worker"
+_FIXTURE = _WORKER / "tests" / "fixtures" / "worker_ops.json"
 
 
 def _wire(schema: Any) -> Any:
@@ -52,3 +60,14 @@ def test_the_worker_wire_fixture_is_the_turn_ops_schemas() -> None:
         "source_worker/tests/fixtures/worker_ops.json differs from the turn ops' models; "
         "regenerate it with LOOM_UPDATE_WORKER_OPS_FIXTURE=1"
     )
+
+
+def test_the_worker_waits_for_a_batch_as_long_as_its_op_declares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the worker's client cuts a put_batch short of the op's own bound: the
+    batch would be sent again while its first call still runs, and a batch that always
+    takes that long would never be answered."""
+    monkeypatch.syspath_prepend(str(_WORKER))
+    client = importlib.import_module("loom_source_worker.loom_client")
+    assert client.BATCH_TIMEOUT_S == knowledge_source_worker_put_batch.client_timeout_s

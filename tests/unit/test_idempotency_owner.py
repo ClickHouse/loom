@@ -44,6 +44,7 @@ def _stored_row(monkeypatch: pytest.MonkeyPatch, s: idempotency.Scope) -> dict[s
             response_body={"ok": True},
             row_namespace="",
             handler_checks={},
+            touched_labelled=False,
         )
     )
     (row,) = ch.rows
@@ -52,7 +53,13 @@ def _stored_row(monkeypatch: pytest.MonkeyPatch, s: idempotency.Scope) -> dict[s
 
 def test_store_stamps_the_owner_on_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
     s = idempotency.scope(
-        "k", org="o", subject="alice", operation="memory.set", pinned_user="", filed_under="o"
+        "k",
+        org="o",
+        subject="alice",
+        operation="memory.set",
+        pinned_user="",
+        acting_parties={},
+        filed_under="o",
     )
     row = _stored_row(monkeypatch, s)
     assert (row["idempotency_key"], row["org"], row["subject"]) == (s.key, "o", "alice")
@@ -65,7 +72,7 @@ def test_the_row_carries_the_org_the_call_acted_in_and_its_key_the_callers(
     another org than `acted`, which is the org an erasure deletes and counts the rows
     by, or when its key is hashed over another org than the token's own."""
     caller = {"org": "*", "subject": "alice", "operation": "memory.set", "pinned_user": ""}
-    s = idempotency.scope("k", **caller, filed_under="acted")
+    s = idempotency.scope("k", **caller, acting_parties={}, filed_under="acted")
     assert s.key == idempotency.scoped_key("k", **caller)
     assert s.key != idempotency.scoped_key("k", **{**caller, "org": "acted"})
     row = _stored_row(monkeypatch, s)

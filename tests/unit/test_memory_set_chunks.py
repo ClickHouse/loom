@@ -750,7 +750,9 @@ async def test_memory_set_announces_its_row_when_the_embedding_insert_fails(
 
     monkeypatch.setattr("server.memory.app.webhooks.announce", _announce)
     with pytest.raises(RuntimeError, match="memory_embeddings"):
-        await write_mod.handle_memory_set(_input("Deploys happen on Thursday"))
+        await write_mod.handle_memory_set(
+            _input("Deploys happen on Thursday", wait_for_verdict=True)
+        )
     assert len(ch.rows_for("loom.memory")) == 1
     [(event, row)] = announced
     assert event == "memory.written" and row["memory_key"] == _KEY
@@ -790,6 +792,58 @@ async def test_a_tombstone_lands_in_the_partition_of_the_row_it_retires() -> Non
     assert row["created_at"] == january and row["tombstoned_at"] == march
     # the live read selects the version column it carries forward
     assert any(f"{sc._CHUNK_COLUMNS[-1]}, created_at" in s for s in ch.query_all_sqls)
+
+
+@pytest.mark.asyncio
+async def test_a_declassify_relabels_only_its_rows_own_chunks() -> None:
+    """Agent A wrote the key under {X, Y} (set 11), agent B under {X, Z} (set 12): dropping
+    X from A's row relabels A's chunks of that row alone. B's chunks keep their label, as
+    do a chunk of A's text B wrote last, one of A's under another label and one of A's
+    that holds another value."""
+    other = _NOTE_5KB.replace("replica", "shard")
+
+    def chunks(value: str, agent: str, label_set_id: int) -> list[dict[str, Any]]:
+        planned, _ = sc.plan_set_chunks(value, "semantic", _KEY)
+        return [
+            {
+                **_live_row(i, text),
+                "agent": agent,
+                "label_set_id": label_set_id,
+                "reach_removed": [],
+            }
+            for i, (text, _start, _end) in enumerate(planned)
+        ]
+
+    own, theirs = chunks(_NOTE_5KB, "a", 11), chunks(other, "b", 12)
+    kept = [
+        {**own[0], "agent": "b"},
+        {**own[1], "label_set_id": 12},
+        {**chunks(other, "a", 11)[-1], "chunk_index": 99},
+    ]
+    ch = _CH(routes=[("FROM loom.memory_chunks FINAL", [*own, *theirs, *kept])])
+    row = SimpleNamespace(
+        org="test",
+        namespace="ops-alerts",
+        agent="a",
+        user_id="-",
+        memory_key=_KEY,
+        value=_NOTE_5KB,
+        memory_type="semantic",
+        label_set_id=11,
+        reach_removed=(),
+    )
+
+    stored = await sc.relabel_row_chunks(
+        row, label_set_id=13, reach_removed=["x#0:default_label"], ch=ch
+    )
+
+    written = ch.rows_for("loom.memory_chunks")
+    assert stored == len(own) == len(written) > 0
+    assert {(r["agent"], r["chunk_index"]) for r in written} == {
+        ("a", r["chunk_index"]) for r in own
+    }
+    assert all(r["label_set_id"] == 13 and r["tombstoned_at"] is None for r in written)
+    assert all(r["reach_removed"] == ["x#0:default_label"] for r in written)
 
 
 @pytest.mark.asyncio

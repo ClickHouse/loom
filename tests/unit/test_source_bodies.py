@@ -174,6 +174,36 @@ async def test_two_rows_of_one_key_each_serve_the_passage_of_their_own_row(monke
 
 
 @pytest.mark.asyncio
+async def test_a_labelled_row_serves_its_passage_only_under_its_targets_label_scope(monkeypatch):
+    """A labelled row is stored in its target's derived shadow, which names it; its memory
+    is read under the target's scope, whose condition admits only the label sets the
+    request holds there. The shadow is never a target of its own, whose plain filter reads
+    every row of it."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    reads = []
+
+    async def loader(org, targets):
+        reads.append(targets)
+        return LabelScope(targets=targets, shadows={"ns~derived": (7,)}, org=org)
+
+    label_scope.install(loader)
+    ch = _FakeCH([_link("k", "e1", ns="ns~derived")], [{"eid": "e1", "body": "labelled turn"}])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    labelled = _hit("k")
+    labelled._row_namespace = "ns~derived"
+    assert await h._expand_source_bodies([labelled], _inp()) == (1, 0)
+    assert labelled.content_excerpt == "labelled turn"
+    assert reads == [("ns",)]
+    sql, params = ch.sql[0]
+    assert params["nss"] == ["ns~derived"]
+    # The shadow's rows are admitted on the sets the request holds there, and no other.
+    [ids] = [k for k, v in params.items() if v == [7]]
+    assert "label_set_id" in sql and "{" + ids + ":Array(" in sql
+
+
+@pytest.mark.asyncio
 async def test_a_record_serves_the_passage_of_the_memory_it_cites_or_its_writers_row(monkeypatch):
     cited = "00000000-0000-0000-0000-00000000000c"
 

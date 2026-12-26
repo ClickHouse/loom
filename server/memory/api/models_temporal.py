@@ -293,6 +293,8 @@ class MemoryHistoryOutput(AudienceEcho):
     # Present while older revisions remain: send it back as `cursor`, with the same
     # identity, key, `since` and `until`. A page may hold fewer rows than `limit`.
     next_cursor: str | None = None
+    # What the answer covers: the versions read and what the request's audience withheld.
+    coverage: Coverage | None = None
 
 
 # ============================================================
@@ -606,6 +608,9 @@ class _RecallTurn(BaseModel):
     truncated: bool = False
     # Distinct query tokens this turn carries (0 when there was no query).
     matched_tokens: int = 0
+    # `imported` or `external` for a turn its request declared copied from outside Loom,
+    # or one that names no class; '' for any other.
+    source_class: str = ""
 
 
 class MemoryRecallOutput(AudienceEcho):

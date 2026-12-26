@@ -7,14 +7,19 @@ audience does not read (`server.auth.reach`), is answered as a missing document 
 any read of it, so neither its row nor the document that replaces it is looked up. Each
 other namespace the caller reads leaves what a call that names it leaves, before any item
 is read: the audit row of a restricted one, and the judgement of its history rules, whose
-denial refuses the call; so does an item that names a catalogue card the reader is shown
-beside a field a card refuses (`catalog_fetch.check_shown`). Under a reply budget the items
-are served in order while they fit beside what the rest take as deferred items; the first
-is served, a page of it when it is long (its own `cut.next` reads on), or the call is
-refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. Each item,
-its page too, is measured with every null, on MCP too, and without what the reply adds
-beside the answer, which the answer holds once (`ReplyBudget.as_sent`). A deferred
-item read in a batch keeps nothing of its read: its publication proofs are dropped with it.
+denial refuses the call. So does the namespace of the entity record each entity address
+among the items reads, found in one batched read before any item is read
+(`entity_fetch.gated_records`), each namespace asked once for the call
+(`NamespaceGate`); an item whose record's namespace it refuses answers as missing. A
+call is refused before any item is read for an item that names a catalogue card the
+reader is shown beside a field a card refuses (`catalog_fetch.check_shown`). Under a
+reply budget the items are served in order while they fit beside what the rest take as
+deferred items; the first is served, a page of it when it is long (its own `cut.next`
+reads on), or the call is refused, and the rest answer `deferred: true`, read by the
+answer's `cut.next`. Each item, its page too, is measured with every null, on MCP too,
+and without what the reply adds beside the answer, which the answer holds once
+(`ReplyBudget.as_sent`). A deferred item read in a batch keeps nothing of its read: its
+publication proofs are dropped with it.
 With `links`, one graph walks from every item the caller may read, read or deferred,
 before the items are read, so they are fitted beside the least graph the answer serves,
 and takes what the budget leaves beside them; those past `knowledge_fetch_max_items` are
@@ -35,7 +40,7 @@ imports nothing of it."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Any, Final, NamedTuple
@@ -46,6 +51,7 @@ from server.core import request_tail
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.escaped_text import escaped_len
 from server.core.read_envelope import (
+    PAGE_MARGIN_CHARS,
     Cut,
     CutReason,
     NextCall,
@@ -64,12 +70,12 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
 )
 from server.knowledge.api.models_links import Graph
-from server.knowledge.app import discussion_hits, field_masking, fresh_reads, item_links_read
+from server.knowledge.app import field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
-from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+from server.knowledge.domain.addresses import parse_entity
 from server.memory.app import person_identity
-from server.memory.domain import prompt_fence
-from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.memory.app.entity_read import Served
+from server.observability.budget_shape import note_budget_shape
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
 
@@ -144,6 +150,24 @@ async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]
     return readable
 
 
+class NamespaceGate:
+    """The namespaces a `knowledge.get` may serve from: the one the transport admitted,
+    and each other one, whether an item names it or it holds an entity record the call
+    reads, authorized once for the call (`authorize_items`): a verdict is kept, so a later
+    check asks only for the namespaces no earlier one asked for."""
+
+    def __init__(self, org: str, admitted: str) -> None:
+        self._org = org
+        self._verdicts = {admitted: True}
+
+    async def among(self, namespaces: Collection[str]) -> frozenset[str]:
+        """The namespaces of `namespaces` the call may serve from."""
+        if asked := set(namespaces) - self._verdicts.keys():
+            readable = await authorize_items(self._org, asked)
+            self._verdicts.update((name, name in readable) for name in asked)
+        return frozenset(name for name in namespaces if self._verdicts[name])
+
+
 async def handle_items(
     input: KnowledgeGetInput, read_one: ReadOne, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput:
@@ -152,25 +176,26 @@ async def handle_items(
     `cut.next` that reads the deferred ones, and with `links` their graph (`_walk`).
     Raises `ReplyBudgetTooSmallError` when the budget serves neither the first item nor a
     page of it beside the rest held as deferred."""
-    from server.knowledge.app import catalog_fetch  # the catalogue imports this module
+    from server.knowledge.app import catalog_fetch, entity_fetch  # each imports this module
 
     # In the request's own context: a shape an item's read notes in its gathered task is
-    # lost to the transport, so the reads' person lookups are lifted from it (`one`). A
-    # call with `fresh` waits on its sources, priced as a read of one document with it is.
+    # lost to the transport, so the reads' person lookups are lifted from their answers
+    # (`one`). A call with `fresh` waits on its sources, priced as a read of one document
+    # with it is.
     note_budget_shape(fresh_reads.FRESH_SHAPE if input.fresh else ITEMS_SHAPE)
     persons_read = False
     items = input.items or []
-    readable = await authorize_items(
-        input.org, {_namespace(input, item) for item in items} - {input.namespace}
-    ) | {input.namespace}
+    gate = NamespaceGate(input.org, input.namespace)
+    readable = await gate.among({input.namespace, *(_namespace(input, item) for item in items)})
+    shown = [item for item in items if _namespace(input, item) in readable]
     # Before any item is read, so a refusal does not depend on where the budget defers.
-    for item in items:
-        if _namespace(input, item) in readable:
-            await catalog_fetch.check_shown(item_input(input, item))
+    records = await entity_fetch.gated_records(input.org, [i.source_uri for i in shown], gate)
+    for item in shown:
+        await catalog_fetch.check_shown(item_input(input, item))
     budget = current_budget()
     walk = None
     if input.links is not None:
-        walk = await _walk(input, readable)
+        walk = await _walk(input, readable, records)
         if item_links_read.graph_only(input.fields):
             # The graph alone, as a cut graph's `next` asks: no document is read or
             # deferred, and the answer is found when one item is a live item it reads.
@@ -189,8 +214,8 @@ async def handle_items(
 
     async def one(item: FetchItem, *, fresh: bool = False) -> Read:
         """The item's answer, read from its source too with `fresh`, and what keeps the
-        publication proofs its read retained; notes whether the read looked up persons,
-        by the shape it noted in its own task."""
+        publication proofs its read retained; notes whether its read looked up persons, as
+        its answer's discussion marks it (`_persons_read`)."""
         nonlocal persons_read
         with request_tail.publication_group() as publication:
             namespace = _namespace(input, item)
@@ -198,8 +223,10 @@ async def handle_items(
                 return Read(_missing(item.source_uri, namespace, keep), publication.commit)
             read = item_input(input, item, fresh=fresh)
             read._person_holders = holders
+            read._entity_records = records
             answer = await read_one(read)
-            persons_read |= current_budget_shape() == discussion_hits.PERSONS_SHAPE
+            if answer.discussion is not None:
+                persons_read |= answer.discussion._persons_read
             return Read(_as_item(answer, namespace), publication.commit)
 
     # Read once, so the items read and the cut's `next` follow one bound. With `links` a
@@ -252,15 +279,20 @@ async def _served(
         return await _fitted(input, reading, budget, held, read, read_fresh)
 
 
-async def _walk(input: KnowledgeGetInput, readable: Collection[str]) -> LinkWalk:
+async def _walk(
+    input: KnowledgeGetInput, readable: Collection[str], records: Mapping[str, Served]
+) -> LinkWalk:
     """The walk from every item of `input` in a namespace the caller reads, read or
-    deferred; each `next` repeats what every continuation of the call sends again."""
+    deferred, an entity item from the record `records` holds for its address; each
+    `next` repeats what every continuation of the call sends again."""
     seeds = [
         (namespace, item.source_uri)
         for item in input.items or []
         if (namespace := _namespace(input, item)) in readable
     ]
-    return await item_links_read.read_item_links(input, seeds, call=carried_arguments(input))
+    return await item_links_read.read_item_links(
+        input, seeds, call=carried_arguments(input), records=records
+    )
 
 
 def _set_graph(
@@ -284,10 +316,9 @@ def _graph_room(out: KnowledgeGetOutput, budget: ReplyBudget) -> item_links_read
     what the sent reply adds; None with no budget."""
     if budget.chars is None:
         return None
-    fenced = budget.fences_copied_text
     empty = Graph(nodes=[], edges=[])
     bare = out.model_copy(update={"graph": empty})
-    rest = budget.chars - _sent_size(bare, fenced=fenced) - PAGE_MARGIN_CHARS
+    rest = budget.chars - _sent_size(bare, budget) - PAGE_MARGIN_CHARS
     return item_links_read.Room(
         rest + units.reply_chars(empty.model_dump(mode="json")),
         lambda graph: item_links_read.graph_chars(graph, None, budget),
@@ -322,7 +353,7 @@ async def _fitted(
                     break  # a later item no page of which fits waits for its own call
                 if isinstance(got, BaseException):
                     raise _widened(got, held, budget)
-                size = _sent_size(got.answer, fenced=budget.fences_copied_text)
+                size = _sent_size(got.answer, budget)
                 if not served and size > room:
                     # A first item with no text to page (a missing one, `fields` without
                     # `content`) is served whole or not at all.
@@ -384,7 +415,7 @@ async def _read_fresh(
             break
         if isinstance(again, BaseException):
             raise _widened(again, held, budget)
-        size = _sent_size(again.answer, fenced=budget.fences_copied_text)
+        size = _sent_size(again.answer, budget)
         if size > grant:
             if out:
                 break
@@ -402,16 +433,12 @@ async def _again(read: ReadItem, item: FetchItem, first: Read, grant: int) -> Re
         return await read(item)
 
 
-def _sent_size(answer: DocumentAnswer, *, fenced: bool) -> int:
-    """What `answer` takes in the reply, as `units.reply_chars` measures it. When the
-    transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP), a document copied
-    from outside Loom is measured fenced, with the line that says what the markers mean,
-    as its page was fitted (`document_reads._without_text`)."""
-    sent = answer.model_dump(mode="json")
-    if not fenced:
-        return units.reply_chars(sent)
-    sent, count = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
-    return units.reply_chars(sent) + (len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0)
+def _sent_size(answer: DocumentAnswer, budget: ReplyBudget) -> int:
+    """What `answer` takes in the reply sent under `budget`, as dumped, with the lines MCP's
+    text block writes before the JSON (`units.text_block_chars`): a document copied from
+    outside Loom measured fenced, with the line that says what the markers mean, as its
+    page was fitted (`document_reads._without_text`)."""
+    return units.text_block_chars(answer.model_dump(mode="json"), budget)
 
 
 def _missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> FetchItemOut:
@@ -424,7 +451,10 @@ def _missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> Fe
 
 def _as_item(answer: KnowledgeGetOutput, namespace: str) -> FetchItemOut:
     """`answer`, a read of one document, as an item read in `namespace`, with what it keeps
-    unserved: its projection and what its read receipt names."""
+    unserved: its projection and what its read receipt names. An entity record's keeps
+    the namespace that holds the record, which a read of its address alone names."""
+    if answer.found and answer.namespace and parse_entity(answer.source_uri) is not None:
+        namespace = answer.namespace
     values = {name: getattr(answer, name) for name in DocumentAnswer.model_fields}
     item = FetchItemOut.model_construct(
         answer.model_fields_set | {"namespace"}, **{**values, "namespace": namespace}
@@ -521,7 +551,7 @@ def _held(
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = _answer(input, [], items, budget, max_items)
     if walk is None:
-        return _sent_size(skeleton, fenced=budget.fences_copied_text) + PAGE_MARGIN_CHARS
+        return _sent_size(skeleton, budget) + PAGE_MARGIN_CHARS
     item_links_read.note_walk(skeleton, walk, input)
     room = _graph_room(skeleton, budget)
     assert budget.chars is not None and room is not None  # only a bounded read holds room

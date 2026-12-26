@@ -21,7 +21,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.knowledge.domain import section_split
+from server.knowledge.domain import section_split, unfurl
 
 if TYPE_CHECKING:
     from server.knowledge.domain.extract.artifact import Locator
@@ -413,6 +413,38 @@ def stored_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[
     return at, max(at, _stored_at(cuts, end, past=False))
 
 
+def ranges_in_served(
+    cuts: Sequence[tuple[int, int]], ranges: Sequence[tuple[int, int]]
+) -> list[tuple[int, int] | None]:
+    """Each of `ranges` of the stored text in the served text that leaves `cuts` of it
+    out (in order and apart), so that the served text's `[start:end]` is what the read
+    serves of the range: each end moved left by what the cuts before it removed, so a
+    range a cut overlaps shrinks by the overlap. None for a range the cuts leave out
+    whole, of which the read serves nothing; an empty range stays one. It undoes
+    `stored_span` for a range no cut overlaps. Each end bisects the cuts, so a page of
+    ranges reads them once."""
+    if not cuts:
+        return list(ranges)
+    starts = [a for a, _ in cuts]
+    removed = [0]  # characters cut before each cut, and in all
+    for a, b in cuts:
+        removed.append(removed[-1] + b - a)
+
+    def at(pos: int) -> int:
+        i = bisect_right(starts, pos) - 1  # the last cut that starts at or before `pos`
+        if i < 0:
+            return pos
+        cut, cut_end = cuts[i]
+        return cut - removed[i] if pos < cut_end else pos - removed[i + 1]
+
+    out: list[tuple[int, int] | None] = []
+    for start, end in ranges:
+        served_start, served_end = at(start), at(end)
+        whole = served_start == served_end and start < end
+        out.append(None if whole else (served_start, served_end))
+    return out
+
+
 def _stored_at(cuts: Sequence[tuple[int, int]], pos: int, *, past: bool) -> int:
     """Offset `pos` of a served text in the stored text; a cut made exactly there is
     passed over when `past` (the character at `pos` follows it), else not."""
@@ -468,13 +500,17 @@ def without_hidden(content: str, spans: Sequence[HiddenSpan]) -> tuple[str, int]
 
 
 def blank_ranges(text: str, ranges: Sequence[tuple[int, int]]) -> str:
-    """`text` with every character of `ranges` but the newline replaced by a space:
+    """`text` with every character of `ranges` (sorted by start; one may lie inside
+    another, as a held value inside a quoted section) but the newline replaced by a space:
     offsets and line numbers kept."""
     if not ranges:
         return text
     parts: list[str] = []
     pos = 0
-    for start, end in ranges:
+    for first, end in ranges:
+        start = max(first, pos)
+        if end <= start:
+            continue
         parts += (text[pos:start], "".join(c if c == "\n" else " " for c in text[start:end]))
         pos = end
     parts.append(text[pos:])
@@ -539,9 +575,10 @@ def row_spans(row: Any) -> list[HiddenSpan]:
 
 def row_ranges(row: Any) -> list[tuple[int, int]]:
     """The ranges a document row's parse record and sections are computed with
-    (`row_spans`). Its chunks were cut with the same ranges as `apart`, unless they were
-    re-flagged in place by a recheck that left the section split as it was."""
-    return [(s.start, s.end) for s in row_spans(row)]
+    (`row_spans`), and its quoted sections (`unfurl.ranges_of`), which open no heading
+    and name nothing. Its chunks were cut with the same ranges as `apart`, unless they
+    were re-flagged in place by a recheck that left the section split as it was."""
+    return sorted({*((s.start, s.end) for s in row_spans(row)), *unfurl.ranges_of(row)})
 
 
 def row_shape(row: Any) -> str:
@@ -657,6 +694,18 @@ def carried(prior: Any, content: str) -> HiddenMarks | None:
     if prior is None or prior.superseded_at is not None or prior.content != content:
         return None
     return stored(content, prior.hidden_json, prior.hidden_checked)
+
+
+def without_screen(marks: HiddenMarks | None) -> HiddenMarks | None:
+    """`marks` without the write-path screen's spans (`SCREEN_REASONS`), which each write
+    finds again: an extraction's alone, as it marked them. None when no span is left and
+    none was checked, as `stored` answers."""
+    if marks is None:
+        return None
+    spans = tuple(s for s in marks.spans if s.reason not in SCREEN_REASONS)
+    if not spans and not marks.checked:
+        return None
+    return marks if len(spans) == len(marks.spans) else HiddenMarks(spans, marks.checked)
 
 
 def rendering_of(fmt: str, metadata: Mapping[str, Any]) -> Literal["blocks", "markdown"] | None:

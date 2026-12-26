@@ -18,7 +18,7 @@
 // A prompt that asks about past sessions ("why did we", "last time": a history
 // cue) also asks for the past-session turns that hold its words, on at most
 // three prompts a session, the first included; they follow the memories. The
-// read goes under the session's run (runLabelHeaders), so a hook write that
+// read goes under the session's run (recallHeaders), so a hook write that
 // restates what it served carries its label. The server records it there only
 // once the run began: in a session that opened its own connection, the first
 // prompt's read goes out before the run's begin, which the prompt's detached
@@ -86,7 +86,6 @@ import {
   vocabularyMode,
 } from "../lib/loom-client.mjs";
 import { checkoutRepoIds, holdPromptRecords } from "../lib/file-context.mjs";
-import { runLabelHeaders } from "../lib/run-citation.mjs";
 import {
   codeLookup,
   historyCue,
@@ -337,16 +336,13 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
       serverUrl: resolveServerUrl(),
       timeoutMs: bound,
       // The server leaves out what the checkout's instruction file already says and
-      // another repository's memories, and files what it shows under the run the
-      // session's writes cite (runLabelHeaders), so a write that restates it carries
-      // its labels.
+      // another repository's memories, and files what it shows under the session's run.
       headers: {
         ...repoHeader(scope),
         ...recallHeaders(payload, {
           trigger,
           repoIds: checkoutRepoIds(scope, cwd),
         }),
-        ...runLabelHeaders(payload.session_id),
       },
     },
   );

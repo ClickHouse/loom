@@ -13,7 +13,7 @@ import time
 from datetime import UTC, datetime, timedelta, timezone
 
 from server.core import datetimes
-from server.core.datetimes import as_aware_utc, parse_iso_aware, parse_iso_dt
+from server.core.datetimes import as_aware_utc, iso_seconds, parse_iso_aware, parse_iso_dt
 
 
 def test_date_only_becomes_midnight() -> None:
@@ -106,3 +106,9 @@ def test_elapsed_time_is_read_from_a_clock_that_counts_a_suspend() -> None:
         assert datetimes._ELAPSED_CLOCK == time.CLOCK_BOOTTIME
     elif sys.platform == "darwin":
         assert datetimes._ELAPSED_CLOCK == time.CLOCK_MONOTONIC
+
+
+def test_iso_seconds_reads_a_naive_time_as_utc_and_anything_else_as_empty() -> None:
+    assert iso_seconds(datetime(2026, 3, 1, 9, 30, 15, 999)) == "2026-03-01T09:30:15+00:00"
+    assert iso_seconds(datetime(2026, 3, 1, 9, 30, tzinfo=UTC)) == "2026-03-01T09:30:00+00:00"
+    assert iso_seconds(None) == iso_seconds("2026-03-01") == ""

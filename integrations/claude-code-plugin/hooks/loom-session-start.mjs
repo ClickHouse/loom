@@ -109,7 +109,7 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { blockItems } from "../lib/prompt-recall.mjs";
-import { runLabelHeaders, startConnectionRun } from "../lib/run-citation.mjs";
+import { startConnectionRun } from "../lib/run-citation.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
@@ -195,9 +195,16 @@ import {
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
-import { exportProtection, exportRunId } from "../lib/session-env.mjs";
+import { exportProtection, exportRunId, unsharedNotice } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
-import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import {
+  readJsonFile,
+  removeFile,
+  sessionStatePath,
+  sweepStaleStateFiles,
+  tmpStatePath,
+  writeJsonFile,
+} from "../lib/tmp-state.mjs";
 import {
   instructionsOfferProvider,
   noteOfferPrinted,
@@ -220,6 +227,8 @@ const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
+  // A resume, fork or clear can change context while the session id survives.
+  if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
   // repository header), and for the next start in the same client process (a
   // `/clear`, a `/resume` typed in the session), which reads from it the
@@ -236,11 +245,9 @@ async function main() {
   // Every start cleans up, also one in memory mode, with the scope off or
   // with an invalid endpoint: the cleanup makes no request.
   removeExitedProjects();
-  // Nor do the sweeps of day-old state files, of old session records and of
-  // the session rule's state of sessions never flagged.
+  // Nor do the sweeps of day-old state files and of old session records.
   sweepStaleStateFiles();
   sweepDurable();
-  sweepProtection();
   // The record keeps the main checkout's root, by which an import of Claude
   // Code's auto memory tells the off spans that may have reached a folder.
   const view = startSession(payload, {
@@ -251,9 +258,20 @@ async function main() {
   // The session rule's root, bound before any read (lib/session-protection.mjs):
   // a resume or a compaction keeps the session's own, a child of a session's
   // shell takes the one its environment names, a fork the one of the session
-  // it was made from.
+  // it was made from, flagged where that session is or cannot be known. This
+  // process's requests and the ones it starts read it from the environment;
+  // the session's later hooks read a hold where it could not be kept.
   const sid = String(payload.session_id ?? "");
-  const protection = startProtection(hookClient(), sid, { parents: [sessionParent(sid), view.lineage] });
+  const protection = startProtection(hookClient(), sid, {
+    parents: [sessionParent(sid), view.lineage],
+    forked: view.forked,
+    transcript: String(payload.transcript_path || ""),
+  });
+  // The sweep of the session rule's state of sessions never flagged, after the
+  // binding, which dates this session's alias again: reading the payload named
+  // the session's root in the environment, which a binding after the sweep
+  // removed that root would read as unknown, and so flagged.
+  sweepProtection();
   // The payload armed the gate before a fork or a `/clear` had the off
   // record this start just wrote, or the alias the session rule reads: arm it
   // again from them.
@@ -282,9 +300,11 @@ async function main() {
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
   // The session rule's root in the session's shell, for the children started
-  // there, and the session's run id, which the commit trailer hook reads
+  // there (`claude -p`). Where the file cannot name it, they start with state
+  // of their own whatever this session holds, and the session says so once.
+  // And the session's run id, which the commit trailer hook reads
   // (lib/session-env.mjs); none for a session that starts off the record.
-  exportProtection(protection.root);
+  const unshared = exportProtection(protection) ? null : unsharedNotice(sid);
   exportRunId(payload, { view });
   // A session is counted for the repository's command conventions only from
   // the state this writes (lib/command-flags.mjs): for a new session whose
@@ -294,7 +314,11 @@ async function main() {
   if (payload.session_id) startFlags(payload.session_id, payload.source);
   const startView = protectedView(view, protection.protected);
   if (startView.off) {
-    const { section, notice } = offStartAnswer(startView, { systemMessage: ownsMcpEntry() });
+    const { section, notice } = offStartAnswer(startView, {
+      systemMessage: ownsMcpEntry(),
+      notice: protection.unkept,
+      also: unshared,
+    });
     process.stdout.write(sessionStartOutput(`${section}\n`, notice));
     scheduleExit(0);
     return;
@@ -525,6 +549,7 @@ async function main() {
     sessionId: payload.session_id,
     // The primer's reads may have flagged the session: it says so once.
     flagged: offView(payload).protected === true,
+    unshared,
     startWriteLost: view.startWriteLost,
     switches,
     native: memory ? nativeAttention(payload, { client }) : NO_NATIVE,
@@ -612,7 +637,8 @@ async function main() {
 }
 
 /** The "needs attention" section and the person's notice (lib/attention.mjs):
- *  the conflicts line and review notice, the team vocabulary's possibly stale
+ *  the session rule's once-said lines (`flagged`, `unshared`), the conflicts
+ *  line and review notice, the team vocabulary's possibly stale
  *  terms (`vocabularyStale`, an admin's count), the server's operator gaps, the
  *  person's user-correction offers and the notice that Loom counts them
  *  (lib/user-corrections.mjs), native memory beside Loom
@@ -649,6 +675,7 @@ function attentionFor(
     providedItems,
     sessionId,
     flagged,
+    unshared,
     startWriteLost,
     switches,
     native,
@@ -679,6 +706,7 @@ function attentionFor(
     items: offerYields(items, sessionId),
     notices: [
       ...(flagged ? [protectedNotice(sessionId)] : []),
+      ...(unshared ? [unshared] : []),
       ...startNotices(scope, nsState, startWriteLost),
       ...(presence ? [presence] : []),
       ...offers.notices,
@@ -757,17 +785,16 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
   // The server leaves out what the checkout's instruction file already says and another
-  // repository's memories, and files the pack under the run the session's writes cite
-  // (runLabelHeaders), so a write that restates the primer carries its labels: after a
-  // /clear, the cleared session's begun run. At a session's first start no run has
-  // begun, and the server records none.
+  // repository's memories. The primer's reads go under the run the session's writes cite
+  // (recallHeaders), so a write that restates the primer carries its labels: after a
+  // /clear, the cleared session's begun run. At a session's first start no run has begun,
+  // and the server records none.
   const headers = {
     ...repoHeader(scope),
     ...recallHeaders(payload, {
       trigger: payload.source === "compact" ? "compaction" : "session_start",
       repoIds: checkoutRepoIds(scope, checkoutDir(payload)),
     }),
-    ...runLabelHeaders(payload.session_id),
   };
   const ask = (bookmark) =>
     postBoundedResult(

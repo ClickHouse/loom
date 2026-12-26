@@ -17,7 +17,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { automaticPerItemSetting } from "./automatic-reads.mjs";
-import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import {
+  claudeEndpoint,
+  claudeEndpointOrNull,
+  EndpointError,
+  INVALID_PER_ITEM,
+  parseEndpoint,
+} from "./mcp-endpoint.mjs";
 
 import { hookClient } from "./hook-client.mjs";
 import {
@@ -176,19 +182,26 @@ export function endpointModeNotice(env = process.env) {
 }
 
 /** The line of a Claude Code install whose MCP endpoint asks other per-item
- *  content than its `automatic_per_item` setting: the plugin cannot change the
- *  URL the client connects to, so the person sets it there. A URL that names
- *  none asks `own`. "" where they agree, for an invalid endpoint and for any
- *  other entry. */
+ *  content than its `automatic_per_item` setting, or names a value that is none
+ *  of `own`, `false` and `true`: the plugin cannot change the URL the client
+ *  connects to, so the person sets it there. A URL that names none asks `own`.
+ *  "" where they agree, for an invalid endpoint and for any other entry. */
 export function endpointPerItemNotice(env = process.env, config = loomConfig()) {
   if (!claudeEntryInUse(env)) return "";
   const endpoint = claudeEndpointOrNull(env);
   if (!endpoint) return "";
   const { value } = automaticPerItemSetting(env, config);
-  if ((endpoint.includePerItem ?? "own") === value) return "";
+  const fix = `set include_per_item=${value} in server_url`;
+  if (endpoint.includePerItem === INVALID_PER_ITEM)
+    return (
+      "Loom: this install's MCP endpoint names an include_per_item that is not own, false or true; " +
+      `${fix}, as automatic_per_item asks.`
+    );
+  const asked = endpoint.includePerItem ?? "own";
+  if (asked === value) return "";
   return (
-    `Loom: automatic_per_item is ${value}, but this install's MCP endpoint asks ${endpoint.includePerItem ?? "own"}; ` +
-    `add include_per_item=${value} to server_url so the MCP connection asks the same.`
+    `Loom: automatic_per_item is ${value}, but this install's MCP endpoint asks ${asked}; ` +
+    `${fix} so the MCP connection asks the same.`
   );
 }
 

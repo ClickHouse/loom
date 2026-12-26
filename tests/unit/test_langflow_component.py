@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from loom import SyncAgent
+from loom import SyncAgent, ValidationError
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENT = ROOT / "integrations" / "langflow" / "loom_component.py"
@@ -149,10 +149,64 @@ def test_save_sends_memory_set_and_returns_write_fields(component_mod) -> None:
     assert body["user_id"] == "alice"
     assert body["memory_key"] == "pref.seat"
     assert body["value"] == "aisle seat"
+    assert body["wait_for_verdict"] is True
     assert result.data["action"] == "save"
     assert result.data["memory_id"] == "m-1"
     assert result.data["version"] == 1
     assert result.data["content_sha256"] == "abc"
+
+
+UNDECLARED = {
+    "code": "VALIDATION_FAILED",
+    "message": "Declare what the write came from.",
+    "reason": "derivation_required",
+    "namespaces": [],
+}
+
+
+def _refusing_undeclared(refusal: dict) -> tuple[list[dict], object]:
+    """A server that refuses each `memory.set` sending no `labels` with `refusal`, and
+    stores one that sends them."""
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if "labels" in body:
+            stored = {"memory_id": "m-1", "version": 1, "label_checked": True}
+            return httpx.Response(200, json=stored)
+        return httpx.Response(422, json={"detail": refusal})
+
+    return sent, handler
+
+
+def test_save_declares_the_flows_text_once_its_token_is_refused_for_reading_nothing(
+    component_mod,
+) -> None:
+    sent, handler = _refusing_undeclared(UNDECLARED)
+    _patch_agent(component_mod, handler)
+    result = _node(
+        component_mod, action="save", memory_key="pref.seat", query="aisle seat"
+    ).produce_result()
+    assert "labels" not in sent[0] and sent[1]["labels"] == []
+    assert (sent[1]["memory_key"], sent[1]["value"]) == ("pref.seat", "aisle seat")
+    assert (result.data["memory_id"], result.data["version"]) == ("m-1", 1)
+
+
+@pytest.mark.parametrize(
+    "named", [{"namespaces": ["r1"]}, {"setting": "label_person_writes"}], ids=str
+)
+def test_save_sends_no_declaration_for_a_refusal_that_names_what_it_rests_on(
+    component_mod, named: dict
+) -> None:
+    """A refusal that names the namespaces the token read, or the setting it rests on, is
+    not answered by declaring the text from outside Loom."""
+    sent, handler = _refusing_undeclared({**UNDECLARED, **named})
+    _patch_agent(component_mod, handler)
+    node = _node(component_mod, action="save", memory_key="pref.seat", query="aisle seat")
+    with pytest.raises(ValidationError):
+        node.produce_result()
+    assert len(sent) == 1
 
 
 def test_search_memory_sends_query_and_returns_hits(component_mod) -> None:

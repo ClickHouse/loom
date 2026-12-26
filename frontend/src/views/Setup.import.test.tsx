@@ -62,7 +62,14 @@ vi.mock("../api/webhooks", async (importOriginal) => ({
 import { importCuratedDoc } from "../api";
 
 const WAIT = { timeout: 5000 };
-const admin: WhoAmI = { authenticated: true, subject: "a@x", org: "dev", roles: ["ADMIN"] };
+const admin: WhoAmI = {
+  authenticated: true,
+  subject: "a@x",
+  org: "dev",
+  roles: ["ADMIN"],
+  namespaces: ["*"],
+  reads_org: true,
+};
 
 describe("Setup's import form", () => {
   beforeEach(() => {

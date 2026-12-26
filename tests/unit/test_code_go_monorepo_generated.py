@@ -108,6 +108,37 @@ def test_parse_keeps_raw_imports_for_the_resolver() -> None:
 # ---------------------------------------------------------------- generated content
 
 
+def test_long_generated_go_strings_keep_imports_queries_and_calls() -> None:
+    from server.code.domain.extract import edges_treesitter as edges
+    from server.code.domain.extract.go_receivers import GoReceiverTyper
+    from server.code.domain.extract.lang_go import go_import_aliases, go_sql_units
+
+    # A generator wraps a string with one addition for every line.
+    source = (
+        b'package data\nimport (log "fmt"; _ "example.invalid/pgx")\n'
+        + b"const schema = "
+        + b" +\n".join([b'"field"'] * 4096)
+        + b"\nfunc PrintSchema() { log.Print(schema) }\n"
+        + b"func Handle() { PrintSchema()\n"
+        + b'query := "SELECT id FROM entries" +\n'
+        + b'" " +\n' * 4096
+        + b'" WHERE id = 42"\nlog.Print(query) }\n'
+    )
+    pf = parse_go("store/data.go", source)
+    assert go_imports(pf) == ["fmt", "example.invalid/pgx"]
+    assert go_import_aliases(pf) == {"log": "fmt"}
+    assert [" ".join(i.text.split()) for i in go_sql_units(pf).islands] == [
+        "SELECT id FROM entries WHERE id = 42"
+    ]
+    assert "PrintSchema" in edges.collect_call_names(pf)
+    assert any(name == "PrintSchema" for _, name in edges.call_sites(pf))
+    assert not GoReceiverTyper(pf).chain_fields()
+    assert any(
+        e.from_qualified_name.endswith("::Handle") and e.to_qualified_name.endswith("::PrintSchema")
+        for e in edges.extract_edges(pf, {})
+    )
+
+
 def test_go_generated_header_before_the_package_clause() -> None:
     assert (
         is_generated(

@@ -67,6 +67,12 @@ def test_verdicts_parse_only_the_numbers_asked_and_known_labels() -> None:
         [1],
     ) == ({1: "related"}, {1: ""})
     assert dj.parse_verdicts('{"verdicts": []}', [1]) == ({}, {})
+    # a boolean or a number with a fraction names no issue; a float that is whole names its own
+    assert dj.parse_verdicts(
+        '{"verdicts": [{"number": true, "label": "related"}, {"number": 1.9, "label": "related"},'
+        ' {"number": 2.0, "label": "related"}]}',
+        [1, 2],
+    ) == ({2: "related"}, {2: ""})
     # no answer, told from one that labels nothing
     assert dj.parse_verdicts("no json here", [1]) is None
     assert dj.parse_verdicts('{"verdicts": "nope"}', [1]) is None

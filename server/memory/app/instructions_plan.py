@@ -34,10 +34,13 @@ from uuid import UUID
 import numpy as np
 
 from server.code.app.index.instructions_lint import is_instruction_file
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.ifc import copied_class
+from server.core.naming import target_of
+from server.core.per_item_scope import Rows
 from server.embedding.documents import fit_inputs
 from server.embedding.embedder import get_embedder, no_semantic_embedder
 from server.identity.app.namespace import namespace_is_own
@@ -501,8 +504,9 @@ class _Planner:
             await self._name_by_head(unlocated)
 
     def _first(self, rows: Sequence[Located]) -> Located:
-        """The row of the earliest namespace in the plan's order."""
-        return min(rows, key=lambda r: self.namespaces.index(r.namespace))
+        """The row of the earliest namespace in the plan's order, a derived shadow's row
+        by its target: the plan names targets alone."""
+        return min(rows, key=lambda r: self.namespaces.index(target_of(r.namespace)))
 
     def _name_by_prefix(self, as_named: str, prefix: str) -> None:
         found = list(self.by_id12[prefix].values())
@@ -621,11 +625,34 @@ class _Planner:
 
     async def read_heads(self) -> None:
         """The current version of each candidate and cited memory, deleted ones included;
-        Postgres heads when that authority is on."""
+        Postgres heads when that authority is on. The read is by key and holds no label
+        condition, so each head is judged by the request's label scope, the one the locate
+        ran under (`label_scope.admits`, inside the plan's per-item ceiling): a ref names a
+        memory the locate left out, and a located key's head can be a later version than
+        the tagged one the locate judged."""
         wanted = [m for _, m in self.named] + self.pool + [c.memory for c in self.cited]
         keys = list(dict.fromkeys(m.identity for m in wanted if m.identity not in self.heads))
         with traced("instructions.heads"):
-            self.heads |= await memory_rows_by_identity_keys(keys, include_tombstoned=True)
+            found = await memory_rows_by_identity_keys(keys, include_tombstoned=True)
+        label = await label_scope.scope(self.org, self.namespaces)
+        readable = {key: head for key, head in found.items() if label_scope.admits(head, label)}
+        self.heads |= readable
+        self._leave_out(found.keys() - readable.keys())
+
+    def _leave_out(self, hidden: set[IdentityKey]) -> None:
+        """Drop the memories whose head the request may not read, so no later step reads
+        or says anything of them. None is a deleted memory: a named one is refused
+        `not_found`, a candidate counts as refused, and a cited line stays as it is, as a
+        foreign marker's does."""
+        refused = [(a, m) for a, m in self.named if m.identity in hidden]
+        for as_named, _ in refused:
+            self._refuse(as_named, "not_found")
+        candidates = [m for _, m in refused] + [m for m in self.pool if m.identity in hidden]
+        # `repo_tagged` counts a located one, which counts once more, as any refusal does.
+        self.scanned.other += sum(m.key in self.in_scan for m in candidates)
+        self.named = [(a, m) for a, m in self.named if m.identity not in hidden]
+        self.pool = [m for m in self.pool if m.identity not in hidden]
+        self.cited = [c for c in self.cited if c.memory.identity not in hidden]
 
     async def read_out_of_date(self) -> None:
         """Which named, pool and cited memories are out of date: one read per namespace
@@ -1223,6 +1250,13 @@ def _outcome(out: InstructionsPlanOutput) -> str:
 
 
 async def handle_instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
+    # The plan's text lands in a repository file, read by whoever reads the repository,
+    # whom no item's check ran for: it reads no row whose label carries items.
+    with label_scope.per_item_ceiling(Rows.NONE):
+        return await _instructions_plan(input)
+
+
+async def _instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
     tag = normalise_repo(input.repo)
     files = _read_files(input)
     named_ids = _named_ids(input.memory_ids)

@@ -60,9 +60,15 @@ async fn run() -> Result<()> {
     let result: Result<()> = async {
         for (name, value) in facts {
             let key = format!("{prefix}/{name}");
+            // What the user said, not read through Loom: an empty `labels` declares content
+            // from outside Loom, which a bot's write that read nothing must do.
             common::write_owned(
                 &bound,
-                MemorySetInput::new(&key, value).tags(["travel"]),
+                // Answers once the search below finds the memory.
+                MemorySetInput::new(&key, value)
+                    .tags(["travel"])
+                    .labels(Vec::<String>::new())
+                    .wait_for_verdict(true),
                 &mut owned,
             ).await?;
         }

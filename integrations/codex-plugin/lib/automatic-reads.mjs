@@ -1,14 +1,17 @@
-// What a read the plugin makes on its own asks of per-item content. Every op a
-// hook posts without the agent choosing it carries the `automatic_per_item`
-// setting as `include_per_item` and the header `X-Loom-Read: automatic`, but
-// the rendered blocks, which take no field, and the ops that answer no content
-// (NO_FIELD). The one transport applies it (`requestJson` in
-// lib/loom-client.mjs) to every request of a hook process, so a hook added
-// later carries it too; a script the agent runs from its shell sends neither.
-// `tests/unit/test_plugin_automatic_reads.py` checks these lists against the
-// server's census of content ops and every op the hook sources post.
+// What a read the plugin makes on its own asks of per-item content
+// (`automaticRead`). Every op a hook posts without the agent choosing it carries
+// the `automatic_per_item` setting as `include_per_item` and the header
+// `X-Loom-Read: automatic`, but the ops of two lists: a rendered block
+// (RENDERED_BLOCKS) takes no field and gets the header alone, and an op that
+// answers no content (NO_FIELD) gets neither, as does a request with no body
+// (SessionStart's `GET /v1/health`). The one transport applies it
+// (`requestJson` in lib/loom-client.mjs) to every request of a hook process, so
+// a hook added later carries it too; a script the agent runs from its shell
+// sends neither. `tests/unit/test_plugin_automatic_reads.py` checks these lists
+// against the server's census of content ops and every op the hook sources post.
 //
-// No imports: lib/loom-client.mjs loads this before anything else.
+// No imports, so any module may import it: lib/loom-client.mjs loads it before
+// anything else.
 
 /** The ops that render a block for readers Loom cannot check one by one:
  *  they serve no per-item content and take no `include_per_item`. */
@@ -36,7 +39,6 @@ export const NO_FIELD = new Set([
 /** The header that marks a read the client made on its own. */
 export const AUTOMATIC_READ_HEADERS = Object.freeze({ "x-loom-read": "automatic" });
 
-export const PER_ITEM_VALUES = Object.freeze(["own", "false", "true"]);
 const TRUE_WORDS = new Set(["true", "on", "yes", "1"]);
 const FALSE_WORDS = new Set(["false", "off", "no", "0"]);
 
@@ -76,24 +78,15 @@ export function opOfUrl(url) {
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** An automatic read of `op` with `body`: the body with `include_per_item` set to
- *  `value` where it names none, and the automatic mark. A rendered block or an op
- *  that answers no content goes through `renderedBlock`. */
+/** What a read the client makes on its own sends for `op` (opOfUrl's, "" for a
+ *  request to no op) with `body`, the setting being `value`: the body with
+ *  `include_per_item` set to `value` where it names none, and the automatic mark.
+ *  A rendered block (RENDERED_BLOCKS) gets the mark alone; an op that answers no
+ *  content (NO_FIELD), a request to no op and one with no body (the health
+ *  probe, which calls no op) get neither. */
 export function automaticRead(op, body, value) {
-  if (RENDERED_BLOCKS.has(op) || NO_FIELD.has(op)) return renderedBlock(op, body);
-  const sent = isObject(body) && !("include_per_item" in body) ? { ...body, include_per_item: value } : body;
-  return { body: sent, headers: { ...AUTOMATIC_READ_HEADERS } };
-}
-
-/** A rendered block posted on the client's own: the mark and no field. An op
- *  that answers no content gets neither. */
-export function renderedBlock(op, body) {
-  return { body, headers: NO_FIELD.has(op) ? {} : { ...AUTOMATIC_READ_HEADERS } };
-}
-
-/** What the transport sends for a hook's request to `url` with `body`, the
- *  setting being `value`: automaticRead's, for a request to an op. */
-export function automaticRequest(url, body, value) {
-  const op = opOfUrl(url);
-  return op ? automaticRead(op, body, value) : { body, headers: {} };
+  if (!op || body === undefined || NO_FIELD.has(op)) return { body, headers: {} };
+  const headers = { ...AUTOMATIC_READ_HEADERS };
+  if (RENDERED_BLOCKS.has(op) || !isObject(body) || "include_per_item" in body) return { body, headers };
+  return { body: { ...body, include_per_item: value }, headers };
 }

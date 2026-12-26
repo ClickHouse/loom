@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import label_scope, leases, naming
+from server.core import audit_label, label_scope, leases, naming
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.store import documents as documents_repo
@@ -239,7 +239,11 @@ async def document_pair(org: str, namespace: str, source_uri: str) -> Pair[Docum
             for name in naming.key_names(namespace)
         )
     )
-    return label_rules.pair_of([row for row in found if row is not None], scope)
+    pair = label_rules.pair_of([row for row in found if row is not None], scope)
+    if pair.served is not None:
+        # The call's audit rows name the document it is served only to its label's readers.
+        audit_label.note(pair.served)
+    return pair
 
 
 async def served_document(
@@ -267,16 +271,21 @@ async def served_document(
         )
     )
     admitted = (row for row in found if row is not None and label_scope.admits(row, scope))
-    return max(admitted, key=lambda r: (r.superseded_at is None, r.version), default=None)
+    served = max(admitted, key=lambda r: (r.superseded_at is None, r.version), default=None)
+    if served is not None:
+        # The call's audit rows name the document it is served only to its label's readers.
+        audit_label.note(served)
+    return served
 
 
 async def served_documents(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """The live document at each of `source_uris` the request is served, by address, as
-    `served_document` chooses one, with its version and label columns alone
+    `served_document` chooses one, with its version, revision and label columns alone
     (`documents_repo.head_reach`): one read of each name for every address, the names read
-    at once. An address with no served document is absent."""
+    at once. An address with no served document is absent. Each one served is noted for
+    the request's audit rows that name its address (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = list(dict.fromkeys(source_uris))
@@ -293,4 +302,5 @@ async def served_documents(
     for uri, rows in held.items():
         if (served := label_rules.pair_of(rows, scope).served) is not None:
             out[uri] = served
+            audit_label.note({**served, "org": org, "source_uri": uri})
     return out

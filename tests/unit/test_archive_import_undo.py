@@ -12,12 +12,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pydantic
 import pytest
 
+from server.auth import authz
+from server.auth.authz import Role
+from server.auth.jwt import AuthInfo
 from server.core.errors import (
     ImportInProgressError,
     LoomServerError,
@@ -40,6 +42,7 @@ from server.knowledge.domain.slack_archive import job_prefix
 from server.knowledge.domain.source_controls import PREVIEW_TTL, bucket_of, preview_sha256
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
 from server.knowledge.store import documents
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check
 from tests.unit.archive_jobs_fake import FakeCopy
 from tests.unit.slack_fake import TEAM
@@ -60,6 +63,7 @@ from tests.unit.test_knowledge_source_import_archive import (
     _refused,
 )
 from tests.unit.test_knowledge_source_import_archive import w as w  # the fixture
+from tests.unit.test_knowledge_sources import no_grant_reads as no_grant_reads  # the fixture
 
 PREFIX = job_prefix(TEAM)
 TAG = source_tag(NAME)
@@ -562,6 +566,44 @@ def test_an_undo_names_its_mode() -> None:
     assert "undo_job" in caught.value.message
 
 
+def _auth(role: Role) -> AuthInfo:
+    subject = f"{role.name.lower()}@{ORG}"
+    return AuthInfo(subject, ORG, (NS,), (role,), is_service_account=False)
+
+
+async def test_a_writer_may_not_undo_and_a_viewer_s_inspect_shows_no_undo(
+    w: World, no_grant_reads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both undo modes are modes of the op, whose admin role is checked before either runs,
+    so a writer may neither count nor confirm an undo. Inspect lists the jobs, and with them
+    their undo figures, to the namespace's admins alone."""
+    op = OPERATIONS_BY_NAME["knowledge.source.import_archive"]
+    for mode in ({"dry_run": True}, {"confirm": NAME, "preview_sha256": "ab" * 32}):
+        assert isinstance(_input(undo_job=UNKNOWN, **mode), op.input_model)
+    await authz.check_authorized(_auth(Role.ADMIN), op.required_role, ORG, NS)
+    for role in (Role.WRITER, Role.VIEWER):
+        with pytest.raises(PermissionError):
+            await authz.check_authorized(_auth(role), op.required_role, ORG, NS)
+
+    job = _done(w)
+    _write(w, job, *_addresses(1))
+    await _previewed_undo(w, job)
+    admin = False
+
+    async def row_in_scope(org: str, namespace: str, role: Role, **_: Any) -> bool:
+        return admin or role < Role.ADMIN
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+
+    def inspect() -> Any:
+        return sources._archive_imports(w.src, sources._WorkerViewer(sources._Caller()))
+
+    assert await inspect() == []
+    admin = True
+    (listed,) = await inspect()
+    assert listed.job_id == job.job_id and listed.undo is not None
+
+
 @pytest.mark.parametrize("state", ["undo_queued", "undoing"])
 async def test_a_cancel_never_stops_an_undo(w: World, state: str) -> None:
     job = (
@@ -608,8 +650,8 @@ async def test_a_build_without_the_undo_serves_it_as_another_mode_and_writes_not
     mode: dict[str, Any] = {"confirm": NAME, "preview_sha256": sha} if confirming else {}
     body = {"org": ORG, "namespace": NS, "name": NAME, "undo_job": job.job_id, **mode}
     body["dry_run"] = not confirming
-    older = SimpleNamespace(
-        name="knowledge.source.import_archive", read_only=False, input_model=_without_undo()
+    older = replace(
+        OPERATIONS_BY_NAME["knowledge.source.import_archive"], input_model=_without_undo()
     )
     block = arg_check.ignored_block(older, body)
     assert block == {"ignored_args": ["undo_job"]}
@@ -663,6 +705,10 @@ async def test_the_view_shows_the_last_undo_s_figures_and_who_decided_it(w: Worl
         "expires_at": "",
     }
     assert archive_import.view(w.jobs.of(_done(w).job_id), NOW).undo is None
+    # A user erasure blanks who decided the undo: the view names nobody.
+    key = (ORG, NS, NAME, job.job_id)
+    w.jobs.decisions[key]["undo"] = replace(w.jobs.decisions[key]["undo"], decided_by="")
+    assert archive_import.view(w.jobs.of(job.job_id), NOW).undone_by == ""
 
     # A dry run after the undo counts again; the undo's own count stays with its figures.
     w.jobs.copies[uri].removed_at = NOW

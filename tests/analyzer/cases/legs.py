@@ -16,7 +16,7 @@ from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.pack_rule import PackRule
-from server.memory.domain.search_types import RowKey
+from server.memory.domain.search_types import SKIP_INDEX_NAMES, RowKey, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
     MODEL,
@@ -65,6 +65,47 @@ async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="alice" if c["user_id"] else None,
     )
     await _search_memory_chunks(ch, q, {"q": q.query_vec})
+
+
+async def _chunk_neighbours(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The chunk leg's own neighbour window, for an anchor its prefetch did not cover."""
+    from server.memory.app.retrieval.chunks import _chunk_anchor_windows
+
+    q = _q(top_k=5, user_id="alice" if c["user_id"] else None)
+    params = {"q": q.query_vec, "org": ORG, "ns": NS, "model": MODEL}
+    await _chunk_anchor_windows(
+        ch, [("s9", 2)], prefetched=[], window_rows=[], q=q, chunk_params=params
+    )
+
+
+async def _recency_backfill(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest rows of a tag-scoped recency read, joined to the pool before the rank."""
+    from server.memory.app.retrieval.pool import _recency_backfill as backfill
+
+    q = _q(
+        top_k=5,
+        recency_intent=True,
+        recency_pool_weight=0.5,
+        tags=["kind:lesson"],
+        user_id="alice" if c["user_id"] else None,
+    )
+    await backfill(ch, q, [])
+
+
+async def _ask_bridge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.ask's second hop: the bridge entity's own rows, read by the key slug."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.ask.completion import bridge_rows_by_key
+
+    asked = MemorySearchInput(
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        query="Where was Ambroise Dufresnel born?",
+        user_id="alice" if c["user_id"] else None,
+        tags=["kind:fact"] if c["tags"] else [],
+    )
+    await bridge_rows_by_key(asked, "Ambroise Dufresnel")
 
 
 async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -139,12 +180,26 @@ def _leg_input(c: dict[str, Any]) -> Any:
     )
 
 
+# The entity names an `entity_type` search binds on a leg (`SearchQuery.entity_names`): a
+# few, bound with `hasAny`, or more than `SKIP_INDEX_NAMES`, bound with `arrayExists`
+# (the anchor pool alone: the term is built the same way on every leg, and the label
+# forms that multiply the other legs' cases would pass the cap).
+_ETYPE = {
+    "few": TypeNames(("acme", "globex")),
+    "many": TypeNames(tuple(f"entity-{i:03d}" for i in range(SKIP_INDEX_NAMES + 1))),
+}
+
+
+def _etype(c: dict[str, Any]) -> TypeNames | None:
+    return _ETYPE.get(c.get("entity_type") or "")
+
+
 async def _anchor_pool(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The entity / temporal anchor pool, with the tag and agent filters."""
+    """The entity / temporal anchor pool, with the tag, agent and entity type filters."""
     from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 
     params: dict[str, Any] = {"org": ORG, "limit": 30, "qv": VEC, "model": MODEL}
-    where = _anchor_pool_where(_leg_input(c), params, label_for([NS]))
+    where = _anchor_pool_where(_leg_input(c), params, label_for([NS]), _etype(c))
     preds = []
     if c["entities"]:
         params["ents"] = ["nate"]
@@ -165,11 +220,11 @@ async def _anchor_pool(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _digest_descent(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The digest descent's per-session read, with the tag filter."""
+    """The digest descent's per-session read, with the tag and entity type filters."""
     from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
 
     params: dict[str, Any] = {"org": ORG, "sid": "s1", "k": 5, "qv": VEC, "model": MODEL}
-    where = _digest_descent_where(_leg_input(c), params, label_for([NS]))
+    where = _digest_descent_where(_leg_input(c), params, label_for([NS]), _etype(c))
     await ch.query_all(digest_descent_sql(" AND ".join(where)), params)
 
 
@@ -198,7 +253,7 @@ _KEY_PARAMS = {
 
 async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.search.sql import key_match_component_sql, key_match_sql
-    from server.memory.domain.search_sql import hard_tag_where
+    from server.memory.domain.search_sql import entity_type_where, hard_tag_where
 
     params: dict[str, Any] = dict(_KEY_PARAMS)
     label = label_for([NS])
@@ -207,6 +262,8 @@ async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     if c["run_id"]:
         where += " AND e.run_id = {run_id:String}"
     for term in hard_tag_where(_leg_input(c), params):
+        where += f" AND {term}"
+    for term in entity_type_where(_etype(c), params):
         where += f" AND {term}"
     fn = key_match_component_sql if c["component"] else key_match_sql
     await ch.query_all(fn(where, label_scope.key_sql(label, params)), params)
@@ -217,6 +274,22 @@ async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     params: dict[str, Any] = {"org": ORG, "stems": _KEY_PARAMS["stems"]}
     await ch.query_all(key_match_precheck_sql(label_scope.key_sql(label_for([NS]), params)), params)
+
+
+async def _replaced_facts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """What the found facts replaced, under the fact leg's own conditions."""
+    from server.memory.app.search.sql import replaced_facts_sql
+    from server.memory.domain.search_sql import _build_where, names_key_sql
+
+    q = _q(
+        include_superseded=True,
+        category="storage" if c["category"] else "",
+        user_id="alice" if c["user_id"] else None,
+    )
+    where, params = _build_where(q)
+    names = names_key_sql(q, params, alias="")
+    params |= {"qv": params.pop("q"), "page": [RowKey(NS, AGENT, "-", "-", "engine")]}
+    await ch.query_all(replaced_facts_sql(" AND ".join(where), names), params)
 
 
 async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -758,6 +831,11 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         agent=AGENT,
         ch=ch,
     )
+    # The keyed read of the chunks' parent classes that memory.ask and memory.get run after
+    # their chunk reads.
+    await M.with_parent_classes(
+        [{"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}], org=ORG, namespace=NS, ch=ch
+    )
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     copy_key = (ORG, NS, AGENT, "-", "-", "k1")
     await M.copy_traces(copy_key, "00000000-0000-0000-0000-000000000001", 8, 9, ch=ch)
@@ -778,7 +856,8 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
     )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
-    await M.find_orphan_duplicates(ORG, NS, ch=ch)
+    await M.chained_duplicates(ORG, await label_scope.scope(ORG, [NS]), ch=ch)
+    await M.find_orphan_duplicates(ORG, NS, rings=[], ch=ch)
     # The served-duplicate truth read, the canonical read, the collapse worklist
     # The user_id axis drives both forms: a read bounded to one user and the whole namespace.
     dup_scope = (
@@ -919,6 +998,7 @@ async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         held=held,
         first=first,
         ch=ch,
+        served=True,
     )
     await reads.kind_heads_for_write(ORG, NS, ["k1"], first=first, ch=ch)
 
@@ -968,6 +1048,13 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
     head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
     await whole_rows(ORG, NS, [head], ch=ch)
+
+
+async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import webhooks
+
+    await webhooks.namespace_webhooks(ORG, NS, ch=ch)
+    await webhooks.live_webhooks(ch=ch)
 
 
 async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1046,6 +1133,12 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace.rollback's reinstate reads each key's head, a deleted one included
     await M.memory_rows_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, sequential=True, include_tombstoned=True
+    )
+    # A write's key pair reads the label columns of each key's live head, and stewardship
+    # the newest head's, a deleted one included, with its deletion
+    await M.label_heads_by_identity_keys([(ORG, NS, AGENT, "-", "-", "k1")], ch=ch)
+    await M.label_heads_by_identity_keys(
+        [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, include_tombstoned=True
     )
     # and each key's live vector row, whose resolver mark a stub of the same text keeps
     await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
@@ -1265,11 +1358,11 @@ class _Runner:
         self.ch = ch
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
-        self.ch.calls.append(("query_all", sql, dict(parameters or {})))
+        self.ch.calls.append(("query_all", sql, dict(parameters or {}), None))
         return SimpleNamespace(result_rows=[(1,)])
 
     def command(self, sql: str, settings: Any = None) -> None:
-        self.ch.calls.append(("command", sql, {}))
+        self.ch.calls.append(("command", sql, {}, None))
 
     def close(self) -> None: ...
 
@@ -1488,6 +1581,14 @@ def cases() -> list[Case]:
             },
             rows=_CHUNK_ROWS,
         ),
+        Case("chunk_neighbours", f"{MS}.chunks", _chunk_neighbours, {"user_id": (False, True)}),
+        Case("recency_backfill", f"{MS}.pool", _recency_backfill, {"user_id": (False, True)}),
+        Case(
+            "ask_bridge",
+            "server.memory.app.ask.completion",
+            _ask_bridge,
+            {"user_id": (False, True), "tags": (False, True)},
+        ),
         Case(
             "search_trace",
             f"{MS}.search",
@@ -1516,9 +1617,20 @@ def cases() -> list[Case]:
             "key_match",
             HS,
             _key_match,
-            {"component": (False, True), "run_id": (False, True), "tags": (False, True, "every")},
+            {
+                "component": (False, True),
+                "run_id": (False, True),
+                "tags": (False, True, "every"),
+                "entity_type": (False, "few"),
+            },
         ),
         Case("key_match_precheck", HS, _key_match_precheck),
+        Case(
+            "replaced_facts",
+            HS,
+            _replaced_facts,
+            {"category": (False, True), "user_id": (False, True)},
+        ),
         # The arms that read loom.memory_embeddings outside the fact leg
         Case(
             "anchor_pool",
@@ -1547,10 +1659,26 @@ def cases() -> list[Case]:
             },
         ),
         Case(
+            "anchor_pool.entity_type",
+            HS,
+            _anchor_pool,
+            {
+                "entities": (True, False),
+                "dates": (False, True),
+                "agent": (False, True),
+                "entity_type": ("few", "many"),
+            },
+        ),
+        Case(
             "digest_descent",
             HS,
             _digest_descent,
-            {"agent": (False, True), "run_id": (False, True), "tags": (False, True, "every")},
+            {
+                "agent": (False, True),
+                "run_id": (False, True),
+                "tags": (False, True, "every"),
+                "entity_type": (False, "few"),
+            },
         ),
         Case(
             "graph_legs",
@@ -1596,6 +1724,7 @@ def cases() -> list[Case]:
             _memory_finders,
             {"scope": ("private", "shared"), "user_id": (False, True), "vector": (False, True)},
         ),
+        Case("memory_repo.webhooks", MR, _memory_webhooks, {}),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),
         Case("memory_repo.entity_write", MR, _entity_write, {}, rows=_entity_rows()),
         Case(

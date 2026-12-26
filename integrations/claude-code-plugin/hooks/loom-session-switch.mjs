@@ -25,14 +25,12 @@
 // Under Claude Code, hooks/loom-record.mjs applies the switch itself; Cline's
 // prompt hook (integrations/cline) calls promptSwitchAnswer.
 
-import { onceNotice } from "../lib/attention.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { derivationNotice } from "../lib/run-citation.mjs";
 import { relayContext, switchContext } from "../lib/run-hook.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
-import { protectedNotice } from "../lib/session-protection.mjs";
-import { applyPromptSwitch } from "../lib/session-switches.mjs";
+import { applyPromptSwitch, offView, protectedPromptNotice } from "../lib/session-switches.mjs";
 
 async function main() {
   if (!planeEnabled("ledger")) return scheduleExit(0);
@@ -53,11 +51,12 @@ async function main() {
   // Not on a blocked prompt, which the agent answers with the switch's line alone: the
   // notice waits for the next.
   const refused = switched.block ? "" : derivationNotice(payload.session_id, { systemMessage: false })?.line;
-  // A session the session rule flagged says so once (lib/session-protection.mjs).
-  const kept =
-    switched.block || !switched.view.protected
-      ? ""
-      : onceNotice(protectedNotice(payload.session_id), { systemMessage: false })?.line;
+  // A session the session rule flagged says so once (lib/session-protection.mjs),
+  // unless the switch answered with that line. offView folds the rule in, which the
+  // view of a prompt with no switch does not.
+  const kept = switched.block
+    ? ""
+    : protectedPromptNotice(offView(payload), payload.session_id, switched.person, { systemMessage: false })?.line;
   const context = [relayContext({ ...switched, ...lines }, client), refused, kept].filter(Boolean).join("\n");
   return context
     ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } }

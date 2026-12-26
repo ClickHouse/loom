@@ -28,6 +28,7 @@ from server.settings import settings
 from tests.integration._eventually import eventually
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
+from tests.integration._review_rule import rules_off
 
 pytestmark = pytest.mark.asyncio
 
@@ -119,7 +120,7 @@ async def _head(check: dict[str, Any]) -> None:
         now=datetime.now(UTC),
     )
     await pg_memory.commit_versions(
-        [row], [{}], writer="human:test", rules={}, protection=frozenset()
+        [row], [{}], writer="human:test", rules=rules_off([row]), protection=frozenset()
     )
 
 

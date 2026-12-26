@@ -160,9 +160,11 @@ async def _marked(agent: Any) -> list[dict[str, Any]]:
 
 
 async def _write(agent: Any, key: str, value: str, *, session: str | None) -> str:
-    """`value` under `key`; memory.bulk_set for a session's writes, as a capture does."""
+    """`value` under `key`, judged before the answer; memory.bulk_set for a session's
+    writes, as a capture does."""
     if session is None:
-        return str((await agent.memory.set(key, value, **SEMANTIC))["memory_id"])
+        written = await agent.memory.set(key, value, **SEMANTIC, wait_for_verdict=True)
+        return str(written["memory_id"])
     out = await agent.memory.bulk_set(
         [{"memory_key": key, "value": value, **SEMANTIC}], session_id=session
     )

@@ -10,8 +10,10 @@
 // flushers a hook starts inherit. A session the session rule flags
 // (lib/session-protection.mjs) is gated the same way, as `protected`, and its
 // held sends answer code SESSION_PROTECTED. Imports only the other
-// off-the-record modules: lib/loom-client.mjs imports this one.
+// off-the-record modules and lib/automatic-reads.mjs, which imports nothing:
+// lib/loom-client.mjs imports this one.
 
+import { opOfUrl } from "./automatic-reads.mjs";
 import { offView } from "./session-switches.mjs";
 
 export const OFF_GOAL = "(off the record)";
@@ -78,7 +80,7 @@ export function offAllows(op, body) {
 export function sendBlocked(url, body, { env = process.env } = {}) {
   const gate = env.LOOM_GATE_OFF;
   if (gate !== "1" && gate !== PROTECTED_GATE) return null;
-  const op = /\/v1\/([^/?#]+)(?:[?#]|$)/.exec(String(url))?.[1] ?? "";
+  const op = opOfUrl(url);
   if (op && offAllows(op, body)) return null;
   return gate === PROTECTED_GATE
     ? { status: 0, body: null, error: "session protected", code: "SESSION_PROTECTED" }

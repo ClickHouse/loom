@@ -32,10 +32,11 @@ abstains on a near-verbatim question. These rules prevent that:
 
 Full layout with key patterns and the read side:
 `docs/guides/investigation-agent-memory.md`. For a namespace that already
-holds the wrong shape, run `namespace.audit`. You do not have to go looking:
-when the namespace is being used as an object store, a `context.pack` that
-reads the whole namespace carries a `namespace_health` block; one narrowed
-to one user or session carries none.
+holds the wrong shape, run `namespace.audit`. When the namespace is being
+used as an object store, a `context.pack` that reads the whole namespace
+carries a `namespace_health` block once the server has audited it, so a
+pack without the block does not mean the namespace is healthy. A pack
+narrowed to one user or session carries none.
 
 ## Writing a fact
 
@@ -50,6 +51,13 @@ to one user or session carries none.
   write "Inferred from A and B: C" with `confidence` below 1.0 — not C. A
   future session, and the human review queue, must be able to tell the two
   apart. This is the single most common way a memory store rots.
+- **Code names in backticks.** Loom links a memory to code only when it is tagged
+  `repo:<id>` for an indexed repository (an MCP connection bound to the checkout
+  adds the tag to a `memory.set`) or saved in that repository's code namespace. With
+  `files`, "`record` keeps insertion order" (or record()) then links it to that
+  function and marks it when the function changes; "record keeps insertion order"
+  links only the file. A name under four letters, or one the files define more than
+  once, takes its class or module: `Worker.run`.
 - **Update, don't fork.** A changed value goes to the same key (`memory.set`
   on the key, or `memory.update_by_id`), with `if_match_sha256` set to the
   `content_sha256` you read when another writer may race you; a `409` means

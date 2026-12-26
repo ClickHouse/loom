@@ -28,6 +28,7 @@ import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
 
+from server.core import instances
 from server.identity.domain.credentials import Cursor, credential_id, encode_cursor
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
@@ -45,14 +46,14 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     import os
 
     import httpx
-    from fastapi import FastAPI
 
-    from server.auth import account_lifecycle, machines, revocation
+    from server.auth import account_lifecycle, revocation
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import router as admin_routes
     from server.knowledge.app.connected_accounts import stop_subjects
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     monkeypatch.setattr(settings, "auth_required", True)
@@ -62,7 +63,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
 
     async def stop_without_provider(subjects: list[str], **kw: Any) -> None:
         # A revocation stops its subject's accounts here; no provider is called from a test.
@@ -71,7 +72,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     monkeypatch.setattr(account_lifecycle, "_stopper", stop_without_provider)
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         app.include_router(admin_routes)
         transport = httpx.ASGITransport(app=app)

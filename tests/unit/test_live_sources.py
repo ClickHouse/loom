@@ -25,7 +25,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 from server.auth import authz, fail_closed, machines
 from server.auth.context import current_auth, current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import lease_writes, leases, request_work
+from server.core import environment_tier, lease_writes, leases, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
@@ -36,12 +36,16 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import seal, unseal
+from server.identity.app import namespace_ontology
 from server.knowledge.app import address_copies, gaps, legal_holds, writes
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import LIVE_CARDS_ACTOR
+from server.live.api import ops_sources
 from server.live.api.models_sources import (
     LiveSourceAddInput,
     LiveSourceListInput,
@@ -92,6 +96,8 @@ class Store:
     fleet: bool = True
     erasing: bool = False
     held: set[str] = field(default_factory=set)
+    # The claims taken with `settle_writes`, in order.
+    settled: list[str] = field(default_factory=list)
     # Run once, after the next head read answers: another write moving the head.
     race: Callable[[], Any] | None = None
     # The target's answers to the checklist's statements after the login.
@@ -106,6 +112,10 @@ class Store:
     published: list[tuple[str, str]] = field(default_factory=list)
     retirement: cards.Retirement = field(default_factory=cards.Retirement)
     cards_left: cards.Retirement = field(default_factory=cards.Retirement)
+    # The namespace's entity kinds by name: none binds to an operation unless a test adds
+    # one; and how many times they were read.
+    kinds: dict[str, Any] = field(default_factory=dict)
+    kinds_reads: int = 0
 
     def newest(self, org: str, ns: str, name: str) -> dict[str, Any] | None:
         mine = [
@@ -166,6 +176,8 @@ class Store:
             "source_class": "asserted",
             "created_at": _T,
             "updated_at": _T,
+            "tier": "",
+            "tier_override": "",
         } | changes
         self.rows.append(row)
         registrations.invalidate(row["org"], row["namespace"], row["source_name"])
@@ -236,27 +248,41 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
             :limit
         ]
 
+    def serving_heads(deployment_tier: str) -> list[dict[str, Any]]:
+        """Every live head but those held for their tier (`sources.TIER_SERVES`)."""
+        heads = [h for org, ns in s.namespaces() for h in s.heads(org, ns)]
+        return [
+            h
+            for h in heads
+            if not environment_tier.held(
+                environment_tier.check_stored(deployment_tier, h["tier"], h["tier_override"])
+            )
+        ]
+
     async def due_for_check(
-        recheck_s: int, *, refused: Any, limit: int, ch: Any = None
+        recheck_s: int, *, deployment_tier: str, refused: Any, limit: int, ch: Any = None
     ) -> list[dict[str, Any]]:
         cutoff = naive_utc_now_ms() - timedelta(seconds=recheck_s)
-        heads = [h for org, ns in s.namespaces() for h in s.heads(org, ns)]
+        heads = serving_heads(deployment_tier)
         due = sorted((h for h in heads if h["checked_at"] < cutoff), key=lambda h: h["checked_at"])
         return due[:limit]
 
-    async def unsafe_counts(max_age_s: int, *, ch: Any = None) -> tuple[int, int]:
+    async def unsafe_counts(
+        max_age_s: int, *, deployment_tier: str, ch: Any = None
+    ) -> tuple[int, int, int]:
         cutoff = naive_utc_now_ms() - timedelta(seconds=max_age_s)
-        heads = [h for org, ns in s.namespaces() for h in s.heads(org, ns)]
+        heads = serving_heads(deployment_tier)
         refused = sum(h["check_state"] == "refused" for h in heads)
         stale = sum(h["check_state"] == "ready" and h["check_ok_at"] < cutoff for h in heads)
-        return refused, stale
+        live = sum(len(s.heads(org, ns)) for org, ns in s.namespaces())
+        return refused, stale, live - len(heads)
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         return s.fleet
 
     @asynccontextmanager
     async def holding(
-        name: str, *, ttl_s: float, wait_s: float = 0.0, **_: Any
+        name: str, *, ttl_s: float, wait_s: float = 0.0, settle_writes: bool = False, **_: Any
     ) -> AsyncIterator[bool]:
         waited = 0.0
         while name in s.held and waited < wait_s:
@@ -266,6 +292,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
             yield False
             return
         s.held.add(name)
+        if settle_writes:
+            s.settled.append(name)
         try:
             yield True
         finally:
@@ -307,6 +335,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     async def left_under(org: str, ns: str, name: str) -> cards.Retirement:
         return s.cards_left
 
+    async def load_entity_kinds(org: str, ns: str, *, fresh: bool = False) -> dict[str, Any]:
+        s.kinds_reads += 1
+        return s.kinds
+
     def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -> None:
         s.refreshes.append((org, ns, name))
         s.catalogue_refreshes.append(catalogue)
@@ -347,6 +379,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     monkeypatch.setattr(cards, "retire_registration", retire_registration)
     monkeypatch.setattr(cards, "left_under", left_under)
     monkeypatch.setattr(cards, "publish", lambda *where: s.published.append(where))
+    monkeypatch.setattr(namespace_ontology, "load_entity_kinds", load_entity_kinds)
     yield s
 
 
@@ -378,6 +411,13 @@ async def _refusal(call: Any) -> LoomServerError:
     with pytest.raises(LoomServerError) as e:
         await call
     return e.value
+
+
+def _remove_answer(e: LoomServerError) -> dict[str, Any]:
+    """The body HTTP answers when the remove's handler raises `e`."""
+    op, status = ops_sources.live_source_remove, e.status_code
+    assert not op.idempotent
+    return classified(handler_failure_detail(e.to_detail(), status, op.idempotent), status)
 
 
 def _adapter(**changes: Any) -> engines.EngineAdapter:
@@ -491,6 +531,8 @@ async def test_first_add_stores_every_field(store: Store) -> None:
         "session_id": "-",
         "actor": "explicit",
         "source_class": "asserted",
+        "tier": "",
+        "tier_override": "",
     }
     uuid.UUID(row["source_id"])
     assert row["created_at"] == row["updated_at"] == row["checked_at"] == row["check_ok_at"]
@@ -588,7 +630,8 @@ async def test_a_pin_refuses_a_plain_connection_to_an_address_off_loopback(store
     refused = await registrations.pin(plain, "db2.example.com")
     assert (refused.address, refused.addresses) == ("", ())
     assert refused.refusal == registrations.PLAIN_REFUSED and not refused.admits(PUBLIC)
-    for engine in engines.ENGINES:
+    # Every engine that connects to a host: a mapped source names none.
+    for engine in (e for e, a in engines.ENGINES.items() if "host" in a.required):
         failed = refused.failed_item(engine)
         assert (failed.code, failed.ok, failed.item, failed.detail) == ("tls", False, 2, "")
     # The same registration over TLS is pinned to the address.
@@ -1174,12 +1217,15 @@ async def test_a_remove_waits_for_no_cards_step_past_its_bound(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cards step that keeps the claim refuses the remove before anything is retired
-    or written; the remove may be sent again."""
+    or written; the remove may be sent again. Fails when the remove, which is not
+    idempotent, answers it as a call that may have written (`retryable: false`)."""
     monkeypatch.setattr(cards, "RETIRE_WAIT_S", 0.05)
     store.seed()
     store.held.add("live.cards/acme/team/events")
     e = await _refusal(handlers.handle_remove(_remove(apply=True)))
     assert e.code == "OVERLOADED"
+    body = _remove_answer(e)
+    assert (body["retryable"], body["retry_after_s"]) == (True, int(cards.CARDS_LEASE_WAIT_S))
     assert store.retired == [] and len(store.rows) == 1
 
 
@@ -1210,7 +1256,8 @@ async def test_a_remove_waits_for_a_card_owed_to_clickhouse(
     """A card a cards step wrote that still waits on its publication to ClickHouse, which
     a page of the stored cards misses, refuses the remove before anything is retired or
     written: the card would outlive the tombstone. The remove may be sent again, and no
-    cards run is scheduled, since no card went."""
+    cards run is scheduled, since no card went. Fails when the remove, which is not
+    idempotent, answers it as a call that may have written (`retryable: false`)."""
     owed: list[tuple[str, str, str, str]] = []
 
     async def owed_under(org: str, ns: str, prefix: str, actor: str) -> bool:
@@ -1221,6 +1268,8 @@ async def test_a_remove_waits_for_a_card_owed_to_clickhouse(
     store.seed()
     e = await _refusal(handlers.handle_remove(_remove(apply=True)))
     assert e.code == "OVERLOADED" and "still being published" in e.message
+    body = _remove_answer(e)
+    assert (body["retryable"], body["retry_after_s"]) == (True, int(cards.OWED_WAIT_S))
     assert owed == [("acme", "team", "live-card:events:", LIVE_CARDS_ACTOR)]
     assert store.retired == [] and store.refreshes == []
     assert len(store.rows) == 1 and store.published == []
@@ -1505,6 +1554,8 @@ async def test_admin_row_carries_edit_fields(store: Store, monkeypatch: pytest.M
         "pending_spec",
         "operations",
         "ad_hoc_sql",
+        # The approved spec's entity catalogues, which a reader sees too.
+        "catalogues",
     }
 
 

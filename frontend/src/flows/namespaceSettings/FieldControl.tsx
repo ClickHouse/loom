@@ -1,16 +1,32 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Label } from "@clickhouse/click-ui/Label";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { NamespaceInfo } from "../../api";
-import { Alert } from "../../components/ui";
+import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
+import { Alert, Unavailable } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
+import { pickerGroups, readNames, titlesOf } from "../../lib/answerSet";
+import {
+  ANSWER_SET_LOADING,
+  ANSWERS_TAB_ADMIN_ONLY,
+  ANSWERS_TAB_HELP,
+  ANSWERS_TAB_LIST_FAILED,
+  ANSWERS_TAB_TOO_MANY,
+} from "../../lib/answerSetWords";
+import { useEveryCollection } from "../../lib/collectionPlaces";
+import { COLLECTIONS_LISTED } from "../../lib/collections";
+import { commaEntries } from "../../lib/format";
+import { isCollectionName } from "../../lib/namespace";
+import { useStore } from "../../lib/state";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
 import {
+  DEFAULT_DECISION_CATEGORIES,
   type Hold,
   holdsEvery,
+  MAX_DECISION_CATEGORIES,
   MAX_OPT_OUT_CHANGES,
   MAX_PREFERRED_NAMESPACES,
   type Preview,
@@ -19,6 +35,7 @@ import {
   type SettingField,
   type SettingValues,
 } from "./fields";
+import { LabelSettingsPanel } from "./LabelSettingsPanel";
 import type { SettingsSubject } from "./tabs";
 
 export interface FieldControlProps {
@@ -26,8 +43,10 @@ export interface FieldControlProps {
   subject: SettingsSubject;
   /** The subject's settings as `namespace.get` answered them. */
   info: NamespaceInfo;
-  /** The caller administers the subject. Only an admin reads and changes the attribution
-   *  opt-out list, which `namespace.get` answers anyone else as null. */
+  /** The caller administers the subject, as the dashboard reads its roles. Only an admin
+   *  reads and changes the attribution opt-out list, which `namespace.get` answers anyone
+   *  else as null, and changes the default answer set, which it serves anyone else filtered
+   *  to what they read. */
   admin: boolean;
   /** The server does not serve the field, or a save is out. */
   disabled: boolean;
@@ -61,9 +80,9 @@ const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   recall_per_item:
     "Binds agents, bots, tokens and the CLI on the recall reads, deliberate or not, and on the reads " +
     "Loom's clients of this release, or any client that sends the automatic mark, make on their own " +
-    "when they ask for other principals' rows. Another integration's unmarked reads are bounded as " +
-    "deliberate calls, and an earlier release's integration still recalls the per-item documents its " +
-    `principal may open until it is upgraded. ${UNBOUND}`,
+    "when they ask for other principals' rows. Another integration's unmarked reads count as deliberate: " +
+    "only its recall reads are bound. An earlier release's integration still recalls the per-item " +
+    `documents its principal may open until it is upgraded. ${UNBOUND}`,
   bulk_per_item: `Binds agents, bots, tokens and the CLI on every bulk read, deliberate or not. ${UNBOUND}`,
 };
 
@@ -73,12 +92,18 @@ export function FieldControl(props: FieldControlProps) {
     case "date":
     case "namespaces":
       return <TextControl {...props} />;
+    case "checklist":
+      return <ChecklistControl {...props} />;
+    case "words":
+      return <WordsControl {...props} />;
     case "emails":
       return <OptOutControl {...props} />;
     case "allow_deny":
     case "on_off":
     case "choice":
       return <ChoiceControl {...props} />;
+    case "labels":
+      return <LabelSettingsPanel {...props} />;
   }
 }
 
@@ -164,6 +189,123 @@ function TextControl({ field, text, edit, disabled }: FieldControlProps) {
           {hint}
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * The default answer set: a checklist of the namespaces the caller reads besides the
+ * subject (`namespace.list_mine` and `collection.list`), its draft the checked names as
+ * text. A stored member in neither list is listed too, in its kind's group and marked, so
+ * an admin, who reads the stored set whole, can take it off. The server's limit, the
+ * subject counted, bounds it as Ask AI's picker. `namespace.get`, asked with no audience,
+ * serves the whole set only to a caller it reads as an admin, the one it serves the
+ * attribution opt-out list (null to anyone else; `tests/unit/test_answer_defaults.py` holds
+ * the two together): a set served without that list holds only the members the caller
+ * reads, and a save would drop the others unseen, so it is locked and says only an admin
+ * changes it.
+ */
+function ChecklistControl({ field, subject, info, admin, text, edit, disabled }: FieldControlProps) {
+  const mine = useStore((s) => s.myNamespaces);
+  const settled = useStore((s) => s.membershipSettled);
+  const every = useEveryCollection(subject.org);
+  const collections = every === "failed" ? null : every;
+  const home = subject.kind === "namespace" ? subject.namespace : subject.address;
+  const stored: unknown = info[field.name];
+  // The server's own admin check decides, not the dashboard's reading of the roles: where
+  // that check failed or disagrees, the set came filtered.
+  const whole = admin && info.attribution_opt_out != null;
+  const { held, titles, groups, unlisted } = useMemo(() => {
+    const held = Array.isArray(stored) ? stored.filter((n): n is string => typeof n === "string") : [];
+    const names = readNames(mine ?? [], collections?.rows ?? []);
+    const { groups, listed } = pickerGroups(names, home, held);
+    // A collection past a cut list may be one the caller reads: not marked.
+    const past = (n: string) => !!collections?.truncated && isCollectionName(n);
+    return {
+      held,
+      titles: titlesOf(names),
+      groups,
+      unlisted: new Set(held.filter((n) => n !== home && !listed.has(n) && !past(n))),
+    };
+  }, [stored, mine, collections, home]);
+  const chosen = commaEntries(text);
+  const change = (name: string, on: boolean) => {
+    const next = on ? [...chosen, name] : chosen.filter((n) => n !== name);
+    // Stored names keep their stored order, so checking one back leaves nothing to save.
+    edit([...held.filter((n) => next.includes(n)), ...next.filter((n) => !held.includes(n))].join(", "));
+  };
+  return (
+    <fieldset className="m-0 min-w-0 space-y-2 border-0 p-0">
+      <legend className="mb-1 p-0 text-sm font-medium">{field.label}</legend>
+      <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_HELP}</p>
+      {!whole && <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_ADMIN_ONLY(subject.kind)}</p>}
+      {(mine === null && settled) || every === "failed" ? (
+        <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_LIST_FAILED}</p>
+      ) : mine === null || collections === null ? (
+        <p className="m-0 text-xs text-text-muted">{ANSWER_SET_LOADING}</p>
+      ) : (
+        <>
+          {collections.truncated && (
+            <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_TOO_MANY(COLLECTIONS_LISTED)}</p>
+          )}
+          <AnswerSetChecklist
+            groups={groups}
+            titles={titles}
+            chosen={chosen}
+            limit={info.assistant_max_namespaces ?? 0}
+            kind={subject.kind}
+            onChange={change}
+            disabled={disabled || !whole}
+            unlisted={unlisted}
+          />
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+const CATEGORIES_HINT =
+  `Comma-separated, at most ${MAX_DECISION_CATEGORIES}: lower-case letters, digits, spaces, _ and -. ` +
+  "Applies to decisions mined from now on; those already mined keep theirs.";
+const DEFAULTS_LINE = `Empty, so decisions take the defaults: ${DEFAULT_DECISION_CATEGORIES.join(", ")}.`;
+
+/**
+ * The categories decisions mined from a meeting, a chat, an email or an issue are sorted
+ * into, edited in place and sent by the tab's Save. An empty list reads as the defaults,
+ * and the row says so; Use the defaults empties it. Only an admin changes the list
+ * (`adminOnly`): anyone else reads it locked, and the button says why.
+ */
+function WordsControl({ field, subject, admin, text, edit, disabled }: FieldControlProps) {
+  const id = useId();
+  const empty = !text.trim();
+  const locked = field.adminOnly && !admin;
+  const reason = locked ? `Only an admin of the ${subject.kind} changes its decision categories.` : null;
+  return (
+    <div>
+      <TextField
+        id={id}
+        label={field.label}
+        value={text}
+        placeholder={DEFAULT_DECISION_CATEGORIES.join(", ")}
+        disabled={disabled || locked}
+        aria-describedby={`${id}-hint`}
+        onChange={edit}
+      />
+      <p id={`${id}-hint`} className="m-0 mt-1 text-xs text-text-muted">
+        {empty ? `${DEFAULTS_LINE} ${CATEGORIES_HINT}` : CATEGORIES_HINT}
+      </p>
+      <Unavailable reason={reason}>
+        <Button
+          className="mt-2"
+          type="secondary"
+          htmlType="button"
+          // A reason keeps the button focusable, so it is never natively disabled with one.
+          disabled={!locked && (disabled || empty)}
+          onClick={() => edit("")}
+        >
+          Use the defaults
+        </Button>
+      </Unavailable>
     </div>
   );
 }

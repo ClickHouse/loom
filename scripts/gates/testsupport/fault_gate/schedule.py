@@ -3,9 +3,11 @@ of each fault with the heal that ends it, the seeded op sequence of the workload
 setup rule that holds every enabled worker's pass deadline at 900 s, so the org stop wait
 of F4 (`org_delete.stop_bound_s`) ends within the run.
 
-Three profiles, each a timeline of the faults its mode has: `postgres` (the Postgres
+Four profiles, each a timeline of the faults its mode has: `postgres` (the Postgres
 authority beside two ClickHouse replicas), `clickhouse` (ClickHouse-only on the same two
-replicas) and `lite` (Loom Lite, one process on embedded chDB).
+replicas), `lite` (Loom Lite, one process on embedded chDB) and `content` (the Postgres
+authority with its content shards, whose timeline runs the registered content cases,
+cases.py).
 
 Pure: no I/O. The gate records the timeline and the seed in its artifact with the build.
 """
@@ -17,24 +19,37 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-PROFILES = ("postgres", "clickhouse", "lite")
-# The gate's cases: the faults, the three invariants and the two-store reconciliation.
-CASES = ("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b", "I1", "I2", "I3", "R")
+PROFILES = ("postgres", "clickhouse", "lite", "content")
+# The gate's cases: the faults, the invariants (I4 on content shards alone) and the
+# two-store reconciliation.
+CASES = (
+    *("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b"),
+    *("I1", "I2", "I3", "I4", "R"),
+)
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80}
+JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 105}
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
 LEASE_TTL_S = 24
 # The lane slot TTL (server/memory/app/pg_lanes.py) that F3 stops its sender past, twice.
 LANE_TTL_S = 10.0
+# How long F3 waits for a publication insert to be held before the run fails.
+HELD_S = 120.0
+# Under ClickHouse alone `memory.set` answers a new key before its search document is
+# stored, and a kill or an outage can lose the step that stores it. The embedding worker's
+# orphan scan takes such a row once it is ORPHAN_GRACE_S old, longer than F2 holds an
+# insert (60 s), on a pass at most ORPHAN_SCAN_S after the last (its idle interval).
+ORPHAN_GRACE_S = 90
+ORPHAN_SCAN_S = 30
 # The oracle's checks in each profile: R compares Postgres with every replica, or under
 # ClickHouse-only the two replicas with each other; Lite holds one copy.
 CHECKS = {
     "postgres": ("I1", "I2", "I3", "R"),
     "clickhouse": ("I1", "I2", "I3", "R"),
     "lite": ("I1", "I2", "I3"),
+    "content": ("I1", "I2", "I3", "I4", "R"),
 }
 
 ORGS = ("fg-a", "fg-b", "fg-c", "fg-d")
@@ -83,22 +98,34 @@ _REPLICATED_ENV: dict[str, str] = {
     "LOOM_ORG_DELETE_GRACE_DAYS": "0",
     "LOOM_ORG_DELETE_INTERVAL_SECONDS": "600",
 }
+_POSTGRES_ENV: dict[str, str] = {
+    **_REPLICATED_ENV,
+    "LOOM_STORAGE_AUTHORITY": "postgres",
+    "LOOM_PG_POOL_MAX_SIZE": "2",
+    "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
+    "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
+    "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
+    "LOOM_PG_DURABILITY": "synchronous",
+    "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
+    "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
+    "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+}
+# The profiles in which a search document can follow its write's answer.
+_CLICKHOUSE_ALONE_ENV: dict[str, str] = {
+    "LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS": str(ORPHAN_GRACE_S),
+    "LOOM_EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS": str(ORPHAN_SCAN_S),
+}
 _PROFILE_ENV: dict[str, dict[str, str]] = {
-    "postgres": {
+    "postgres": _POSTGRES_ENV,
+    "clickhouse": {
         **_REPLICATED_ENV,
-        "LOOM_STORAGE_AUTHORITY": "postgres",
-        "LOOM_PG_POOL_MAX_SIZE": "2",
-        "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
-        "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
-        "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
-        "LOOM_PG_DURABILITY": "synchronous",
-        "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
-        "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
-        "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+        **_CLICKHOUSE_ALONE_ENV,
+        "LOOM_STORAGE_AUTHORITY": "clickhouse",
     },
-    "clickhouse": {**_REPLICATED_ENV, "LOOM_STORAGE_AUTHORITY": "clickhouse"},
+    # The shards are containers beside the Postgres profile's deployment (deployment.py).
+    "content": _POSTGRES_ENV,
     # The Lite launcher sets LOOM_STORAGE=chdb; the one process runs the workers.
-    "lite": {},
+    "lite": _CLICKHOUSE_ALONE_ENV,
 }
 
 
@@ -223,15 +250,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
         Phase("oracle 1", 9, (Step("oracle"),)),
-        Phase(
-            "leakage",
-            17,
-            (
-                Step("restart_bc", args={"workers": "off"}),
-                Step("leakage"),
-                Step("restart_bc", args={"workers": "auto"}),
-            ),
-        ),
+        _leakage(),
         _f4(registry=True),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
         Phase("oracle 2", 10, (Step("oracle"),)),
@@ -292,6 +311,25 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
             16,
             (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
         ),
+        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("teardown", 2),
+    )
+
+
+def _content(_: int) -> tuple[Phase, ...]:
+    """The registered content cases on the Postgres deployment with content shards, whose
+    containers setup starts too, then the leakage file against the shards the cases left.
+    The gate's own faults run in the postgres profile, and none reaches a shard."""
+    # Here, not at the top: cases.py builds its phases from this module's Phase and Step.
+    from scripts.gates.testsupport.fault_gate import cases as content_cases
+
+    return (
+        Phase("setup", 22),
+        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        *(case.phase for case in content_cases.CASES.values()),
+        Phase("quiesce", 10, (Step("quiesce"),)),
+        Phase("oracle 1", 10, (Step("oracle"),)),
+        _leakage(),
         Phase("oracle 2", 10, (Step("oracle"),)),
         Phase("teardown", 2),
     )
@@ -390,7 +428,146 @@ def _f4(*, registry: bool) -> Phase:
     )
 
 
-_TIMELINES = {"postgres": _postgres, "clickhouse": _clickhouse, "lite": _lite}
+def _leakage() -> Phase:
+    """tests/integration/test_cross_principal_leakage.py whole, with no workers on B and C
+    while it runs, as in the tenant-isolation job."""
+    return Phase(
+        "leakage",
+        17,
+        (
+            Step("restart_bc", args={"workers": "off"}),
+            Step("leakage"),
+            Step("restart_bc", args={"workers": "auto"}),
+        ),
+    )
+
+
+_TIMELINES = {
+    "postgres": _postgres,
+    "clickhouse": _clickhouse,
+    "lite": _lite,
+    "content": _content,
+}
+
+
+def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
+    """The timeline at a hosted rung (rungs.py), on a Postgres-authority cell whose Loom
+    pods carry fault proxy sidecars (docs/operations/kubernetes.md, "Fault proxy"). F1
+    goes through the provider's failover call, F5 and F4's kill delete a pod, F7 takes
+    down the gate's own embedder, which the cell calls, and the others set the sidecars.
+    A sidecar that delays every Postgres request stands in for SIGSTOP (F3, F6). The setup
+    waits until the owed deliveries stop growing at the offered rate. Org deletion and
+    compaction follow the cell's own intervals and deadlines, so the local rung checks
+    them, and I3 is the gate's own cross-org check, since the leakage file needs the fake
+    providers. Each quiesce holds the rung's own bound (rungs.Rung.quiesce_bound_s), so
+    its phase has no budget of its own; `oracle_min` is the rung's timed oracle budget and
+    `lease_ttl_s` the cell's workers-lease term. `seed` picks which web pod F5 deletes."""
+    victim = random.Random(seed).randrange(2)
+    stall_s = 2.0 * LANE_TTL_S
+    return (
+        Phase("setup", 15),
+        Phase("preload", 10, (Step("preload"),)),
+        Phase("steady", 12, (Step("workload_start"), Step("wait_steady"))),
+        Phase(
+            "F1a",
+            10,
+            (
+                _erase(10, "F1a"),
+                Step("failover", 15, opens="F1a"),
+                Step("wait_resumed"),
+                Step("wait_sync_standby", closes="F1a"),
+            ),
+        ),
+        Phase(
+            "F1b",
+            20,
+            (
+                Step("failover", 15, opens="F1b"),
+                Step("stop_loom"),
+                Step("wait_two_terms"),
+                Step("read_replay_point"),
+                Step("wait_sync_standby"),
+                Step("reconcile"),
+                Step("start_loom", closes="F1b"),
+            ),
+        ),
+        _f2(),
+        # The budget outlasts every wait of F3 run to its bound: HELD_S for a held insert,
+        # hosted.ACK_S for each of its four sidecar mode changes, the sender's stop, and the
+        # delay a request held at the release still waits plus hosted.UPSTREAM_S. A step
+        # past its bound already fails the run, so the budget adds no failure of its own.
+        Phase(
+            "F3",
+            5,
+            (
+                Step("hold_publication_response", 0, opens="F3"),
+                Step("delay_sender", after="held", args={"delay_s": stall_s}),
+                _erase(1, "F3"),
+                Step("release_sender", closes="F3", args={"stopped_s": stall_s}),
+            ),
+        ),
+        Phase(
+            "F5",
+            8,
+            (
+                Step("bulk_burst", 0),
+                Step("delete_web_pod", 5, opens="F5.web", args={"index": victim}),
+                Step("wait_pods_ready", closes="F5.web"),
+                Step("delete_holder_pod", 120, opens="F5.holder", after="delivery_pass"),
+                Step("wait_pods_ready", closes="F5.holder"),
+            ),
+        ),
+        Phase(
+            "F6",
+            4,
+            (
+                Step(
+                    "delay_holder",
+                    0,
+                    opens="F6",
+                    args={"store": "pg", "delay_s": 2.0 * lease_ttl_s},
+                ),
+                Step("wait_new_term"),
+                Step("pass_holder"),
+                Step("wait_released", closes="F6", args={"delay_s": 2.0 * lease_ttl_s}),
+            ),
+        ),
+        Phase(
+            "F7",
+            3,
+            (
+                Step("embedder_down", 0, opens="F7"),
+                Step("embedder_slow", 60),
+                Step("embedder_ok", 120, closes="F7"),
+            ),
+        ),
+        Phase(
+            "F8",
+            3,
+            (
+                Step("cut_clickhouse", 0, opens="F8"),
+                _erase(5, "F8a"),
+                Step("ch_pass", 30, closes="F8"),
+            ),
+        ),
+        Phase("quiesce 1", 0, (Step("quiesce"),)),
+        Phase("oracle 1", oracle_min, (Step("oracle"),)),
+        Phase(
+            "F4",
+            30,
+            (
+                Step("workload_start"),
+                Step("erase_f4", opens="F4.kill"),
+                Step("cut_erasure_statement"),
+                Step("delete_eraser_pod", 20),
+                Step("wait_pods_ready", closes="F4.kill"),
+                Step("wait_f4_done"),
+            ),
+        ),
+        Phase("quiesce 2", 0, (Step("quiesce"),)),
+        Phase("oracle 2", oracle_min, (Step("oracle"),)),
+        Phase("teardown", 2),
+    )
 
 
 def total_budget_min(phases: tuple[Phase, ...]) -> float:
@@ -468,15 +645,25 @@ READ_OPS = (
 )
 
 
-def ops(seed: int, org: str, kind: str) -> Iterator[Op]:
-    """The seeded sequence of `kind` ("write" or "read") ops for `org`, without end."""
+def ops(
+    seed: int,
+    org: str,
+    kind: str,
+    rates: Mapping[str, float] | None = None,
+    stands_for: str = "",
+) -> Iterator[Op]:
+    """The seeded sequence of `kind` ("write" or "read") ops for `org`, without end, drawn
+    by the local rung's shares or by `rates` (op -> requests a second, a hosted rung's).
+    `org` writes into the during-fault scopes of `stands_for`, the org of ORGS it stands
+    for at a hosted rung (itself by default)."""
     rng = random.Random(f"{seed}:{org}:{kind}")
-    table = WRITE_OPS if kind == "write" else READ_OPS
+    table = tuple((rates or dict(WRITE_OPS if kind == "write" else READ_OPS)).items())
     names = [name for name, _ in table]
     weights = [weight for _, weight in table]
-    written = namespaces(org)
-    users = USERS + _extra(org, "user_id")
-    sessions = SESSIONS + _extra(org, "session")
+    scoped = stands_for or org
+    written = namespaces(scoped)
+    users = USERS + _extra(scoped, "user_id")
+    sessions = SESSIONS + _extra(scoped, "session")
     while True:
         namespace = rng.choice(written)
         user = rng.choice(users)

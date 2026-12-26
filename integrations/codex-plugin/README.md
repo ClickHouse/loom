@@ -135,8 +135,9 @@ the `url` of a `[mcp_servers.loom]` override in `~/.codex/config.toml`, or run
 `LOOM_TOOLSET` is a label only: the entry's URL decides what Codex lists.
 
 Where the Loom the session talks to holds the checkout's own repository (the
-one at its `origin` remote) in its code index, each prompt is searched there
-and up to three pointers are added to it. Such a checkout needs no instruction
+one at its `origin` remote) in its code index, each qualifying prompt gets
+up to three pointers. A bare “Please continue” skips the code lookup.
+An explicit recheck still qualifies. Such a checkout needs no instruction
 block once its index is ready: the pointer block of a search answer says what
 to do with it. Anywhere else no prompt text is sent to the code index, and
 `LOOM_PROMPT_PACK=off` stops the pointers. Where prompts get none, run the
@@ -159,6 +160,18 @@ prompt already carries Loom's answer; it does not change the block.
 `LOOM_VOCABULARY=off`, or `"vocabulary": false` in `~/.loom/config.json`,
 stops the team vocabulary alone.
 
+With `LOOM_PROMPT_PLAN=compact`, `LOOM_PROMPT_FOCUS=on` lets up to eight
+recently read or edited paths break search ties in the checkout's own index.
+Set `LOOM_PROMPT_OVERLAP=on` to break close ties locally using verified
+inline output from single-file `cat` or `sed` reads. Set `LOOM_PROMPT_REUSE=on`
+to skip the automatic lookup for a bare edit at a line verified in a completed
+turn. Explicit reads and requests to check again still run. For a disposable
+session, `LOOM_PROMPT_RECEIPTS=on` records the route, outcome and pointer size
+locally without prompt or source text. `LOOM_PROMPT_CONNECTIVITY=support`
+requests graph ranking for structural searches.
+[What a prompt gets](https://loom.clickhouse.com/docs/features/integrations/claude-code/#what-a-prompt-gets)
+covers these independent options and the local state they use.
+
 ## What differs from the Claude Code build
 
 | Codex                                                                                                          | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -174,7 +187,7 @@ stops the team vocabulary alone.
 | A shell call's result carries no exit status                                                                   | A check is reported only from a runner's summary line (pytest, unittest, vitest, ruff, mypy); a command known only by its exit status (`go test`, `cargo test`, `make lint`, a `LOOM_CHECK_COMMANDS` prefix) is not reported. `HEAD` is read back after every `git commit`, whether or not it made a commit, and sent only when it was made since the run began.                                                                                                                                                                  |
 | No `AskUserQuestion` tool and no notification event                                                            | No wait on a question asked in the session and no idle prompt is reported, and no answer is recorded as a decision, so no session start tells of that capture. An older Codex ignores the events it does not know.                                                                                                                                                                                                                                                                                                                |
 | MCP calls carry no session                                                                                     | The agent's own calls, its `loom_search` and `loom_fetch` reads among them, are not filed under the run its hooks open. SessionStart's primer tells the agent its run's id (`cx-<session_id>`) to pass to `run.complete`, `run.progress`, `run.intent` and `decision.record`, and to pass to `question.ask` only in a headless run, asking a person who attends the conversation there; where `CI` or agent mode says no person attends, it says to ask with `question.ask`. Claude Code's entry sends the id in `X-Loom-Run-Id`. |
-| No option for per-item content in automatic reads                                                              | `LOOM_AUTOMATIC_PER_ITEM`, else `automatic_per_item` in `~/.loom/config.json`, sets what the hooks' own reads ask; name the same value as `include_per_item` in the MCP entry's URL. A `codex exec` started from the session's shell does not share the session rule.                                                                                                                                                                                                                                                             |
+| No option for per-item content in automatic reads                                                              | `LOOM_AUTOMATIC_PER_ITEM`, else `automatic_per_item` in `~/.loom/config.json`, sets what the hooks' own reads ask; name the same value as `include_per_item` in the MCP entry's URL; a server that does not read `include_per_item` from the MCP URL ignores it there. A `codex exec` started from the session's shell does not share the session rule.                                                                                                                                                                           |
 | A hook's `systemMessage` is not shown                                                                          | The session-start notice is the first line of the primer's needs-attention section, `Tell the user once: …`, for the agent to pass on; the notice of the questions agents asked the user names only the Loom dashboard, where the user answers them.                                                                                                                                                                                                                                                                              |
 | Hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows                                               | Each hook starts through `bin/loom-node`, which finds Node 18+ when PATH has none; on Windows `commandWindows` runs `node` from the system PATH; it needs Codex 0.131 or later, as an earlier build runs the `sh` command through `cmd.exe` and fails.                                                                                                                                                                                                                                                                            |
 | No install-time option                                                                                         | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks (the Claude Code README, Modes); the bundled MCP entry lists the same tools in every mode.                                                                                                                                                                                                                                                                                                                                                                          |

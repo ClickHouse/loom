@@ -49,7 +49,7 @@ async def test_each_run_reads_the_page_size_anew(monkeypatch: pytest.MonkeyPatch
     async def dedicated(**_: Any) -> AsyncIterator[None]:
         yield None
 
-    async def page(*args: Any) -> tuple[int, list[float], bool]:
+    async def page(*args: Any, **_k: Any) -> tuple[int, list[float], bool]:
         limits.append(args[-1])
         return 0, [], True
 
@@ -144,7 +144,7 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def candidates(*_: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", UUID(int=1)), 0)], True
 
     policy = SimpleNamespace(
@@ -210,7 +210,7 @@ async def test_a_page_locks_its_markers_and_late_rows_before_it_deletes_the_jour
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def candidates(*_: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", UUID(int=1)), 0)], True
 
     policy = SimpleNamespace(lock_erasure=nothing, lock_namespaces=nothing)

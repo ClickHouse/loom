@@ -8,7 +8,7 @@ in place of itself."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any, get_args
 
@@ -24,6 +24,7 @@ from server.core.errors import (
     LabelTooWideError,
     ValidationError,
 )
+from server.core.label_scope import TargetGrants
 from server.core.principals import CREDENTIAL_KINDS
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import labels, run_reads
@@ -56,7 +57,9 @@ AGENT = principal_of(
 PUBLIC_CLIENT = principal_of(
     Claims("p1@example.com", token_id="jti-c", act="sa:app", credential_kind="public_client")
 )
-STABLE = SimpleNamespace(name="memory.set", maturity="stable", input_model=MemorySetInput)
+STABLE = SimpleNamespace(
+    name="memory.set", maturity="stable", input_model=MemorySetInput, stores_content=False
+)
 
 
 @pytest.mark.parametrize("case", [pytest.param(c, id=c.id) for c in WRITER_RULE_CASES])
@@ -137,15 +140,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def label_reads(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
         return w.records.get(key, _reads())
 
     async def begin_of(org: str, key: str) -> BeginRow | None:
         w.begins_read.append(key)
         return w.begins.get(key)
 
-    async def incomplete_of(org: str, keys: Any, limit: int) -> list[str]:
-        return []  # each record says whether it lost reads
+    async def incomplete_of(org: str, keys: Any, limit: int, since: Any) -> set[Any]:
+        return set()  # each record says whether it lost reads
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         out = {}
@@ -160,8 +165,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def label_person_writes(org: str, namespace: str) -> bool:
         return namespace in w.person_writes
 
-    async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
-        return frozenset(), frozenset()
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
+        return TargetGrants(target=target)
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
         return True
@@ -178,14 +183,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "default_label", default_label)
     monkeypatch.setattr(namespace_labels, "label_person_writes", label_person_writes)
-    monkeypatch.setattr(namespace_labels, "everyone_granted", everyone_granted)
+    monkeypatch.setattr(namespace_labels, "target_grants", target_grants)
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
     monkeypatch.setattr(run_context, "current_session_run", lambda: "")
-    for name in ("count_write_token_run_excluded", "count_write_derivation_declared_complete"):
+    for name in (
+        "count_write_token_run_excluded",
+        "count_write_derivation_declared_complete",
+        "count_write_derivation_missing",
+    ):
         monkeypatch.setattr(
             labels.metrics, name, lambda op, name=name: w.counted.append((name, op))
         )
@@ -209,7 +218,7 @@ async def _label(p: Any = BOT, *, audience: str = "", auth: Any = None, **declar
 
 
 def _bot_token(**flags: Any) -> Any:
-    return SimpleNamespace(bot_flags=BotFlags(**flags), act="")
+    return SimpleNamespace(bot_flags=BotFlags(**flags), act="", session_id="", token_id="")
 
 
 async def test_a_bot_registered_to_declare_labels_its_write_from_its_declarations(
@@ -248,6 +257,18 @@ async def test_derived_from_complete_is_refused_from_any_other_writer(
     }
 
 
+async def test_a_declared_complete_write_that_declares_nothing_is_refused_uncounted(
+    world: World,
+) -> None:
+    """Fails when a declared-complete write with nothing declared is stored, or counted as
+    a bot's undeclared write that read nothing: its runs may have read, and it declared."""
+    world.records["tok:jti-x::"] = _reads("r1")
+    with pytest.raises(DerivationRequiredError) as e:
+        await _label(auth=_bot_token(declares_derivation=True), complete=True)
+    assert e.value.to_detail()["reason"] == "derivation_required"
+    assert world.counted == []
+
+
 async def test_a_delegated_bot_declares_by_its_row(world: World) -> None:
     world.bots["x"] = {"org": ORG, "declares_derivation": True}
     got = await _label(DELEGATED, labels=("k",), complete=True)
@@ -276,6 +297,8 @@ async def test_a_persons_run_is_read_only_where_the_target_labels_peoples_writes
 async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
     world: World,
 ) -> None:
+    """Fails when the refusal is lost, or counted as a bot's undeclared write that read
+    nothing (`loom.write.derivation_missing`): it rests on the target's setting."""
     world.person_writes.add("c")
     with pytest.raises(DerivationRequiredError) as e:
         await _label(AGENT)
@@ -286,6 +309,7 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
         "namespaces": [],
         "setting": "label_person_writes",
     }
+    assert world.counted == []
     world.person_writes.clear()
     assert (await _label(AGENT)).checked
 
@@ -402,8 +426,9 @@ async def test_reads_for_two_people_are_refused_in_their_own_words(
 async def test_a_token_run_counts_only_under_the_audience_it_read_for(world: World) -> None:
     world.records["tok:jti-x::group:s"] = _reads("r1")
     assert (await _label(audience="group:s")).entries == ("r1#0",)
-    got = await _label(audience="group:e")
-    assert (got.entries, got.checked) == ((), False)
+    # Under another audience the token read nothing: an undeclared write is refused.
+    with pytest.raises(DerivationRequiredError):
+        await _label(audience="group:e")
 
 
 async def test_a_companion_writer_citing_a_person_audience_run_names_the_person_alone(

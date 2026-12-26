@@ -7,6 +7,7 @@ sync's and a repository's retirements)."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, reach
 from server.core import ch_params, leases, naming, pg
 from server.core.errors import HoldsUnreadableError, LegalHoldError, error_class
 from server.core.pg_lease import PublicationPending
@@ -34,6 +35,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import documents, pg_documents
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
+from tests.unit.audience_forms import FORMS, gate_reach
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
 from tests.unit.test_knowledge_delete_looks_again import _Deletes
@@ -44,6 +46,7 @@ from tests.unit.test_knowledge_move import store as store  # the fixture
 from tests.unit.test_knowledge_restore import _AT as AT
 from tests.unit.test_knowledge_restore import _doc as deleted_doc
 from tests.unit.test_knowledge_restore import _World as RestoreWorld
+from tests.unit.test_legal_hold_fields import GROUP, PERSON
 
 
 @pytest.fixture
@@ -135,6 +138,98 @@ def test_nothing_held_asks_no_role(held: HoldsWorld, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(authz, "row_reach", asked)
     asyncio.run(legal_holds.assert_not_held(ORG, NS, ["docs://free"], verb="delete"))
+
+
+# ── A request narrowed to an audience ────────────────────────────────────────
+
+PRESERVED = "A namespace admin has preserved this document, so it can't be deleted or moved now."
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_delete_refused_under_an_audience_names_no_hold(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """Fails when the refusal of a request narrowed to an audience, named any way a
+    request names one, names a hold, its matter, its placer or its day to a caller the
+    gate admits as admin, or asks the gate for the caller's role."""
+    asked: list[str] = []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
+        asked.append(ns)
+        return await held.row_reach(org, ns, role)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    _, bound = asyncio.run(gate_reach(monkeypatch, "knowledge.delete", form, "admin", org=ORG))
+    assert bound.narrowed
+    with reach.bound(bound):
+        e = refuse(["docs://a/1"])
+    assert e.message == PRESERVED
+    assert e.extra == {
+        "namespace": NS,
+        "source_uri": "docs://a/1",
+        "held": ["docs://a/1"],
+        "held_count": 1,
+    }
+    assert asked == []
+
+
+def test_a_purge_and_a_retag_refused_under_an_audience_name_no_hold(held: HoldsWorld) -> None:
+    """Fails when a caller that passes the admin wording itself, as a held purge does,
+    gets a refusal that names a hold under an audience."""
+    with reach.bound(GROUP):
+        purge = refuse(["docs://a/1"], admin=True)
+        retag = refuse(["docs://a/1", "docs://a/2"], verb="retag", admin=True)
+    assert purge.message == PRESERVED
+    assert retag.message == (
+        "A namespace admin has preserved 2 of these 2 documents, so their source:* tags "
+        "can't be changed now. Keep them in the write."
+    )
+    for e in (purge, retag):
+        assert "hold_ids" not in e.extra and "H-7" not in e.message
+
+
+def test_a_refusal_for_the_caller_alone_or_the_reading_person_names_the_hold_to_an_admin(
+    held: HoldsWorld,
+) -> None:
+    """Fails when a request that is not narrowed loses the admin's wording: one with no
+    reach bound, one bound with no audience, and one whose audience is the person it
+    reads as."""
+    answers = [refuse(["docs://a/1"])]
+    for bound in (reach.Reach(org=ORG), PERSON):
+        assert not bound.narrowed
+        with reach.bound(bound):
+            answers.append(refuse(["docs://a/1"]))
+    for e in answers:
+        assert e.message.startswith("'Weekly planning' is on legal hold H-7 (Matter 2026-14)")
+        assert e.extra["hold_ids"] == ["H-7"]
+
+
+def test_a_refusal_to_a_caller_acting_for_a_person_by_attribution_names_no_hold(
+    held: HoldsWorld,
+) -> None:
+    """Fails when a caller acting for a person by attribution, which every audience
+    narrows, reads a hold in its refusal."""
+    with reach.bound(dataclasses.replace(PERSON, mode="attribution")):
+        e = refuse(["docs://a/1"])
+    assert e.message == PRESERVED and "hold_ids" not in e.extra
+
+
+def test_a_refusal_under_an_audience_makes_no_read_for_the_title_alone(
+    world: HoldsWorld,
+) -> None:
+    """Fails when the refusal of a request narrowed to an audience, for one document a
+    hold names by its address, names the hold or reads the document's head, which only
+    the title of an admin's wording needs: no hold of the namespace names a source."""
+    world.doc("docs://contract.pdf", title="Acme MSA")
+    world.seed(9, ("document", "docs://contract.pdf"), reason="Matter 2026-15")
+    with reach.bound(GROUP):
+        e = refuse(["docs://contract.pdf"], admin=True)
+    assert e.message == PRESERVED and "hold_ids" not in e.extra
+    assert "source_tags_of" not in world.statements
+    # The control: the same refusal for the caller alone reads the title it names.
+    alone = refuse(["docs://contract.pdf"], admin=True)
+    assert alone.message.startswith("'Acme MSA' is on legal hold H-9 (Matter 2026-15)")
+    assert world.statements.count("source_tags_of") == 1
 
 
 def test_a_hold_is_the_callers_to_leave_and_an_unread_one_is_retried() -> None:

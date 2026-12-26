@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.core.vectors import codes_state, patch_parts
@@ -130,8 +131,10 @@ def fact_order(q: SearchQuery) -> str:
     cosineDistance(col, ref). The `least(value_dist, key_dist)` composite that `distance`
     aliases does NOT qualify (full sort). So vector modes ORDER BY a bare value_distance
     alias and keep `distance` in the SELECT for scoring. The shortlist then sees only the
-    value-embedding axis; the 4× over-fetch partially covers the key-embedding gap.
-    Lexical keeps composite ordering (token WHERE filter)."""
+    value-embedding axis; the 4× over-fetch partially covers the key-embedding gap. A
+    keyed read, the rows of the keys a graph proposed, orders the same way, so the page
+    of a namespace does not move with its method. Lexical keeps composite ordering
+    (token WHERE filter)."""
     if q.search_mode in VECTOR_MODES:
         return "ORDER BY value_distance ASC"
     return "ORDER BY rank_score DESC, distance ASC, e.memory_key ASC"
@@ -180,8 +183,27 @@ def fact_columns(t: _FactRankTerms, key_axis: bool) -> str:
             -- write-time base carried here.
             e.agent AS agent,
             e.user_id AS user_id,
+            -- Where the row is stored, a derived shadow for a labelled row (`row_namespace`).
+            e.namespace AS namespace,
             e.reinforcement_count AS reinforcement_base,
             e.last_reinforced_at AS last_reinforced_base"""
+
+
+# The keys of a keyed fact statement: (agent, user_id, session_id, memory_key) each.
+_FACT_KEYS = "{fact_keys:Array(Tuple(String, String, String, String))}"
+
+
+def candidate_params(candidates: Sequence[tuple[str, str, str, str]]) -> dict[str, Any]:
+    """The parameters of a keyed fact statement's keys, bound to that statement alone:
+    no other statement of the search sends the array."""
+    return {"fact_keys": list(candidates)}
+
+
+def fact_limit(q: SearchQuery) -> int:
+    """The rows the fact statement returns: 4x top_k, at least 60, so weak semantic
+    candidates can rerank up on lexical and entity signals; the page is cut to top_k
+    after the statement returns."""
+    return max(int(q.top_k) * 4, 60)
 
 
 async def _fact_leg_sql(
@@ -191,12 +213,15 @@ async def _fact_leg_sql(
     params: dict[str, Any],
     t: _FactRankTerms,
     key_axis: bool,
+    *,
+    keyed: bool = False,
 ) -> str:
     """Phase 6 of `vector_search`: the fact leg's statement, on the key axis or off it.
-    Binds `internal_limit` into `params`."""
-    # Over-fetch 4× top_k (floor 60) so weak semantic candidates can rerank up
-    # on lexical / entity signals; truncate to top_k after the SQL returns.
-    internal_limit = max(int(q.top_k) * 4, 60)
+    Binds `internal_limit` into `params`. Unless `keyed` it scans the scope. `keyed`, it
+    ranks the rows of the keys (agent, user_id, session_id, memory_key) a graph proposed
+    alone, exactly, in the scan's order: few rows, so no codes. Those keys are the
+    statement's own parameters (`candidate_params`), which its reader binds."""
+    internal_limit = fact_limit(q)
     params["internal_limit"] = internal_limit
 
     order_clause = fact_order(q)
@@ -206,6 +231,9 @@ async def _fact_leg_sql(
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
+    if keyed:
+        # Identity columns too, so the keys narrow the read and its head set to their rows.
+        prewhere_clauses.append(f"(e.agent, e.user_id, e.session_id, e.memory_key) IN {_FACT_KEYS}")
     identity_terms = identity_tests(q)
     identity = [w for w in where if w in identity_terms]
     rest_clauses = [head_test_sql(prewhere_clauses + identity)]
@@ -218,18 +246,19 @@ async def _fact_leg_sql(
     # lazy materialization and ClickHouse skips the lazy step while the table
     # carries a patch part, so with patch parts present the
     # flag reads MORE than the plain scan (304 vs 177 ms on a large tenant).
-    # `fact_codes_first` says yes only under `on`, or under `auto` when the
-    # 60 s probe of system.parts read zero patch parts; the shortlist is then
-    # LIMIT x `memory_search_fact_codes_fetch_multiplier`.
+    # `fact_codes_first` says yes unless the memory class's default method is `exact`,
+    # and only while the 60 s probe of system.parts read zero patch parts; the shortlist
+    # is then LIMIT x `vector_codes_first_multiplier_memory`.
     # Off, the statement is an exact scan whose fragment carries only the
     # concurrent-read threshold. No table has a vector index; the identity PREWHERE
     # keeps the read to the tenant's granules, and ClickHouse sorts their distances
     # exactly.
-    codes = codes_first_applies(quantized=await fact_codes_first(ch, settings_obj=_vs_settings))
+    codes = not keyed and codes_first_applies(
+        quantized=await fact_codes_first(ch, settings_obj=_vs_settings),
+        table="loom.memory_embeddings",
+    )
     codes_sql = vector_search_settings(
-        limit=internal_limit,
-        fetch_multiplier=float(_vs_settings.memory_search_fact_codes_fetch_multiplier),
-        quantized=codes,
+        limit=internal_limit, quantized=codes, table="loom.memory_embeddings"
     )
     # bm25_hybrid's predicate tests a distance. In the WHERE that is the exact distance of
     # every row of the scope, so the read takes nothing from the codes: the vector column
@@ -251,11 +280,14 @@ async def _fact_leg_sql(
     """
     settings_head = f"{codes_sql}," if codes_sql else "SETTINGS"
     main_threads_sql = _main_leg_threads_sql(_vs_settings)
+    # The primary key finds the granule of each key a graph proposed, which holds the key:
+    # the key's ngram index drops none of them, at the cost of its own pass over them.
+    keyed_sql = "ignore_data_skipping_indices = 'memory_key_ngram',\n            " if keyed else ""
     sql = f"""{select_from}
         {order_clause}
         LIMIT {{internal_limit:UInt32}}
         {settings_head}
-            {main_threads_sql}-- A text index on content_excerpt_lc, if one is declared, fires on
+            {main_threads_sql}{keyed_sql}-- A text index on content_excerpt_lc, if one is declared, fires on
             -- hasAnyTokens with no per-query setting. Its direct-read shortcut returned an
             -- empty block without the PREWHERE columns for some token sets (code 10,
             -- retry.py); it stays off until a read shows it correct.

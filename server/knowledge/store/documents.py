@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params, label_scope
+from server.core import audit_label, ch_params, label_scope
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -33,9 +33,9 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.final_reads import keyed_by_index
-from server.core.hashing import hash_text, sha256_document_text
+from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name, target_of
+from server.core.naming import is_mirror_name, key_names, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -51,7 +51,7 @@ from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.source_fields import CREATED_KEY
 from server.knowledge.domain.sources import SOURCE_TAG_PREFIX
-from server.knowledge.store import document_parses
+from server.knowledge.store import document_parses, document_removals
 from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -130,6 +130,10 @@ class DocumentRow(BaseModel):
     label_set_id: int = 0
     reach_removed: list[str] = Field(default_factory=list)
     derived_from_run: str = ""
+    # The quoted sections the write appended after the item's text from links to its
+    # source's listed hosts (`server.knowledge.domain.unfurl.Sections`); '' for none. Of
+    # this revision's text alone.
+    unfurl_json: str = ""
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -179,6 +183,7 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         protected_channel=row.get("protected_channel") or "",
         change_note=row.get("change_note") or "",
         published_by=row.get("published_by") or "",
+        unfurl_json=row.get("unfurl_json") or "",
         **label_scope.carried(row),
     )
 
@@ -260,21 +265,64 @@ def serves_original(row: DocumentRow | None) -> bool:
     )
 
 
+async def _current_where(org: str, namespace: str, params: dict[str, Any]) -> str:
+    """The condition of the documents `current_document_tally` counts, under the request's
+    label scope, its values bound into `params`."""
+    params["org"] = org
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    return f"org = {{org:String}} AND {names} AND superseded_at IS NULL"
+
+
 async def current_document_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """Current documents of the namespace (superseded versions left out), and the
     newest ingest among them (None when there is none)."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    params: dict[str, Any] = {}
+    where = await _current_where(org, namespace, params)
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(ingested_at)) AS latest "
+        f"FROM loom.documents FINAL WHERE {where}",
+        params=params,
+    )
+    return (int(row["n"]), row["latest"]) if row else (0, None)
+
+
+async def current_document_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str], ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """How many current documents of the namespace `current_document_tally` counts, and how
+    many of them no actor in `not_by` wrote, in one statement."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"not_by": list(not_by)}
+    where = await _current_where(org, namespace, params)
+    row = await ch.query_one(
+        "SELECT count() AS n, countIf(actor NOT IN {not_by:Array(String)}) AS others "
+        f"FROM loom.documents FINAL WHERE {where}",
+        params=params,
+    )
+    return (int(row["n"]), int(row["others"])) if row else (0, 0)
+
+
+async def own_document_counts(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """Current documents of the namespace itself, without its shadow's, that the request
+    reads, and how many of them carry no removal entry. A document that carries none
+    passes every term of any request's condition, so the second count is the same for
+    every reader of the namespace."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    names = label_scope.namespaces_sql(label, params)
+    row = await ch.query_one(
+        "SELECT count() AS n, countIf(empty(reach_removed)) AS bare "
         "FROM loom.documents FINAL "
         f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL",
         params=params,
     )
-    return (int(row["n"]), row["latest"]) if row else (0, None)
+    return (int(row["n"]), int(row["bare"])) if row else (0, 0)
 
 
 async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
@@ -352,6 +400,14 @@ async def get_many_by_uris(
     publishes it unless its privacy removal is purged, a user or namespace erasure
     deletes it, and a speaker erasure waits for it.
 
+    Before a head still owed answers above ClickHouse's row, the `purged` privacy removal
+    records at its address are read. A head that carries the document id such a record
+    names, or was committed before the record entered that state and is not above a
+    version the record holds, is confirmed with sequential consistency: while ClickHouse
+    holds no row of its address it is not served and stays, until the reconcile of a
+    Postgres restore deletes it, and over a row there the newer of the two answers. A
+    read that cannot read the records raises.
+
     With `own_write` the read sees the caller's own acknowledged write on any replica
     (`_first_read`), and under the Postgres authority reads again, with sequential
     consistency, every source with no head and every row newer than its head
@@ -402,10 +458,13 @@ async def highest_number(
     return int(row["n"])
 
 
-# What a read that only asks whether a source has a document selects; and with the label
-# columns, for a namespace the label condition narrows.
+# What a read that only asks whether a source has a document selects; with the label
+# columns, for a namespace the label condition narrows; and for an address judged under a
+# target and its shadow (`label_scope.judged_rows`), the entries a capped shadow's row is
+# judged by and each row's deletion too.
 _SOURCE_VERSION = ("source_uri", "version")
 _SOURCE_LABELS = (*_SOURCE_VERSION, *label_scope.DEPENDENT_COLUMNS)
+_SOURCE_JUDGED = (*_SOURCE_LABELS, "input_namespaces", "superseded_at")
 
 
 async def known_uris(
@@ -418,7 +477,29 @@ async def known_uris(
     if not source_uris:
         return set()
     scope = await label_scope.scope(org, [namespace])
-    return (await _by_label(org, namespace, source_uris, scope, ch))[0]
+    return set((await _by_label(org, namespace, source_uris, scope, ch))[0])
+
+
+async def uris_at_address_sha256(
+    org: str, namespace: str, address_sha256s: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The addresses of the namespace's documents, deleted ones included, whose sha256
+    (`removal_audit.address_sha256`) is among `address_sha256s`, in one statement: no table
+    keys a document by its address hash, so it hashes every row of the namespace. It reads
+    every row whatever the label condition hides: its caller (`document_state.stored_at`)
+    answers hashes alone, each judged by its address's head under the condition."""
+    at = sorted(set(address_sha256s))
+    if not at:
+        return []
+    # `hex` answers upper case: the hashes are upper-cased once, not each row lowered.
+    among, params = ch_params.one_of("hex(SHA256(source_uri))", [h.upper() for h in at], "at")
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT source_uri FROM loom.documents"
+        f" WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {among}"
+        " LIMIT {n:UInt32}",
+        {"org": org, "ns": namespace, "n": len(at), **params},
+    )
+    return [str(r["source_uri"]) for r in rows]
 
 
 # What a reader that compares a stored reference with a document's head selects: no
@@ -592,6 +673,33 @@ async def label_hidden(
     return (await _by_label(org, namespace, source_uris, scope, ch, own_write))[1]
 
 
+async def label_split(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    own_write: bool = False,
+    ch: _CHClient | None = None,
+) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    """Each source judged by its address under `namespace`'s target and the target's derived
+    shadow, as a keyed memory read judges a key: the newest row under each name, a deleted
+    one included, with its version, deletion and label columns alone (its entries among
+    them, which a capped shadow's row is judged by), read whatever the label condition
+    leaves out; of those, the live rows, else the newest deleted one
+    (`label_scope.judged_rows`). The rows the condition keeps of those, by address, and
+    apart from them the sources it keeps none of, which answer as missing. A document a
+    labelled write stored in the shadow is judged by its row there, not by the tombstone it
+    left under the target, which carries that row's own label. For a read that notes the
+    rows it keeps (`audit_label.note`): a row the condition keeps for this reader may carry
+    a label another reader of the namespace does not read. `own_write` is as in
+    `get_many_by_uris`."""
+    if not source_uris:
+        return {}, set()
+    target = target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    return await _by_label(org, target, source_uris, scope, ch, own_write, both_names=True)
+
+
 async def _by_label(
     org: str,
     namespace: str,
@@ -599,18 +707,52 @@ async def _by_label(
     scope: label_scope.LabelScope,
     ch: _CHClient | None,
     own_write: bool = False,
-) -> tuple[set[str], set[str]]:
+    *,
+    both_names: bool = False,
+) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
     """The sources among `source_uris` that have a document, deleted ones included, split
-    into those whose newest row `scope` keeps and those it leaves out. The label columns
-    are read only while `scope` leaves rows of the namespace out."""
-    columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
-    newest = await _newest(org, namespace, source_uris, True, ch, columns, own_write)
-    kept = _admitted(newest, namespace, scope).keys()
-    return set(kept), set(newest.keys() - kept)
+    into the rows `scope` keeps of those each is judged by, by address, and the sources
+    whose judged rows it keeps none of. Under `namespace` alone a source is judged by its
+    newest row, whose label columns are read only while `scope` leaves rows of the
+    namespace out; with `both_names`, by its newest rows under `namespace`, a target, and
+    under its derived shadow (`label_scope.judged_rows`). Each name is read apart, the
+    reads sent at once (`_newest`): one statement of `loom.documents`, and under the
+    Postgres authority a read of the name's committed heads too, for a head still owed
+    above ClickHouse's row a read of the `purged` privacy removal records at its address
+    (`_of_purged_documents`), and a second statement of `loom.documents` at sequential
+    consistency for a published head newer than the row ClickHouse showed, for a head at
+    such a record's address that is matched, gone or at another version, or, with
+    `own_write`, for a row no head answers for."""
+    names = key_names(namespace) if both_names else [namespace]
+    if both_names:
+        columns = _SOURCE_JUDGED
+    else:
+        columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
+    found = await asyncio.gather(
+        *(_newest(org, name, source_uris, True, ch, columns, own_write) for name in names)
+    )
+    kept: dict[str, list[dict[str, Any]]] = {}
+    hidden: set[str] = set()
+    for uri in dict.fromkeys(source_uris):
+        judged = label_scope.judged_rows(
+            [
+                {**rows[uri], "namespace": name}
+                for name, rows in zip(names, found, strict=True)
+                if uri in rows
+            ],
+            deleted_column="superseded_at",
+        )
+        admitted = [row for row in judged if label_scope.admits(row, scope)]
+        if admitted:
+            kept[uri] = admitted
+        elif judged:
+            hidden.add(uri)
+    return kept, hidden
 
 
-# What a write's label reads of a document it cites: the head's namespace and label columns.
-_HEAD_REACH = ("namespace", "label_set_id", "input_namespaces", "reach_removed")
+# What a write's label reads of a document it cites, and a read of the document a request
+# is served reads of its head: the head's namespace, revision and label columns.
+_HEAD_REACH = ("namespace", "revision", "label_set_id", "input_namespaces", "reach_removed")
 
 
 async def head_reach(
@@ -650,6 +792,39 @@ async def ordinary_live_source_uris(
     }
 
 
+async def _of_purged_documents(
+    org: str, namespace: str, owed: Mapping[str, int], ch: _CHClient | None
+) -> list[str]:
+    """Of `owed`, source to version of the heads still owed above ClickHouse's row, the
+    sources a document read confirms before it answers one. Those a privacy removal
+    record in state `purged` matches as the reconcile of a Postgres restore matches a
+    head (`pg_documents.purged_heads`, answered `named` or `timed`); a head answered as
+    neither was written above the version its record holds. And those at the address of
+    such a record that are gone, or at another version, when read again: the first read
+    no longer answers for them. One ClickHouse read of the records at these addresses of
+    the caller's org and namespace (`document_removals.purges`), and Postgres only at an
+    address a record names. A read that fails raises."""
+    from server.knowledge.store import pg_documents
+
+    if not owed:
+        return []
+    at = {sha256_text(uri): uri for uri in owed}
+    records = [
+        (at[address], doc_id, below, entered)
+        for _, _, address, doc_id, below, entered in await document_removals.purges(
+            [(org, namespace, address) for address in at], ch=ch
+        )
+    ]
+    if not records:
+        return []
+    answered = await pg_documents.purged_heads(org, namespace, records)
+    matched = {u for u, (_, named, timed) in answered.items() if named or timed}
+    rest = sorted({u for u, _, _, _ in records} - matched)
+    still = await pg_documents.heads(org, namespace, rest, columns=_SOURCE_VERSION) if rest else {}
+    moved = {u for u in rest if u not in still or int(still[u].row["version"]) != owed[u]}
+    return sorted(matched | moved)
+
+
 async def _newest(
     org: str,
     namespace: str,
@@ -660,8 +835,12 @@ async def _newest(
     own_write: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
-    those columns alone (`source_uri` and `version` among them). No read deletes a
-    head."""
+    those columns alone (`source_uri` and `version` among them). A head still owed above
+    ClickHouse's row (the first statement's, or the one read with sequential consistency
+    where an own-write read reads its source again, `_unanswered`) that a `purged`
+    privacy removal record matches (`_of_purged_documents`) is confirmed with sequential
+    consistency and, while ClickHouse holds no row of its address, is not served. No read
+    deletes a head."""
     from server.core import pg
 
     if not source_uris:
@@ -690,13 +869,29 @@ async def _newest(
         if not h.owed and int(newest.get(u, {}).get("version", 0)) < int(h.row["version"])
     ]
     again = _unanswered(own_write, newest, heads)
-    if unbacked or again:
+    owed = {
+        u: int(h.row["version"])
+        for u, h in heads.items()
+        if h.owed and int(newest.get(u, {}).get("version", 0)) < int(h.row["version"])
+    }
+    purged = await _of_purged_documents(org, namespace, owed, ch)
+    if unbacked or again or purged:
         with sequential_reads():
             confirmed = {
                 r["source_uri"]: r
-                for r in await _read(org, namespace, unbacked + again, True, ch, columns)
+                for r in await _read(org, namespace, unbacked + again + purged, True, ch, columns)
             }
         _adopt(newest, again, confirmed)
+        # A source of an own-write read whose first statement showed a row above its head:
+        # the row read with sequential consistency decides whether the head is owed above it.
+        late = {
+            u: int(heads[u].row["version"])
+            for u in again
+            if u in heads
+            and heads[u].owed
+            and int(confirmed.get(u, {}).get("version", 0)) < int(heads[u].row["version"])
+        }
+        purged += await _of_purged_documents(org, namespace, late, ch)
         for uri in unbacked:
             got = confirmed.get(uri)
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
@@ -706,6 +901,15 @@ async def _newest(
             if got is not None:
                 newest[uri] = got
             else:
+                newest.pop(uri, None)
+        # A purged document's head is left out only while ClickHouse holds no row of its
+        # address: the purge leaves none, so a row there is a later document's, and the
+        # head above it, which may be its delete, answers as any head does.
+        for uri in purged:
+            if uri in confirmed:
+                newest[uri] = confirmed[uri]
+            else:
+                heads.pop(uri)
                 newest.pop(uri, None)
     if texts:
         await _head_texts(org, namespace, heads, newest, texts, ch, columns)
@@ -876,7 +1080,7 @@ async def _read(
                hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
                check_off, protected_by, protected_at, protected_channel, change_note,
                published_by, input_namespaces, label_set_id, reach_removed,
-               derived_from_run"""
+               derived_from_run, unfurl_json"""
     )
     return await ch.query_all(
         f"""
@@ -1599,6 +1803,21 @@ async def heads_owed_at(org: str, namespace: str, uris: Collection[str]) -> set[
     return {uri for uri, head in heads.items() if head.owed}
 
 
+async def head_versions(org: str, namespace: str, uris: Collection[str]) -> dict[str, int]:
+    """The version of the head of each of `uris` under the Postgres authority
+    (`pg_documents.heads`), live or deleted, owed to ClickHouse or not, read without a
+    title or text; a source with no head is absent. None under the ClickHouse authority,
+    where a source has no head."""
+    from server.core import pg
+
+    if not pg.enabled() or not uris:
+        return {}
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.heads(org, namespace, list(uris), columns=_SOURCE_VERSION)
+    return {uri: int(head.row["version"]) for uri, head in heads.items()}
+
+
 class DocumentOwnerRow(TypedDict):
     """A document's address, whether it is retired, what decides where its text is
     changed (`text_owner`), and who protected it, which decides whether an agent may."""
@@ -2140,8 +2359,8 @@ async def list_rows_at(
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """The list rows, with chunk counts, of the documents at these `(namespace,
-    source_uri)` addresses in one keyed read; an address with no row (no live row unless
-    `include_superseded`) is absent. No address, no read."""
+    source_uri)` addresses in keyed reads (`_rows_at`); an address with no row (no live
+    row unless `include_superseded`) is absent. No address, no read."""
     ch = ch or _default_client()
     page = await _rows_at(ch, _LIST_COLUMNS, org, addresses, live=not include_superseded)
     return await _with_chunk_counts(org, page, ch)
@@ -2151,16 +2370,29 @@ async def owner_rows_at(
     org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[DocumentOwnerRow]:
     """What decides where the text of each live document at these `(namespace,
-    source_uri)` addresses is changed, in one keyed read of the owner columns alone: no
-    preview, no chunk count. No address, no read."""
+    source_uri)` addresses is changed, in keyed reads of the owner columns alone
+    (`_rows_at`): no preview, no chunk count. No address, no read."""
     rows = await _rows_at(ch or _default_client(), _OWNER_COLUMNS, org, addresses, live=True)
     return cast(list[DocumentOwnerRow], rows)
+
+
+async def admitted_at(
+    org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The `(namespace, source_uri)` addresses among `addresses` whose newest document,
+    live or deleted, the request's label condition admits: keyed reads of the key columns
+    alone (`_rows_at`). No address, no read."""
+    rows = await _rows_at(
+        ch or _default_client(), "namespace, source_uri", org, addresses, live=False
+    )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 
 async def _rows_at(
     ch: _CHClient, columns: str, org: str, addresses: Sequence[tuple[str, str]], *, live: bool
 ) -> list[dict[str, Any]]:
-    """`columns` of the rows at `addresses` (the live ones when `live`), one keyed read."""
+    """`columns` of the rows at `addresses` (the live ones when `live`), keyed reads of a
+    form field's worth of addresses each."""
     wanted = sorted(set(addresses))
     if not wanted:
         return []
@@ -2169,7 +2401,8 @@ async def _rows_at(
     names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         f"""
         SELECT {columns}
         FROM loom.documents FINAL
@@ -2177,7 +2410,8 @@ async def _rows_at(
           AND (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}
           AND {names}{current}
         """,
-        params=params,
+        params,
+        "addresses",
     )
 
 
@@ -2266,6 +2500,7 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "author_kind",
     "evidence_class",
     *label_scope.HEAD_COLUMNS,
+    "unfurl_json",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -2291,7 +2526,7 @@ STICKY_COLUMNS: tuple[str, ...] = (
 )
 # Columns of one revision's text write: a rewrite of the same text (a metadata edit, a
 # delete, a move) keeps them, a write of new text that sets none stores ''.
-PER_REVISION_COLUMNS: tuple[str, ...] = ("change_note", "published_by")
+PER_REVISION_COLUMNS: tuple[str, ...] = ("change_note", "published_by", "unfurl_json")
 
 # A version row carries any column of the live table this build does not write
 # (server/core/rmt_carry.py): a later build's columns survive this build's
@@ -2351,6 +2586,7 @@ class DocumentInsertRow(TypedDict):
     label_set_id: int
     reach_removed: list[str]
     derived_from_run: str
+    unfurl_json: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -2458,6 +2694,7 @@ def build_document_row(
         "author_kind": "",
         "evidence_class": "",
         **label_scope.head_defaults(),
+        "unfurl_json": "",
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})
@@ -2483,6 +2720,8 @@ def build_document_row(
             reason="access_list_not_in_mirror",
         )
     row["content_sha256"] = sha256_document_text(f"{row['title']}\n{row['content']}")
+    # The request's audit rows name a labelled document it writes only to its readers.
+    audit_label.note(row)
     return cast(DocumentInsertRow, {c: row[c] for c in DOCUMENT_COLUMNS})
 
 

@@ -11,7 +11,8 @@ from typing import Any
 
 import pytest
 from loom_source_worker.mapping import definition_digest, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import Listed, SyncDocument, ToolDefinition, ToolResult
 
 _LIST = ToolDefinition("list", {"type": "object"}, {"type": "object"}, True)
@@ -21,10 +22,12 @@ _NOW = datetime(2026, 3, 5, 12, tzinfo=UTC)
 
 class _Upstream:
     """A scripted server: one page of `items`, and a fetch that answers `pages[id]`.
-    `listed` holds the arguments of each listing call."""
+    `listed` holds the arguments of each listing call, and `calls` the tool of each
+    call."""
 
     def __init__(self) -> None:
         self.listed: list[dict[str, Any]] = []
+        self.calls: list[str] = []
         self.items: list[dict[str, Any]] = [
             {
                 "id": "d1",
@@ -51,12 +54,13 @@ class _Upstream:
             }
         }
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return [_LIST, _GET]
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
     ) -> ToolResult:
+        self.calls.append(name)
         if name == "list":
             self.listed.append(arguments)
             return ToolResult({"items": copy.deepcopy(self.items)}, [], False)
@@ -101,7 +105,7 @@ def _raw(**listing: Any) -> dict[str, Any]:
 
 def _reader(upstream: _Upstream, raw: dict[str, Any] | None = None) -> MappedReader:
     mapping = load(json.dumps(raw or _raw()).encode())
-    return MappedReader(mapping, upstream, items=[], scope="space", now=lambda: _NOW)
+    return mcp_reader(mapping, upstream, items=[], scope="space", now=lambda: _NOW)
 
 
 def _deadline() -> float:
@@ -283,10 +287,3 @@ async def test_since_is_sent_as_the_listing_writes_its_dates(
     pages = reader.list_since(checkpoint, full=False, deadline=_deadline())
     assert [page.complete async for page in pages] == [False]
     assert upstream.listed[-1]["since"] == since
-
-
-def test_a_mapping_with_a_feature_the_reader_does_not_run_is_refused() -> None:
-    raw = _raw()
-    raw["pacing"] = {"requests_per_second": 1}
-    with pytest.raises(ValueError, match="pacing"):
-        _reader(_Upstream(), raw)

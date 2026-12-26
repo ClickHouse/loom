@@ -106,7 +106,7 @@ async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
     is the lane's only statement."""
     built_in_lane: list[bool] = []
 
-    async def scope(org: str, targets: Any, removals: Any) -> LabelScope:
+    async def scope(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         built_in_lane.append(ch._best_effort_var.get() is not None)
         await asyncio.sleep(0)  # a read: the other lookup starts meanwhile
         return LabelScope(targets=targets)
@@ -387,6 +387,7 @@ async def test_only_the_op_reads_the_fallback_at_once(monkeypatch: pytest.Monkey
         memory_type="semantic",
         created_at=_AT,
         pinned=False,
+        source_class="",
     )
     any_agent_read = asyncio.Event()
     read: list[str] = []

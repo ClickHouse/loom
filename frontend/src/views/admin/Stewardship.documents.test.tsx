@@ -1,5 +1,6 @@
 // A document under stewardship: its row in the register, its review dialog and its item
 // dialog. The memory side is in Stewardship.test.tsx.
+import { phoneLayout } from "../../test/phone";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -98,6 +99,15 @@ const LIST: StewardshipList = {
   counts: { total: 3, by_state: { never_reviewed: 2, missing: 1 }, by_problem: {} },
   fallback_steward: "",
   fallback_problem: null,
+};
+
+// A file the extraction read part of.
+const PARTLY_READ = {
+  unit: "lines",
+  total: 120,
+  extracted: 96,
+  failed: [{ unit: "97", reason: "x" }],
+  lost: ["tables"],
 };
 
 const served = (over: Partial<KnowledgeDocument> = {}): KnowledgeDocument => ({
@@ -241,13 +251,12 @@ describe("the review of a document", () => {
   });
 
   // Fails when a reviewer of a partly extracted file is not told the text is partial.
-  it("shows the coverage line when the extraction failed or lost anything", async () => {
+  it.each([
+    ["the extraction report", { extraction: PARTLY_READ, coverage: null }],
+    ["an older server's report under coverage", { coverage: PARTLY_READ }],
+  ])("shows the coverage line when the extraction failed or lost anything: %s", async (_, over) => {
     seed("writer");
-    vi.mocked(getKnowledge).mockResolvedValue(
-      served({
-        coverage: { unit: "lines", total: 120, extracted: 96, failed: [{ unit: "97", reason: "x" }], lost: ["tables"] },
-      }),
-    );
+    vi.mocked(getKnowledge).mockResolvedValue(served(over));
     const box = await review();
     expect(
       await within(box).findByText(
@@ -508,6 +517,36 @@ describe("a document whose text was stored again since its review", () => {
   afterEach(() => {
     window.history.replaceState(null, "", "/");
     useStore.setState({ pendingDocSourceUri: null });
+  });
+
+  it.each(["mark", "link", "blur"])("keeps the rewritten document's %s across layout changes", async (action) => {
+    const resize = phoneLayout(false);
+    try {
+      vi.mocked(listStewardship).mockResolvedValue(list([reviewed("due", true), reviewed("current", true)]));
+      seed("viewer");
+      render(<StewardshipPanel />);
+      const table = await screen.findByRole("table", { name: "Owners & review dates" });
+      const row = () => within(within(table).getByRole("row", { name: /handbook\/current\.md/ }));
+      const target = () =>
+        action === "mark"
+          ? row().getByText(MARK).closest<HTMLElement>('[role="note"]')
+          : row().getByRole("button", { name: action === "link" ? "Open the document" : "Review history" });
+      target()?.focus();
+      expect(target()).toHaveFocus();
+      if (action === "blur") target()?.blur();
+      for (const phone of [true, false]) {
+        await resize(phone);
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+        if (action === "blur") expect(document.body).toHaveFocus();
+        else expect(target()).toHaveFocus();
+      }
+      if (action === "link") {
+        await userEvent.keyboard("{Enter}");
+        expectOpensInLibrary("handbook/current.md");
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   // Fails when the mark takes the place of the state's badge, when a state that can carry

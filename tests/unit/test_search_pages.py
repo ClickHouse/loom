@@ -482,6 +482,130 @@ async def test_a_page_reads_on_past_withheld_hits(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("held", "served", "total"), [((), ["c"], 2), ((7,), ["b", "c"], 5)])
+async def test_a_row_the_readers_label_leaves_out_is_withheld_not_stale(
+    monkeypatch, held, served, total
+) -> None:
+    """A parked page is served to whoever sends its handle: a row of a derived shadow whose
+    label set its reader does not hold, on the first page or in the tail, is left out of
+    `candidates_total` as a row of a namespace it lost is, and the page reads on past it
+    without counting it in `stale_dropped`."""
+    from server.core import label_scope
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    def labelled(key: str, rank: float) -> _MemorySearchHit:
+        hit = search_hit(key, rank, ns="n")
+        hit._row_namespace = "n~derived"
+        return hit
+
+    async def heads(keys: list[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+        label = {"label_set_id": 7}
+        return {k: {"version": 7, "status": "active", **label} for k in keys}
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": held})
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    tail = [labelled("b", 0.8), search_hit("c", 0.7, ns="n"), labelled("d", 0.6)]
+    first = [labelled("first", 1), search_hit("plain", 1, ns="n")]
+    content = _encode(2, 5, tail, first_page=first)
+    key = sp.page_blob_key(content)
+    patch_handler_name(monkeypatch, "get_client", lambda: BlobClient(content))
+    callers_namespaces(monkeypatch, ["n"])
+    page = MemorySearchInput(
+        org="o", namespace="n", agent="*", query="q", top_k=2, page=sp.make_handle(key, 0)
+    )
+    out = await h.handle_memory_search(page)
+    assert [r.memory_key for r in out.results] == served
+    assert (out.candidates_total, out.stale_dropped) == (total, 0)
+
+
+@pytest.mark.asyncio
+async def test_the_label_test_reads_the_stored_rows_and_builds_only_the_served_hits(
+    monkeypatch,
+) -> None:
+    """A page tests every row it stores against its reader's label condition, so it reads
+    the label columns off the stored rows (`search_pages.label_row`) and builds a hit only
+    for the rows its window reads: one here, of a tail of five and a first page of one."""
+    from server.core import label_scope
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    def labelled(key: str, rank: float) -> _MemorySearchHit:
+        hit = search_hit(key, rank, ns="n")
+        hit._row_namespace = "n~derived"
+        hit._row_label = (7, (), ())
+        hit.source = "observation"
+        return hit
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": ()})
+
+    built: list[str] = []
+    real = sp.unparked
+
+    def counted(row: dict[str, Any]) -> _MemorySearchHit | None:
+        built.append(str(row["memory_key"]))
+        return real(row)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(sp, "unparked", counted)
+    tail = [search_hit("c", 0.7, ns="n"), labelled("d", 0.6), labelled("e", 0.5)]
+    tail += [search_hit("f", 0.4, ns="n"), search_hit("g", 0.3, ns="n")]
+    content = _encode(1, 6, tail, first_page=[labelled("first", 1)])
+    key = sp.page_blob_key(content)
+    patch_handler_name(monkeypatch, "get_client", lambda: BlobClient(content))
+    callers_namespaces(monkeypatch, ["n"])
+    page = MemorySearchInput(
+        org="o", namespace="n", agent="*", query="q", top_k=1, page=sp.make_handle(key, 0)
+    )
+    out = await h.handle_memory_search(page)
+    assert [r.memory_key for r in out.results] == ["c"]
+    assert out.candidates_total == 3  # the three labelled rows are withheld
+    assert built == ["c"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["observation", "record"])
+async def test_a_parked_row_with_no_receipt_item_goes_to_the_runs_record(
+    monkeypatch, source
+) -> None:
+    """A parked page runs no leg, and its receipt names no row of an observation or a
+    record hit: the page notes the label set of such a row of a derived shadow it serves,
+    beside a target fact the receipt names, so the run's next write takes the label."""
+    from server.core import label_scope, request_work
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    quoted = search_hit("quoted", 0.8, ns="n")
+    quoted.source = source
+    quoted._row_namespace = "n~derived"
+    quoted._row_label = (7, ("finance#0:default_label",), ())
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": (7,)})
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    content = _encode(2, 3, [search_hit("fact", 0.9, ns="n"), quoted])
+    key = sp.page_blob_key(content)
+    patch_handler_name(monkeypatch, "get_client", lambda: BlobClient(content))
+    callers_namespaces(monkeypatch, ["n"])
+    page = MemorySearchInput(
+        org="o", namespace="n", agent="*", query="q", top_k=2, page=sp.make_handle(key, 0)
+    )
+    with request_work.collect_served() as served:
+        out = await h.handle_memory_search(page)
+    assert [(r.memory_key, r.source) for r in out.results] == [
+        ("fact", "fact"),
+        ("quoted", source),
+    ]
+    assert served.label_sets == {("n~derived", 7)}
+    assert served.removals == {"finance#0"}
+
+
+@pytest.mark.asyncio
 async def test_a_page_of_the_addressed_namespace_alone_reads_no_fan_out(monkeypatch) -> None:
     """A `this` search's page names only the namespace the transport just
     authorized: serving it reads no grants, so a failing lookup cannot fail it."""
@@ -655,7 +779,12 @@ async def test_a_budget_cut_parks_the_dropped_hits_with_what_a_page_checks(monke
         (("writer", "user", "-"), 7)
     }
     assert page["first_page_scope"] == [
-        {"namespace": "n", "row_identity": ["writer", "user", "-"], "source": out.results[0].source}
+        {
+            "namespace": "n",
+            "row_identity": ["writer", "user", "-"],
+            "source": out.results[0].source,
+            "memory_key": "a",
+        }
     ]
     assert "reviewed_only" not in page and page["tag_filter"] is None
     assert page["reply_cut"] is True
@@ -679,7 +808,7 @@ async def test_the_parked_hits_are_served_through_the_cut_next(monkeypatch) -> N
     call, store = await _park(monkeypatch, cut_answer("a", "b", "c", "d"), 2, top_k=4)
     out = await h.handle_memory_search(MemorySearchInput(**call.arguments))
     assert [hit.memory_key for hit in out.results] == ["c", "d"]
-    assert out.next_page == "" and out._page_filters == (False, None, None)
+    assert out.next_page == "" and out._page_filters == (False, None, None, None)
     assert out._reply_cut is True, "the first call recorded these hits as served"
     assert len(store.inserts) == 1, "a page runs no search and parks nothing of its own"
 
@@ -771,11 +900,12 @@ async def test_a_page_cut_again_parks_under_the_page_filters(monkeypatch) -> Non
     page of a reviewed-only search checks its rows' reviews again."""
     out = cut_answer("a", "b", "c")
     window = ["2026-01-01T00:00:00", None]
-    out._page_filters = PageFilters(True, window, [["kind:adr"], "exact_any", []])
+    out._page_filters = PageFilters(True, window, [["kind:adr"], "exact_any", []], "account")
     _, store = await _park(monkeypatch, out, 1, top_k=3, page="page/0123456789abcdef0123@0")
     page = json.loads(store.inserts[0][1][0]["content"])
     assert page["reviewed_only"] is True and page["date_window"] == window
     assert page["tag_filter"] == [["kind:adr"], "exact_any", []]
+    assert page["entity_type"] == "account"
 
 
 @pytest.mark.asyncio

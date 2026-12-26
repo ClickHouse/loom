@@ -315,7 +315,14 @@ describe("Spending cap editor on a restricted namespace", () => {
     ];
     vi.mocked(api.listMine).mockResolvedValue(grants as never);
     useStore.setState({
-      whoami: { authenticated: true, subject: "a@example.com", org: "dev", namespaces: ["*"], roles: ["ADMIN"] },
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        namespaces: ["*"],
+        roles: ["ADMIN"],
+        reads_org: true,
+      },
       myNamespaces: [
         { ...viewerGrant, role: "admin" as never },
         { ...viewerGrant, namespace: "team-b", role: "admin" as never },
@@ -347,7 +354,9 @@ describe("Spending cap editor on a restricted namespace", () => {
     vi.mocked(api.getNamespace).mockResolvedValue(null);
     useStore.setState({
       whoami: { authenticated: true, subject: "a@example.com", org: "dev", roles: ["ADMIN"], namespaces: ["team-a"] },
-      myNamespaces: [],
+      // The token names team-a and its subject holds no grant there: list_mine answers the
+      // claim-only row, with the role the gate gives the token.
+      myNamespaces: [{ ...viewerGrant, role: "jwt", token_role: "admin" }],
     });
     render(<Spending />);
     await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).not.toHaveAttribute("aria-disabled"));

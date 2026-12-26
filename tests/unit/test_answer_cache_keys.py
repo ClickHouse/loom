@@ -95,7 +95,9 @@ def walks(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     async def marks(org: str, ns: str) -> LastWrite:
         return LastWrite(written=None, started=datetime.now(UTC))
 
-    async def walk(input: FactsTraverseInput, *, follow: Any, rmap: Any) -> FactsTraverseOutput:
+    async def walk(
+        input: FactsTraverseInput, *, follow: Any, rmap: Any, types: Any
+    ) -> FactsTraverseOutput:
         made.append(input.seed_entity)
         return FactsTraverseOutput(seed=input.seed_entity, nodes=[])
 

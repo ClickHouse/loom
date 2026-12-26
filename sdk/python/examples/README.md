@@ -220,6 +220,11 @@ An agent that remembers what a user said, recalls it by meaning, answers with ci
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python agent_memory.py
 ```
 
+The script declares what the user said as content from outside Loom (`labels=[]`). A bot
+token whose earlier run read another namespace, such as an earlier run's throwaway one, is
+refused that declaration, with the namespace named: run each new namespace on a newly
+minted token, or set `LOOM_NAMESPACE` to the namespace the refusal names.
+
 `Agent(org, namespace, agent)` stamps the identity tuple on every call; `user_id` is the per-call scope.
 
 1. `Agent.probe()` — the deployment serves `memory.set/search/ask/outcome`, and whether it has ops this SDK version does not know.
@@ -313,6 +318,10 @@ Per-user memory for a support agent: two customers kept apart, a fact revised, a
 ```bash
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python support_agent_memory.py
 ```
+
+It declares what the customers said as agent_memory.py does, so a token whose earlier run
+read another namespace is refused here too: mint a new token for each run, or set
+`LOOM_NAMESPACE` to the namespace the refusal names.
 
 Erasing a `user_id` takes an org admin. `loom mint-token --roles` takes `viewer`, `writer` or `admin` only, so on a local server with auth on, mint a short-lived platform-admin service token for the run:
 
@@ -434,6 +443,17 @@ first with no owner. The script exits 1 when a check fails.
 server: the ops it sends, its exit code, and the report deleted when a check or a call
 fails. `tests/integration/test_migration_guide_example.py` loads `publish_report` and runs
 the guide's worked example against a server; no live output is attached.
+
+The file also holds the code of the guide's steps 11 and 12, which needs a bot and a
+deployment set up for it, so `main()` does not run it: `answer_in_conversation` answers
+under a conversation's audience, `stage_one` and `stage_two` label what two stages of one
+workflow write with what the first read, and `answer_with_citations` stores an answer
+that a person's erasure finds through what it cites.
+`tests/integration/test_migration_guide_audience.py`,
+`tests/integration/test_migration_guide_labels.py` and
+`tests/integration/test_migration_guide_provenance.py` run them against a server, and
+`chat_app/tests/core/test_journey_team_channel.py` runs `answer_in_conversation` beside the
+chat app.
 
 ## multi_agent_handoff.py
 

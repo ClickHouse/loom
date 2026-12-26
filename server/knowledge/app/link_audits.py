@@ -7,14 +7,14 @@ links are read: every link read binds the versions that serve strong
 as a lead.
 
 The serving index (`serving_index`) is every current extractor version of an org's active
-sources with its audit, kept 30 s per replica: a label drops this replica's entry, and the
-others follow within that time. A read takes the sources, their profiles and the labels,
-the profiles in one statement for each batch of sources `source_profile.read_org` takes,
-so its cost grows with the org's sources; an index half its life old is read again
-behind the links reads that still take it, so only a missing one is read on their path.
-Namespace admins are listed the lead-serving versions in their worklist (`due_versions`)
-and in the source list (`fill_serving`), and the governance worker counts the versions
-below the floor across the deployment (`below_floor_count`).
+sources with its audit, kept 30 s per replica: a label reads this replica's entry again
+behind its links reads, and the others follow within that time. A read takes the sources,
+their profiles and the labels, the profiles in one statement for each batch of sources
+`source_profile.read_org` takes, so its cost grows with the org's sources; an index half
+its life old is read again behind the links reads that still take it, so only a missing
+one is read on their path. Namespace admins are listed the lead-serving versions in their
+worklist (`due_versions`) and in the source list (`fill_serving`), and the governance
+worker counts the versions below the floor across the deployment (`below_floor_count`).
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from itertools import batched, islice
 from typing import Any, Final
 
 from server.auth.context import current_auth, org_quota_key
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import query_tag, sequential_reads, set_quota_key
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.single_flight import SingleFlight
@@ -233,10 +233,10 @@ def _audits(
 
 
 async def read_index(org: str) -> ServingIndex:
-    """`serving_index`, raising as its reads raise. An index `SERVING_REFRESH_S` old
-    still answers while one read replaces it behind the caller, so a caller waits on a
-    read only for an org whose index is missing (none read within its life, or a label
-    dropped it, `_drop_serving`): one read for the callers that miss it at once."""
+    """`serving_index`, raising as its reads raise. An index `SERVING_REFRESH_S` old,
+    or one a label is reading again (`_relabelled`), still answers while one read
+    replaces it behind the caller, so a caller waits on a read only for an org with no
+    index read within its life: one read for the callers that miss it at once."""
     index = _serving.get(org)
     if index is None:
         return await _serving_reads.run(org, lambda: _read_index(org))
@@ -246,15 +246,16 @@ async def read_index(org: str) -> ServingIndex:
     return index
 
 
-def _drop_serving(org: str) -> None:
-    """Drop this replica's index of the org, so its next links read takes one that holds
-    the label just written. A read of the index already running began before the label:
-    one is started in its place, for the reads that miss the index to share."""
-    _serving.pop(org)
-    if _serving_reads.running(org) is not None:
-        _serving_reads.start(
-            org, partial(_refresh, org), context=contextvars.Context(), max_age_s=0
-        )
+def _relabelled(org: str) -> None:
+    """Read this replica's index of the org again behind its links reads after a label:
+    the held index answers them until that read, which holds the label, replaces it, and
+    no other org's entry or read is touched. A read of the index already running began
+    before the label: this one runs beside it, and the earlier one's answer is not stored
+    over it (`_read_index`). With neither, nothing is read: the next links read misses
+    and reads an index that holds the label."""
+    if _serving.get(org) is None and _serving_reads.running(org) is None:
+        return
+    _serving_reads.start(org, partial(_refresh, org), context=contextvars.Context(), max_age_s=0)
 
 
 async def _refresh(org: str) -> ServingIndex:
@@ -272,7 +273,10 @@ async def _read_index(org: str) -> ServingIndex:
         homed = await mirrors.homed_all(org, [s for s in found if not domain.is_worker_source(s)])
         sources = [s for s in homed if domain.has_home(s)]
         index = await _index_of(org, sources, began)
-    _serving.put(org, index, started=began, generation=generation)
+    # A read begun before the one whose index is held, as after a label, stores nothing.
+    held = _serving.get(org)
+    if held is None or held.read_at <= began:
+        _serving.put(org, index, started=began, generation=generation)
     return index
 
 
@@ -392,7 +396,7 @@ async def fill_serving(org: str, namespace: str, entries: Sequence[KnowledgeSour
         for x in entry.extractors:
             if (s := audits.get((entry.name, x.id, x.version))) is not None:
                 x.serving, x.labels = s.serving, s.labels
-                x.lower_bound, x.labels_to_pass = s.lower, s.labels_to_promote
+                x.lower_bound, x.labels_to_promote = s.lower, s.labels_to_promote
 
 
 @dataclass(slots=True)
@@ -407,14 +411,15 @@ class _FloorCounts:
 _floor = _FloorCounts()
 
 
-async def below_floor_count(*, stop_at: float) -> int:
+async def below_floor_count(*, stop_at: float) -> int | None:
     """The current extractor versions below the precision floor across the deployment,
     whatever their origin, read through the serving index of each org that holds labels.
     A count reads the orgs in turn from the one past the org the last count read, until
     `stop_at` (`time.monotonic`), and counts an org it does not reach as the last count
-    that reached it did: one the deadline cuts short goes on at the next, so every org is
-    counted in turn. An org with no label left drops out. Raises as a read raises, the
-    orgs read before it kept."""
+    that reached it did: one the deadline cuts short goes on at the next. None while an
+    org no count of this process has reached holds labels, as after a restart, since a
+    sum without it could read 0 where versions are below the floor. An org with no label
+    left drops out. Raises as a read raises, the orgs read before it kept."""
     orgs = await store.labelled_orgs()
     labelled = set(orgs)
     counts = _floor.by_org = {o: n for o, n in _floor.by_org.items() if o in labelled}
@@ -425,7 +430,7 @@ async def below_floor_count(*, stop_at: float) -> int:
         index = await read_index(org)
         counts[org] = sum(1 for a in index.versions if a.serving.verdict is Verdict.BELOW_FLOOR)
         _floor.last = org
-    return sum(counts.values())
+    return sum(counts.values()) if labelled <= counts.keys() else None
 
 
 # ---- the op ----
@@ -508,7 +513,7 @@ async def handle_knowledge_links_audit(
         floor=floor,
         min_labels=min_labels,
         # No label promotes an earlier version: only the current one is labelled.
-        labels_to_pass=s.labels_to_promote if current else None,
+        labels_to_promote=s.labels_to_promote if current else None,
         samples=shown,
     )
 
@@ -552,7 +557,7 @@ async def _label(
                 reason="extractor_version_not_current",
             )
     finally:
-        _drop_serving(src.org)
+        _relabelled(src.org)
 
 
 async def _holds_labels(src: KnowledgeSource, spec: ExtractorSpec) -> bool:
@@ -849,11 +854,18 @@ async def _draw(
 
 async def _draw_starts(src: KnowledgeSource, owner_namespace: str, tag: str) -> tuple[str, ...]:
     """The addresses a source's draws start from: a stable sample of its items in hash
-    order, read once an hour."""
+    order, read once an hour. They are the source's, read under the plain filter of the
+    namespace and kept for every caller, so every draw of a version walks one ring of
+    starts whatever its caller's label scope. A start serves no row: a draw checks each
+    owner it reads as a links read does (`_readable`)."""
     cache_key = (src.org, owner_namespace, item_links_write.record_key(src))
     if (hit := _starts.get(cache_key)) is not None:
         return hit
-    starts = tuple(await sources_store.sample_source_uris(src.org, owner_namespace, tag, STARTS))
+    starts = tuple(
+        await sources_store.sample_source_uris(
+            src.org, owner_namespace, tag, STARTS, labels=label_scope.every_row(owner_namespace)
+        )
+    )
     _starts.put(cache_key, starts)
     return starts
 

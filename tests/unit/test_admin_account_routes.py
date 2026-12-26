@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import machines, org_view
 from server.auth.jwt import mint_token
+from server.core import instances
 from server.core.errors import BackendUnavailableError
 from server.identity.app import account_admin, admin_account_routes, bot_view
 from server.identity.store import bot_use
@@ -358,7 +359,9 @@ def test_a_replace_whose_cutoff_waits_on_another_revocation_hands_back_its_key(
     async def get(name: str, *, active_only: bool = True) -> Any:
         return bots.get(name)
 
-    async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def save(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         bots[m["name"]] = dict(m)
 
     async def busy(subject: str, **kw: Any) -> None:
@@ -750,7 +753,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(machines, "listed", listed)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(scim, "refuses_auth", refuses)
     monkeypatch.setattr(org_view, "org_wide_view", org_wide_view)
     monkeypatch.setattr(bot_use, "use_in_view", use_in_view)
@@ -974,3 +977,22 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
         await admin_account_routes.bots_list(body, None)
     # The reads still running when the view failed have stopped: none outlives the request.
     assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+def test_only_a_person_registers_a_bot_that_keeps_contexts_apart(calls, monkeypatch) -> None:
+    """The flag narrows which reads label the bot's writes, so more readers read them: a
+    bot's own token is refused it, as it is refused a platform-admin bot."""
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    token = mint_token("sa:cp", "acme", ["*"], ["platform_admin"], is_service_account=True)
+    body = {"name": "helper", "org": "acme", "namespace_roles": [], "generate_key": True}
+    r = _client().post(
+        "/v1/admin/bots.create",
+        json={**body, "isolates_contexts": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert "keeps contexts apart" in r.json()["detail"]["message"]
+    assert calls == []

@@ -52,10 +52,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut run = client.start_run("Read memory and document evidence for an example task")?;
     let bound = run.client().clone();
     let outcome: Result<(), Box<dyn Error>> = (|| {
+        // An empty `labels` declares content from outside Loom, which a bot's write that
+        // read nothing must do.
         let saved = bound.set_with_options(
             SetRequest::new(&key, value.as_str())
                 .memory_type("semantic")
-                .ttl_seconds(300),
+                .ttl_seconds(300)
+                .labels(Vec::<String>::new())
+                .wait_for_verdict(true), // answers once a search finds the memory
             CallOptions::default().request_id("example-save"),
         )?;
         if saved.data.noop {

@@ -22,7 +22,7 @@ import { RestoreVersionDialog } from "./RestoreVersionDialog";
 import { relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
-import { GUIDE_NEEDS_A_PERSON, notAPerson, reviewOn } from "../lib/reviewPolicy";
+import { GUIDE_NEEDS_A_PERSON, notAPerson, reviewOn, reviewReadSignal } from "../lib/reviewPolicy";
 import { useStore } from "../lib/state";
 
 interface Props {
@@ -105,15 +105,11 @@ export function GuideDialog({
   const [time, setTime] = usePastTime();
   const at = time.knownAsOf;
 
-  // Under the namespace's review rule the server refuses a guide save by a writer who is
-  // not a person. Such a caller's dialog reads the namespace's row with today's guide, so
-  // the edit is not offered; a person's dialog makes no added read.
-  const whoami = useStore((s) => s.whoami);
-  const asksRule = canEdit && notAPerson(whoami);
-  const [underReview, setUnderReview] = useState(false);
-  // The edit as the dialog offers it: the caller's own, or none under the rule, with why.
-  const mayEdit = canEdit && !underReview;
-  const reason = canEdit && underReview ? GUIDE_NEEDS_A_PERSON : editReason;
+  // A writer's role alone cannot tell whether this token can publish directly.
+  const notPerson = useStore((s) => notAPerson(s.whoami));
+  const [restriction, setRestriction] = useState<string | null>(null);
+  const mayEdit = canEdit && !restriction;
+  const reason = canEdit && restriction ? restriction : editReason;
 
   useAbortableEffect(
     async (signal, live) => {
@@ -123,7 +119,9 @@ export function GuideDialog({
         // A row that cannot be read leaves the edit offered: the server refuses the save.
         const [g, row] = await Promise.all([
           getNamespaceGuide(org, namespace, { knownAsOf: at ?? undefined, signal }),
-          asksRule && !at ? getNamespace({ org, namespace }, { signal }).catch(() => null) : null,
+          canEdit && !at
+            ? getNamespace({ org, namespace }, { signal: reviewReadSignal(signal) }).catch(() => null)
+            : null,
         ]);
         if (!live()) return;
         if (at) {
@@ -134,8 +132,13 @@ export function GuideDialog({
           else setError(NOT_ANSWERED);
           return;
         }
-        const refused = reviewOn(row?.review_policy);
-        setUnderReview(refused);
+        const refused =
+          reviewOn(row?.writer_proposals) && !row?.writer_proposals_exempt
+            ? "Only an admin signed in directly can edit or restore this guide."
+            : notPerson && reviewOn(row?.review_policy)
+              ? GUIDE_NEEDS_A_PERSON
+              : null;
+        setRestriction(refused);
         setGuide(g);
         if (refused) return;
         // A draft opens on the editor, on top of the guide read now; one written against an
@@ -151,7 +154,7 @@ export function GuideDialog({
         if (live()) setError(humanizeError(e, { read: true }));
       }
     },
-    [org, namespace, at, asksRule],
+    [org, namespace, at, canEdit, notPerson],
   );
 
   // A revision still being read for a restore is dropped: its confirmation would open over

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { offholdPath } from "../lib/session-lineage.mjs";
+import { protectionHoldPath } from "../lib/session-protection.mjs";
 import {
   OFF_RECORD_KEEP_MS,
   readCursor,
@@ -85,7 +86,7 @@ test("touchPrivateFile moves a state file's mtime to now, on every OS", () => {
   assert.equal(touchPrivateFile(f), false);
 });
 
-test("no sweep of other state, an older plugin's included, takes an offhold file or a code event file", () => {
+test("no sweep of other state, an older plugin's included, takes a hold or a code event file", () => {
   // The stale-state sweep's pattern for every other kind of state: older plugins
   // remove what it takes after a day, whatever the file holds.
   const others = [
@@ -95,6 +96,9 @@ test("no sweep of other state, an older plugin's included, takes an offhold file
   ];
   const hold = path.basename(offholdPath("s1", { tmp: os.tmpdir() }));
   assert.match(hold, /^loom-offhold-[0-9a-f]{12}\.hold\.json$/);
+  // The session rule's hold (lib/session-protection.mjs).
+  const protection = path.basename(protectionHoldPath("s1", { tmp: os.tmpdir() }));
+  assert.match(protection, /^loom-protecthold-[0-9a-f]{12}\.hold\.json$/);
   // lib/code-events.mjs's spool, claim and retry files: their lines wait for a server that may answer 404 for days.
   const events = [
     "loom-code-events-0123456789ab.events.jsonl",
@@ -103,26 +107,29 @@ test("no sweep of other state, an older plugin's included, takes an offhold file
   ];
   for (const re of others) {
     assert.doesNotMatch(hold, re);
+    assert.doesNotMatch(protection, re);
     assert.doesNotMatch(`${hold}.4242.a1b2c3.tmp`, re);
     for (const name of events) assert.doesNotMatch(name, re);
   }
 });
 
-test("the offhold file outlives the stale sweep while its transcript exists", (t) => {
+test("an offhold file or a session rule's hold outlives the stale sweep while its transcript exists", (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-offhold-sweep-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const now = Date.now();
   const transcript = path.join(tmp, "session.jsonl");
   fs.writeFileSync(transcript, "{}\n");
-  const hold = offholdPath("s1", { tmp });
-  writeJsonFile(hold, { v: 1, session: "s1", transcript, spans: [[1, null]], at_ms: 1 });
+  const holds = [offholdPath("s1", { tmp }), protectionHoldPath("s1", { tmp })];
   const old = new Date(now - 30 * 24 * 3600 * 1000);
-  fs.utimesSync(hold, old, old);
+  for (const hold of holds) {
+    writeJsonFile(hold, { v: 1, session: "s1", transcript, spans: [[1, null]], at_ms: 1 });
+    fs.utimesSync(hold, old, old);
+  }
   sweepStaleStateFiles({ tmp, now });
-  assert.equal(fs.existsSync(hold), true, "its transcript is still there");
+  for (const hold of holds) assert.equal(fs.existsSync(hold), true, `${hold}: its transcript is still there`);
   fs.rmSync(transcript);
   sweepStaleStateFiles({ tmp, now });
-  assert.equal(fs.existsSync(hold), false, "an offhold over 24 h whose transcript is gone is swept");
+  for (const hold of holds) assert.equal(fs.existsSync(hold), false, `${hold}: over 24 h, its transcript gone`);
 });
 
 test("a fresh offhold that names a transcript not yet written survives a sweep", (t) => {

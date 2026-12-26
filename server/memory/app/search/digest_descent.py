@@ -10,14 +10,19 @@ from server.core import label_scope, tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search.context import SearchContext, entity_names_for
 from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
+from server.memory.domain.search_types import (
+    hit_row_key,
+    row_identity,
+    row_key_of,
+    row_namespace,
+)
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -99,9 +104,10 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 "model": ctx.embedder.model_name,
             }
             label = await label_scope.scope(input.org, [ns])
-            sql = digest_descent_sql(
-                " AND ".join(_digest_descent_where(leg_input(input, ns), params, label))
+            where = _digest_descent_where(
+                leg_input(input, ns), params, label, entity_names_for(ctx, ns)
             )
+            sql = digest_descent_sql(" AND ".join(where))
             # A scan of a session's vectors, on the request's slot; a refusal drops the
             # session's rows, as any error does.
             try:
@@ -156,6 +162,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 )
                 _stamp_row_tags(hit, row.get("tags"))
                 hit._row_identity = row_identity(row)
+                hit._row_namespace = row_namespace(row)
                 hit._row_content_sha256 = hash_text(row.get("content_sha256"))
                 present.add(row_key)
                 ctx.all_hits.append(hit)

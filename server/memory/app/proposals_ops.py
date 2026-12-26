@@ -7,12 +7,13 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
 from server.core import ch_params, label_scope
-from server.core.ch import get_client
+from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import parse_iso_dt
@@ -235,9 +236,33 @@ def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
         raise ValidationError("count_only counts every pending proposal; send no cursor")
 
 
-async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
-    from server.memory.app import proposals as _p
+async def _admit_proposals(org: str, namespace: str) -> bool:
+    """Wait for the queue's memory rows and return whether to read sequentially."""
+    from server.core import pg, unconfirmed
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
 
+    if not pg.enabled():
+        return False
+    # A copy rule can propose into the destination's readable shadow.
+    namespaces = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    listing = await unconfirmed.listing()
+    owed = pg_memory.MEMORY_ROW
+    # A release makes a parked row due again. Check both states in the same snapshot.
+    seen = await pg_memory.barrier(
+        org, namespaces, owed, parked="history", marked=listing is not None
+    )
+    if seen.parked:
+        raise ProjectionBehindError(
+            "A memory delivery is parked. Ask an operator to restore publication before retrying."
+        )
+    return await pg_validation.admit_seen(
+        org, namespaces, seen, listing, None, owed, require_published_history=True
+    )
+
+
+async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     # Checked here, after the namespace grant, so a caller outside it is refused first.
     _refuse_a_paged_count(input)
     # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
@@ -248,16 +273,31 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     if input.mine and not me:
         # No writer behind the call: no session memory waits for its review.
         return MemoryProposalsOutput()
-    ch = get_client()
     scope = request_scope()
+    # Refuse a bad cursor before waiting for the namespace's writes.
+    bound = _cursor_scope(input, scope, asked_keys, me)
+    after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
+    sequential = await _admit_proposals(input.org, input.namespace)
+    with sequential_reads() if sequential else nullcontext():
+        return await _read_proposals(input, asked_keys, scope, me, bound, after)
+
+
+async def _read_proposals(
+    input: MemoryProposalsInput,
+    asked_keys: list[str],
+    scope: ReadFilters,
+    me: str,
+    bound: tuple[str, ...],
+    after: tuple[datetime, str] | None,
+) -> MemoryProposalsOutput:
+    from server.memory.app import proposals as _p
+
+    ch = get_client()
     # A capture waits for its own writer's review: it is hidden from anyone else, unless
     # the namespace is the caller's own.
     visible_to = await capture_review.visible_to(input.org, input.namespace)
     if input.count_only:
         return await _count(ch, input, asked_keys, scope, me, visible_to)
-    # Before any read of proposals: a cursor that does not verify reads no page.
-    bound = _cursor_scope(input, scope, asked_keys, me)
-    after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
     cap = settings.memory_proposals_scan_cap
     located = await proposals_repo.locate_pending(
         ch,
@@ -298,6 +338,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
+            version_text=str(r["version"]),
             # A short secret's hash can be guessed, and this read leaves no audit row.
             content_sha256="" if sensitivity == "high" else stored[mid],
             agent=str(r.get("agent") or ""),
@@ -511,8 +552,9 @@ async def _name_replaced(
     caller's own (`own`), a capture's peers split as a keep of it splits them
     (`split_peers`). Any other row counts the peers of its `conflict_with` still live or
     waiting, which an accept of it flags (`live_peers`). A peer the caller's label scope
-    leaves out is counted, as a keep replaces or flags it all the same, and never named. A
-    read that fails fails the listing: a keep would replace rows the answer did not name."""
+    leaves out is counted, as a keep replaces it (unless its standing outranks the kept
+    row) or flags it all the same, and never named. A read that fails fails the listing: a
+    keep would replace rows the answer did not name."""
     heads = await capture_review.peer_heads(org, namespace, rows, follow=own, ch=ch)
     in_scope = {
         memory_id: head
@@ -634,7 +676,10 @@ async def handle_memory_proposal_decide(
         actor=actor,
         decider=decider,
         reason=input.reason,
-        approved_sha256=input.approved_sha256,
+        approved_sha256={k: r.content_sha256 for k, r in input.approved_rows.items()}
+        or input.approved_sha256,
+        reviewed_heads={k: (r.memory_id, int(r.version)) for k, r in input.approved_rows.items()}
+        or None,
     )
     # The cached review counts hold the proposals: they are stale now.
     forget_review_counts(input.org, input.namespace)
@@ -656,6 +701,7 @@ async def handle_memory_proposal_decide(
                 reason=r.reason,
                 code=r.code,
                 memory_id=r.memory_id,
+                version_text=r.version_text,
                 self_accepted=r.self_accepted,
                 citation_check=check,
             )

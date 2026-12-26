@@ -36,7 +36,7 @@ from server.identity.api.models_grants import (
     GrantsUnshareAgentInput,
     GrantsUnshareAgentOutput,
 )
-from server.identity.app.grants import create_grant, revoke_grant
+from server.identity.app.grants import revoke_grant, store_grant
 from server.identity.domain.grants import GrantState
 
 
@@ -117,7 +117,7 @@ async def handle_grants_share_agent(input: GrantsShareAgentInput) -> GrantsShare
                     f"{input.namespace} holds a document source assigned to its agent; "
                     "remove the source before sharing the namespace"
                 )
-            out = await create_grant(
+            granted = await store_grant(
                 GrantsCreateInput(
                     org=input.org, namespace=input.namespace, subject=subject, role=input.role
                 ),
@@ -132,7 +132,7 @@ async def handle_grants_share_agent(input: GrantsShareAgentInput) -> GrantsShare
             requested_role=input.role,
         ) from None
     return GrantsShareAgentOutput(
-        namespace=input.namespace, subject=subject, role=input.role, granted_at=out.granted_at
+        namespace=input.namespace, subject=subject, role=input.role, granted_at=granted.at
     )
 
 

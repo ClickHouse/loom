@@ -20,6 +20,7 @@ from server.code.domain.pr_decisions import ReadBackCause
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX
+from server.identity.api.models_grants import WithheldTarget
 from server.knowledge.api.models_catalog import CardTag, ItemText, RepoItemKey, SourceCardSummary
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX, ITEM_CARD_ENTRIES_MAX, TAGS_MAX
 from server.operations.arguments import PerItemInput
@@ -250,12 +251,14 @@ class CodeRepoSummary(ProjectedRow):
     searchable: bool = True
     # Whether ANY active admin grant exists on the entry — the only signal that says
     # "ownerless, adopt it". `readable=False` does not mean that: a restricted entry is
-    # unreadable to its own maintainer when the sign-in token does not name it.
+    # unreadable to its own maintainer through a token that does not name it and is no
+    # sign-in of theirs.
     # Fail-open to True when the grants read fails (never offer adopt on a guess).
     has_maintainer: bool = True
     # Why an unreadable row was refused, only as much as the join/request buttons
     # already reveal: `token_scope` (restricted; the caller holds a live grant but this
-    # token does not name the namespace — re-sign-in with a token that does),
+    # token, no sign-in of theirs, does not name the namespace — use a sign-in or a token
+    # that names it),
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
     # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
@@ -377,9 +380,9 @@ class CodeRepoAddInput(BaseModel):
     # its name is taken back from a closed restricted one, and so is a repository added
     # by path, whatever is sent.
     join_policy: Literal["open", "approval"] = "open"
-    # `standard` or `restricted` (a reader needs an approved grant and a token that
-    # names the namespace). A name taken back from a soft-deleted restricted row stays
-    # `restricted`.
+    # `standard` or `restricted` (a reader needs an approved grant, and a token that names
+    # the namespace or the reader's own sign-in). A name taken back from a soft-deleted
+    # restricted row stays `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
         "",
@@ -596,11 +599,17 @@ class RepoAudienceCounts(BaseModel):
 
 
 class RepoAudiencePreview(RepoAudienceCounts):
-    """An audience grants change's dry run: its counts, and the hash that confirms it."""
+    """An audience grants change's dry run: its counts, the rows it withholds, its hash."""
 
     # Send this back as `preview_sha256` to confirm; it changes when the change, the
     # grants on the repository or its stored audience grants do, never with the counts.
     preview_sha256: str
+    # A change that adds or drops `public`: each place the caller reads whose rows would
+    # be withheld from readers who cannot read a namespace they were written from, with
+    # their estimated count; empty for any other change.
+    withheld: list[WithheldTarget] = Field(default_factory=list)
+    # True when `withheld` was cut at its first 200 places.
+    withheld_truncated: bool = False
 
 
 class CodeRepoSetAccessOutput(BaseModel):

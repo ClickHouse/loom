@@ -11,6 +11,7 @@ row named is a decision statement: what it answers decides what an approval acti
 which operations a caller is shown. `probes_due` and `failing_count` are the check
 worker's deployment-wide reads, across every org: they decide which operations a pass
 probes and what the failing-operations gauge counts, never what a caller may reach.
+`approved_catalogues` is the entity catalogue worker's: it decides which catalogues run.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.live.domain import probes
 from server.live.domain import spec as specs
 from server.live.domain.model import Operation, ProbeState, SourceRow, Spec, instant
-from server.live.store.sources import SPEC_COLUMNS, SPECS, TABLE
+from server.live.store.sources import SPEC_COLUMNS, SPECS, TABLE, TIER_SERVES
 from server.memory.domain.provenance import source_class_for
 
 # The stored header's form; a header of any other form reads as no header.
@@ -42,13 +43,14 @@ _KEYS = (
 # A spec's rows: its operations and its header.
 _ROWS_MAX: Final = specs.OPERATIONS_MAX + 1
 # The approved spec of each registration the check worker probes: serving (ready, not
-# removed, its last passing check within `max_age`, as the broker serves no other) and
-# called with a credential of its own, as a probe runs under no caller's identity.
+# removed, its last passing check within `max_age`, not held for its tier on a deployment
+# of tier `dep`, as the broker serves no other) and called with a credential of its own,
+# as a probe runs under no caller's identity.
 _PROBED = (
     f"SELECT org, namespace, source_name, active_spec FROM {TABLE} FINAL "
     "WHERE deleted = 0 AND check_state = 'ready' AND active_spec != '' "
     "AND check_ok_at >= now64(3) - toIntervalSecond({max_age:UInt32}) "
-    "AND credential_mode NOT IN ('connected', 'obo')"
+    f"AND credential_mode NOT IN ('connected', 'obo') AND {TIER_SERVES}"
 )
 _ACTIVE_OPS = "state = 'active' AND operation != '' AND deleted = 0"
 
@@ -144,6 +146,9 @@ def pending_rows(cur: SourceRow, spec: Spec, *, actor: str, now: datetime) -> li
         "description": form["description"],
         "cards": form["cards"],
     }
+    # Only when the spec declares some, as its canonical form holds them.
+    if catalogues := form.get(specs.CATALOGUES):
+        header[specs.CATALOGUES] = catalogues
     rows = [
         _row(
             cur,
@@ -250,12 +255,15 @@ def spec_of(stored: Sequence[Mapping[str, Any]], *, namespace: str, name: str) -
         "cards": header["cards"],
         "operations": [defined[op_id] for op_id in header["operations"]],
     }
+    if specs.CATALOGUES in header:
+        form[specs.CATALOGUES] = header[specs.CATALOGUES]
     return specs.stored_spec(form, namespace=namespace, source_name=name)
 
 
 async def read(org: str, namespace: str, name: str, digest: str) -> Spec | None:
-    """The registration's spec of `digest`, with its card texts in `Spec.header`; None
-    for no digest or no whole spec under it."""
+    """The registration's spec of `digest`, with its card texts and its entity catalogues
+    (only when it declares some) in `Spec.header`; None for no digest or no whole spec
+    under it."""
     return spec_of(await rows(org, namespace, name, digest), namespace=namespace, name=name)
 
 
@@ -367,9 +375,10 @@ async def active_ops(
 async def headers(
     org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], Mapping[str, Any]]:
-    """The card texts (`description`, `cards`) of each (namespace, name, digest) key's
-    spec, by (namespace, name), in one statement, kept only under the digest each key
-    asked for and from a header of `HEADER_FORMAT`."""
+    """The card texts (`description`, `cards`) and the entity catalogues (`catalogues`,
+    only when it declares some) of each (namespace, name, digest) key's spec, by
+    (namespace, name), in one statement, kept only under the digest each key asked for and
+    from a header of `HEADER_FORMAT`."""
     params = _keyed(keys)
     if not params["keys"]:
         return {}
@@ -384,37 +393,105 @@ async def headers(
     for r in found:
         key = (str(r["namespace"]), str(r["source_name"]))
         if asked.get(key) == r["spec_digest"] and (header := _header_of(r["definition"])):
-            out[key] = {"description": header["description"], "cards": header["cards"]}
+            texts = {"description": header["description"], "cards": header["cards"]}
+            if catalogues := header.get(specs.CATALOGUES):
+                texts[specs.CATALOGUES] = catalogues
+            out[key] = texts
     return out
 
 
 async def header(
     org: str, namespace: str, name: str, digest: str, *, ch: _CHClient | None = None
 ) -> Mapping[str, Any]:
-    """The card texts of one registration's spec of `digest`; {} for none."""
+    """The card texts and the entity catalogues (only when it declares some) of one
+    registration's spec of `digest`; {} for none."""
     found = await headers(org, [(namespace, name, digest)], ch=ch)
     return found.get((namespace, name), {})
+
+
+# not a setting: the approved specs with catalogues one read of the deployment takes; one
+# more row read past it says the read was cut
+APPROVED_CATALOGUES_MAX: Final = 10_000
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovedCatalogues:
+    """The entity catalogues an approved spec declares, as its stored header holds them."""
+
+    org: str
+    namespace: str
+    source_name: str
+    spec_digest: str
+    catalogues: tuple[Mapping[str, Any], ...]
+
+
+async def approved_catalogues(
+    *, ch: _CHClient | None = None
+) -> tuple[list[ApprovedCatalogues], bool]:
+    """Every approved spec of the deployment that declares entity catalogues, from the
+    header rows of each registration's current approval, at most `APPROVED_CATALOGUES_MAX`,
+    and whether that is all of them: False when the read was cut, or held a header of a
+    format this build cannot read."""
+    # A decision read: a declaration it misses is marked missing, then removed. Only the
+    # header's format and catalogues: its card texts are most of its bytes.
+    with decision_reads():
+        found = await (ch or _default_client()).query_all(
+            "SELECT org, namespace, source_name, spec_digest, "
+            "JSONExtractRaw(definition, 'format') AS format, "
+            "JSONExtractRaw(definition, 'catalogues') AS catalogues "
+            f"FROM {SPECS} FINAL "
+            "WHERE operation = '' AND state = 'active' AND deleted = 0 "
+            "AND JSONLength(definition, 'catalogues') > 0 "
+            "AND (org, namespace, source_name, spec_digest) IN "
+            f"(SELECT org, namespace, source_name, active_spec FROM {TABLE} FINAL "
+            "WHERE deleted = 0 AND active_spec != '') "
+            "ORDER BY org, namespace, source_name LIMIT {lim:UInt32}",
+            params={"lim": APPROVED_CATALOGUES_MAX + 1},
+        )
+    complete = len(found) <= APPROVED_CATALOGUES_MAX
+    out: list[ApprovedCatalogues] = []
+    for r in found[:APPROVED_CATALOGUES_MAX]:
+        if json.loads(str(r["format"]) or "null") != HEADER_FORMAT:
+            complete = False
+            continue
+        out.append(
+            ApprovedCatalogues(
+                str(r["org"]),
+                str(r["namespace"]),
+                str(r["source_name"]),
+                str(r["spec_digest"]),
+                tuple(json.loads(str(r["catalogues"]))),
+            )
+        )
+    return out, complete
 
 
 async def probes_due(
     due_s: int,
     *,
     max_age_s: int,
+    deployment_tier: str,
     refused: Sequence[str],
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[DueOp]:
     """The approved operations of every registration serving within `max_age_s` of its
-    last passing check whose last probe ran `due_s` or more ago, the longest unprobed
-    first, of every org but those `refused`. A stored operation this build cannot read is
-    left out."""
+    last passing check, and not held for its tier on a deployment of `deployment_tier`,
+    whose last probe ran `due_s` or more ago, the longest unprobed first, of every org but
+    those `refused`. A stored operation this build cannot read is left out."""
     found = await (ch or _default_client()).query_all(
         f"SELECT org, namespace, source_name, spec_digest, definition FROM {SPECS} FINAL "
         f"WHERE {_ACTIVE_OPS} AND probed_at < now64(3) - toIntervalSecond({{due:UInt32}}) "
         f"AND (org, namespace, source_name, spec_digest) IN ({_PROBED} "
         "AND org NOT IN {refused:Array(String)}) "
         "ORDER BY probed_at LIMIT {lim:UInt32}",
-        params={"due": due_s, "max_age": max_age_s, "refused": list(refused), "lim": limit},
+        params={
+            "due": due_s,
+            "max_age": max_age_s,
+            "dep": deployment_tier,
+            "refused": list(refused),
+            "lim": limit,
+        },
     )
     out: list[DueOp] = []
     for r in found:
@@ -452,13 +529,16 @@ async def op_row(
     return found[0] if found else None
 
 
-async def failing_count(*, max_age_s: int, ch: _CHClient | None = None) -> int:
+async def failing_count(
+    *, max_age_s: int, deployment_tier: str, ch: _CHClient | None = None
+) -> int:
     """How many approved operations of registrations serving within `max_age_s` of their
-    last passing check, across every org, failed their last probe."""
+    last passing check, and not held for their tier on a deployment of `deployment_tier`,
+    across every org, failed their last probe."""
     row = await (ch or _default_client()).query_one(
         f"SELECT count() AS n FROM {SPECS} FINAL WHERE {_ACTIVE_OPS} "
         "AND probe_state = 'failing' "
         f"AND (org, namespace, source_name, spec_digest) IN ({_PROBED})",
-        params={"max_age": max_age_s},
+        params={"max_age": max_age_s, "dep": deployment_tier},
     )
     return int(row["n"]) if row else 0

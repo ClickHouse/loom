@@ -153,8 +153,8 @@ def stores(
     async def on_connection(conn: Any, keys: Any, **_: Any) -> dict[IdentityKey, dict[str, Any]]:
         return await heads(keys)
 
-    async def no_targets(rows: Any) -> dict[str, Any]:
-        return {}
+    async def no_targets(rows: Any) -> vector_index.Targets:
+        return vector_index.Targets({})
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "transaction", s.transaction)

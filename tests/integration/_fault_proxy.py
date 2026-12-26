@@ -1,8 +1,15 @@
-"""A TCP proxy that injects faults between Loom's ClickHouse client and the server."""
+"""A TCP proxy that injects faults between Loom's ClickHouse client and the server.
+
+Standard library only: the hosted fault gate's sidecar image holds this file and its entry
+point (scripts/gates/fault_proxy_sidecar.py) and nothing else."""
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import random
+import socket
+import ssl
 import struct
 import time
 
@@ -23,10 +30,26 @@ class FaultProxy:
     other. `switch(host, port)` closes the open connections and relays new ones
     to that upstream. With `tap`, the proxy reads the Postgres protocol of each
     connection and records each statement `delay` held, with its outcome, in
-    `released`."""
+    `released`. With `resolver` (a nameserver, `host` or `host:port`) an upstream
+    given by name is looked up there at each new connection, not in the hosts
+    file: the name as given, then under each domain of `search`. With `tls` the
+    proxy opens TLS to the upstream under its name, so the client speaks plain
+    text to the proxy and `match` can read its requests."""
 
-    def __init__(self, upstream_host: str, upstream_port: int, *, tap: bool = False) -> None:
+    def __init__(
+        self,
+        upstream_host: str,
+        upstream_port: int,
+        *,
+        tap: bool = False,
+        resolver: str = "",
+        search: tuple[str, ...] = (),
+        tls: ssl.SSLContext | None = None,
+    ) -> None:
         self.upstream = (upstream_host, upstream_port)
+        self.resolver = resolver
+        self.search = search
+        self.tls = tls
         self.mode = "pass"
         self.drops = 0
         self.stalled = 0
@@ -44,8 +67,8 @@ class FaultProxy:
         self._stalls: list[asyncio.Event] = []
         self._open: set[asyncio.StreamWriter] = set()
 
-    async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+    async def start(self, port: int = 0) -> None:
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", port)
         self.port = self._server.sockets[0].getsockname()[1]
 
     async def stop(self) -> None:
@@ -65,9 +88,18 @@ class FaultProxy:
         for w in list(self._open):
             w.transport.abort()
 
+    async def _dial(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        host, port = self.upstream
+        address = host
+        if self.resolver and not _is_address(host):
+            address = await asyncio.to_thread(resolve, host, self.resolver, self.search)
+        if self.tls is None:
+            return await asyncio.open_connection(address, port)
+        return await asyncio.open_connection(address, port, ssl=self.tls, server_hostname=host)
+
     async def _handle(self, cr: asyncio.StreamReader, cw: asyncio.StreamWriter) -> None:
         try:
-            ur, uw = await asyncio.open_connection(*self.upstream)
+            ur, uw = await self._dial()
         except OSError:
             cw.close()
             return
@@ -166,6 +198,89 @@ class FaultProxy:
                     w.close()
                 except Exception:  # noqa: BLE001 — the socket may be closed already
                     pass
+
+
+def _is_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def nameserver(path: str = "/etc/resolv.conf") -> str:
+    """The first nameserver resolv.conf names."""
+    with open(path) as conf:
+        for line in conf:
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == "nameserver":
+                return fields[1]
+    raise OSError(f"{path} names no nameserver")
+
+
+def search_domains(path: str = "/etc/resolv.conf") -> tuple[str, ...]:
+    """The search list resolv.conf names, which turns a short in-cluster name into the
+    service's full one."""
+    with open(path) as conf:
+        for line in conf:
+            fields = line.split()
+            if fields and fields[0] == "search":
+                return tuple(fields[1:])
+    return ()
+
+
+def resolve(name: str, server: str, search: tuple[str, ...] = (), timeout: float = 2.0) -> str:
+    """The first IPv4 address `server` (`host` or `host:port`) answers for `name`, or for
+    `name` under each domain of `search` in turn, each asked with one A query over UDP. A
+    pod's hosts file can map a name to the pod itself, which is how Loom dials a sidecar
+    under the store's name; the sidecar asks DNS instead."""
+    names = [name] if name.endswith(".") else [name, *(f"{name}.{d}" for d in search)]
+    for candidate in names[:-1]:
+        try:
+            return _ask(candidate, server, timeout)
+        except OSError:
+            continue
+    return _ask(names[-1], server, timeout)
+
+
+def _ask(name: str, server: str, timeout: float) -> str:
+    host, port = server, 53
+    if server.count(":") == 1:
+        host, _, given = server.partition(":")
+        port = int(given)
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    qid = random.getrandbits(16)
+    question = b"".join(bytes([len(p)]) + p.encode("idna") for p in name.rstrip(".").split("."))
+    query = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0) + question + b"\0\0\1\0\1"
+    with socket.socket(family, socket.SOCK_DGRAM) as s:
+        s.settimeout(timeout)
+        s.sendto(query, (host, port))
+        while True:
+            data = s.recv(4096)
+            if len(data) >= 12 and struct.unpack("!H", data[:2])[0] == qid:
+                break
+    count = struct.unpack("!H", data[6:8])[0]
+    offset = _skip_name(data, 12) + 4
+    for _ in range(count):
+        offset = _skip_name(data, offset)
+        kind, _, _, size = struct.unpack("!HHIH", data[offset : offset + 10])
+        offset += 10
+        if kind == 1 and size == 4:
+            return socket.inet_ntoa(data[offset : offset + 4])
+        offset += size
+    raise OSError(f"{server} has no address for {name}")
+
+
+def _skip_name(data: bytes, offset: int) -> int:
+    """The offset past a name in a DNS message: labels ending in a zero byte, or in a
+    two-byte pointer to a name earlier in the message."""
+    while True:
+        size = data[offset]
+        if size == 0:
+            return offset + 1
+        if size >= 0xC0:
+            return offset + 2
+        offset += 1 + size
 
 
 # Postgres frontend request codes sent before the startup message, which the server

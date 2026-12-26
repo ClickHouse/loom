@@ -14,9 +14,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
-from record_mapped import CALLS, NEUTRAL, Neutral, Replay, record, upstream_ids
+from mapped_fakes import HTTP_MAPPING
+from record_mapped import CALLS, NEUTRAL, Neutral, Replay, expected, record, upstream_ids
+from test_host_backend import _COUNT_INPUT, _PAGE_COUNT
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example"
 _WORKSPACE, _PERSON = "Northwind Field Notes", "Robin Vale"
@@ -40,7 +42,7 @@ class _Workspace:
         # The link spells the id without its dashes.
         return "https://docs.example.test/" + key.replace("-", "")
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return Replay(_EXAMPLE).tools
 
     async def call_tool(
@@ -134,7 +136,7 @@ async def test_the_recorder_writes_a_recording_without_upstream_ids_or_names(
     # The reader replays it: the second page by the first page's cursor, the changed
     # listing, the document, and each refusal.
     replay = Replay(tmp_path)
-    reader = MappedReader(mapping, replay, items=[], scope="scope-0001")
+    reader = mcp_reader(mapping, replay, items=[], scope="scope-0001")
     deadline = asyncio.get_running_loop().time() + 30
     pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
     ids = [item.id for page in pages for item in page.items]
@@ -187,7 +189,7 @@ async def test_one_document_keeps_its_value_in_every_epoch_of_a_run(tmp_path: Pa
     deadline = asyncio.get_running_loop().time() + 30
     listed = {}
     for epoch in ("e0", "e1"):
-        reader = MappedReader(mapping, Replay(tmp_path / epoch), items=[], scope="scope-0001")
+        reader = mcp_reader(mapping, Replay(tmp_path / epoch), items=[], scope="scope-0001")
         pages = reader.list_since(None, full=True, deadline=deadline)
         listed[epoch] = [item.id async for page in pages for item in page.items]
     assert listed == {
@@ -214,12 +216,128 @@ async def test_the_recorder_replaces_an_id_as_a_link_spells_it(tmp_path: Path) -
         for spelling in ("Field note", "Field_note", "Field%20note"):
             assert spelling not in text, name
 
-    reader = MappedReader(mapping, Replay(tmp_path), items=[], scope="scope-0001")
+    reader = mcp_reader(mapping, Replay(tmp_path), items=[], scope="scope-0001")
     deadline = asyncio.get_running_loop().time() + 30
     pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
     assert [item.link for page in pages for item in page.items] == [
         f"https://docs.example.test/doc-000{n}" for n in range(1, 5)
     ]
+
+
+class _Counting(_Workspace):
+    """The workspace, advertising a read-only `count-pages` and a `delete-page` beside
+    the example's tools."""
+
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        counting = ToolDefinition("count-pages", _COUNT_INPUT, None, True)
+        deleting = ToolDefinition("delete-page", _COUNT_INPUT, None, False)
+        return [*await super().list_tools(deadline=deadline), counting, deleting]
+
+
+async def test_the_recorder_keeps_every_tool_its_mapping_names(tmp_path: Path) -> None:
+    """Fails when `tools.json` holds only the fetch's and the listing's tools: the reader
+    pins every tool its mapping names, so the recording of a mapping whose live
+    operation calls a tool of its own would read as `mapping_changed`."""
+    raw = json.loads((_EXAMPLE / "mapping.json").read_text())
+    mapping = load(json.dumps({**raw, "version": 2, "live_ops": [_PAGE_COUNT]}).encode())
+    upstream = _Counting()
+    await record(
+        upstream,
+        mapping,
+        tmp_path,
+        scope=upstream.scope,
+        empty_scope=upstream.empty,
+        document=upstream.pages[0],
+        missing=upstream.missing,
+        truncated=upstream.pages[2],
+    )
+
+    # A tool the mapping does not name is left out, and the reader reads the recording.
+    tools = [tool.name for tool in Replay(tmp_path).tools]
+    assert tools == ["query-collection", "fetch-page", "count-pages"]
+    made = await expected(mapping, tmp_path, "scope-0001", "doc-0001")
+    assert made == json.loads((tmp_path / "expected.json").read_text())
+    assert [one["id"] for one in made["documents"]] == [f"doc-000{n}" for n in range(1, 5)]
+
+
+@pytest.mark.parametrize("added", ["follow-up", "level"])
+async def test_the_recorder_refuses_a_mapping_with_calls_a_recording_holds_no_file_for(
+    tmp_path: Path, added: str
+) -> None:
+    """Fails when the recorder records a mapping with a follow-up or a listing level:
+    the recording keeps one file a named call, none for theirs, so it would write files
+    that never read back."""
+    raw = {**json.loads((_EXAMPLE / "mapping.json").read_text()), "version": 2}
+    call = {key: _PAGE_COUNT["call"][key] for key in ("tool", "definition_sha256")}
+    if added == "follow-up":
+        raw["fetch"]["follow_ups"] = [
+            {"name": "count", "call": {**call, "arguments": {"collection_id": {"$value": "scope"}}}}
+        ]
+    else:
+        raw["list"]["levels"] = [
+            {
+                "call": {**call, "arguments": {"collection_id": {"$value": "parent"}}},
+                "items_path": "$.results",
+                "id_path": "$.id",
+            }
+        ]
+    upstream = _Counting()
+    with pytest.raises(SystemExit, match="no listing level or follow-up"):
+        await record(
+            upstream,
+            load(json.dumps(raw).encode()),
+            tmp_path / "out",
+            scope=upstream.scope,
+            empty_scope=upstream.empty,
+            document=upstream.pages[0],
+            missing=upstream.missing,
+            truncated=upstream.pages[2],
+        )
+    assert not (tmp_path / "out").exists()
+
+
+class _Unreached:
+    """An upstream the recorder must not reach."""
+
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        raise AssertionError("the recorder listed the tools")
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], *, deadline: float
+    ) -> ToolResult:
+        raise AssertionError("the recorder called a tool")
+
+
+async def test_the_recorder_refuses_a_mapping_of_http_requests_before_any_call(
+    tmp_path: Path,
+) -> None:
+    """Fails when the recorder asks the upstream anything for a mapping whose calls are
+    HTTP requests, which a recording of tool calls cannot hold, before it refuses it."""
+    with pytest.raises(SystemExit, match="records tool calls"):
+        await record(
+            _Unreached(),
+            load(json.dumps(HTTP_MAPPING).encode()),
+            tmp_path / "out",
+            scope="scope",
+            empty_scope="empty",
+            document="one",
+            missing="gone",
+            truncated="cut",
+        )
+    assert not (tmp_path / "out").exists()
+
+
+async def test_the_reading_of_a_recording_waits_for_no_pace() -> None:
+    """Fails when the reader that writes `expected.json` keeps the mapping's pace: the
+    recording answers each call at once, and at one call every 1,000 s each call after
+    the first would be refused as the step's time spent."""
+    raw = json.loads((_EXAMPLE / "mapping.json").read_text())
+    pacing = {"requests_per_second": 0.001}
+    paced = load(json.dumps({**raw, "version": 2, "pacing": pacing}).encode())
+    async with asyncio.timeout(5):
+        made = await expected(paced, _EXAMPLE, "scope-0001", "doc-0001")
+    recorded = json.loads((_EXAMPLE / "expected.json").read_text())["documents"]
+    assert [one["id"] for one in made["documents"]] == [one["id"] for one in recorded]
 
 
 async def test_the_recorder_refuses_a_scope_that_is_not_two_pages(tmp_path: Path) -> None:

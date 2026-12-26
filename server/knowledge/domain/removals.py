@@ -215,17 +215,24 @@ def record_doc_id(doc_id: str) -> str:
     return "" if doc_id == NIL_DOC_ID else doc_id
 
 
-def of_purged_document(doc_id: str, version: int, purged: Iterable[tuple[str, datetime]]) -> bool:
+def of_purged_document(
+    doc_id: str, version: int, purged: Iterable[tuple[str, int, datetime]]
+) -> bool:
     """Whether a stored row, by its document id ('' for none) and its version (its
     writer's clock in nanoseconds), is of a document a privacy removal record in state
-    `purged` at its address stands for. `purged`: each such record's document id and
-    when it entered the state. A record names the row's id (the zero UUID for a row
-    with none), or entered the state after the version was written: each text write of
-    a document stored another id. A record's time is counted in whole nanoseconds since
-    the epoch, as a version is: a float of seconds cannot hold one."""
+    `purged` at its address stands for. `purged`: each such record's document id, the
+    version of the head its removal read (0 for a record that holds none) and when it
+    entered the state. A record names the row's id (the zero UUID for a row with none),
+    or entered the state after the version was written and holds no version or one at or
+    above the row's: each text write of a document stored another id, and a row above
+    the version a record holds was written after the removal's read. A record's time is
+    counted in whole nanoseconds since the epoch, as a version is: a float of seconds
+    cannot hold one."""
     own = doc_id or NIL_DOC_ID
     return any(
-        named == own or version < (at - _EPOCH) // _MICROSECOND * 1000 for named, at in purged
+        named == own
+        or (version < (at - _EPOCH) // _MICROSECOND * 1000 and (below == 0 or version <= below))
+        for named, below, at in purged
     )
 
 

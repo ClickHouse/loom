@@ -17,6 +17,10 @@ import pytest
 from scripts.release import agent_setup
 from tests.integration._resources import unique_org
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 
 def _run(
     base_url: str, version: str, commit: str, home: Path, org: str

@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks, one_of
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, shadow_of, shadow_targets, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.held_scope import (
     ERASABLE_PAGE,
@@ -39,6 +39,7 @@ from server.erasure.domain.held_scope import (
 )
 from server.erasure.store.mutations import DOC_FILTER_KINDS
 from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, ORG_UID, person_ends
+from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.erasure.store.steps_item_links import ALIAS_USER, FACET_USER, LINK_USER, SPELLED
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.legal_holds import (
@@ -55,12 +56,13 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.domain.owed_originals import INGESTION_SHAS
 
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
-# less loom.chunk_vectors, whose rows go by partition drop), plus loom.chunk_terms through
-# its chunk rows (term = '', which carry source_uri), plus every `owner_doc` table through
-# its owner (`owner_uri`). A table holding an owner-keyed table's rows in another order
-# (loom.item_link_ends, loom.address_aliases, loom.document_facets) is read through that
-# table, which every delete reaches after it, so a stopped run leaves its rows there: its
-# sort key puts an address key or a field before the owner, which no page read prunes.
+# less loom.chunk_vectors and its staging table, whose rows go by partition drop), plus
+# loom.chunk_terms through its chunk rows (term = '', which carry source_uri), plus every
+# `owner_doc` table through its owner (`owner_uri`). A table holding an owner-keyed
+# table's rows in another order (loom.item_link_ends, loom.address_aliases,
+# loom.document_facets) is read through that table, which every delete reaches after it,
+# so a stopped run leaves its rows there: its sort key puts an address key or a field
+# before the owner, which no page read prunes.
 # loom.link_target_checks is the exception, read although its sort key puts the source
 # name before the owner: the link steps delete check rows after their links, so a run
 # stopped between the two leaves check rows no other table names. Each page of a held
@@ -183,7 +185,8 @@ async def _read(
 
 # The mirror registry (server/knowledge/store/mirrors.py): under the Postgres authority
 # its Postgres table, else loom.knowledge_mirrors. A mirror holds no holds of its own; the
-# holds of the namespace it belongs to keep its copies, deleted mirrors' too.
+# holds of the namespace it belongs to keep its copies, deleted mirrors' too. A derived
+# shadow holds none either, and its target is named by its name, with no read.
 _PG_MIRRORS = (
     "SELECT mirror, namespace FROM loom.knowledge_mirrors "
     "WHERE org = $1 AND namespace = ANY($2::text[])"
@@ -198,21 +201,26 @@ async def _holders(
     org: str, names: Sequence[str] | None, *, ch: _CHClient | None = None
 ) -> tuple[set[str], dict[str, str]]:
     """The namespaces of `names` (any of the org's for None) with an active hold, and the
-    mirrors of `names` (every one for None) whose namespace has one, with that namespace.
-    `names` that hold no mirror's name are one statement filtered by them; otherwise the
-    org's held namespaces and the mirror registry are read. HoldsUnreadable when a read
-    fails."""
+    mirrors and derived shadows of `names` (every one for None) whose namespace has one,
+    with that namespace. `names` that hold no mirror's name are one statement filtered by
+    them and their shadows' targets; otherwise the org's held namespaces and the mirror
+    registry are read. HoldsUnreadable when a read fails."""
     scoped = names is not None and not any(map(is_mirror_name, names))
     where = f" AND namespace IN {_HELD_NS}" if scoped else ""
+    asked = sorted({*(names or ()), *map(target_of, names or ())})
     rows = await _read(
         "SELECT DISTINCT namespace FROM loom.legal_holds FINAL "
         f"WHERE org = {{org:String}}{where} AND state = 'active'",
-        {"org": org, "held_ns": list(names or ())},
+        {"org": org, "held_ns": asked},
         ch=ch,
     )
     held = sorted({str(r["namespace"]) for r in rows})
+    if names is None:
+        shadows = {shadow_of(ns): ns for ns in held}
+    else:
+        shadows = {s: t for s, t in shadow_targets(names).items() if t in held}
     if scoped or not held:
-        return set(held), {}
+        return set(held).intersection(names or ()), shadows
     if not pg.enabled():
         found = await _read(_CH_MIRRORS, {"org": org, "held_ns": held}, ch=ch)
     elif pg.unstorable(org):
@@ -224,27 +232,28 @@ async def _holders(
             raise HoldsUnreadable(type(e).__name__) from e
     owners = {str(r["mirror"]): str(r["namespace"]) for r in found}
     if names is None:
-        return set(held), owners
+        return set(held), owners | shadows
     wanted = set(names)
-    return wanted.intersection(held), {m: ns for m, ns in owners.items() if m in wanted}
+    return wanted.intersection(held), {m: ns for m, ns in owners.items() if m in wanted} | shadows
 
 
 async def _owners_of(
     org: str, held_ns: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """The namespace of each mirror of `held_ns` whose namespace has an active hold; no
-    read when none has a mirror's name."""
+    """The namespace of each mirror of `held_ns` whose namespace has an active hold, and
+    the target of each derived shadow; no read when none has a mirror's name."""
+    shadows = shadow_targets(held_ns)
     if not any(map(is_mirror_name, held_ns)):
-        return {}
-    return (await _holders(org, held_ns, ch=ch))[1]
+        return shadows
+    return (await _holders(org, held_ns, ch=ch))[1] | shadows
 
 
 async def scope_holders(
     org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> tuple[list[str], dict[str, str]]:
     """The scope's held namespaces (`held_namespaces`), and the namespace each held mirror
-    among them belongs to: one read of the holds, and of the mirror registry when a
-    mirror may be among them."""
+    or derived shadow among them belongs to: one read of the holds, and of the mirror
+    registry when a mirror may be among them."""
     if scope_type == "session":
         return [], {}
     names = None if _user(scope_type) else _scope_namespaces(scope)
@@ -258,8 +267,9 @@ async def held_params_of(
     org: str, held_ns: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """`held_params` of `held_ns`, each mirror among them whose namespace has an active
-    hold paired with that namespace: the holds a statement reads are active ones, so a
-    mirror of a namespace with none has no pair to bind."""
+    hold paired with that namespace, and each derived shadow with its target: the holds a
+    statement reads are active ones, so a mirror of a namespace with none has no pair to
+    bind."""
     return held_params(org, held_ns, owners=await _owners_of(org, held_ns, ch=ch))
 
 
@@ -267,8 +277,8 @@ async def held_namespaces(
     org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> list[str]:
     """The namespaces of the scope with an active hold (any of the org's for a user), and
-    the mirrors of the scope (every mirror of a held namespace for a user) whose
-    namespace has one."""
+    the mirrors and derived shadows of the scope (every one of a held namespace for a
+    user) whose namespace has one."""
     return (await scope_holders(org, scope_type, scope, ch=ch))[0]
 
 
@@ -314,8 +324,9 @@ async def held_sets(
     ch: _CHClient | None = None,
 ) -> dict[str, HeldSet]:
     """What the active holds of each of `namespaces` cover, a mirror's by the source
-    targets of its namespace's holds. `owners`: the namespace of each held mirror among
-    them, when the caller read it."""
+    targets of its namespace's holds, a derived shadow's by every target of its target's.
+    `owners`: the namespace of each held mirror and shadow among them, when the caller
+    read it."""
     try:
         if owners is None:
             owners = await _owners_of(org, namespaces, ch=ch)
@@ -1066,20 +1077,26 @@ async def released_have_vectors(
     user_id: str = "",
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether a vector copy of any of `uris` is stored, of `user_id`'s chunks only when
-    given (a user's runner deletes no other writer's): whether their release needs an
-    index rebuild."""
+    """Whether a vector copy of any of `uris` is stored in the document index's build
+    staging table or in the index (`CHUNK_COPIES`, read in that order), of `user_id`'s chunks only
+    when given (a user's runner deletes no other writer's): whether their release needs
+    an index rebuild, which drops both. A copy only the staging table holds counts: the
+    build would move it into the index table."""
     if not uris:
         return False
     mine = " AND user_id = {uid:String}" if user_id else ""
-    rows = await _read(
-        "SELECT 1 FROM loom.chunk_vectors WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND source_uri IN {{uris:Array(String)}}{mine} LIMIT 1",
-        {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
-        ch=ch,
-        sliced="uris",
-    )
-    return bool(rows)
+    params = {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id}
+    for table in CHUNK_COPIES:
+        rows = await _read(
+            f"SELECT 1 FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+            f"AND source_uri IN {{uris:Array(String)}}{mine} LIMIT 1",
+            params,
+            ch=ch,
+            sliced="uris",
+        )
+        if rows:
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)

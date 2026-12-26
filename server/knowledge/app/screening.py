@@ -138,7 +138,8 @@ def combined(
     """The marks a write of `content` stores: `base` (an extraction's, or the head's for
     the same text) without the screen's reasons, which each write computes again, and the
     screen's `spans`, merged where they overlap."""
-    kept = [s for s in base.spans if s.reason not in hidden_text.SCREEN_REASONS] if base else []
+    stripped = hidden_text.without_screen(base)
+    kept = stripped.spans if stripped is not None else ()
     if base is not None and len(kept) == len(base.spans) and not spans:
         return base
     merged = hidden_text.merged(content, [*kept, *spans])
@@ -158,6 +159,20 @@ def policy_for(controls: Controls | None, *, source_name: str = "") -> ScreenPol
         compile_caller_regex(p, match_only=True, max_mem=ALLOW_PATTERN_MAX_MEM) for p in patterns
     )
     return ScreenPolicy(chosen, allow, source_name)  # type: ignore[arg-type]
+
+
+def masking_policy(pol: ScreenPolicy) -> ScreenPolicy:
+    """`pol`, where `refuse` masks instead: for text whose writer did not author all of it
+    (a stored document's rewrite, the pages a source's write quoted after an item)."""
+    return replace(pol, policy="redact") if pol.policy == "refuse" else pol
+
+
+def quoted(whole: Screened, own: Screened) -> Screened:
+    """`whole`, the screen of an item's text with the pages a source's write quoted after
+    it, whose original is dropped only when `own`, the screen of the item's own text,
+    drops it: the original's bytes hold the item alone, so a value masked, held or
+    unsigned in a page drops nothing."""
+    return replace(whole, drop_original=own.drop_original)
 
 
 async def owner_policy(org: str, namespace: str, tags: Sequence[str]) -> ScreenPolicy:
@@ -180,9 +195,7 @@ async def owner_policy(org: str, namespace: str, tags: Sequence[str]) -> ScreenP
         if src is not None:
             with contextlib.suppress(ControlsUnreadable):
                 controls = await source_controls.controls_of(src)
-        pol = policy_for(controls, source_name=src.name if src is not None else "")
-        if pol.policy == "refuse":
-            pol = replace(pol, policy="redact")
+        pol = masking_policy(policy_for(controls, source_name=src.name if src is not None else ""))
         _owner_policies.put(key, pol)
     return pol
 
@@ -260,6 +273,21 @@ async def screen_texts(
     the event loop at once, and the decisions of every document it found a value in read
     in one statement. A refuse policy that meets a value refuses the whole call
     (SecretRefusedError naming the entry)."""
+    screens, refused = await screen_until_refused(org, namespace, texts, policy)
+    if refused is not None:
+        raise refused
+    return screens
+
+
+async def screen_until_refused(
+    org: str,
+    namespace: str,
+    texts: Sequence[tuple[str, str, str, str]],
+    policy: ScreenPolicy | None = None,
+) -> tuple[list[Screened], SecretRefusedError | None]:
+    """`screen_texts` that stops at the first text a refuse policy meets a value in: the
+    screens of the texts before it, and its refusal (naming the entry), or every screen
+    and None. A source worker's batch writes the documents before the refused one."""
     open_ = await screen_open()
     pol = policy or policy_for(None)
     found, heads = await _screened(
@@ -270,12 +298,16 @@ async def screen_texts(
         open_,
         [head for _, _, title, description in texts for head in (title, description)],
     )
-    for i, r in enumerate(found):
-        _refuse(r, entry=i)
-    return [
-        replace(_result(r, content, pol), title=heads[2 * i], description=heads[2 * i + 1])
-        for i, (r, (_, content, _, _)) in enumerate(zip(found, texts, strict=True))
-    ]
+    screens: list[Screened] = []
+    for i, (r, (_, content, _, _)) in enumerate(zip(found, texts, strict=True)):
+        try:
+            _refuse(r, entry=i)
+        except SecretRefusedError as refused:
+            return screens, refused
+        screens.append(
+            replace(_result(r, content, pol), title=heads[2 * i], description=heads[2 * i + 1])
+        )
+    return screens, None
 
 
 @dataclass(frozen=True)
@@ -730,6 +762,7 @@ __all__ = [
     "screen_open",
     "screen_text",
     "screen_texts",
+    "screen_until_refused",
     "sync_turn",
     "turn_policy",
 ]

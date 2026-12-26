@@ -140,8 +140,7 @@ async def _read_resource(
     toolset: str | None = None,
     schema_profile: str | None = None,
 ) -> dict[str, Any]:
-    """Render `loom://primer`. Same primer text as the `loom` prompt and
-    `loom_activate` — single source of truth in `_loom_primer_text`."""
+    """Render the base primer shared by the prompt, resource and activation tool."""
     uri = params.get("uri")
     if uri != _LOOM_PRIMER_RESOURCE_URI:
         return _err(req_id, INVALID_PARAMS, f"Unknown resource: {quoted_name(uri)}")
@@ -262,10 +261,8 @@ async def _get_prompt(
     toolset: str | None = None,
     schema_profile: str | None = None,
 ) -> dict[str, Any]:
-    """Return the loom prompt's rendered content. Body is the same
-    primer text loom_activate returns (single source of truth) wrapped
-    as one `user`-role message — MCP clients insert it into the
-    conversation as if the user typed it."""
+    """Return the base primer shared with loom_activate as one user message.
+    Only the tool call can append a startup pack."""
     name = params.get("name")
     if name != _LOOM_PROMPT_NAME:
         return _err(req_id, INVALID_PARAMS, f"Unknown prompt: {quoted_name(name)}")

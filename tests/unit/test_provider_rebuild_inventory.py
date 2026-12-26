@@ -144,7 +144,17 @@ async def test_publication_truncates_and_redeclares_every_index_at_the_new_width
             "GRANULARITY 100000000",
         )
     ] + [truncate("knowledge_catalog_index")]
-    assert TABLES == ("chunk_vectors", "memory_vectors")
+    assert TABLES == (
+        "chunk_vectors",
+        "memory_vectors",
+        "chunk_vectors_staging",
+        "memory_vectors_staging",
+        *(
+            table
+            for cls in ("code", "conversations", "entities", "tracker", "other")
+            for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
+        ),
+    )
 
 
 @pytest.mark.asyncio

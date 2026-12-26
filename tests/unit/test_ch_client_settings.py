@@ -13,8 +13,10 @@ import pytest
 
 import server.core.ch as ch_mod
 from server.core import ch_writes
+from server.core.cell_ch import WHOLE_SETTINGS
 from server.memory.store import refusals
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 
 
 async def test_query_all_keeps_its_statement_settings_through_the_driver(monkeypatch):
@@ -214,3 +216,99 @@ async def test_memory_insert_sends_the_view_setting(monkeypatch: pytest.MonkeyPa
     await M.insert_embedding_rows([vector], ch=ch)
     assert ch.sent == [("loom.memory_embeddings", ch_writes.committed_insert_settings())]
     assert VIEW_SETTING not in ch_writes.committed_insert_settings()
+
+
+class _Replicas:
+    """A ClickHouse whose `system.replicas` row for the table asked about counts `total`
+    replicas of `engine`; None: it holds no row, as for a table that is not replicated.
+    Its Keeper holds `held` of the table's quorum entries."""
+
+    def __init__(
+        self, total: int | None, engine: str = "ReplicatedMergeTree", held: int = 0
+    ) -> None:
+        self.total, self.engine, self.held = total, engine, held
+        self.asked: list[tuple[str, Any]] = []
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+        self.asked.append((sql, params))
+        if "system.zookeeper" in sql:
+            return {"n": self.held}
+        if self.total is None:
+            return None
+        return {"total_replicas": self.total, "engine": self.engine, "zookeeper_path": "/z/t"}
+
+
+_COUNT = (
+    "SELECT total_replicas, engine, zookeeper_path FROM system.replicas "
+    f"WHERE database = {{d:String}} AND table = {{t:String}} SETTINGS {WHOLE_SETTINGS}",
+    {"d": "prod", "t": "storage_authority"},
+)
+_HELD = (
+    "SELECT count() AS n FROM system.zookeeper WHERE path = {p:String} "
+    "AND (name = 'status' OR (name = 'last_part' AND value != '')) "
+    f"SETTINGS {WHOLE_SETTINGS}",
+    {"p": "/z/t/quorum"},
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("total", "engine", "quorum", "asked"),
+    [
+        (1, "ReplicatedMergeTree", 1, [_COUNT, _HELD]),
+        (1, "SharedMergeTree", 1, [_COUNT]),
+        (2, "ReplicatedMergeTree", "auto", [_COUNT]),
+        (3, "ReplicatedMergeTree", "auto", [_COUNT]),
+        (None, "", "auto", [_COUNT]),
+    ],
+    ids=["one replica", "one shared", "two", "three", "no row"],
+)
+async def test_a_quorum_insert_waits_for_the_one_replica_of_a_table_that_has_one(
+    monkeypatch: pytest.MonkeyPatch, total: int | None, engine: str, quorum: Any, asked: Any
+) -> None:
+    """Fails when an insert into a table with one replica asks for `insert_quorum = 'auto'`,
+    which waits out `insert_quorum_timeout` there and fails, one into a table with several
+    asks for less than a majority or waits for it without a bound, the count is read for
+    another table than the one named, outside the configured database or under a profile's
+    read limits, or a lone ReplicatedMergeTree replica's Keeper is not asked for the quorum
+    state that would hide the insert (a SharedMergeTree table keeps none)."""
+    monkeypatch.setattr(settings, "ch_database", "prod")
+    ch = _Replicas(total, engine)
+    assert await ch_writes.quorum_insert_settings(ch, "loom.storage_authority") == {
+        **ch_writes.committed_insert_settings(),
+        "insert_quorum": quorum,
+        "insert_quorum_parallel": 0,
+        "insert_quorum_timeout": ch_writes.QUORUM_INSERT_TIMEOUT_MS,
+    }
+    assert ch.asked == asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [1, 2], ids=["last part", "last part and status"])
+async def test_a_lone_replica_whose_keeper_holds_a_quorum_refuses_the_insert(
+    monkeypatch: pytest.MonkeyPatch, held: int
+) -> None:
+    """Fails when an insert goes to a ReplicatedMergeTree table left with one replica whose
+    Keeper holds a quorum insert's state (`quorum/last_part` naming a part, or a
+    `quorum/status` a failed quorum left): ClickHouse hides the insert from every
+    sequentially consistent read, which would go on reading the record or marker before
+    it."""
+    monkeypatch.setattr(settings, "ch_database", "prod")
+    with pytest.raises(
+        ch_writes.QuorumUnseen,
+        match="^loom.storage_authority has one replica, and Keeper holds the state of a "
+        "quorum insert into it, from when it had more replicas or from one that failed: "
+        "ClickHouse hides an insert on one replica from sequentially consistent reads until a "
+        "quorum insert lands, which takes a second replica: add one back$",
+    ):
+        await ch_writes.quorum_insert_settings(_Replicas(1, held=held), "loom.storage_authority")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_the_replica_count_runs_on_clickhouse() -> None:
+    """Fails when ClickHouse refuses the count's statement or its parameters: every quorum
+    insert would fail before it is sent. clickhouse-local replicates no table, so it holds
+    no row and the quorum is `'auto'`."""
+    written = await ch_writes.quorum_insert_settings(LocalCH(), "loom.storage_authority")
+    assert written["insert_quorum"] == "auto"

@@ -199,7 +199,7 @@ def _row(uri: str, *, deleted: bool = False) -> dict[str, Any]:
         "namespace": "docs",
         "source_uri": uri,
         "title": uri,
-        "source_class": "",
+        "source_class": "asserted",
         "tags": [],
         "ingested_at": AT,
         "chunk_count": 1,
@@ -245,11 +245,13 @@ async def test_list_rows_serve_their_records_properties_whatever_fields_name(
         "namespace": "docs",
         "source_uri": "adr/7",
         "title": "adr/7",
+        "source_class": "asserted",
         "properties": ACCEPTED,
         "text_owner": ANY,
     }
     # Not parsed yet, or deleted: no key on a projected row, null on a whole one.
-    assert [set(r) for r in rows[1:]] == [{"namespace", "source_uri", "title", "text_owner"}] * 2
+    bare = {"namespace", "source_uri", "title", "source_class", "text_owner"}
+    assert [set(r) for r in rows[1:]] == [bare] * 2
     assert out.rows[1].properties is None
 
 

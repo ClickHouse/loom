@@ -14,7 +14,8 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
@@ -22,10 +23,14 @@ from typing import Any, Final, NamedTuple
 from server.auth import authz, machines
 from server.auth import context as auth_context
 from server.core import ch, governance_journal
+from server.core.ch_params import chunks
 from server.core.errors import HoldsUnreadableError, OverloadedError
 from server.core.logging_config import log_value
-from server.erasure.domain.held_scope import ERASABLE_PAGE, FilterOverflow
+from server.core.naming import target_of
+from server.core.vectors.index import state as index_state
+from server.erasure.domain.held_scope import ERASABLE_PAGE, DocFilter, FilterOverflow, include
 from server.erasure.domain.scopes import (
+    ERASURE_ACTOR,
     HOLD_WAITS_MIGRATION,
     parse_namespace_list,
     speaker_fence_of,
@@ -48,6 +53,7 @@ from server.knowledge.domain.legal_holds import (
     unreadable_message,
 )
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import audit
 from server.operations.base import Role
 from server.workers import pass_context
@@ -61,18 +67,32 @@ DONE_KEPT_DAYS: Final = 90
 _EXPIRED_PAGE: Final = 10_000  # not a setting: done rows one call deletes
 WAITING, DONE = "waiting", "done"
 
-# The namespaces whose released documents had vector copies in this call: one rebuild.
+# The namespaces whose released documents had vector copies in this block (`index_due`):
+# one rebuild each.
 _INDEX_DUE: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
     "loom_hold_waits_index_due", default=None
 )
 
 
+@contextmanager
+def index_due() -> Iterator[set[str]]:
+    """A block whose runners note the namespaces whose erased documents had vector copies
+    (`note_index_due`): the set they noted, for the block's one rebuild of each. A runner of
+    `run_released` runs in one, the leg's rebuild its own."""
+    due: set[str] = set()
+    token = _INDEX_DUE.set(due)
+    try:
+        yield due
+    finally:
+        _INDEX_DUE.reset(token)
+
+
 def note_index_due(namespace: str) -> None:
-    """Ask for the call's one document-index rebuild of `namespace`: a runner whose
-    documents have vector copies. RuntimeError outside `run_released`."""
+    """Ask for the block's one document-index rebuild of `namespace`: a runner whose
+    documents have vector copies. RuntimeError outside an `index_due` block."""
     due = _INDEX_DUE.get()
     if due is None:
-        raise RuntimeError("note_index_due outside run_released")
+        raise RuntimeError("note_index_due outside an index_due block")
     due.add(namespace)
 
 
@@ -98,7 +118,9 @@ async def record_waits(
     """One `waiting` row per address of `held` (address -> the holds covering it now),
     each version above the stored one. An address whose row of this erasure is `done`
     stays done unless `reopen_done`. A row keeps the decision keys it holds, and gains
-    those `decision_keys` gives its address. The rows written."""
+    those `decision_keys` gives its address: the decisions a purge for its document must
+    confirm, or for a `label_reached` row the versions its release takes
+    (`label_reach.VERSION_KEY`). The rows written."""
     if not held:
         return 0
     stored = await store.stored_rows(org, namespace, erasure_id, sorted(held))
@@ -332,11 +354,13 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     caller: the documents it skipped in namespaces whose holds the caller reads, those
     still waiting by the hold that keeps them, and whether the scope reaches namespaces
     the caller may not read. Empty fields for a caller who reads no namespace's holds.
-    Counted in SQL per group of rows that attribute alike; only the rows an active hold
-    keeps otherwise than through their recorded source are read one by one."""
+    A derived shadow's documents are its target's own, kept by its target's holds, so they
+    count under the target, for a caller who reads the target's holds. Counted in SQL per
+    group of rows that attribute alike; only the rows an active hold keeps otherwise than
+    through their recorded source are read one by one."""
     ids = [e for e, _, _ in erasures]
     counts = await store.hold_counts(org, ids)
-    namespaces = {str(r["namespace"]) for r in counts}
+    namespaces = {target_of(str(r["namespace"])) for r in counts}
     for _, scope_type, scope_value in erasures:
         namespaces.update(_scope_namespaces(scope_type, scope_value))
     auth = auth_context.current_auth()
@@ -344,7 +368,7 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     admitted = await admin_namespaces(org, sorted(namespaces))
     if admitted is None or (not org_wide and not admitted):
         return {}
-    counts = [r for r in counts if str(r["namespace"]) in admitted]
+    counts = [r for r in counts if target_of(str(r["namespace"])) in admitted]
     recorded: dict[str, set[str]] = defaultdict(set)  # namespace -> recorded sources waiting
     for r in counts:
         if r["state"] == WAITING:
@@ -370,12 +394,12 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
         untargeted[key][0] -= 1
         untargeted[key][1] -= int(r["turns"] or 0)
         holds = keeping.get((ns, str(r["source_uri"])))
-        w = waits[(eid, min(holds) if holds else None, ns)]
+        w = waits[(eid, min(holds) if holds else None, target_of(ns))]
         w[0] += 1
         w[1] += int(r["turns"] or 0)
     for (eid, ns, name, stored), (d, t) in untargeted.items():
         if d > 0:
-            w = waits[(eid, _keeper(name, stored, sets.get(ns)), ns)]
+            w = waits[(eid, _keeper(name, stored, sets.get(ns)), target_of(ns))]
             w[0] += d
             w[1] += t
     by_erasure: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -471,9 +495,37 @@ async def _run_docs(
     # A user's runner deletes the user's chunks only, so only their vectors need the rebuild.
     if await steps_held.released_have_vectors(org, namespace, docs, user_id=user_id):
         note_index_due(namespace)
+    await _document_steps(org, namespace, keys.filter, erasure_id=erasure_id, user_id=user_id)
+    scope: str = user_id or namespace
+    spellings = await saga_steps.folded_spellings(org, user_id) if user_id else []
+    # Neither the index table nor its staging table is counted: a vector of the documents
+    # in either asked for the rebuild above, which drops both, and the count after it
+    # (`released_vectors_left`) reads both.
+    residue = await census.document_residue(
+        org,
+        "user_id" if user_id else "namespace",
+        scope,
+        keys,
+        skip=("loom.chunk_vectors", "loom.chunk_vectors_staging"),
+        spellings=spellings,
+    )
+    released = {uri for _, uri in keys.filter.docs}
+    still = {u for u in docs if u not in released}  # held again since the row was read
+    left = sorted({u for u, n in residue.items() if n} | still)
+    if left:
+        raise ReleaseLeft(left)
+
+
+async def _document_steps(
+    org: str, namespace: str, f: DocFilter, *, erasure_id: str, user_id: str
+) -> None:
+    """The erasure's document steps under the include filter `f` (a user's for `user_id`),
+    and the namespace's removal from a pre-copy."""
+    from server.erasure.app import saga_steps
+
     steps = saga_steps.USER_STEPS if user_id else saga_steps.NAMESPACE_STEPS
     scope: str = user_id or namespace
-    with saga_scope(erasure_id), recorded_scope(_now()), doc_filter_scope(keys.filter):
+    with saga_scope(erasure_id), recorded_scope(_now()), doc_filter_scope(f):
         for name, fn in saga_steps.authority_steps(steps):
             if name in saga_steps.DOCUMENT_STEPS and name != "chunk_vectors.drop":
                 with step_scope(f"{RELEASE_STEP_PREFIX}{name}"):
@@ -483,20 +535,57 @@ async def _run_docs(
         # scope.
         with step_scope(f"{RELEASE_STEP_PREFIX}authority_copy.forget"):
             await saga_steps.forget_copy_by_ns(org, namespace)
-    spellings = await saga_steps.folded_spellings(org, user_id) if user_id else []
-    residue = await census.document_residue(
-        org,
-        "user_id" if user_id else "namespace",
-        scope,
-        keys,
-        skip=("loom.chunk_vectors",),
-        spellings=spellings,
-    )
-    released = {uri for _, uri in keys.filter.docs}
-    still = {u for u in docs if u not in released}  # held again since the row was read
-    left = sorted({u for u, n in residue.items() if n} | still)
-    if left:
-        raise ReleaseLeft(left)
+
+
+async def run_page(org: str, namespace: str, page: Sequence[str], *, erasure_id: str) -> list[str]:
+    """The namespace scope's document steps for exactly the documents `page` of
+    `namespace`, as a released hold's run them (`_run_docs`), so their chunks, terms and
+    originals go with them, inside the caller's `index_due` block: the documents left,
+    held or left by a step. A page whose documents overflow one filter runs as two halves;
+    one document that does raises FilterOverflow."""
+    try:
+        await _run_docs(org, namespace, page, erasure_id=erasure_id, user_id="")
+    except FilterOverflow:
+        if len(page) == 1:
+            raise
+        half = len(page) // 2
+        first = await run_page(org, namespace, page[:half], erasure_id=erasure_id)
+        return first + await run_page(org, namespace, page[half:], erasure_id=erasure_id)
+    except ReleaseLeft as e:
+        return list(e.left)
+    return []
+
+
+async def run_originals(org: str, namespace: str, shas: Sequence[str], *, erasure_id: str) -> None:
+    """The namespace scope's document steps for exactly the originals `shas` of
+    `namespace`, under an include filter that names no document: those originals, their
+    objects and their upload records go, and no document row. A list that overflows one
+    filter runs as two halves."""
+    f = include(chunks, (), (), (), [(namespace, sha) for sha in shas])
+    if f is None:
+        if len(shas) == 1:
+            raise FilterOverflow("one original overflows one filter")
+        half = len(shas) // 2
+        await run_originals(org, namespace, shas[:half], erasure_id=erasure_id)
+        await run_originals(org, namespace, shas[half:], erasure_id=erasure_id)
+        return
+    await _document_steps(org, namespace, f, erasure_id=erasure_id, user_id="")
+
+
+async def request_rebuild(org: str, namespace: str, *, failed: bool = False) -> None:
+    """Ask for the rebuild of the namespace's document index, which drops the vector copies
+    of the documents erased before it. After a failed run (`failed`) a refused request is
+    logged, so the run's own error is the one raised."""
+    try:
+        await index_state.request_purge(DOCUMENT_INDEX, org, namespace, actor=ERASURE_ACTOR)
+    except Exception as e:  # the failed run's own error is the one raised
+        if not failed:
+            raise
+        log.warning(
+            "hold waits: document index rebuild of %s not asked: %s",
+            log_value(namespace),
+            type(e).__name__,
+        )
 
 
 async def _run_namespace_docs(
@@ -534,6 +623,7 @@ RUNNER_MODULES: tuple[str, ...] = (
     "server.erasure.app.speaker_saga",
     "server.erasure.app.speaker_derived",
     "server.erasure.app.speaker_added",
+    "server.erasure.app.label_reach",
 )
 _loaded = False
 
@@ -738,27 +828,24 @@ async def _attempt(
     index rebuild; None when the runner failed, which leaves every row waiting.
     FilterOverflow passes through."""
     docs = [str(r["source_uri"]) for r in page]
-    due: set[str] = set()
-    token = _INDEX_DUE.set(due)
-    try:
-        # The erasure's record covers what its release deletes, as it covers its saga's.
-        with governance_journal.journalled_by("erasure.request"):
-            await runner.run(org, namespace, docs, erasure_id=erasure_id, rows=page)
-        left: set[str] = set()
-    except ReleaseLeft as e:
-        left = set(e.left)
-    except FilterOverflow:
-        raise
-    except Exception as e:  # noqa: BLE001 — one erasure's documents must not stop another's
-        log.warning(
-            "hold waits: erasure %s in %s not finished: %s",
-            erasure_id,
-            log_value(namespace),
-            type(e).__name__,
-        )
-        return None
-    finally:
-        _INDEX_DUE.reset(token)
+    with index_due() as due:
+        try:
+            # The erasure's record covers what its release deletes, as it covers its saga's.
+            with governance_journal.journalled_by("erasure.request"):
+                await runner.run(org, namespace, docs, erasure_id=erasure_id, rows=page)
+            left: set[str] = set()
+        except ReleaseLeft as e:
+            left = set(e.left)
+        except FilterOverflow:
+            raise
+        except Exception as e:  # noqa: BLE001 — one erasure's documents must not stop another's
+            log.warning(
+                "hold waits: erasure %s in %s not finished: %s",
+                erasure_id,
+                log_value(namespace),
+                type(e).__name__,
+            )
+            return None
     return left, bool(due)
 
 

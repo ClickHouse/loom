@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
 import { Readable } from "node:stream";
-import { claudeEndpoint, EndpointError, parseEndpoint, parseToolset } from "../lib/mcp-endpoint.mjs";
+import { claudeEndpoint, EndpointError, INVALID_PER_ITEM, parseEndpoint, parseToolset } from "../lib/mcp-endpoint.mjs";
 import { planeEnabled, pluginMode, postBoundedResult, resolveServerUrl } from "../lib/loom-client.mjs";
 
 /** For this test, node:https answers every request 200 with `answer` and keeps the bodies sent. */
@@ -84,7 +84,8 @@ test("the endpoint names what its automatic reads ask of per-item content", () =
   assert.equal(asked("&include_per_item=own"), "own");
   assert.equal(asked("&include_per_item=false"), false);
   assert.equal(asked("&include_per_item=TRUE"), true);
-  assert.equal(asked("&include_per_item=some"), null);
+  assert.equal(asked("&include_per_item=some"), INVALID_PER_ITEM);
+  assert.equal(asked("&include_per_item="), INVALID_PER_ITEM);
 });
 
 test("invalid endpoints yield an actionable notice without their credentials", () => {

@@ -56,6 +56,8 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from clickhouse_connect.driver.external import ExternalData
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -131,6 +133,7 @@ class Rendered:
     sql: str
     params: dict[str, Any]
     kind: str  # query_all | query_one | execute | command | raw_bytes
+    external_data: ExternalData | None = None
 
 
 @dataclasses.dataclass
@@ -141,6 +144,7 @@ class Shape:
     params: dict[str, Any]
     cases: set[str] = dataclasses.field(default_factory=set)
     modules: set[str] = dataclasses.field(default_factory=set)
+    external_data: ExternalData | None = None
 
 
 class _Row(dict[str, Any]):
@@ -156,7 +160,7 @@ class RecordingCH:
     what `rows(sql, params)` says (default: nothing)."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):
-        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.calls: list[tuple[str, str, dict[str, Any], ExternalData | None]] = []
         self._rows = rows
         self.inserts: list[tuple[str, int]] = []
 
@@ -171,17 +175,17 @@ class RecordingCH:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
-        external_data: Any = None,
+        external_data: ExternalData | None = None,
     ) -> list[dict[str, Any]]:
         p = dict(params or {})
-        self.calls.append(("query_all", sql, p))
+        self.calls.append(("query_all", sql, p, external_data))
         return self._answer(sql, p)
 
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         p = dict(params or {})
-        self.calls.append(("query_one", sql, p))
+        self.calls.append(("query_one", sql, p, None))
         rows = self._answer(sql, p)
         return rows[0] if rows else None
 
@@ -191,15 +195,13 @@ class RecordingCH:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
-        external_data: Any = None,
+        external_data: ExternalData | None = None,
         dedup: bool = True,
     ) -> None:
-        # The real client's keywords: its settings, external data and deduplication token
-        # change no statement.
-        self.calls.append(("execute", sql, dict(params or {})))
+        self.calls.append(("execute", sql, dict(params or {}), external_data))
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:
-        self.calls.append(("command", sql, dict(params or {})))
+        self.calls.append(("command", sql, dict(params or {}), None))
 
     async def raw_bytes(
         self,
@@ -209,7 +211,7 @@ class RecordingCH:
         settings: dict[str, Any] | None = None,
     ) -> bytes:
         # An empty response: a RowBinary reader reads it as no row.
-        self.calls.append(("raw_bytes", sql, dict(params or {})))
+        self.calls.append(("raw_bytes", sql, dict(params or {}), None))
         return b""
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
@@ -363,8 +365,10 @@ async def run_case(case: Case) -> CaseRun:
                 errors.append(message)
                 if is_drive_defect(exc):
                     defects.append(message)
-        for kind, sql, params in ch.calls:
-            rendered.append(Rendered(case.name, case.module, combo, sql, params, kind))
+        for kind, sql, params, external_data in ch.calls:
+            rendered.append(
+                Rendered(case.name, case.module, combo, sql, params, kind, external_data)
+            )
     return CaseRun(case, rendered, errors, defects)
 
 
@@ -428,7 +432,9 @@ def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:
             s = shape_of(r.sql)
             entry = shapes.get(s)
             if entry is None:
-                entry = shapes[s] = Shape(s, masked_head(r.sql), r.sql, r.params)
+                entry = shapes[s] = Shape(
+                    s, masked_head(r.sql), r.sql, r.params, external_data=r.external_data
+                )
             entry.cases.add(r.case)
             entry.modules.add(r.module)
     return shapes
@@ -736,7 +742,9 @@ def check(shapes: dict[str, Shape], client: Any) -> list[Verdict]:
         t0 = time.perf_counter()
         try:
             # Keep an explicit stream FORMAT; query() appends a second FORMAT Native.
-            client.raw_query(f"EXPLAIN QUERY TREE {stmt}", parameters=params)
+            client.raw_query(
+                f"EXPLAIN QUERY TREE {stmt}", parameters=params, external_data=entry.external_data
+            )
             out.append(Verdict(s, cls, True, ms=(time.perf_counter() - t0) * 1000))
         except Exception as exc:  # noqa: BLE001 — the message is the finding
             out.append(Verdict(s, cls, False, str(exc)[:400], (time.perf_counter() - t0) * 1000))

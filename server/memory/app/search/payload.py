@@ -14,7 +14,8 @@ from typing import Any, NamedTuple
 from server.core import label_scope, pg
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
-from server.core.naming import SENTINEL
+from server.core.hashing import hash_text
+from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -649,13 +650,15 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
 
 def _note_served(h: Any, read: Any) -> None:
     """The answer now carries the text of the row `read`, read after the legs: the hit's
-    receipt names that row's revision, not the search document's. A governed hit has no
-    read here: the term leg noted the copy its text came from."""
+    receipt names that row's revision, not the search document's, and a later page serves
+    the hit only while its head holds that row's content. A governed hit has no read here:
+    the term leg noted the copy its text came from."""
     if isinstance(read, _Copy):
-        h._row_version = read.version
+        h._row_version, h._guidance_content_sha256 = read.version, read.sha256
         note_memory(read.namespace, str(h.memory_key), version=read.version, sha256=read.sha256)
     elif read is not None:
         h._row_version = int(getattr(read, "version", 0) or 0)
+        h._guidance_content_sha256 = hash_text(getattr(read, "content_sha256", ""))
         note_row(read)
 
 
@@ -713,13 +716,15 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
-    oldest link whose evidence row the request's scope admits. Two keyed reads."""
+    oldest link whose evidence row the request's scope admits. Two keyed reads. A labelled
+    row is named by the shadow it is stored in, and read under its target's scope, which
+    admits only the label sets the request holds there."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
     in_scope = scope_and(request_scope(), params)
     by_key, by_id, _ = memory_terms(hits, input, params)
-    held = await label_scope.scope(input.org, namespaces)
+    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
     # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
     # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
     # a tombstone re-insert; FINAL still merges every selected granule across parts and reads

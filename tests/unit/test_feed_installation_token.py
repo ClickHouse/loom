@@ -171,6 +171,8 @@ def env(monkeypatch, keys, tmp_path, caplog):
     ch.on("FROM feed_comments FINAL", [])
     # The record ignores no label and no login.
     ch.on("FROM feed_filters FINAL", [])
+    # The record follows no source's retention.
+    ch.on("FROM feed_retention FINAL", [])
 
     @asynccontextmanager
     async def fence(name, **kwargs):
@@ -403,11 +405,11 @@ async def test_a_record_ahead_of_the_build_is_refused(env):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, 8])
 async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version):
     """Fails when `init` leaves an older record's version, writes the marker before a
     table, or rewrites a record that is current."""
-    assert app.SCHEMA_VERSION == 7
+    assert app.SCHEMA_VERSION == 8
     env.version = version
     events = []
 
@@ -429,10 +431,10 @@ async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version)
     monkeypatch.setattr(app.store, "owner", lambda ch: _owner(env))
     monkeypatch.setattr(app.store, "repositories", AsyncMock(return_value=[]))
     await app.initialize(ch, "team", OWNER)
-    marker = ("feed_owner", 7)
-    assert events.count(marker) == int(version != 7)
-    assert env.version == 7 and await app.require_owner(ch, "team", OWNER) == 7
-    if version != 7:
+    marker = ("feed_owner", 8)
+    assert events.count(marker) == int(version != 8)
+    assert env.version == 8 and await app.require_owner(ch, "team", OWNER) == 8
+    if version != 8:
         assert events[-1] == marker and len(events) == len(app.store.statements()) + 1
 
 

@@ -16,7 +16,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, SparseEnvelope
 from server.memory.domain.stewardship import (
     MAX_INTERVAL_DAYS,
     MAX_ITEMS,
@@ -176,7 +176,7 @@ class StewardshipGetInput(_Target, ReplyResume, PerItemInput, AudienceInput):
     """One target's assignment, state and newest reviews."""
 
 
-class StewardshipGetOutput(AudienceEcho):
+class StewardshipGetOutput(SparseEnvelope, AudienceEcho):
     # False for a target that was never assigned.
     found: bool
     item: StewardshipItem | None = None

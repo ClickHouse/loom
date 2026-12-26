@@ -198,6 +198,7 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "namespace.worklist",  # served rows carry no user or session to narrow the counts by
         "namespace.findings_history",  # a stored count has no user or session to narrow by
         "namespace.tune_apply",  # the guide and the categories are the whole namespace's
+        "namespace.remove_category",  # a category is the whole namespace's, as its links are
         "knowledge.suites.get",  # a suite row carries no user: a case is the namespace's
         "knowledge.suites.list",
         "knowledge.suites.publish",
@@ -721,22 +722,22 @@ def test_a_conflict_verdict_names_only_peers_inside_the_scope() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_two_asks_filtered_to_different_users_never_share_a_precedent() -> None:
+async def test_two_asks_filtered_to_different_users_never_share_a_precedent() -> None:
     from server.memory.api.models_ask import MemoryAskInput
     from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import settings
 
     set_current_auth(None)
 
-    def shape(**kw: Any) -> str:
-        return ask_shape_sha256(
+    async def shape(**kw: Any) -> str:
+        return await ask_shape_sha256(
             MemoryAskInput(org="o", namespace="n", agent="a", query="who holds the key?", **kw),
             settings,
         )
 
-    assert shape(user_id="u1") != shape(user_id="u2")
-    assert shape(user_id="u1") != shape()
-    assert shape() == shape(user_id="-")
+    assert await shape(user_id="u1") != await shape(user_id="u2")
+    assert await shape(user_id="u1") != await shape()
+    assert await shape() == await shape(user_id="-")
 
 
 async def test_the_review_badge_counts_are_cached_per_scope() -> None:

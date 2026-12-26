@@ -216,8 +216,11 @@ function unseal(dir) {
  * "last" runs the Codex switch writer (loom-session-switch) before or after
  * the prompt's other hooks, instead of beside them; `transcript` false names
  * no transcript, so the hooks read the turn journal; `seed({home, tmp, sid})`
- * runs before the first hook, to set up the session's client state;
- * `mirrored` names the ops whose answers carry the per-item flag.
+ * runs before the first hook, to set up the session's client state, and
+ * before `env` is read, so it may add to it;
+ * `mirrored` names the ops whose answers carry the per-item flag;
+ * `loomCall` ({tool, input, response}) is a Loom tool call the agent makes in the
+ * first prompt, after its other calls; `source` is SessionStart's.
  * Resolves to {ops, requests, rounds, startText, promptContext,
  * promptContexts, outputs}: the distinct ops the stub received, sorted,
  * without the health probe; every request as {op, raw, method, auth, read}, its
@@ -245,6 +248,8 @@ export async function runSession({
   transcript = true,
   seed = () => {},
   mirrored = [],
+  loomCall = null,
+  source = "startup",
 } = {}) {
   if (codex) plugin = path.join(PLUGIN, "..", "codex-plugin");
   const read = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
@@ -334,7 +339,7 @@ export async function runSession({
             });
           })
         : Promise.resolve();
-    const [start] = await Promise.all([fire("SessionStart", { source: "startup" }), connected]);
+    const [start] = await Promise.all([fire("SessionStart", { source }), connected]);
     const file = path.join(box.cwd, "src", "app.py");
     const contextOf = (done) =>
       done
@@ -368,6 +373,7 @@ export async function runSession({
         { command: "python3 -m pytest tests/test_app.py -q", description: "run the tests" },
         { stdout: "1 passed in 0.01s\n", stderr: "", interrupted: false },
       );
+      if (loomCall && r === 0) await call("loom", loomCall.tool, loomCall.input, loomCall.response);
       const reply = r ? `Reply ${r + 1}: done.` : "f1 now returns its index plus one, and the tests pass.";
       line({
         type: "assistant",

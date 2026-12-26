@@ -33,7 +33,7 @@ from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import (
     SLACK_ITEM_TYPES,
-    UID_KINDS,
+    USER_ID_KINDS,
     Participant,
     Turn,
     TurnMap,
@@ -58,9 +58,9 @@ CHAT_KIND = "slack"
 # theirs by user id, `github:id:<n>`, which no login spells (a login holds no `:`).
 CODE_HOST_KIND = "github"
 # The kinds an upstream id given to a preview may be of: those whose items key their
-# authors by one (`discussion.UID_KINDS`) but the chat, whose member ids are given as chat
-# member ids.
-UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
+# authors by a user id (`discussion.USER_ID_KINDS`). The chat kind's member ids are given
+# as chat member ids.
+UPSTREAM_KINDS = USER_ID_KINDS
 # The name a document lists the person's turns that carry no label under (a wiki block's
 # turn names no speaker), and a participant entry of theirs with no name and no turn: a
 # selection keeps or leaves them as it does a name, so a listed document always has one.
@@ -565,6 +565,12 @@ def turn_body(text: str, turn: Turn) -> str:
     return body[len(head) :] if turn.speaker and body.startswith(head) else body
 
 
+def turn_bodies(text: str, turn_map: TurnMap, turn_ids: Iterable[int]) -> list[str]:
+    """The words of each turn of `turn_map` among `turn_ids` (a match's), in turn order."""
+    mine = set(turn_ids)
+    return [turn_body(text, t) for t in turn_map.turns if t.turn_id in mine]
+
+
 def turn_sha256(label: str, body: str) -> str:
     """A turn's hash: its speaker and its words, spacing and case ignored."""
     return sha256_value([_TURN_HASH_VERSION, normalize_name(label), refusals.tokens(body)])
@@ -691,9 +697,13 @@ def basis_of(
     """Why a derived row is the person's: "quotes" when one of its texts holds a run of
     the person's words in its sources (`run_hashes`, keyed by `org` as a preview record
     keeps them, so another org's runs never match), else "names" when a text names the
-    person, else None: the row is kept and not listed."""
-    if run_hashes and not text_run_hashes(org, texts).isdisjoint(run_hashes):
-        return "quotes"
+    person, else None: the row is kept and not listed. One text tokenized and one window
+    hashed at a time, until the first that meets `run_hashes`."""
+    if run_hashes:
+        prefix = _run_prefix(org)
+        windows = (w for t in texts for w in _windows(refusals.tokens(t)))
+        if any(sha256_text(prefix + " ".join(w)) in run_hashes for w in windows):
+            return "quotes"
     return "names" if names_person(texts, needles) else None
 
 
@@ -1143,6 +1153,7 @@ __all__ = [
     "selection_hash",
     "text_run_hashes",
     "turn_bases",
+    "turn_bodies",
     "turn_body",
     "turn_sha256",
     "upstream_id_of",

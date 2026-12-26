@@ -6,6 +6,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   DELIVERY_LIMIT,
+  ERASURE_NOTICE,
   WEBHOOK_EVENTS,
   listWebhookDeliveries,
   listWebhooks,
@@ -93,7 +94,7 @@ export function WebhooksSection({ unavailable = null }: { unavailable?: string |
             Webhooks
           </h2>
           <p className="text-xs text-text-muted mt-0.5">
-            A URL Loom tells when a memory here is written, changed or deleted.
+            Notify a service when a memory changes. Choose which events to send, or limit writes and revisions to a tag.
           </p>
         </div>
         <Unavailable reason={unavailable}>
@@ -110,12 +111,16 @@ export function WebhooksSection({ unavailable = null }: { unavailable?: string |
         {!error && !!hooks?.length && (
           <ul className="divide-y divide-border">
             {hooks.map((h) => (
-              <li key={h.webhook_id} className="flex items-center gap-3 py-2">
-                <div className="min-w-0 flex-1">
-                  <div className="font-mono text-sm truncate">{h.url}</div>
+              <li key={h.webhook_id} className="flex flex-wrap items-center gap-3 py-2">
+                <div className="min-w-0 basis-full [overflow-wrap:anywhere] sm:flex-1">
+                  <div className="font-mono text-sm">{h.url}</div>
                   <div className="text-xs text-text-muted">
-                    {h.events.length === WEBHOOK_EVENTS.length ? "every event" : h.events.join(", ")} · secret{" "}
-                    <span className="font-mono">{h.secret_ref}</span>
+                    {h.require_tag && (
+                      <div>
+                        Only with tag <code>{h.require_tag}</code>
+                      </div>
+                    )}
+                    {eventsWords(h.events)} · secret <span className="font-mono">{h.secret_ref}</span>
                   </div>
                 </div>
                 {!h.secret_present && <Badge text="Secret not set" state="warning" size="sm" />}
@@ -161,9 +166,14 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
   const [url, setUrl] = useState("");
   const [secretRef, setSecretRef] = useState("");
   const [events, setEvents] = useState<Set<WebhookEvent>>(() => new Set(WEBHOOK_EVENTS));
+  const [filtered, setFiltered] = useState(false);
+  const [tag, setTag] = useState("");
+  const offered = ALL_EVENTS.filter((e) => !filtered || e === "memory.written" || e === "memory.revised");
+  const selected = offered.filter((e) => events.has(e));
+  const validTag = /^\S{1,128}$/u.test(tag.trim());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ready = url.trim() !== "" && secretRef.trim() !== "" && events.size > 0 && !busy;
+  const ready = url.trim() !== "" && secretRef.trim() !== "" && selected.length > 0 && (!filtered || validTag) && !busy;
 
   const toggle = (e: WebhookEvent, on: boolean) =>
     setEvents((cur) => {
@@ -182,7 +192,7 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
         identity,
         url.trim(),
         secretRef.trim(),
-        WEBHOOK_EVENTS.filter((e) => events.has(e)),
+        filtered ? { types: selected, require_tag: tag.trim() } : selected,
       );
       toast("Webhook added", "ok");
       onClose(true);
@@ -211,13 +221,44 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
           />
           <p className="text-xs text-text-muted">
             The name of the server's environment variable that holds the signing secret, never the secret itself:{" "}
-            <span className="font-mono">{webhookSecretPrefix(identity.org)}</span> and then letters and digits.
+            <span className="font-mono [overflow-wrap:anywhere]">{webhookSecretPrefix(identity.org)}</span> and then
+            letters and digits.
           </p>
+          <Checkbox
+            label="Only send events for a specific tag"
+            checked={filtered}
+            onCheckedChange={(enabled) => setFiltered(enabled === true)}
+          />
+          {filtered && (
+            <div className="space-y-1">
+              <TextField
+                id="webhook-tag"
+                label="Required tag"
+                placeholder="share-with-team"
+                value={tag}
+                onChange={setTag}
+              />
+              <p className="text-xs text-text-muted">
+                A matching write or revision sends the key, version and other metadata. The receiver gets no memory text
+                or tags. Removing the tag stops future events. Queued events can still arrive.
+              </p>
+              {tag && !validTag && (
+                <p role="alert" className="text-sm text-error">
+                  Enter one tag of up to 128 characters without spaces.
+                </p>
+              )}
+            </div>
+          )}
           <fieldset className="space-y-2">
             <legend className="text-sm text-text mb-1">Events</legend>
-            {WEBHOOK_EVENTS.map((e) => (
+            {offered.map((e) => (
               <Checkbox key={e} label={e} checked={events.has(e)} onCheckedChange={(c) => toggle(e, c === true)} />
             ))}
+            {!filtered && (
+              <p className="m-0 text-xs text-text-muted">
+                {ERASURE_NOTICE} tells the owner of a table or push source that an erasure removed documents of it.
+              </p>
+            )}
           </fieldset>
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
@@ -232,6 +273,18 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
       </form>
     </Modal>
   );
+}
+
+// Every event a webhook may take: the memory events, checked by default, then the notice.
+const ALL_EVENTS: readonly WebhookEvent[] = [...WEBHOOK_EVENTS, ERASURE_NOTICE];
+
+/** A webhook's events in words: "every event" for all of them, "every memory event" for
+ *  the memory events alone. */
+function eventsWords(events: WebhookEvent[]): string {
+  const memory = WEBHOOK_EVENTS.every((e) => events.includes(e));
+  if (memory && events.length === WEBHOOK_EVENTS.length) return "every memory event";
+  if (memory && events.length === WEBHOOK_EVENTS.length + 1) return "every event";
+  return events.join(", ");
 }
 
 const DELIVERY_STATE: Record<WebhookDelivery["status"], BadgeState> = {

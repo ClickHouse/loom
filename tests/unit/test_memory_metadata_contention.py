@@ -15,6 +15,7 @@ from server.memory.app import lock, verify
 from server.memory.store import rows
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
+from tests.unit.ch_fake import write_attempt
 from tests.unit.claims_fake import keys_one_by_one, lease_rows
 from tests.unit.test_memory_verify import _row
 from tests.unit.test_procedure_contention import _answered
@@ -315,8 +316,10 @@ async def test_uncertain_insert_keeps_every_key_fenced(memory_insert_keeper: Any
 
     class LostAnswer(Replica):
         async def insert(self, *args: Any, **kw: Any) -> None:
-            await super().insert(*args, **kw)
-            raise TimeoutError("the insert may have landed")
+            # A send the client counts: a write that failed with none releases its fences.
+            with write_attempt():
+                await super().insert(*args, **kw)
+                raise TimeoutError("the insert may have landed")
 
     with pytest.raises(TimeoutError):
         await insert_memory_versions(batch, ch=LostAnswer(table))

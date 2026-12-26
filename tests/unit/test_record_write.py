@@ -15,6 +15,7 @@ import pytest
 
 from server.auth import namespace_labels
 from server.core import ch, grant_cache, set_ids
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.errors import DerivationPendingError
 from server.memory.app import labels
 from server.memory.domain.labels import LabelSet
@@ -23,7 +24,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.schema_ddl import column_names
 
 ORG = "acme"
-WAITED = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+WAITED = sequential_quorum_insert_settings()
 NOW = datetime(2026, 3, 2, 9, 30)
 # When the row a write stores again was first stored, or counted.
 EARLIER = datetime(2026, 1, 5, 8, 0)
@@ -166,6 +167,8 @@ async def test_a_set_and_a_removal_are_each_one_waited_insert(store: _CH) -> Non
         "first_at": NOW,
         "actor": "sa:x",
         "removed": 0,
+        "item_set_id": 0,
+        "item_count": 0,
     }
     (removal,) = next(rows for t, rows, _ in store.inserts if t == "loom.label_removals")
     assert removal == {

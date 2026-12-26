@@ -60,6 +60,8 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_API_KEY",
         "LOOM_API_KEY_FILE",
         "LOOM_AUDIENCE",
+        # What the coding-agent plugins' own reads ask of per-item content.
+        "LOOM_AUTOMATIC_PER_ITEM",
         "LOOM_AUTO_RUN",
         "LOOM_BASE_URL",
         "LOOM_BIND_PORT",
@@ -103,6 +105,8 @@ NON_SETTINGS_ENV = frozenset(
         # The run a commit names in its Loom-Run trailer, read by the `loom git-hook` block.
         "LOOM_RUN_ID",
         "LOOM_SESSION_PROTECTION",
+        # The plugins' session rule root, which their session start sets in the session's shell.
+        "LOOM_SESSION_PROTECTION_ROOT",
         "LOOM_SETTINGS_FILE",
         "LOOM_SHIP_TOKEN",
         "LOOM_SHUNT_READ_CAP",

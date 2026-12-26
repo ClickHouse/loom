@@ -217,9 +217,9 @@ async def test_the_turn_s_listing_lets_each_attendee_read_the_meeting(
         got = await w.post(attendee, "knowledge.get", {"source_uri": meeting})
         assert got["found"] and w.word in json.dumps(got)
         assert await w.found(outsider) == []
+        # The whole answer, so no field of it tells the copy exists.
         hidden = await w.post(outsider, "knowledge.get", {"source_uri": meeting})
-        assert hidden["found"] is never_written["found"] is False
-        assert w.word not in json.dumps(hidden)
+        assert hidden == never_written and hidden["found"] is False
 
         # A turn whose start is past the bound vouches for nothing the reads accept.
         monkeypatch.setattr(source_sync_recording, "datetime", _Behind)

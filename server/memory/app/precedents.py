@@ -17,8 +17,9 @@ lives in `server.memory.store.ask_precedents`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.memory.app import after_write
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
@@ -30,9 +31,13 @@ from server.memory.domain.precedents import (
     local_evidence,
     marks_block,
     merge,
+    outside_scopes,
     validity,
     window_identity,
 )
+
+if TYPE_CHECKING:
+    from server.core.label_scope import LabelScope
 
 log = logging.getLogger(__name__)
 
@@ -52,9 +57,13 @@ async def reuse(
     shape_sha256: str = "",
     max_age_hours: int = 0,
     retrieved_at: datetime | None = None,
+    held_out: bool = False,
 ) -> Precedent | None:
     """The stored precedent for `key` if the fresh `window` is byte-identical
-    to the evidence it was written from; None on any miss or any error. A hit
+    to the evidence it was written from; None on any miss or any error. When `held_out`
+    (the ask's pool holds probationary rows out), a window key one of whose rows probation
+    holds is a miss: the fresh window may hold another identity's row at that key, where
+    the stored answer read the held one (`evidence_for`). A hit
     is recorded as a reuse (fire-and-forget) and, when `retrieved_at` is
     given, moves the row's retrieval time up to this retrieval: the window
     was just proven unchanged as of now, so the next ask can take the fast
@@ -69,7 +78,7 @@ async def reuse(
             return None
         idents = window_identity(window, namespace)
         local = local_evidence(window)
-        fresh = merge(await repo.evidence_for(org, idents), local)
+        fresh = merge(await repo.evidence_for(org, idents, hold_unattested=held_out), local)
     except Exception as e:  # noqa: BLE001 — a precedent read never blocks an answer
         log.warning("memory.ask precedent lookup failed (open): %s", e)
         return None
@@ -98,12 +107,18 @@ async def fast_reuse(
     namespace: str,
     shape_sha256: str = "",
     max_age_hours: int = 1,
+    targets: Iterable[str] = (),
+    held_out: bool = False,
 ) -> Precedent | None:
     """The stored precedent for `key`, served BEFORE retrieval, when the row is
-    eligible, no plane any of its namespaces reads has been written since its window was
-    retrieved, the blacklist has not changed, and every memory row it cites is still
-    live with the same hash. None on any miss or any error; the caller then retrieves
-    and takes the post-retrieval precedent path, which may still serve the same row.
+    eligible, no plane any of its namespaces reads (`targets`, the ones the key read,
+    beside `namespace`) has been written since its window was retrieved, the blacklist
+    has not changed, and every memory row it cites is still live with the same hash.
+    When `held_out` (the ask's pool holds probationary rows out), a window key one of whose
+    rows probation holds is a miss too: a build or a run that held out fewer rows may have
+    written that answer from a row this ask's synthesis may not read.
+    None on any miss or any error; the caller then retrieves and takes the
+    post-retrieval precedent path, which may still serve the same row.
     Always None under the Postgres authority: the marks and the evidence are ClickHouse's,
     which can trail a delete or a label the authority holds."""
     import asyncio
@@ -127,7 +142,7 @@ async def fast_reuse(
         if any(k.startswith(DEFINITION_KEY_PREFIX) for _, k in prec.evidence.hashes):
             log.debug("memory.ask precedent fast miss %s: definition", key[:12])
             return None
-        nss = fast_namespaces(prec, namespace)
+        nss = fast_namespaces(prec, namespace, targets)
         marks = await marks_repo.last_writes(org, nss)
         blacklist_at = await marks_repo.blacklist_updated_at()
         why = marks_block(prec, marks, namespaces=nss, blacklist_at=blacklist_at)
@@ -139,7 +154,12 @@ async def fast_reuse(
         # key to re-read; their planes are covered by the marks above.
         idents = [(ns, k) for ns, k in prec.evidence.hashes if not ns.startswith("#")]
         local = Evidence({i: h for i, h in prec.evidence.hashes.items() if i[0].startswith("#")})
-        fresh = merge(await repo.evidence_for(org, idents) if idents else Evidence({}), local)
+        read = (
+            await repo.evidence_for(org, idents, hold_unattested=held_out)
+            if idents
+            else Evidence({})
+        )
+        fresh = merge(read, local)
     except Exception as e:  # noqa: BLE001 — a precedent read never blocks an answer
         log.warning("memory.ask precedent fast lookup failed (open): %s", e)
         return None
@@ -167,16 +187,25 @@ def schedule_store(
     window: list[Any],
     synth_model: str = "",
     retrieved_at: datetime | None = None,
+    scopes: Mapping[str, LabelScope] | None = None,
 ) -> None:
     """Write the answer as a precedent, off the request path. The window is
     hashed NOW, after the answer; a memory edited between retrieval and this
     read leaves a hash the next lookup will not match, which is the safe
-    direction. Nothing is stored when any window row is unhashed."""
+    direction. Nothing is stored when any window row is unhashed, or when the
+    window holds a row the scopes the key was hashed from (`scopes`, by target;
+    None keys `namespace` alone) leave out: a row of another target, or a labelled
+    row whose shadow or label set they do not read (`outside_scopes`)."""
     from server.memory.store import ask_precedents as repo
 
+    if not (answer or "").strip():
+        return
+    if why := outside_scopes(window, scopes, namespace):
+        log.debug("memory.ask precedent not stored: its key's scopes leave out %s", why)
+        return
     idents = window_identity(window, namespace)
     local = local_evidence(window)
-    if (not idents and not local.hashes) or not (answer or "").strip():
+    if not idents and not local.hashes:
         return
 
     async def _bg() -> None:

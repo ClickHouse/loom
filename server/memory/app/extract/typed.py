@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Mapping
 from typing import TypeGuard
 
@@ -75,13 +76,18 @@ def _coerce_field(value: object, type_name: str) -> str | int | float | bool:
             raise ValueError("bool is not integer")
         if not isinstance(value, (int, float, str)):
             raise ValueError(f"cannot coerce {type(value).__name__} to integer")
+        if isinstance(value, float) and math.isfinite(value) and not value.is_integer():
+            raise ValueError("a number with a fraction is not an integer")
         return int(value)
     if type_name == "number":
         if isinstance(value, bool):
             raise ValueError("bool is not number")
         if not isinstance(value, (int, float, str)):
             raise ValueError(f"cannot coerce {type(value).__name__} to number")
-        return float(value)
+        number = float(value)
+        if not math.isfinite(number):  # JSON reads 1e999 as infinity, and `NaN` as itself
+            raise ValueError("not a finite number")
+        return number
     if type_name == "boolean":
         if isinstance(value, bool):
             return value

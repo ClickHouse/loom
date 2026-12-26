@@ -267,9 +267,22 @@ async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
 
     ch = Counts()
     left = await instance_export._left_behind(ch, ["o"], {"o": ["n"]})
-    assert "loom.conflict_allowlist" not in ch.sql[-1] and "loom.shared FINAL" not in ch.sql[-1]
-    # One statement per moved table: the blocks', the tasks', the pairs', the shared heads'
-    # and the record schemas'.
+    (legs,) = [sql for sql in ch.sql if "UNION ALL" in sql]
+    for table in (
+        "loom.conflict_allowlist",
+        "loom.shared FINAL",
+        "loom.knowledge_suites",
+        "loom.learnings_queue",
+        "loom.corrections",
+        "loom.knowledge_reports",
+        "loom.context_blobs",
+        "loom.org_model_calls",
+        "loom.org_retention",
+    ):
+        assert table not in legs, table
+    # One statement per moved table: the blocks', the tasks', the pairs', the shared heads',
+    # the record schemas', the suites', the learnings', the corrections', the reports', the
+    # offloads', and the org's model-call switch and default retention.
     tables = [sql.split(" FROM ")[1].split()[0] for sql, _ in store.statements]
     assert tables == [
         "loom.working_memory",
@@ -277,13 +290,32 @@ async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
         "loom.conflict_allowlist",
         "loom.shared_current",
         "loom.record_schemas",
+        "loom.suite_revisions",
+        "loom.learning_candidates",
+        "loom.corrections",
+        "loom.knowledge_reports",
+        "loom.context_offloads",
+        "loom.org_model_calls",
+        "loom.org_retention",
     ]
     assert all(args == (["o"], ["o/n", "o/"]) for _, args in store.statements)
+    # An org's own row has no namespace: it is counted under ''.
+    for sql, _ in store.statements[-2:]:
+        assert "SELECT org, ''::text AS namespace, count(*)" in sql, sql
+        assert "org || '/' || ''::text = ANY($2::text[])" in sql, sql
+        assert sql.endswith("GROUP BY org"), sql
     assert [(r["kind"], r["n"]) for r in left["rows"]] == [
         ("conflict_allowlist", 3),
+        ("context_offloads", 3),
         ("conversations", 1),
+        ("corrections", 3),
+        ("knowledge_reports", 3),
+        ("learnings", 3),
         ("memory_schemas", 3),
+        ("model_calls_off", 3),
+        ("org_retention", 3),
         ("shared", 3),
+        ("suites", 3),
         ("tasks", 3),
         ("working_memory", 3),
     ]

@@ -84,6 +84,44 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
+def listing_counts(listing: Mapping[str, Any], generation: str | None) -> bool:
+    """Whether a source's listing counts for its copies: a crawl's (`generation`, its
+    current one) only of that generation, any other source's always."""
+    return generation is None or listing.get("crawl_generation") == generation
+
+
+def copy_bound(src: KnowledgeSource) -> int:
+    """The seconds a copy of `src`, a source assigned to a worker subject, stays current
+    after its own list's `checked_at`. AssignedSourceRefused for a registration that does
+    not decode."""
+    config, _items = decode_assigned_source(src)
+    return assigned_bound_s(config)
+
+
+def copy_current(
+    access: AccessList, *, listing_started: datetime | None, bound_s: int | None, at: datetime
+) -> bool:
+    """Whether a copy's evidence is within its source's bound at `at`: a copy of a source
+    assigned to a worker subject (`bound_s`) while its own list was read within that
+    bound, any other while its source's counted listing started within the permission
+    bound."""
+    if bound_s is not None:
+        return access_list.fresh(access, bound_s=bound_s, now=at)
+    return fresh(listing_started, at, settings.knowledge_source_acl_stale_seconds)
+
+
+async def evidence_rows(
+    org: str, pairs: Sequence[tuple[str, str]]
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str], store.ReadHead]]:
+    """The stored rows a copy's access evidence is read from, for its `(namespace,
+    source_uri)`: each head's row under the Postgres authority, with the heads, and each
+    copy's newest row otherwise, with no heads."""
+    if pg.enabled():
+        heads = await store.heads(org, list(pairs))
+        return [h.row for h in heads.values()], heads
+    return await store.metadata(org, list(pairs)), {}
+
+
 # One access list of a mirrored source's copies: (mirror, source id, the stored list).
 AccessSet = tuple[str, str, str]
 
@@ -196,11 +234,13 @@ class ReadPlan:
     # of the discovery scope: their copies are served to no one, and `count_stale`
     # counts them from one bounded read beside each discovery statement.
     stale_sources: dict[tuple[str, str], str] = field(default_factory=dict)
-    # For a read that counts what the request's per-item scope leaves out when it serves
-    # no item (`prepare`'s `counts_left_out`), the sources the plan would serve, as
-    # `sources`. Out of the discovery scope: their copies are served to no one, and
-    # `source_search.count_left_out` counts those the reader's access admits
-    # (`check_left_out`) as a search that served them would gather them.
+    # For a read that counts what the request's per-item scope leaves out (`prepare`'s
+    # `counts_left_out`): when the scope serves no item, the sources the plan would serve,
+    # as `sources`; under a scope a collection limit clamps, the sources of each
+    # collection whose limit refuses the caller (`_clamp`). Out of the discovery scope:
+    # their copies are served to no one, and `source_search.count_left_out` counts those
+    # the reader's access admits (`check_left_out`) as a search that served them would
+    # gather them.
     left_out_sources: dict[tuple[str, str], str] = field(default_factory=dict)
     # Prepared for a read that counts what the request's per-item scope leaves out
     # (`prepare`'s `counts_left_out`): only its reads mark the request counted (`counting`).
@@ -305,10 +345,13 @@ class ReadPlan:
         of `at` (now by default). A copy a worker uploaded is current while its own list
         was read within its source's bound."""
         at = at or now()
-        if not self.listing_current(item.namespace, item.source_id, at=at):
-            return False
-        bound = self.document_bounds.get((item.namespace, item.source_id))
-        if bound is not None and not access_list.fresh(item.access, bound_s=bound, now=at):
+        key = (item.namespace, item.source_id)
+        if not copy_current(
+            item.access,
+            listing_started=self.listing_starts.get(key),
+            bound_s=self.document_bounds.get(key),
+            at=at,
+        ):
             return False
         return self._admits(item, at=at)
 
@@ -578,20 +621,34 @@ class ReadPlan:
                 coverage_tally.add_withheld("acl_stale", [_address(item)])
         return out
 
+    def _due(self, item: Admitted, at: datetime) -> RecheckAge | None:
+        """The recheck age of the copy's source when the copy is past it at `at`; None
+        while it is within it, or for a source that sets none. A synced copy's list carries
+        no time of its own, so its age is its source's last listing start."""
+        evidence = AccessEvidence.from_admitted(item)
+        key = (evidence.namespace, evidence.source_id)
+        age = self.recheck_ages.get(key)
+        if age is None or fresh(self.listing_starts.get(key), at, age.seconds):
+            return None
+        return age
+
+    def past_age(self, item: Admitted, *, at: datetime | None = None) -> bool:
+        """Whether an admitted copy is past its source's recheck age at `at` (now by
+        default): only a live recheck (`confirm`) serves it, so a read that asks no source
+        treats it as not admitted."""
+        return self._due(item, at or now()) is not None
+
     async def _past_age(
         self, items: list[Admitted]
     ) -> tuple[dict[coverage_tally.Address, Admitted], set[coverage_tally.Address]]:
-        """Of `items`, the copies past their source's recheck age: those its source can be
-        asked about, by address, and the addresses of the rest. A synced copy's list
-        carries no time of its own, so its age is its source's last listing start."""
+        """Of `items`, the copies past their source's recheck age (`_due`): those its source
+        can be asked about, by address, and the addresses of the rest."""
         at, asks = now(), permission_recheck.asks(self._auth)
         askable: dict[coverage_tally.Address, Admitted] = {}
         unaskable: set[coverage_tally.Address] = set()
         for item in items:
-            evidence = AccessEvidence.from_admitted(item)
-            key = (evidence.namespace, evidence.source_id)
-            age = self.recheck_ages.get(key)
-            if age is None or fresh(self.listing_starts.get(key), at, age.seconds):
+            age = self._due(item, at)
+            if age is None:
                 continue
             if asks and await self._answers(age, _address(item)[1]):
                 askable[_address(item)] = item
@@ -689,12 +746,7 @@ class ReadPlan:
             return []
         reader = self.reader
         pairs = sorted({(r["namespace"], r["source_uri"]) for r in candidates})
-        heads = await store.heads(self.org, pairs) if pg.enabled() else {}
-        rows = (
-            [h.row for h in heads.values()]
-            if pg.enabled()
-            else await store.metadata(self.org, pairs)
-        )
+        rows, heads = await evidence_rows(self.org, pairs)
         docs = {
             (r["namespace"], r["source_uri"]): r
             for r in rows
@@ -847,10 +899,12 @@ async def org_groups(
     emails: frozenset[str],
     *,
     capped: bool = True,
+    named: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
     """The membership rows of the `wanted` (mirror, source id, group) triples, read in one
     statement with each source's over-cap row unless not `capped` (a bot's read, which no
-    cap names), and the rows `group_cap.admission` judges them as. A source that
+    cap names), and the rows `group_cap.admission` judges them as; with `named`, each row
+    says which of `emails` it names (`store.named_group_members`). A source that
     `declared` holds as declaring `group_evidence: org` reads the org identity source's
     rows instead of its own (`as_declared`): a group entry matches the directory group of
     its stable id, or, where the directory is declared authoritative, one of the groups it
@@ -870,7 +924,8 @@ async def org_groups(
         by_email = await org_store.groups_by_email(org, addresses) if addresses else {}
         routes = evidence_routes(by_org, authoritative, by_email)
         asked = sorted({*asked, *rows_of((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)})
-    rows = await store.group_members(org, asked, emails)
+    read = store.named_group_members if named else store.group_members
+    rows = await read(org, asked, emails)
     declaring = {(t[0], t[1]) for t in by_org}
     return as_declared(rows, routes, declaring), group_rows(wanted)
 
@@ -1051,9 +1106,10 @@ def listing_state(plan: ReadPlan | None, src: KnowledgeSource) -> str:
     return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
 
 
-async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
-    """Read public registration presence after the caller authorizes the namespace."""
-    return bool(await store.active_sources(org, [namespace], workers=_worker_copies()))
+async def has_active_mirrored_sources(org: str, namespaces: Sequence[str]) -> bool:
+    """Whether any of `namespaces` has an active mirrored source, in one read of public
+    registration presence, after the caller authorizes them."""
+    return bool(await store.active_sources(org, list(namespaces), workers=_worker_copies()))
 
 
 def _reads_mirrors(auth: AuthInfo | None, namespaces: Sequence[str]) -> bool:
@@ -1107,10 +1163,12 @@ async def prepare(
     counts when the scope counts, binds the sources it would serve to `left_out_sources`
     without marking the request, which it serves nothing from. A failed read then binds
     none, and the answer names no count. Under a scope a collection limit clamps, the
-    sources of each collection whose limit refuses the caller go to `left_out_sources`
-    the same way (`_clamp`). A request cut to an audience gets the plain plan: a mirrored
-    copy is checked for one reader, never for an audience, so none is read
-    (`note_audience_mirrors`), and the per-item scope leaves none out."""
+    sources of each collection whose limit refuses the caller are served to no one: a
+    read that counts binds them to `left_out_sources` the same way, and a failed read
+    serves no copy and names no count; any other read drops them (`_clamp`). A request
+    cut to an audience gets the plain plan: a mirrored copy is checked for one reader,
+    never for an audience, so none is read (`note_audience_mirrors`), and the per-item
+    scope leaves none out."""
     scope = per_item_scope.current()
     serves = scope.items is per_item_scope.Items.ADMITTED
     plan = ReadPlan(org, keeps_stale=keeps_stale and serves, counts_left_out=counts_left_out)
@@ -1159,28 +1217,38 @@ async def prepare(
         degradations.partial("knowledge", "mirror_unread")
         plan.marked = plan.unread = True
         request_work.mark_mirrored()
+        if scope.clamp and counts_left_out:
+            # The read never learned which collections a limit refuses, so a count it
+            # took would read as exact.
+            per_item_scope.note_uncounted()
     return plan
 
 
 async def _clamp(plan: ReadPlan, scope: per_item_scope.PerItemScope) -> None:
-    """Move to `left_out_sources` each source of `plan` whose collection, the namespace
-    that registers it, sets a limit that refuses the caller (`per_item_scope.refusing`),
-    and name that limit in the answer (`note_clamped`): its copies are served to no one,
-    and a read that counts what the scope leaves out counts those the caller's check
-    admits. Such a source whose listing is stale is dropped from `stale_sources`: no sync
-    would serve its copies. Decided by the sources the plan binds, never by a copy, so the
-    answer is the same whether or not a copy matched. A failed read of the limits raises,
-    and `prepare` then serves no copy."""
+    """Take out of `plan` each source whose collection, the namespace that registers it,
+    sets a limit that refuses the caller (`per_item_scope.refusing`): its copies are
+    served to no one, and such a source whose listing is stale is dropped from
+    `stale_sources`, since no sync would serve its copies. A plan prepared to count what
+    the scope leaves out (`counts_left_out`) binds those sources to `left_out_sources`,
+    to count the copies the caller's check admits, and names the limit in the answer
+    (`note_clamped`); any other plan drops them and names nothing, as its read counts
+    nothing. Decided by the sources the plan binds, never by a copy, so the answer is the
+    same whether or not a copy matched. A failed read of the limits raises, and `prepare`
+    then serves no copy and the answer names no count."""
     collections = sorted({*plan.sources.values(), *plan.stale_sources.values()})
     limits = await per_item_limits.limits_for(plan.org, collections)
-    refused = {ns: per_item_scope.refusing(scope, limits[ns]) for ns in collections}
-    for limit in refused.values():
-        if limit is not None:
+    refused: dict[str, str] = {}
+    for ns in collections:
+        if (limit := per_item_scope.refusing(scope, limits[ns])) is not None:
+            refused[ns] = limit
+    if not refused:
+        return
+    if plan.counts_left_out:
+        for limit in refused.values():
             per_item_scope.note_clamped(limit)
-    for key, collection in list(plan.sources.items()):
-        if refused[collection] is not None:
-            plan.left_out_sources[key] = plan.sources.pop(key)
-    plan.stale_sources = {k: ns for k, ns in plan.stale_sources.items() if refused[ns] is None}
+        plan.left_out_sources |= {k: ns for k, ns in plan.sources.items() if ns in refused}
+    plan.sources = {k: ns for k, ns in plan.sources.items() if ns not in refused}
+    plan.stale_sources = {k: ns for k, ns in plan.stale_sources.items() if ns not in refused}
 
 
 def _bind(plan: ReadPlan) -> None:
@@ -1337,12 +1405,12 @@ async def _assigned_mirror_eligible(
             or source.access != MIRRORED_ACCESS
         ):
             return False
-        config, _items = decode_assigned_source(source)
+        bound = copy_bound(source)
         pinned = plan._assigned_pins.get(key)
         if pinned is not None and pinned.version != source.version:
             return False
         await check_authorized(auth, Role.VIEWER, plan.org, row["namespace"])
-        bounds[key] = assigned_bound_s(config)
+        bounds[key] = bound
         if not plan._scope_frozen:
             plan._assigned_pins[key] = copy.deepcopy(source)
         return True
@@ -1464,12 +1532,11 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         plan.reader = await resolve_reader(plan.org, subject) if subject else None
 
     def admits_listing(r: dict[str, Any]) -> bool:
-        # A listing of a paired source; a crawl's must be of its current generation.
+        # A listing of a paired source, one that counts for it (`listing_counts`).
         key = (r["namespace"], r["source_id"])
-        if key not in pairs:
-            return False
-        generation = crawl_generations.get((pairs[key], r["source_id"]))
-        return generation is None or r.get("crawl_generation") == generation
+        return key in pairs and listing_counts(
+            r, crawl_generations.get((pairs[key], r["source_id"]))
+        )
 
     listed = {(r["namespace"], r["source_id"]): r["started_at"] for r in rows if admits_listing(r)}
     at = now()

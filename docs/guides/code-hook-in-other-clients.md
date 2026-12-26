@@ -112,6 +112,12 @@ Code Mode, so an answer names them as `tools.loom.<tool>`, and a read, search or
 call a Code Mode program makes is only observed: a refusal would reach the program, not
 the model.
 
+The hook's index lookups are reads it makes on its own: each asks per-item content as
+`LOOM_AUTOMATIC_PER_ITEM` says, else `automatic_per_item` in `~/.loom/config.json`, else
+`own`, with the header `X-Loom-Read: automatic`. Once an answer serves per-item content,
+the hook sends nothing more from that session
+([per-item content in automatic reads](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)).
+
 ## What is recorded
 
 Code lookups, and the paths and line ranges of the local reads and searches the hook

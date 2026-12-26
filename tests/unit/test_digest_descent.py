@@ -137,8 +137,9 @@ def test_set_questions_are_detected_and_single_facts_are_not() -> None:
     assert MemoryAskInput(org="o", namespace="n", agent="*", query="q").set_window is None
 
 
-async def test_a_descended_row_carries_its_version(monkeypatch) -> None:
-    # the folds pick a writer's newest row of a key by version
+async def test_a_descended_row_carries_its_version_and_class(monkeypatch) -> None:
+    # the folds pick a writer's newest row of a key by version; a row that stores no class
+    # is fenced as copied text
     import server.core.ch as ch_mod
     from server.memory.app.search.digest_descent import _run_digest_descent
 
@@ -162,9 +163,12 @@ async def test_a_descended_row_carries_its_version(monkeypatch) -> None:
         actual_work={},
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     await _run_digest_descent(ctx)
-    assert [h.version for h in ctx.all_hits[1:]] == [9]
+    assert [(h.version, h.source_class, h.verified) for h in ctx.all_hits[1:]] == [
+        (9, "imported", False)
+    ]
 
 
 async def test_a_descended_row_without_dates_is_served_undated(monkeypatch) -> None:
@@ -188,6 +192,7 @@ async def test_a_descended_row_without_dates_is_served_undated(monkeypatch) -> N
         actual_work={},
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     await _run_digest_descent(ctx)
     assert [(h.temporal_anchor, h.valid_at) for h in ctx.all_hits[1:]] == [
@@ -231,6 +236,7 @@ async def test_descent_skips_a_promoted_row_already_pooled(monkeypatch) -> None:
         actual_work={},
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     await _run_digest_descent(ctx)
     assert ctx.all_hits == [digest, passage]

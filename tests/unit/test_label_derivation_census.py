@@ -43,6 +43,10 @@ CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
 # take the label columns their caller computed. A statement at module level is listed
 # under the name it is assigned to.
 SITES: dict[tuple[str, str], str] = {
+    ("server/core/schema/prechecks.py", "FILL_COPY"): (
+        "carry:the copy rows an upgrade writes for the chunk rows a store from before the "
+        "copy holds, selected from those rows with their label columns"
+    ),
     ("server/identity/store/skills.py", "insert_rows"): (
         "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
         "first three are listed in UNLABELLED, and skill.delete rewrites a row it read with "
@@ -160,6 +164,15 @@ _COMPOSITE = (
 NOT_STORING: dict[str, str] = {
     "admin.users": _READS,
     "assistant.ask": "answers from reads and stores no row of a labelled table",
+    "assistant.feedback.close": (
+        "stores the closed copy of a viewer's label on an answer in loom.answer_feedback, "
+        "which the table census lists unlabelled"
+    ),
+    "assistant.feedback.list": _READS,
+    "assistant.feedback.submit": (
+        "stores a viewer's label and note on an answer in loom.answer_feedback, which the "
+        "table census lists unlabelled"
+    ),
     "blacklist.add": "stores a pattern; the rows holding it are tombstoned with their columns",
     "blacklist.remove": "removes a pattern from loom.blacklist, no labelled table",
     "code.calibrate": _CODE,
@@ -192,8 +205,16 @@ NOT_STORING: dict[str, str] = {
     "collection.settings_set": "stores a collection's settings in the namespace registry",
     "conflicts.allowlist_remove": "removes a pair from loom.conflict_allowlist",
     "conflicts.resolve": "allows a pair or tombstones the losing side with its row's columns",
+    "content.screen_terms.list": _READS,
+    "content.screen_terms.set": (
+        "stores an org's outbound screen terms and detector actions in "
+        "loom.content_screen_terms, no labelled table"
+    ),
     "context.offload": "stores a blob in loom.context_blobs, an unlabelled table",
-    "conversation.create": "opens a thread in loom.conversation_threads, an unlabelled table",
+    "conversation.create": (
+        "opens a thread in loom.conversation_threads, a derived table whose row carries only "
+        "the removals of the turns a title was written from"
+    ),
     "conversation.update": "renames a thread in loom.conversation_threads",
     "cost.record_turns": "records a session's token use in loom.agent_turn_usage",
     "credentials.list": _READS,
@@ -214,6 +235,10 @@ NOT_STORING: dict[str, str] = {
     "erasure.suppressions_list": _READS,
     "erasure.suppressions_remove": "removes a speaker suppression, no labelled table",
     "extraction_policy.set": "stores an extraction policy, no labelled table",
+    "governance.declassify": (
+        "rewrites the rows it selects with their label narrowed by the namespaces it drops; "
+        "its reason goes to the audit row alone"
+    ),
     "grants.accept_invite": _GRANTS,
     "grants.create": _GRANTS,
     "grants.invite": _GRANTS,
@@ -224,6 +249,7 @@ NOT_STORING: dict[str, str] = {
     "inbox.policy_set": "stores an inbox's poster policy, no labelled table",
     "inbox.principals": _READS,
     "inbox.register": "registers an inbox in loom.task_inboxes, no labelled table",
+    "instance.absorb": _TRANSFER,
     "instance.bundle.get_part": _TRANSFER,
     "instance.bundle.put_part": _TRANSFER,
     "instance.export": _TRANSFER,
@@ -254,7 +280,9 @@ NOT_STORING: dict[str, str] = {
     "knowledge.links.confirm": (
         "adds a decided assertion to a link in the item link tables, no labelled table"
     ),
-    "knowledge.move": "moves documents and their chunks to new addresses, columns kept",
+    "knowledge.move": (
+        "moves documents and their chunks to new addresses, columns kept; a source with a default label is refused"
+    ),
     "knowledge.query_history.add": "registers a query history source, no labelled table",
     "knowledge.query_history.list": _READS,
     "knowledge.reports.evidence": (
@@ -272,6 +300,7 @@ NOT_STORING: dict[str, str] = {
         "queues an archive import; the sync turn writes its documents under live sync's label"
     ),
     "knowledge.source.list_org": _READS,
+    "knowledge.source.locate": _READS,
     "knowledge.source.push_confirm": _SOURCE,
     "knowledge.source.remove": "removes a source; its copies are tombstoned with their columns",
     "knowledge.source.rotate": _SOURCE,
@@ -298,12 +327,24 @@ NOT_STORING: dict[str, str] = {
     "knowledge.source.worker_resources": _READS,
     "knowledge.source.worker_unlink": _WORKER_SETUP,
     "knowledge.suites.add_draft": _SUITE,
+    "knowledge.suites.decision_label": (
+        "stores a decision sample's claims, labels and adjudications (spans, pointers and "
+        "dates) in loom.decision_strata, which the table census lists unlabelled"
+    ),
+    "knowledge.suites.decision_sample": (
+        "stores a decision sample's rule and item references in loom.decision_strata, which "
+        "the table census lists unlabelled"
+    ),
     "knowledge.suites.dismiss_drafts": _SUITE,
     "knowledge.suites.get": _READS,
     "knowledge.suites.publish": "stores a regression suite, an unlabelled table",
     "knowledge.suites.submit_results": _SUITE,
     "knowledge.synthesize": "answers a synthesis of documents it reads; stores none",
     "knowledge.vector_search_set": "stores a namespace's vector search method",
+    "live.catalogue.confirm": (
+        "confirms a held catalogue partition in the catalogue's state row and an audit row; "
+        "the next refresh writes loom.entity_records, which the table census lists unlabelled"
+    ),
     "live.source.add": _LIVE,
     "live.source.approve": _LIVE,
     "live.source.check": _LIVE,
@@ -334,6 +375,9 @@ NOT_STORING: dict[str, str] = {
     "memory_schema.approve": _SCHEMA,
     "memory_schema.propose": _SCHEMA,
     "memory_schema.register": _SCHEMA,
+    "namespace.apply_ontology": (
+        "stores an ontology file's terms and its applied version, no labelled table"
+    ),
     "namespace.confirm_ontology": "confirms an ontology's code references, no labelled table",
     "namespace.guide_set": "stores the namespace guide, an unlabelled table",
     "namespace.list": _READS,
@@ -402,10 +446,16 @@ NOT_STORING: dict[str, str] = {
     "tracker.source.set_mapping": _TRACKER,
     "ui.vitals": "counts dashboard timings; stores no row of a labelled table",
     "usage.month": _READS,
+    "webhook.register": (
+        "stores a webhook's URL, secret variable name, event types and tag filter in "
+        "loom.memory_webhooks, no labelled table"
+    ),
 }
 
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
+# The copies, the forks and the move take no content field and write a row read from
+# another namespace, so the content check does not find them: they are listed here by name.
 UNLABELLED: dict[str, str] = {
     "conversation.append": "stores a turn in the thread's namespace",
     "conversation.import": "stores imported turns in the thread's namespace",
@@ -436,12 +486,19 @@ UNLABELLED: dict[str, str] = {
     "memory.import_curated": "stores a curated file's memories in the namespace",
     "memory.import_evidence": "stores raw evidence and digests in the namespace",
     "memory.move": "moves a memory to a new key in the namespace",
+    "memory.proposal_decide": (
+        "writes each decided proposal again with every column of its row; a reject stores "
+        "the reason it sends, under its row's label"
+    ),
     "memory.record.write": "stores a record in the namespace",
     "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
     "memory.set_from_messages": "stores extracted memories in the namespace",
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
-    "namespace.restore": "restores a snapshot's memories in the namespace",
+    "namespace.restore": (
+        "restores a snapshot's memories with the labels they were stored with, a labelled "
+        "row in the namespace's derived shadow; it adds no label of the restorer's reads"
+    ),
     "observe.record": (
         "stores a tool call's input and output as an episodic memory in the namespace"
     ),
@@ -455,7 +512,9 @@ UNLABELLED: dict[str, str] = {
     "requirement.record": "stores a requirement's record and memory in the namespace",
     "session.brief_save": "stores a session brief in the namespace",
     "skill.decide": "rewrites a skill with the decision note it sends, under its row's label",
-    "skill.fork": "copies a skill of another namespace into the namespace with no label",
+    "skill.fork": (
+        "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
+    ),
     "skill.save": "stores a skill in the namespace",
 }
 
@@ -472,12 +531,24 @@ DERIVES: dict[str, str] = {
         "carries:a row that carries a label or a removal is refused (LABELLED_COPY_REFUSED), "
         "so the shared copy names nothing its row did not"
     ),
-    "memory.copy_to": "unlabelled:copies a memory into another namespace with no label",
-    "memory.copy_rule.run": (
-        "unlabelled:copies a rule's source memories into its namespace with no label"
+    "memory.copy_to": (
+        "carries:a copy is labelled as its writer's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless a person's reach stands in for it"
     ),
-    "memory.cross_promote": "unlabelled:copies a memory into another namespace with no label",
-    "procedure.fork": "unlabelled:adopts a procedure from another namespace with no label",
+    "memory.copy_rule.run": (
+        "carries:each copy is labelled as its owner's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless the owner's reach stands in for it"
+    ),
+    "memory.cross_promote": (
+        "carries:a copy is labelled as its writer's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless a person's reach stands in for it"
+    ),
+    "procedure.fork": (
+        "unlabelled:adopts a procedure from another namespace with no label; a source with a default label is refused"
+    ),
 }
 
 

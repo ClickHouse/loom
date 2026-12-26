@@ -12,7 +12,7 @@ once its moved-row deletes began, which leaves a key with no row; a moved-row de
 that runs past the pass's budget, or that starts over each pass; a split cluster left at
 a mean an erasure took with the rows it copied out, or a split ended before its
 moved-row deletes are applied; a split under way left once the namespace's method moved
-off the clusters; a cluster a purge took rows from left at a mean with them, or a
+off the clusters, or clusters a move away from them keeps serving left without upkeep; a cluster a purge took rows from left at a mean with them, or a
 re-centre of every cluster that a pass's budget cuts starting over each pass or settling
 the record before it ends; a row a purge took while a split or an assignment copied it
 written back under another cluster; a fresh tier left unassigned past the target; an
@@ -800,7 +800,7 @@ async def test_a_pass_counts_each_settled_namespace_into_its_row_and_the_gauge(
     assert await _run_once([state("exact")], 0.0) == {}
     assert methods.MAINTENANCE_SLOT not in w.slots
 
-    # an hnsw namespace with a complete copy and a serving generation is counted, and
+    # an hnsw namespace with a copy and a serving generation is counted, and
     # its oversized cluster split
     w.state = state(vi.HNSW)
     assert await _run_once([state(vi.HNSW)], time.monotonic()) == {"maintenance.split": 1}
@@ -815,6 +815,31 @@ async def test_a_pass_counts_each_settled_namespace_into_its_row_and_the_gauge(
     w.slots[cw.UPKEEP]["detail"]["fresh_rows"] = 7
     assert await _run_once([state(vi.HNSW)], time.monotonic()) == {}
     assert budget.fresh_rows() == {"documents": 7}
+
+
+async def test_a_move_away_from_ivf_keeps_the_clusters_it_serves_upkept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move from `ivf` to a scan keeps the clusters serving until its check passes, and
+    until the next set once it failed, while the writers file rows into them: the upkeep
+    counts and splits them, though no `ivf` build owns the namespace. Once the move is
+    ready no search reads them, and the upkeep passes the namespace over."""
+    w = _namespace(monkeypatch)
+    monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
+    monkeypatch.setattr(org_registry, "work_refused", _nothing_refused)
+    monkeypatch.setattr(budget, "switched_off", lambda: False)
+
+    def moved(build: str, serving: str) -> IndexState:
+        row = {"org": ORG, "namespace": NS, "method": vi.CODES_FIRST, "build": build}
+        detail = {"method": vi.CODES_FIRST, vi.SERVING: serving}
+        return vi.index_state({**row, "build_detail": json.dumps(detail)})
+
+    w.state = moved(vi.READY, vi.CODES_FIRST)
+    assert await _run_once([w.state], time.monotonic()) == {}
+    assert methods.MAINTENANCE_SLOT not in w.slots
+
+    w.state = moved(vi.FAILED, vi.IVF)
+    assert await _run_once([w.state], time.monotonic()) == {"maintenance.split": 1}
 
 
 async def test_a_build_begun_again_earlier_in_the_pass_keeps_its_clusters_from_a_split(
@@ -1014,6 +1039,7 @@ async def test_the_means_leave_out_the_erased_rows_and_the_fresh_tier_is_never_t
 
 
 @local
+@pytest.mark.copy_rows
 async def test_a_fresh_tier_row_assigned_keeps_its_set_and_labels(ch: KeptCH) -> None:
     await ch.insert(
         "loom.chunk_ivf",
@@ -1070,6 +1096,7 @@ def _chunk(namespace: str, uri: str) -> dict[str, Any]:
 
 
 @local
+@pytest.mark.copy_rows
 async def test_small_namespaces_share_the_64_buckets_and_a_band_keeps_its_8_partitions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

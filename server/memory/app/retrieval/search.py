@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any, cast
 
 from clickhouse_connect.driver.external import ExternalData
 
@@ -17,6 +17,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch import pool_has_room, stops_when_cut
 from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.chunks import _search_memory_chunks
 from server.memory.app.retrieval.fact_rank import (
     _fact_boost_terms,
@@ -51,6 +52,7 @@ from server.memory.domain.search_types import (
     _CHClient,
     hit_row_key,
     row_identity,
+    row_namespace,
 )
 from server.memory.store.reads import Hold, HoldKey, fetch_holds, hold_key
 from server.observability import degradations
@@ -175,30 +177,46 @@ def _fact_rows_task(
     q: SearchQuery,
     params: dict[str, Any],
     fact_sql: str,
-    gap: tuple[str, ExternalData] | None = None,
+    gap: tuple[str, ExternalData] | None,
+    *,
+    plan: Callable[[], Awaitable[memory_vector_leg.MemoryLegPlan]],
+    keyed_sql: Callable[[], Awaitable[str]],
 ) -> Awaitable[list[dict[str, Any]]]:
-    """Phase 7 of `vector_search`: the fact leg's read as one awaitable, with the gap leg
-    beside it (`gap`, its statement and tables) and the overlay merged into its rows
+    """Phase 7 of `vector_search`: the fact leg's read as one awaitable, which plans the
+    scope (`plan`), records the plan unless a supplemental leg runs it, and reads its
+    scan `fact_sql` or the keys its graph proposed (`keyed_sql`,
+    `memory_vector_leg.fact_rows`), with the gap leg beside it (`gap`, its statement and
+    tables, in the order of either) and the overlay merged into its rows
     (`gap_leg.overlaid`), and the reinforcement fold riding inside."""
-    fact_rows_task = _spanned(
-        "ch.query.memory_embeddings.ann",
-        _query_all_retrying_empty_block(ch, fact_sql, params),
-    )
+    limit = int(params["internal_limit"])
+
+    def read(sql: str, own: Mapping[str, Any]) -> Awaitable[list[dict[str, Any]]]:
+        return _query_all_retrying_empty_block(ch, sql, {**params, **own} if own else params)
 
     async def _with_overlay() -> list[dict[str, Any]]:
+        planned = await plan()
+        fact = _spanned(
+            "ch.query.memory_embeddings.ann",
+            memory_vector_leg.fact_rows(planned, read, fact_sql, keyed_sql, limit=limit),
+        )
+        served: memory_vector_leg.FactRows
         found: list[dict[str, Any]] = []
         if gap is None:
-            fact_rows: list[dict[str, Any]] = await fact_rows_task
+            served = await fact
         else:
             sql, data = gap
             gap_task = _spanned(
                 "ch.query.memory_gap", ch.query_all(sql, params, external_data=data)
             )
-            fact_rows, found = await gather_or_cancel(fact_rows_task, gap_task)
+            served, found = cast(
+                tuple[memory_vector_leg.FactRows, list[dict[str, Any]]],
+                await gather_or_cancel(fact, gap_task),
+            )
+        if q.reports_vector_leg:
+            memory_vector_leg.record(served.plan)
         if q.overlay is None:
-            return fact_rows
-        limit = int(params["internal_limit"])
-        return overlaid(q.overlay, fact_rows, found, mode=q.search_mode, limit=limit)
+            return served.rows
+        return overlaid(q.overlay, served.rows, found, mode=q.search_mode, limit=limit)
 
     # The usage fold's reinforcement lives in a side table;
     # read it for the candidates by key (one primary-key statement, ~25 KB,
@@ -306,6 +324,7 @@ def _fact_rows_to_hits(
             verified=bool(int(r.get("verified") or 0)),
             session_id=str(r.get("session_id") or ""),
             identity=row_identity(r),
+            row_namespace=row_namespace(r),
             speaker=speaker_from_tags(r.get("tags")),
             about_other="about:other" in [str(t) for t in (r.get("tags") or [])],
             tags=[str(t) for t in (r.get("tags") or []) if t],
@@ -482,7 +501,17 @@ async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
 
     key_axis = await resolve_key_axis(q, ch=ch)
     fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis)
-    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap_leg_sql(q, where, t, key_axis))
+
+    # The scope's method picks the read, inside the fact leg's task: its scan, or the
+    # keys its graph proposes.
+    def plan() -> Awaitable[memory_vector_leg.MemoryLegPlan]:
+        return memory_vector_leg.plan_leg(q, where, params, ch=ch)
+
+    def keyed_sql() -> Awaitable[str]:
+        return _fact_leg_sql(q, ch, where, params, t, key_axis, keyed=True)
+
+    gap = gap_leg_sql(q, where, t, key_axis)
+    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap, plan=plan, keyed_sql=keyed_sql)
     rows, chunk_hits, lexical_pool, record_hits = await _gather_legs(ch, q, params, rows_task)
 
     hits = _fact_rows_to_hits(rows, q, t.lexical_score_expr)
@@ -526,6 +555,7 @@ async def vector_search_trace(
             e.user_id          AS user_id,
             e.session_id       AS session_id,
             e.source_class     AS source_class,
+            e.namespace        AS namespace,
             cosineDistance(e.embedding, {{q:Array(Float32)}}) AS distance,
             {entity_boost_select},
             (1.0 - distance) + entity_boost AS rank_score
@@ -549,6 +579,7 @@ async def vector_search_trace(
             content_sha256=hash_text(r.get("content_sha256")),
             source_class=str(r.get("source_class") or ""),
             identity=row_identity(r),
+            row_namespace=row_namespace(r),
         )
         for r in rows
     ]

@@ -393,11 +393,10 @@ async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
 
 async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> None:
     """Fails when a coalesced set the namespace's review rule stored as a proposal
-    comes back without `status: "proposed"` and the advisory line memory.set alone
-    answers: the caller's next recall does not return what it wrote. A duplicate, and
+    comes back without `status: "proposed"` and a notice that an admin must accept it: the caller's next recall does not return what it wrote. A duplicate, and
     a set that wrote nothing, wait for nobody and carry neither; the duplicate answers
     the status its row holds."""
-    from server.memory.domain.review_policy import SET_ADVISORY
+    from server.memory.domain.review_policy import MEMBER_ADVISORY
 
     t: Any = agent.transport
     t.row_verdicts = {"d": "duplicate"}
@@ -412,7 +411,7 @@ async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> Non
     # The first two sets went alone, and the server answered them itself.
     waiting = {k: (r.get("status"), r.get("advisories")) for k, r in by_key.items() if k in "cde"}
     assert waiting == {
-        "c": ("proposed", [SET_ADVISORY, "the value looks base64"]),
+        "c": ("proposed", [MEMBER_ADVISORY, "the value looks base64"]),
         "d": ("duplicate", None),
         "e": (None, None),
     }

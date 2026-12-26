@@ -226,7 +226,6 @@ class BlockSpan:
     which have spans of their own: a list item's marker and text, a quoted or nested
     block's lines with the prefix each of them took, a table row's line."""
 
-    block_id: str
     created_by: Mapping[str, Any]  # the block's creator as the store gives it: {id, name?, type?}
     last_edited_by: Mapping[str, Any]  # who last edited the block, likewise
     char_start: int
@@ -250,7 +249,7 @@ def _user(value: Any) -> Mapping[str, Any]:
 
 def _span(block: Mapping[str, Any], start: int, end: int, section: str = "") -> BlockSpan:
     created, edited = _user(block.get("created_by")), _user(block.get("last_edited_by"))
-    return BlockSpan(str(block.get("id") or ""), created, edited, start, end, section)
+    return BlockSpan(created, edited, start, end, section)
 
 
 def _own(block: Mapping[str, Any], text: str) -> _Piece:
@@ -791,6 +790,13 @@ def description_of(markdown: str) -> str:
     return ""
 
 
+def description_without_hidden(content: str, marks: hidden_text.HiddenMarks | None) -> str:
+    """`content`'s description without the passages its `marks` hide (an extracted file's
+    white text, a hidden row): a list or a search answer never shows them."""
+    text = hidden_text.without_hidden(content, marks.spans)[0] if marks is not None else content
+    return description_of(text)
+
+
 __all__ = [
     "MEETING_NOTES",
     "MEETING_SECTIONS",
@@ -801,6 +807,7 @@ __all__ = [
     "comments_section",
     "coverage_of",
     "description_of",
+    "description_without_hidden",
     "drop_number_runs",
     "exported_markdown",
     "inner_blocks",

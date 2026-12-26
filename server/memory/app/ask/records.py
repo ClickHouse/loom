@@ -56,9 +56,9 @@ async def _gh_items_fallback_answer(
     from the items — kind, opener, open date, state as of the question's
     anchor — as a `record` answer keyed `gh_item:<ns>:<n>`. None when the
     call turns the fallback off, the question names no number, no code namespace is
-    bound, or the table has no row (absence is UNKNOWN: the sync cursor can
-    lag, so an unknown number still abstains rather than asserting "no such
-    PR"). Never raises: a lookup failure is an abstention."""
+    bound or the caller may not read it, or the table has no row (absence is
+    UNKNOWN: the sync cursor can lag, so an unknown number still abstains rather
+    than asserting "no such PR"). Never raises: a lookup failure is an abstention."""
     if override is not None and not override:
         return None
     from server.memory.domain.retrieval_calibration import _salient_identifiers
@@ -75,12 +75,14 @@ async def _gh_items_fallback_answer(
         return cast(MemoryAskResult | None, routed)
     try:
         from server.memory.app.code_grounding import (
-            _resolve_code_target,
+            _authorized_code_target,
             describe_item,
             describe_pr,
         )
 
-        code_org, code_ns = _resolve_code_target(search_input, settings)
+        # The code namespace is read only for a caller who may read it, as the grounding
+        # reads it: the transport authorized the memory namespace alone.
+        code_org, code_ns = await _authorized_code_target(search_input, settings)
         if not code_ns:
             return None
         from server.code.app.reads import code_index
@@ -91,7 +93,10 @@ async def _gh_items_fallback_answer(
         # issues the items table does not; a number found there answers from
         # that record first.
         try:
+            from server.code.app import closing
+
             prs = await repo.prs_by_number(code_org, code_ns, numbers)
+            await closing.attach(code_org, code_ns, prs.values())
         except Exception as e:  # noqa: BLE001 — items alone still answer
             degradations.partial("memory.ask", "pr_history_dropped", e)
             logger.warning("memory.ask pr-history fallback failed (open): %s", e)

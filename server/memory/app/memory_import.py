@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any, NamedTuple, cast
 
 import server.memory.store as memory_repo
-from server.core import label_scope, naming
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -50,7 +50,6 @@ from server.memory.domain.memory_import import (
     Reason,
     category_note,
     repeat_outcome,
-    said_at,
     skip_reasons,
 )
 from server.memory.store import categories
@@ -141,13 +140,15 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
                 # The hash results are recorded under, for an entry a required suite holds.
                 content_sha256=content_shas[key] if reason == "checks_required" else "",
                 message=message,
-                **(labels.reply_fields(label, stored=stored) if label is not None else {}),
+                **(labels.row_fields(label, stored=stored) if label is not None else {}),
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
     # Only the first entry of a key is labelled; a repeat is answered as it was.
     applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)
-    return _output(input, results, labels_applied=applied)
+    out = _output(input, results, labels_applied=applied)
+    out.applied = labels.per_item_applied(labelled.values())
+    return out
 
 
 async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> list[dict[str, Any]]:
@@ -156,11 +157,11 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
     request's label scope of the namespace), as a keyed write compares against it. A key
     with no live version the request is served answers the namespace's deleted head, if
     any: a version the request is not served is never compared, so no entry is skipped
-    against text its writer cannot read. The derived shadow is read only when the scope
-    admits a label set there, since no version under it is served otherwise."""
+    against text its writer cannot read. The derived shadow is read only when the request
+    may read a row there (`label_scope.reads_shadows`), since no version under it is
+    served otherwise."""
     label = await label_scope.scope(input.org, [input.namespace])
-    shadow = naming.shadow_of(input.namespace)
-    names = [input.namespace, shadow] if label.shadows.get(shadow) else [input.namespace]
+    names = [input.namespace, *label_scope.reads_shadows(label, [input.namespace])]
     held = await asyncio.gather(
         *(
             memory_repo.key_heads_across_sessions(
@@ -189,6 +190,7 @@ def _labelled_head(namespace: str, row: dict[str, Any]) -> dict[str, Any]:
         **row,
         "namespace": namespace,
         "version": int(row.get("head_version") or 0),
+        "input_namespaces": list(row.get("head_input_namespaces") or ()),
         "label_set_id": int(row.get("head_label_set_id") or 0),
         "reach_removed": list(row.get("head_reach_removed") or ()),
     }
@@ -214,10 +216,10 @@ async def _write(
     if not pending:
         return answers, {}
     # The source exports in any order, and under newest_wins the later of two statements
-    # of one attribute in a batch retires the earlier: oldest first (`said_at`).
+    # of one attribute in a batch retires the earlier: oldest first, an undated one as said now.
     now = naive_utc_now()
     entries = input.entries
-    pending.sort(key=lambda i: said_at(entries[i].valid_at, entries[i].valid_to, now))  # stable
+    pending.sort(key=lambda i: entries[i].valid_at or now)  # stable
     bulk, found = await write_labelled(
         _bulk_input(input, [(entries[i], keys[i]) for i in pending]),
         op=MEMORY_IMPORT,
@@ -270,6 +272,7 @@ def _bulk_input(
         user_id=input.user_id,
         session_id=input.session_id,
         run_id=input.run_id,
+        per_item_outcome=input.per_item_outcome,
         # The source already distilled these facts; the conflict verdict judges updates.
         detect_updates=False,
         entries=[

@@ -66,14 +66,17 @@ from server.cli._client import (
     connect,
     count_notes,
     error_line,
+    json_headers,
     jwt_claims,
     not_signed_in,
     printed_command,
+    refusal_code,
     refused_for_agent,
     renewed,
     run_notes,
     sdk_words,
     shed_wait_s,
+    undeclared_hint,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
@@ -90,7 +93,12 @@ from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for
-from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace, is_okf_trace
+from server.memory.domain.provenance import (
+    OKF_IMPORT_SOURCE,
+    OKF_TRACE_PREFIX,
+    class_from_trace,
+    is_okf_trace,
+)
 from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
 from server.memory.domain.set_chunk_session import SESSION_PREFIX
@@ -198,13 +206,11 @@ class _Client:
         self._base, self._token = args.server_url.rstrip("/"), token
         # What a 401 to a call sent without a token adds to its line.
         self._signed_out = "" if token else not_signed_in(args)
-        headers = {"Content-Type": "application/json"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        self._hinted = False
         self._c = httpx.AsyncClient(
             base_url=self._base,
             timeout=60.0,
-            headers=headers,
+            headers=json_headers(token),
             event_hooks={"response": [drop_location]},
         )
 
@@ -216,7 +222,8 @@ class _Client:
         a `loom login` session's token is answered by one refresh and one resend, and a
         call the server's request pool refused before it ran (`shed_wait_s`) by one
         resend after the wait it names: `memory.import_evidence` is a batch op, which
-        the pool refuses before it is full."""
+        the pool refuses before it is full. The client's first refusal for a missing
+        session protection says how a call declares it."""
         import httpx
 
         try:
@@ -237,6 +244,9 @@ class _Client:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
             if r.status_code == 401 and self._signed_out:
                 line += f"; {self._signed_out}"
+            if not self._hinted and (hint := undeclared_hint(refusal_code(r.content))):
+                self._hinted = True
+                line += f"; {hint}"
             raise _OpRefused(line, r.content)
         try:
             data = r.json()
@@ -782,15 +792,17 @@ class _Planned:
 def _not_imported(read: _Planned) -> tuple[_Planned, Counter[str]]:
     """What `loom export --own` plans the bundle from, and how many `rows`, `chunks`,
     `digests` and `links` it left out. A row stays home when an import wrote it. A raw
-    chunk stays home when an import wrote it (its `source_url` carries the mark) or when
-    memory.set derived it from a row's value (a `memory.set:` session): the target derives
-    those again as it writes the row, for a copy's value as for any other. A session
-    digest repeats the rows it was built from, those under its own agent, user and
-    session at the keys of `derived_from`, so it travels only when each of them is a row
-    this Loom wrote; one that names no row stays home. A typed link stays home when its
-    explanation starts with the mark an import writes. memory.export_evidence serves an
-    edge with the explanation of its newest live row, and an import links only an edge
-    that is not live, so a link that also holds a later row of this Loom's travels."""
+    chunk stays home when an import wrote it (its `source_url` carries the mark, or is the
+    `okf-import` source some imported chunks carry, which memory.export_evidence names
+    `imported`) or when memory.set derived it from a row's value (a `memory.set:`
+    session): the target derives those again as it writes the row, for a copy's value as
+    for any other. A session digest repeats the rows it was built from, those under its
+    own agent, user and session at the keys of `derived_from`, so it travels only when
+    each of them is a row this Loom wrote; one that names no row stays home. A typed link
+    stays home when its explanation starts with the mark an import writes.
+    memory.export_evidence serves an edge with the explanation of its newest live row, and
+    an import links only an edge that is not live, so a link that also holds a later row of
+    this Loom's travels."""
     entries, chunks, digests, edges = read.entries, read.chunks, read.digests, read.edges
     rows = [e for e in entries if not _import_wrote(e)]
     wrote = {
@@ -801,6 +813,7 @@ def _not_imported(read: _Planned) -> tuple[_Planned, Counter[str]]:
         c
         for c in chunks
         if not c.source_url.startswith(OKF_TRACE_PREFIX)
+        and c.source_url != OKF_IMPORT_SOURCE
         and not c.session_id.startswith(SESSION_PREFIX)
     ]
     kept_digests = [
@@ -1937,7 +1950,8 @@ async def _send(client: _Client, body: dict[str, Any], *, over_rejected: bool) -
     caller its review rule covers. Over the proposal, whose row still requires a review,
     it stores that caller's write as a proposal too and refuses any other caller's (403).
     The concept, which changed since the rejection, is then sent as a proposal: a new
-    review of new content."""
+    review of new content. The run counts a merge by its verdict, so it waits for it."""
+    body = {**body, "wait_for_verdict": True}
     try:
         return await client.post("memory.set", body)
     except _OpRefused as e:

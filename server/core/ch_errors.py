@@ -13,7 +13,12 @@ import re
 
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
-from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError, OverloadedError
+from server.core.errors import (
+    BACKEND_NOT_NOW,
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OverloadedError,
+)
 from server.settings import settings
 
 # Transient connection failures worth a reconnect-retry. NOT ClickHouseError:
@@ -43,6 +48,8 @@ MEMORY_LIMIT_EXCEEDED_CODE = 241  # not a setting: ClickHouse's error code
 # UNFINISHED, which a mutation awaited with `mutations_sync` (or `lightweight_deletes_sync`)
 # raises when it failed on a part or some replicas have not applied it.
 UNFINISHED_CODE = 341  # not a setting: ClickHouse's error code
+# A function given a type it cannot read (ILLEGAL_TYPE_OF_ARGUMENT).
+ILLEGAL_TYPE_OF_ARGUMENT_CODE = 43
 
 
 def is_transient_network_error(e: BaseException) -> bool:
@@ -210,12 +217,75 @@ def refused_a_row(e: BaseException) -> bool:
     return isinstance(e, DatabaseError) and error_code(e) in _ROW_REFUSAL_CODES
 
 
+def refused_before_it_ran(e: BaseException, *, insert_into: str) -> bool:
+    """ClickHouse refused an insert into `insert_into` (the table as the statement names
+    it) before the statement ran, so it wrote nothing and none of it runs on: a read-only
+    user, a sign-in it does not accept, or the missing `INSERT` grant on that table. Each
+    is read on the sentence a server gives before the statement (`_BEFORE_THE_STATEMENT`),
+    never on its code alone: a server raises 164 and 516 while a statement runs too, and a
+    497 for another grant or another table, as the read a view makes once the row is in
+    the table does. An answer in any other wording is not one. Only the driver's relay of
+    the connected server's own answer is read (`_OWN_ANSWER_START`): an error that quotes
+    such an answer, a status with no exception code, and an answer the server relays
+    from another server are not refusals. It is the answer to one attempt, and says
+    nothing of an attempt sent before it."""
+    # The driver relays an answer as this class itself. A subclass is an error of its own
+    # or, as `OperationalError`, an answer under a status that a proxy gives too.
+    if type(e) is not DatabaseError:
+        return False
+    text = str(e)
+    start = _OWN_ANSWER_START.match(text)
+    if start is None or e.code != (code := int(start.group(1))):
+        return False
+    sentence = _BEFORE_THE_STATEMENT.get(code)
+    said = sentence.match(text, start.end()) if sentence is not None else None
+    if said is None:
+        return False
+    # The one sentence that names a table names the insert's own.
+    return code != 497 or said.group(1).replace("`", "") == insert_into.replace("`", "")
+
+
 _SERVER_CODE = re.compile(r"Code: (\d+)\.")
 _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
 
 
-_DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: \d+, server response: "
+_DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: (\d+), server response: "
 _DRIVER_PREFIX = re.compile("^" + _DRIVER_PREFIX_TEXT)
+# A server's own answer as the HTTP driver relays it with the exception-code header, whose
+# code the text repeats; `Received from` starts one the server relays from another server.
+# Lite's chDB raises no such text: it has no user, grant or read-only mode to refuse with.
+_OWN_ANSWER_START = re.compile(
+    _DRIVER_PREFIX_TEXT + r"Code: \1\. DB::Exception: (?!Received from )"
+)
+# What follows that start in a 497 whose one missing grant is `INSERT`, on all or some
+# columns of the table it captures, after the user's name: one word with no colon.
+_MISSING_INSERT_GRANT = re.compile(
+    r"[^\s:]+: Not enough privileges\. To execute this query, it's necessary to have the "
+    r"grant INSERT(?:\([^)]*\))? ON (\S+?)\.(?:\s|$)"
+)
+# What follows it in the 164 of a user that is read-only for the statement, or of a request
+# whose settings a read-only user may not send. The code's name follows the sentence at
+# once: a 164 raised while the statement runs carries words between them.
+_READ_ONLY_USER = re.compile(
+    r"(?:[^\s:]+: Cannot execute query in readonly mode"
+    r"|Cannot modify '[^']+' setting in readonly mode)\. \(READONLY\)"
+)
+# What follows it in the 516 of a sign-in the server does not accept, with the code's
+# name at once after the sentence, as in the 164.
+_SIGN_IN_REFUSED = re.compile(
+    r"[^\s:]+: Authentication failed: password is incorrect, or there is no user with such "
+    r"name\. \(AUTHENTICATION_FAILED\)"
+)
+# The sentence a server was measured to give, by code, when it refuses an insert before
+# the statement runs: it checks the `INSERT` grant on the insert's own target before it
+# builds the statement's pipeline. The same codes in another sentence can follow rows the
+# statement wrote: a view of that table reads the inserted block under the caller's
+# grants once the row is in the table, and answers 497 too.
+_BEFORE_THE_STATEMENT = {
+    164: _READ_ONLY_USER,  # READONLY
+    497: _MISSING_INSERT_GRANT,  # ACCESS_DENIED
+    516: _SIGN_IN_REFUSED,  # AUTHENTICATION_FAILED
+}
 # The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the HTTP
 # driver relays it with or without the exception-code header.
 _THROW_IF_START = re.compile(
@@ -284,6 +354,12 @@ def error_code(e: BaseException | str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def timed_out(e: BaseException) -> bool:
+    """Whether a statement ended at its time limit: ClickHouse's (`max_execution_time`,
+    TIMEOUT_EXCEEDED), or this process's (`BackendTimeoutError`)."""
+    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
+
+
 def error_name(e: BaseException | str) -> str | None:
     """The error name a ClickHouse server error carries before its version, as
     `(BAD_ARGUMENTS) (version …)`, or None. A nested message ends with the outer
@@ -324,5 +400,6 @@ __all__ = [
     "is_transient_network_error",
     "no_answer",
     "refused_a_row",
+    "refused_before_it_ran",
     "store_wide",
 ]

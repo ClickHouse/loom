@@ -18,6 +18,8 @@ import functools
 import logging
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from concurrent.futures import Executor
+from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
 
@@ -35,6 +37,7 @@ from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.protection import MemoryProtectedError, protected_sql
 from server.memory.domain.record_kinds import KINDS, planned_experiment
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish, protection_gate
@@ -201,6 +204,19 @@ async def hear_new_rows(rows: Sequence[Mapping[str, Any]]) -> None:
     await hear_kind_changes(kind_changes(rows, [None] * len(rows), revives=lambda _r, _h: True))
 
 
+async def _judged_on(
+    executor: Executor, skip: Callable[[MemoryRow], bool], heads: Sequence[MemoryRow | None]
+) -> set[str]:
+    """The ids of those of `heads` that `skip` leaves, judged on `executor` in the caller's
+    context."""
+
+    def judge() -> set[str]:
+        return {str(h.memory_id) for h in heads if h is not None and skip(h)}
+
+    context = copy_context()
+    return await asyncio.get_running_loop().run_in_executor(executor, context.run, judge)
+
+
 async def write_versions_by_ids(
     org: str,
     memory_ids: list[str],
@@ -209,6 +225,7 @@ async def write_versions_by_ids(
     namespace: str,
     ch: _CHClient | None = None,
     skip: Callable[[MemoryRow], bool] | None = None,
+    skip_on: Executor | None = None,
     strong: bool = False,
     on_written: Callable[[list[dict[str, Any]]], None] | None = None,
     on_unconfirmed: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
@@ -224,7 +241,10 @@ async def write_versions_by_ids(
     sets one; an `update` that raises writes nothing, since every row is built before
     any is written; `skip` and `update` run once every row is read. `namespace`: the
     rows of that namespace (`reads.heads_by_ids_for_write`). `skip` leaves a row as it
-    is; `strong` reads read-your-writes, the status mirror's vector rows included.
+    is; `skip_on`: the threads it judges every row on before `update` runs for any, for a
+    `skip` that runs a caller's regex over each text; `update` then sets a version drawn
+    before the call, or it buries a write that lands while the rows are judged. `strong`
+    reads read-your-writes, the status mirror's vector rows included.
     `guard_sha256` keeps additional heads at their reviewed hashes through the write
     fence, without changing those rows.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
@@ -257,6 +277,9 @@ async def write_versions_by_ids(
         if head is None or str(head.content_sha256 or "") != expected:
             return 0
         guard_heads[identity_key(head)] = head
+    if skip is not None and skip_on is not None:
+        left = await _judged_on(skip_on, skip, found)
+        skip = lambda head: str(head.memory_id) in left  # noqa: E731 — judged already
     rows: list[dict[str, Any]] = []
     sources: list[MemoryRow] = []
     for existing in found:
@@ -495,15 +518,13 @@ async def _insert_clickhouse_copies(
 
     try:
         if rows:
-            expected = (
-                {identity_key(r): h for r, h in zip(rows, read, strict=True)}
-                if exact or guard_heads
-                else None
-            )
+            heads = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+            check_all = exact or bool(guard_heads)
             await insert_memory_versions(
                 rows,
                 ch=ch,
-                expected_heads=expected,
+                expected_heads=heads if check_all else None,
+                timer_sources=None if check_all else heads,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -548,7 +569,8 @@ async def insert_versions_over_heads(
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, only the insert is fenced and the source may have moved before the fence.
+    it, a copy still checks the source if it had or now has a capture timer. Other copies
+    fence the insert but the source may have moved before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a
@@ -1226,8 +1248,17 @@ async def _write_dependents(
                 documented=documented,
                 on_commit=on_commit,
             )
-    except (pg_memory.AdmissionContendedError, MemoryProtectedError):
+    except pg_memory.AdmissionContendedError:
         return set(), True
+    except MemoryProtectedError:
+        # A flagged summary is still served, and refused each time while its key holds a
+        # protected memory under the other name: it is left, and the rest are written.
+        served = [h for h, r in zip(read, rows, strict=True) if holds_fact(r)]
+        apart = await protection_gate.keys_held_apart(served, ch=ch)
+        if not apart:
+            return set(), True
+        rest = [k for k in keys if k not in apart]
+        return await _write_dependents(rest, change, skip=skip, ch=ch)
     except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))
@@ -1628,6 +1659,7 @@ async def tombstone_cascade_by_ids(
     ch: _CHClient | None = None,
     namespace: str,
     skip: Callable[[MemoryRow], bool] | None = None,
+    skip_on: Executor | None = None,
     strong: bool = False,
     beside: Mapping[str, Mapping[str, Any] | Callable[[MemoryRow], dict[str, Any]]] | None = None,
     exact: bool = False,
@@ -1654,7 +1686,8 @@ async def tombstone_cascade_by_ids(
          the embeddings table collapses onto a tombstoned version too.
 
     `update(existing)` may add overrides (an audit note on source_trace); `skip(existing)`
-    leaves a head as it is (the one the authority holds, which a caller may judge again).
+    leaves a head as it is (the one the authority holds, which a caller may judge again),
+    judged on `skip_on` when given (`write_versions_by_ids`).
     The embeddings mirror is best-effort: the memory tombstone is
     durable and the orphan_vector_reconcile worker heals a missed mirror.
     Returns each tombstoned row's identity tuple, memory_key, memory_id and
@@ -1662,15 +1695,15 @@ async def tombstone_cascade_by_ids(
     ch = ch or _default_client()
     tombstoned: list[dict[str, Any]] = []
     kinds: dict[str, set[str]] = {}  # each kind's keys
-    # The tombstones' version, which the vector retire carries: drawn on first use, once
-    # every row is read, so a write that landed before the read sorts below it, and above
-    # a head written on a replica whose clock is ahead.
-    drawn: int | None = None
+    # The tombstones' version, which the vector retire carries: drawn before the read, so a
+    # write drawn while the rows are read or judged outranks them, and lifted above a head
+    # the read found newer (`version_over`).
+    drawn = next_version()
     kind_version = 0  # the highest of the kind rows' tombstones
     listed = {str(m) for m in memory_ids}
 
     def _tombstone(existing: MemoryRow) -> dict[str, Any]:
-        nonlocal drawn, kind_version
+        nonlocal kind_version
         if beside is not None:
             mid = str(existing.memory_id)
             if (other := beside.get(mid)) is not None:
@@ -1679,8 +1712,6 @@ async def tombstone_cascade_by_ids(
                 # Asked for under another spelling of its id: which side it is on is
                 # not known, and a row to keep must not get the tombstone.
                 raise ValueError(f"memory {mid} is on neither side of the write")
-        if drawn is None:
-            drawn = next_version()
         v = version_over(existing, drawn)
         tombstoned.append(memory_change(existing, v))
         if existing.memory_type in KIND_TYPES:
@@ -1704,6 +1735,7 @@ async def tombstone_cascade_by_ids(
         ch=ch,
         namespace=namespace,
         skip=skip,
+        skip_on=skip_on,
         strong=strong,
         exact=exact,
         guard_sha256=guard_sha256,

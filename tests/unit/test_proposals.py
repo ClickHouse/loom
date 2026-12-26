@@ -730,6 +730,67 @@ class _CountingCH:
         return [{"n": self.n}] if "count()" in sql else []
 
 
+@pytest.mark.parametrize("count_only", [True, False])
+@pytest.mark.parametrize("sequential", [True, False])
+async def test_a_proposal_read_waits_for_committed_rows(monkeypatch, count_only, sequential):
+    from server.core.ch import sequential_reads_active
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+
+    calls = []
+
+    async def admit(org, namespace):
+        calls.append((org, namespace))
+        return sequential
+
+    class CheckingCH(_CountingCH):
+        async def query_all(self, *args, **kwargs):
+            assert calls == [("o", "n")]
+            assert sequential_reads_active() == sequential
+            return await super().query_all(*args, **kwargs)
+
+    async def policy(*args, **kwargs):
+        return pp.ProposalPolicy()
+
+    ch = CheckingCH()
+    monkeypatch.setattr(proposals_ops, "_admit_proposals", admit)
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+    monkeypatch.setattr(p, "policy_for", policy)
+    await proposals_ops.handle_memory_proposals(
+        MemoryProposalsInput(org="o", namespace="n", count_only=count_only)
+    )
+    assert ch.calls and not sequential_reads_active()
+
+
+@pytest.mark.parametrize("count_only", [True, False])
+async def test_parked_memory_rows_prevent_a_stale_queue(monkeypatch, count_only):
+    from server.core import pg, unconfirmed
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.store import pg_memory
+
+    ch = _CountingCH()
+
+    async def listing():
+        return None
+
+    async def barrier(org, namespaces, owed, *, parked, marked):
+        assert (org, namespaces, owed, parked) == ("o", ["n"], pg_memory.MEMORY_ROW, "history")
+        assert not marked
+        return pg_memory.Barrier({}, parked=True)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(unconfirmed, "listing", listing)
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+    with pytest.raises(ProjectionBehindError, match="parked"):
+        await proposals_ops.handle_memory_proposals(
+            MemoryProposalsInput(org="o", namespace="n", count_only=count_only)
+        )
+    assert not ch.calls
+
+
 async def test_count_only_answers_every_pending_proposal_past_the_scan_cap(monkeypatch):
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app import proposals_ops

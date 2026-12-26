@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.core.hashing import sha256_value
+from server.memory.api.models_proposals import MemoryProposalDecideInput
 from server.memory.app import proposals as p
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
@@ -177,6 +178,63 @@ def test_the_hash_names_one_pending_row_of_a_key(
 ) -> None:
     head, code = triage.pick(pending, sent, bound)
     assert ((head or {}).get("memory_id"), code) == want
+
+
+def test_an_exact_decision_names_every_version_and_accepts_decimal_text() -> None:
+    sha = sha256_value("text")
+    row = {"memory_id": _id(1), "content_sha256": sha, "version": "1798216111000000007"}
+
+    def form(**extra: Any) -> MemoryProposalDecideInput:
+        return MemoryProposalDecideInput.model_validate(
+            {
+                "org": "o",
+                "namespace": "n",
+                "decision": "reject",
+                "memory_keys": ["p1"],
+                "approved_rows": {"p1": row},
+                **extra,
+            }
+        )
+
+    assert form().approved_rows["p1"].version == 1798216111000000007
+    with pytest.raises(ValueError):
+        form(approved_sha256={"p1": sha})
+    with pytest.raises(ValueError):
+        form(memory_keys=["p1", "p2"])
+    for bad in [True, 1.5, "unknown", -1, str(2**64)]:
+        with pytest.raises(ValueError):
+            form(approved_rows={"p1": dict(row, version=bad)})
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("decision", "state", "after"),
+    [
+        ("reject", "proposed", "rejected"),
+        ("accept", "proposed", "active"),
+        ("reopen", "rejected", "proposed"),
+    ],
+)
+async def test_an_exact_review_can_only_narrow_a_hash_decision(
+    bench: _Bench, decision: str, state: str, after: str
+) -> None:
+    await bench.seed(
+        _row(1, "p1", "candidate fact", status=state), _row(2, "p2", "other text", status=state)
+    )
+    hashes = {"p1": sha256_value("candidate fact"), "p2": sha256_value("other text")}
+    before = await bench.landed()
+    for reviewed in [{}, {"p1": (_id(2), 1)}, {"p1": (_id(1), 2)}]:
+        [result] = await bench.decide(decision, hashes, "p1", reviewed_heads=reviewed)
+        assert not result.decided and result.code == "changed" and not result.version_text
+        assert await bench.table() == before
+    [done, stale] = await bench.decide(
+        decision, hashes, "p1", "p2", reviewed_heads={"p1": (_id(1), 1), "p2": (_id(2), 2)}
+    )
+    assert done.decided and done.status == after
+    assert not stale.decided and stale.code == "changed" and not stale.version_text
+    table = await bench.table()
+    assert table[("p1", _id(1))] == (after, int(done.version_text))
+    assert table[("p2", _id(2))] == (state, 1)
 
 
 @needs_clickhouse

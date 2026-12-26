@@ -190,7 +190,14 @@ describe("Skills", () => {
   beforeEach(() => {
     useStore.setState({
       authed: true,
-      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
       deniedNamespace: null,
       myNamespaces: null,
@@ -1421,6 +1428,8 @@ describe("Skills", () => {
       subject,
       org: "dev",
       roles: ["admin"],
+      namespaces: ["*"],
+      reads_org: true,
       is_service_account: false,
     });
 
@@ -1504,7 +1513,15 @@ describe("Skills", () => {
         { act: "archive", revision: 3, actor: "human:erin", at: "2026-01-03 00:00:00" },
       ],
     };
-    const ALICE = { authenticated: true, subject: "alice", org: "dev", roles: ["admin"], is_service_account: false };
+    const ALICE = {
+      authenticated: true,
+      subject: "alice",
+      org: "dev",
+      roles: ["admin"],
+      namespaces: ["*"],
+      reads_org: true,
+      is_service_account: false,
+    };
     beforeEach(() => {
       vi.mocked(getSkill).mockResolvedValue(ARCHIVED);
       useStore.setState({ whoami: ALICE });

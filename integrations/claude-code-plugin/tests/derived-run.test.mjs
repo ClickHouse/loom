@@ -62,6 +62,11 @@ const refusal = (reason, more = {}, code = "VALIDATION_FAILED", status = 422) =>
   body: { detail: { code, message: "m", reason, ...more } },
 });
 const PERSON_RULE = refusal("derivation_required", { setting: "label_person_writes" });
+/** A memory window's turns, enough for sessionMemoryBody to send. */
+const TURNS = [
+  { role: "user", content: "remember that the build uses make for every target" },
+  { role: "assistant", content: "noted, the build uses make for every target here" },
+];
 
 test("a write cites the run the session's connection reads under, once its begin was answered with that id", () => {
   const { tmp } = dirs();
@@ -103,21 +108,12 @@ test("a begin not answered yet and a begin the server refused each have their ow
   assert.equal(readRunId("s1", { tmp, client: "claude-code", env: ON }), "cc-s1");
 });
 
-test("a hook read names readRunId's run in its header, and none without a session or a run", () => {
+test("a hook read names readRunId's run in its header, and none without a session", () => {
   const { tmp } = dirs();
   connected("s1", tmp);
-  const runIdOf = (sid) => readRunId(sid, { tmp, client: "claude-code", env: ON });
-  assert.deepEqual(runLabelHeaders("s1", runIdOf), { "x-loom-run-id": "cc-s1" });
-  assert.deepEqual(
-    runLabelHeaders("", () => "run-x"),
-    {},
-    "no session, no label",
-  );
-  assert.deepEqual(
-    runLabelHeaders("s1", () => ""),
-    {},
-    "no run, no label",
-  );
+  const opts = { tmp, client: "claude-code", env: ON };
+  assert.deepEqual(runLabelHeaders("s1", opts), { "x-loom-run-id": "cc-s1" });
+  assert.deepEqual(runLabelHeaders("", opts), {}, "no session, no label");
 });
 
 test("a /clear keeps the client's connection: the cleared session cites the run it reads under, never its own", () => {
@@ -253,13 +249,25 @@ test("the body builders carry derived_from_run only when given, and keep run_id"
   assert.equal("derived_from_run" in briefBody(scope, brief), false);
   const cited = briefBody(scope, { ...brief, derivedFromRun: "cc-s1" });
   assert.deepEqual([cited.run_id, cited.derived_from_run], ["run-elsewhere", "cc-s1"]);
-  const turns = [
-    { role: "user", content: "remember that the build uses make for every target" },
-    { role: "assistant", content: "noted, the build uses make for every target here" },
-  ];
-  const window = (derivedFromRun) => sessionMemoryBody(scope, { session_id: "s1" }, turns, { derivedFromRun });
+  const window = (derivedFromRun) => sessionMemoryBody(scope, { session_id: "s1" }, TURNS, { derivedFromRun });
   assert.equal("derived_from_run" in window(""), false);
   assert.equal(window("cc-s1").derived_from_run, "cc-s1");
+});
+
+test("a memory window names the run the session's hook reads go under, by which the server finds what a correction can name", () => {
+  const { tmp } = dirs();
+  const opts = { tmp, client: "claude-code", env: ON };
+  const window = (sid) =>
+    sessionMemoryBody(scope, { session_id: sid }, TURNS, { derivedFromRun: runCitation(sid, opts).run });
+  // After a /clear the primer, the recalls and the file lookups go under the cleared session's run.
+  connected("s1", tmp);
+  writeRunBegun("s2", "cc-s2", { tmp });
+  startConnectionRun("s2", "s1", { tmp });
+  assert.equal(runLabelHeaders("s2", opts)["x-loom-run-id"], "cc-s1");
+  assert.deepEqual([window("s2").run_id, window("s2").derived_from_run], ["cc-s1", "cc-s1"]);
+  // A window that cites no run names the session's own, as its reads do.
+  assert.equal(window("s3").run_id, "cc-s3");
+  assert.equal(runLabelHeaders("s3", opts)["x-loom-run-id"], "cc-s3");
 });
 
 test("the repository row declares labels: [], for it is measured in the checkout", () => {
@@ -413,7 +421,10 @@ test("the notice names what was not stored, the setting and the cause, once per 
     [{ cause: "connection_run" }, /Restart Claude Code/],
     [{ cause: "run_not_begun" }, /has not begun yet/],
     // A /clear keeps the connection and its run: only a restart opens a new one.
-    [{ cause: "run_refused", why: "HTTP 403" }, /refused to open the session's run \(HTTP 403\)\. Restart Claude Code/],
+    [
+      { cause: "run_refused", why: "HTTP 403" },
+      /refused to open the session's run\. Restart Claude Code .* reason: HTTP 403$/,
+    ],
     [{ cause: "run_unknown" }, /no record of the session's run .*Restart Claude Code/],
   ];
   for (const [i, [noRun, words]] of causes.entries()) {

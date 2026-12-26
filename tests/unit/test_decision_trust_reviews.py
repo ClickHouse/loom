@@ -196,7 +196,9 @@ def versions(monkeypatch):
 
     monkeypatch.setattr(history, "versions_by_hashes", versions_by_hashes)
     monkeypatch.setattr(past_time, "history_guard", history_guard)
-    monkeypatch.setattr(curation, "history_row", lambda v, guard: SimpleNamespace(value=v.value))
+    monkeypatch.setattr(
+        curation, "history_row", lambda v, guard, readable: SimpleNamespace(value=v.value)
+    )
     return state
 
 

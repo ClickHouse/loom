@@ -2,7 +2,7 @@
 // kept, and that no late write brings back what a sign-out, another person, Delete or
 // Delete all removed.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EPOCH_KEY, INDEX_KEY, forgetAssistantConversations } from "../../lib/assistantStorage";
+import { EPOCH_KEY, INDEX_KEY, SETS_KEY, forgetAssistantConversations } from "../../lib/assistantStorage";
 import { forgetOtherPeople, readIndex } from "./storedIndex";
 import { setPageOwner } from "../../api";
 import {
@@ -13,10 +13,13 @@ import {
   adoptEpoch,
   deleteAllConversations,
   deleteConversation,
+  forgetChosen,
   listConversations,
   mergeTurns,
   randomId,
+  readChosen,
   readConversation,
+  saveChosen,
   saveConversation,
   type Conversation,
   type Turn,
@@ -167,6 +170,19 @@ describe("stored conversations", () => {
     expect(back.every((t, i) => t.answer === `a${i}`)).toBe(true);
   });
 
+  // A reload offers the thumbs only on a run whose completion kept its id and label flag.
+  it("keeps a completion's run and whether it takes a label, each only when it reads as one", () => {
+    const ran = { costUsd: 0.0123, costStatus: "estimated" as const, durationMs: 4100 };
+    const labelled = { ...ran, runId: `assistant-${"0".repeat(32)}`, feedbackRecorded: true, feedbackNoteChars: 500 };
+    const odd = { ...ran, runId: 7, feedbackRecorded: "yes", feedbackNoteChars: 500 };
+    const turns = [labelled, odd].map((completion, i) => ({
+      ...turn(i),
+      completion: completion as Turn["completion"],
+    }));
+    saveConversation(conv("c1", turns));
+    expect(readConversation("c1", alice)?.turns.map((t) => t.completion)).toEqual([labelled, ran]);
+  });
+
   it("keeps of a turn's stored steps only those with a label, as an older build stored none", () => {
     const labelled = {
       op: "knowledge.search",
@@ -183,6 +199,93 @@ describe("stored conversations", () => {
     expect(back[1]).not.toHaveProperty("steps");
   });
 
+  /** A chart whose spec holds `kb` KB. */
+  const chartOf = (title: string, kb: number) => ({
+    title,
+    mark: "bar" as const,
+    x: "month",
+    y: "count",
+    color: null,
+    receipt: "sha256:ab12/40",
+    points: 3,
+    lowerBound: false,
+    spec: { values: "x".repeat(kb * 1024) },
+  });
+
+  it("drops the oldest answers' charts before any turn when it is over its size, and counts them", () => {
+    // Six answers, each with one chart of about 60 KB: over the stored size with every chart kept.
+    const charted: Turn[] = Array.from({ length: 6 }, (_, i) => ({ ...turn(i), charts: [chartOf(`chart ${i}`, 60)] }));
+    saveConversation(conv("big", charted));
+    const back = readConversation("big", alice)?.turns ?? [];
+    // Every turn is kept; the two oldest answers' charts went, counted, and the rest stayed.
+    expect(back.map((t) => t.id)).toEqual(charted.map((t) => t.id));
+    expect(back.map((t) => t.chartsNotKept)).toEqual([1, 1, undefined, undefined, undefined, undefined]);
+    expect(back.map((t) => t.charts?.length)).toEqual([undefined, undefined, 1, 1, 1, 1]);
+    expect(back.at(-1)?.charts?.[0]).toEqual(charted.at(-1)?.charts?.[0]);
+  });
+
+  it("measures each answer's charts once, serialising the conversation at most three times", () => {
+    // Twenty answers of about 20 KB of charts each: eight answers' charts must go.
+    const charted: Turn[] = Array.from({ length: 20 }, (_, i) => ({ ...turn(i), charts: [chartOf(`c${i}`, 20)] }));
+    const serialised = vi.spyOn(JSON, "stringify");
+    try {
+      saveConversation(conv("long", charted));
+      const whole = serialised.mock.calls.filter(([v]) => typeof v === "object" && v !== null && "turns" in v);
+      expect(whole.length).toBeLessThanOrEqual(3);
+    } finally {
+      serialised.mockRestore();
+    }
+    const back = readConversation("long", alice)?.turns ?? [];
+    expect(back).toHaveLength(20);
+    const kept = back.findIndex((t) => t.charts);
+    expect(kept).toBeGreaterThan(0);
+    expect(back.slice(0, kept).every((t) => t.chartsNotKept === 1 && !t.charts)).toBe(true);
+    expect(back.slice(kept).every((t) => t.charts?.length === 1 && !t.chartsNotKept)).toBe(true);
+  });
+
+  it("drops the charts of a conversation's one answer when they alone are over its size", () => {
+    saveConversation(conv("one", [{ ...turn(0), charts: [chartOf("big", 300)] }]));
+    const back = readConversation("one", alice)?.turns ?? [];
+    expect(back.map((t) => t.id)).toEqual(["t0"]);
+    expect(back[0].chartsNotKept).toBe(1);
+    expect(back[0]).not.toHaveProperty("charts");
+    expect(back[0].answer).toBe("a0");
+  });
+
+  it("reads a turn's stored charts only as lists of charts, and its count not kept only as one", () => {
+    const kept = {
+      title: "By month",
+      mark: "line",
+      x: "month",
+      y: "count",
+      color: "region",
+      receipt: "sha256:ab12/40",
+      points: 2,
+      lowerBound: true,
+      spec: { title: "By month" },
+    };
+    const dropped = { title: "By week", reason: "rows_cut" };
+    saveConversation(
+      conv("c1", [
+        {
+          ...turn(0),
+          charts: [kept, { ...kept, mark: "image" }, null],
+          chartsDropped: [dropped, { reason: 3 }],
+          chartsNotKept: 2,
+        } as unknown as Turn,
+        { ...turn(1), charts: "x", chartsDropped: "x", chartsNotKept: "2" } as unknown as Turn,
+        { ...turn(2), chartsNotKept: 1.5 } as unknown as Turn,
+      ]),
+    );
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back[0]).toMatchObject({ charts: [kept], chartsDropped: [dropped], chartsNotKept: 2 });
+    for (const t of back.slice(1)) {
+      expect(t).not.toHaveProperty("charts");
+      expect(t).not.toHaveProperty("chartsDropped");
+      expect(t).not.toHaveProperty("chartsNotKept");
+    }
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");
@@ -193,6 +296,19 @@ describe("stored conversations", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: old }]));
     expect(readConversation("c1", alice)?.turns[1].state).toBe("stopped");
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("stopped");
+  });
+
+  it("reads a turn's label back only when it is one this build knows", () => {
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), feedback: "partly_correct" },
+        { ...turn(1), feedback: "retracted" as never },
+      ]),
+    );
+    const [kept, unknown] = readConversation("c1", alice)?.turns ?? [];
+    expect(kept.feedback).toBe("partly_correct");
+    expect(unknown).not.toHaveProperty("feedback");
+    expect(unknown).toMatchObject({ id: "t1", answer: "a1" });
   });
 
   it("deletes what is 30 days old on the next read", () => {
@@ -327,5 +443,80 @@ describe("stored conversations", () => {
     const mine = [turn(0), { ...turn(1), answer: "mine", at: 5 }];
     const theirs = [turn(0), { ...turn(1), answer: "theirs", at: 9 }, turn(2)];
     expect(mergeTurns(mine, theirs).map((t) => t.answer)).toEqual(["a0", "theirs", "a2"]);
+  });
+});
+
+describe("the namespaces chosen for an answer", () => {
+  it("reads back the names saved for the same owner and home", () => {
+    saveChosen(alice, "docs", ["docs-public", "col-ab12"]);
+    expect(readChosen(alice, "docs")).toEqual(["docs-public", "col-ab12"]);
+    expect(readChosen(alice, "team")).toBeNull();
+  });
+
+  it("reads nothing for another owner: another subject, or the same one under another read user", () => {
+    saveChosen(alice, "docs", ["docs-public"]);
+    expect(readChosen({ ...alice, subject: "bob" }, "docs")).toBeNull();
+    expect(readChosen({ ...alice, user: "u-2" }, "docs")).toBeNull();
+  });
+
+  it("forgets only that owner's choice on that home", () => {
+    const bob = { ...alice, subject: "bob" };
+    saveChosen(alice, "docs", ["a"]);
+    saveChosen(alice, "team", ["b"]);
+    saveChosen(bob, "docs", ["c"]);
+    forgetChosen(alice, "docs");
+    expect(readChosen(alice, "docs")).toBeNull();
+    expect(readChosen(alice, "team")).toEqual(["b"]);
+    expect(readChosen(bob, "docs")).toEqual(["c"]);
+  });
+
+  it("keeps the newest 50", () => {
+    for (let i = 0; i < 51; i++) saveChosen(alice, `ns-${i}`, [`n-${i}`]);
+    expect(readChosen(alice, "ns-0")).toBeNull();
+    expect(readChosen(alice, "ns-1")).toEqual(["n-1"]);
+    expect(readChosen(alice, "ns-50")).toEqual(["n-50"]);
+    expect(JSON.parse(localStorage.getItem(SETS_KEY) ?? "[]")).toHaveLength(50);
+  });
+
+  it("writes nothing once this tab may not: another tab bumped the epoch, or the token is another person's", () => {
+    saveChosen(alice, "docs", ["a"]);
+    localStorage.setItem(EPOCH_KEY, String(Number(localStorage.getItem(EPOCH_KEY) || "0") + 1));
+    saveChosen(alice, "team", ["b"]);
+    forgetChosen(alice, "docs");
+    expect(readChosen(alice, "team")).toBeNull();
+    expect(readChosen(alice, "docs")).toEqual(["a"]);
+
+    adoptEpoch(null);
+    setPageOwner({ authenticated: true, subject: "alice", org: "acme" });
+    localStorage.setItem("loom_token_v1", jwt({ sub: "mallory", org: "acme" }));
+    saveChosen(alice, "team", ["b"]);
+    expect(readChosen(alice, "team")).toBeNull();
+    setPageOwner(null);
+  });
+
+  it("goes when another person signs in, theirs kept", () => {
+    const bob = { ...alice, subject: "bob" };
+    saveChosen(alice, "docs", ["a"]);
+    saveChosen(bob, "docs", ["b"]);
+    saveChosen({ ...alice, org: "other" }, "docs", ["c"]);
+    expect(forgetOtherPeople("alice", "acme")).toBe(true);
+    expect(readChosen(alice, "docs")).toEqual(["a"]);
+    expect(readChosen(bob, "docs")).toBeNull();
+    expect(readChosen({ ...alice, org: "other" }, "docs")).toBeNull();
+    expect(forgetOtherPeople("alice", "acme")).toBe(false);
+  });
+
+  it("goes with the conversations at a sign-out", () => {
+    saveChosen(alice, "docs", ["docs-public"]);
+    forgetAssistantConversations();
+    expect(localStorage.getItem(SETS_KEY)).toBeNull();
+    expect(readChosen(alice, "docs")).toBeNull();
+  });
+
+  it("reads an unreadable store as nothing remembered", () => {
+    localStorage.setItem(SETS_KEY, "{not json");
+    expect(readChosen(alice, "docs")).toBeNull();
+    localStorage.setItem(SETS_KEY, JSON.stringify([{ owner: alice, home: "docs", names: [1] }]));
+    expect(readChosen(alice, "docs")).toBeNull();
   });
 });

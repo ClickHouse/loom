@@ -35,6 +35,7 @@ class NamespaceClient:
         self,
         *,
         owner_email: str,
+        expected_owner_email: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
         active: bool | None = None,
@@ -52,6 +53,7 @@ class NamespaceClient:
         retrieval_defaults: dict[str, Any] | None = None,
         review_policy: str | None = None,
         memory_protection: Literal["off", "people"] | None = None,
+        writer_proposals: Literal["off", "required"] | None = None,
         clean_up_auto: Literal["", "misleading", "misleading_and_unused"] | None = None,
         curator_mode: str | None = None,
         reminder_inbox: str | None = None,
@@ -61,6 +63,7 @@ class NamespaceClient:
         coverage_sweep: bool | None = None,
         document_review: Literal["off", "agent_drafts"] | None = None,
         facet_person_grouping: Literal["allow", "deny"] | None = None,
+        assistant_default_namespaces: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
 
@@ -68,7 +71,9 @@ class NamespaceClient:
         person of the org: the subject they hold a grant or a namespace
         under, or an email verified for their account, which is stored as
         its login handle. A server that requires a token refuses any other
-        owner (422, `reason` `owner_unknown`).
+        owner (422, `reason` `owner_unknown`). Pass the owner from
+        `namespace.get` as `expected_owner_email` to refuse a save after
+        a transfer, including "" for an unowned namespace.
 
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,
@@ -103,6 +108,7 @@ class NamespaceClient:
         when the server that answered does not keep the switch);
         `coverage_sweep` turns the extraction coverage sweep on or off.
 
+        `writer_proposals` — `required` holds a writer’s new shared memories for an admin.
         `memory_protection` — `people` lets only a person, on their own call,
         change a memory a person pinned or verified; `off` lets any writer.
         Only a signed-in person who administers the namespace changes it.
@@ -127,6 +133,11 @@ class NamespaceClient:
         `person_grouping_denied`); a filter on one person still works.
         Raises `NotAppliedError` when the server that answered does not
         keep it.
+
+        `assistant_default_namespaces` — the namespaces an assistant answer
+        here reads, besides this one, when its request names none; [] reads
+        this namespace alone. Each answer reads only those its asker may read.
+        Raises `NotAppliedError` when the server that answered does not keep it.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -135,6 +146,7 @@ class NamespaceClient:
             "tag_registry": tag_registry or [],
         }
         optional = {
+            "expected_owner_email": expected_owner_email,
             "tags": tags,
             "description": description,
             "active": active,
@@ -150,6 +162,7 @@ class NamespaceClient:
             "retrieval_defaults": retrieval_defaults,
             "review_policy": review_policy,
             "memory_protection": memory_protection,
+            "writer_proposals": writer_proposals,
             "clean_up_auto": clean_up_auto,
             "curator_mode": curator_mode,
             "reminder_inbox": reminder_inbox,
@@ -159,6 +172,7 @@ class NamespaceClient:
             "coverage_sweep": coverage_sweep,
             "document_review": document_review,
             "facet_person_grouping": facet_person_grouping,
+            "assistant_default_namespaces": assistant_default_namespaces,
         }
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)

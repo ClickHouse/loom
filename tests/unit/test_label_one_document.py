@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming
+from server.core import label_scope, naming, pg
 from server.core.errors import (
     AuthInsufficientError,
     DocumentLockedError,
@@ -39,12 +39,14 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import DocumentRow
-from server.knowledge.store.pg_documents import HeadMoved
+from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
 from server.memory.app import labels as write_labels
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
-# The hold check as written, before a fixture replaces it.
+# The hold check and the delete of a found document as written, before a fixture
+# replaces them.
 _ASSERT_NOT_HELD = legal_holds.assert_not_held
+_DELETE_FOUND = writes._delete_found
 
 ORG, NS, URI = "acme", "c", "docs://plan.md"
 SHADOW = naming.shadow_of(NS)
@@ -145,6 +147,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(document_rules, "rules_for_many", rules_for_many)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
+
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's label sets carry no item
+
+    monkeypatch.setattr(write_labels, "items_of_set", no_items)
     return w
 
 
@@ -316,6 +323,62 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
     assert (world.acted, sorted(world.live)) == ([NS], [SHADOW])
 
 
+@pytest.mark.parametrize("served", [False, True], ids=["hidden", "served"])
+async def test_a_document_left_over_a_head_clickhouse_does_not_hold_names_the_reason_when_served(
+    world: World, monkeypatch: pytest.MonkeyPatch, served: bool
+) -> None:
+    """Fails when the other name's document that stays over a head ClickHouse does not
+    hold is answered wrongly once the served one was deleted. The store refuses its
+    tombstone at the commit, and its removal as written (`_delete_found`) reads the head's
+    version around a read of the row to choose the refusal: one the caller is served fails
+    the call with 409 `reason: "head_unpublished"`, the served document deleted, and one
+    it is not served leaves the delete's answer as it is."""
+    world.put(_doc(SHADOW, 1, "source:wiki"))
+    world.put(_doc(NS, 2))
+    _scope(monkeypatch, served=served)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    deletes = writes._delete_found  # the fixture's, which deletes what it is given
+    head = 5  # the shadow's head: above its row, at a version ClickHouse does not hold
+    head_reads: list[str] = []
+
+    async def delete_found(input: KnowledgeDeleteInput, namespace: str, *args: Any) -> Any:
+        found = _DELETE_FOUND if namespace == SHADOW else deletes
+        return await found(input, namespace, *args)
+
+    async def insert_one(row: dict[str, Any], *, over: int, **_: Any) -> None:
+        """The commit, which refuses a tombstone written over a row below the head."""
+        assert (row["namespace"], row["superseded_at"] is None, over) == (SHADOW, False, 1)
+        raise HeadMoved(URI)
+
+    async def head_versions(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        assert (namespace, list(uris)) == (SHADOW, [URI])
+        head_reads.append("version")
+        return {URI: head}
+
+    async def head_columns(
+        org: str, namespace: str, uris: list[str], columns: Any, **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        assert (namespace, uris) == (SHADOW, [URI])
+        head_reads.append("row")
+        return {URI: {"source_uri": URI, "version": 1, "superseded_at": None}}
+
+    monkeypatch.setattr(writes, "_delete_found", delete_found)
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    monkeypatch.setattr(documents_repo, "head_versions", head_versions)
+    monkeypatch.setattr(documents_repo, "head_columns", head_columns)
+    if served:
+        with pytest.raises(HeadUnpublished) as refused:
+            await _delete()
+        detail = refused.value.to_detail()
+        assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "head_unpublished")
+        assert refused.value.source_uri == URI
+    else:
+        assert (await _delete()).deleted
+    assert head_reads == ["version", "row", "version"]
+    # The served document is deleted and the other name's stays, whoever is served it.
+    assert (world.acted, sorted(world.live)) == ([NS], [SHADOW])
+
+
 def _held(monkeypatch: pytest.MonkeyPatch, world: World, source: str) -> None:
     """The target's legal holds as written, one active hold on `source` covering every
     document that carries its tag, judged on the heads in `world` by a caller who does not
@@ -450,7 +513,7 @@ def _upsert_apart(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ran: list[str] = []
 
     async def label_for_write(*_: Any, **__: Any) -> Any:
-        return SimpleNamespace(entries=("r1",), person="")
+        return SimpleNamespace(entries=("r1",), person="", stored_apart=True)
 
     async def record_write(*_: Any, **__: Any) -> None:
         ran.append("record_write")
@@ -459,9 +522,6 @@ def _upsert_apart(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         ran.append("upsert")
         raise AssertionError("the write is refused before it is stored")
 
-    monkeypatch.setattr(
-        write_labels.WriteContext, "current", classmethod(lambda cls, org, target, op: None)
-    )
     monkeypatch.setattr(write_labels, "label_for_write", label_for_write)
     monkeypatch.setattr(write_labels, "record_write", record_write)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
@@ -482,8 +542,14 @@ async def test_a_write_stored_apart_from_a_protected_document_is_refused(
     world.put(_doc(NS, 1, protected_by=PERSON))
     _scope(monkeypatch, served=True)
     ran = _upsert_apart(monkeypatch)
-    with pytest.raises(DocumentLockedError):
+    with pytest.raises(DocumentLockedError) as refused:
         await _upsert()
+    # Judged as the write's own op over the target's document.
+    assert str(refused.value).startswith("knowledge.upsert refused: ")
+    assert (refused.value.extra["reason"], refused.value.extra["refused_action"]) == (
+        "document_protected",
+        "upsert",
+    )
     assert (ran, list(world.live)) == ([], [NS])
 
 
@@ -498,7 +564,8 @@ async def test_a_write_stored_apart_that_would_be_a_draft_is_refused(
     ran = _upsert_apart(monkeypatch)
     with pytest.raises(AuthInsufficientError) as refused:
         await _upsert()
-    assert refused.value.extra["reason"] == "review_required"
+    assert str(refused.value).startswith("knowledge.upsert refused: ")
+    assert refused.value.extra == {"reason": "review_required", "refused_action": "upsert"}
     assert (ran, world.rules_read) == ([], [{NS}])
 
 
@@ -543,9 +610,9 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     a first write's at an empty address (`unchanged` for the same text, a conflict that
     names that document), or its row carries that document's label or settings. That
     document goes, as one the caller is not served goes with a delete."""
-    from tests.unit.test_knowledge_write_overtaken import _Writes
+    from tests.unit.document_store_fake import DocumentWrites
 
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     removed: list[DocumentRow] = []
 
     async def remove_unserved(org: str, docs: list[DocumentRow]) -> int:
@@ -589,9 +656,9 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
 async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.unit.test_knowledge_write_overtaken import _Writes
+    from tests.unit.document_store_fake import DocumentWrites
 
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     previous = _doc(SHADOW, 1)
     newer = _doc(SHADOW, 2)
     store.documents[URI] = previous
@@ -623,7 +690,9 @@ async def test_a_capped_shadow_serves_the_document_its_request_holds(
     does not hold stays unserved."""
     held = "c#1"
     world.put(_doc(NS, 1))
-    labelled = _doc(SHADOW, 2).model_copy(update={"input_namespaces": [held]})
+    labelled = _doc(SHADOW, 2).model_copy(
+        update={"input_namespaces": [held], "label_set_id": label_scope.label_identity([held], 0)}
+    )
     world.put(labelled)
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
@@ -632,7 +701,12 @@ async def test_a_capped_shadow_serves_the_document_its_request_holds(
 
     monkeypatch.setattr(label_scope, "_loader", loader)
     assert await source_claims.served_document(ORG, NS, URI) == labelled
-    world.put(labelled.model_copy(update={"input_namespaces": [held, "other#1"]}))
+    other = [held, "other#1"]
+    world.put(
+        labelled.model_copy(
+            update={"input_namespaces": other, "label_set_id": label_scope.label_identity(other, 0)}
+        )
+    )
     assert await source_claims.served_document(ORG, NS, URI) == world.live[NS]
 
 

@@ -1,24 +1,43 @@
-"""The world the worked example of docs/guides/migrate-agent-framework.md runs in: a fresh
-org with a writer token on one namespace, the guide's fenced blocks, calls over HTTP and
-over MCP on the connection the guide opens, and the report the example publishes."""
+"""The worlds the examples of docs/guides/migrate-agent-framework.md run in.
+
+The worked example's: a fresh org with a writer token on one namespace, the guide's fenced
+blocks, calls over HTTP and over MCP on the connection the guide opens, and the report the
+example publishes.
+
+The audience example's (`conversation_world`), on the server in this process: three
+people who sign in by single sign-on, the asker and a teammate in one group and an
+outsider; three collections the asker made, one granted to the group, one the asker's
+alone and one granted to everyone, each holding one document the query matches; and a
+bot granted all three, registered for the group, with a token as the bot exchange mints
+one.
+
+`Spy` and `Refusing` wrap a client's inner transport, so the server under test still
+answers: `Spy` records what each request sent and its answer, and rewrites the answers of
+the ops it is told to; `Refusing` answers an op as the server answers an error, then
+passes it through."""
 
 from __future__ import annotations
 
+import json
 import re
+import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from server.core.errors import LoomServerError, classified
+from tests.integration._document_search import post_op
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration.fixtures.access import bot_exchange_token, sso_account, sso_group
 from tests.unit._docs_tables import section as page_section
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE_PAGE = "docs/guides/migrate-agent-framework.md"
 GUIDE = ROOT / GUIDE_PAGE
-EXAMPLE = ROOT / "sdk/python/examples/migrate_agent_framework.py"
 WORKED_EXAMPLE = "## Worked example"
 # The report's length: a reply of 4,000 characters serves it in several pages.
 REPORT_CHARS = 12_000
@@ -58,12 +77,11 @@ async def _sent(url: str, **request: Any) -> httpx.Response:
 
 
 async def call(world: GuideWorld, op: str, body: dict[str, Any]) -> dict[str, Any]:
-    """The answer of `op` over HTTP in the world's namespace; any status but 200 fails."""
+    """The answer of `op` over HTTP in the world's namespace, past any rate limit; any
+    status but 200, or a field the server ignored, fails."""
     payload = {"org": world.org, "namespace": world.namespace, **body}
-    headers = {"Authorization": f"Bearer {world.token}"}
-    r = await _sent(f"{world.base}/v1/{op}", json=payload, headers=headers)
-    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
-    return dict(r.json())
+    async with httpx.AsyncClient(base_url=world.base, timeout=120) as client:
+        return await post_op(client, op, payload, world.token)
 
 
 async def mcp_tool(
@@ -106,3 +124,164 @@ def report_body() -> str:
     )
     head = text[:REPORT_CHARS].rstrip()
     return head + "." * (REPORT_CHARS - len(head))
+
+
+# What every document of the conversation world holds, and so what the query matches.
+PHRASE = "quarterly renewal plan"
+# Each collection's document, by role: its title and address. No digit in either: a post
+# holds them, and no post may hold a digit run a count could be.
+DOCUMENTS = {
+    "shared": ("Team renewal notes", "docs/team-renewal.md"),
+    "restricted": ("Board renewal draft", "docs/board-renewal.md"),
+    "handbook": ("Renewal handbook", "docs/renewal-handbook.md"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationWorld:
+    client: httpx.AsyncClient  # the server in this process
+    org: str
+    asker: str  # a member of the group, by verified email
+    teammate: str  # a member of the group
+    outsider: str  # outside the group
+    group: str  # group:<id>
+    shared: str  # granted to the group
+    restricted: str  # the asker's alone
+    handbook: str  # granted to everyone
+    bot_token: str
+    asker_token: str
+
+    def title(self, role: str) -> str:
+        return DOCUMENTS[role][0]
+
+    def uri(self, role: str) -> str:
+        return DOCUMENTS[role][1]
+
+
+async def _bot(org: str, name: str, namespaces: list[str], group: str) -> str:
+    """The bot `name`, a viewer of `namespaces` registered for `group`, and a token as the
+    bot exchange mints one: its namespace roles and no other."""
+    from server.auth import machines
+    from server.identity.app import account_admin
+
+    bot = account_admin.bot_from(
+        name=name,
+        org=org,
+        namespace_roles=[f"{ns}=viewer" for ns in namespaces],
+        public_key_pem=machines.generate_key()[1].decode(),
+        audience_groups=[group],
+    )
+    await account_admin.create_bot(bot, by="migration-guide", replace=False)
+    return bot_exchange_token(org, name, namespaces)
+
+
+async def conversation_world(client: httpx.AsyncClient) -> ConversationWorld:
+    """A fresh org, as the module docstring describes, on the server `client` reaches."""
+    from server.auth.jwt import mint_token
+
+    org, tag = unique_org("mig-guide-audience"), uuid.uuid4().hex[:6]
+    asker, teammate, outsider = (f"{name}{tag}@example.com" for name in ("pat", "tia", "oli"))
+    for email in (asker, teammate, outsider):
+        await sso_account(org, email)
+    group = f"group:team{tag}"
+    await sso_group(org, group, [asker, teammate])
+    # A sign-in names the person by their verified email.
+    asker_token = mint_token(
+        subject=asker,
+        org=org,
+        namespaces=["*"],
+        roles=["writer"],
+        ttl_seconds=1800,
+        is_service_account=False,
+        session_id=uuid.uuid4().hex,
+    )
+    names = {role: f"col-{role}-{tag}" for role in DOCUMENTS}
+    bot = f"helper{tag}"
+    # The bot reads each collection by a grant of its own; the group and everyone read one.
+    grants = {"shared": group, "handbook": "everyone"}
+    for role, ns in names.items():
+        await post_op(client, "collection.create", {"org": org, "namespace": ns}, asker_token)
+        for subject in (f"sa:{bot}", *([grants[role]] if role in grants else [])):
+            grant = {"org": org, "namespace": ns, "subject": subject, "role": "viewer"}
+            await post_op(client, "grants.create", grant, asker_token)
+        title, uri = DOCUMENTS[role]
+        doc = {"org": org, "namespace": ns, "source_uri": uri, "title": title}
+        await post_op(
+            client, "knowledge.upsert", {**doc, "content": f"{title}: {PHRASE}."}, asker_token
+        )
+    bot_token = await _bot(org, bot, list(names.values()), group)
+    return ConversationWorld(
+        client=client,
+        org=org,
+        asker=asker,
+        teammate=teammate,
+        outsider=outsider,
+        group=group,
+        bot_token=bot_token,
+        asker_token=asker_token,
+        **names,
+    )
+
+
+# Response headers a rebuilt response sets again from its body.
+_REBUILT = frozenset({"content-length", "content-encoding", "transfer-encoding"})
+
+
+def _op(request: httpx.Request) -> str:
+    return request.url.path.rsplit("/", 1)[-1]
+
+
+@dataclass
+class Spy(httpx.AsyncBaseTransport):
+    """Wraps a client's inner transport: records the op and the `headers` of each request
+    in `calls` and each answer by op in `answers`, and answers an op of `rewrites` with
+    its answer passed through the rewrite."""
+
+    inner: httpx.AsyncBaseTransport
+    headers: tuple[str, ...] = ("X-Loom-Audience", "Idempotency-Key")
+    calls: list[tuple[str, dict[str, str]]] = field(default_factory=list)
+    answers: dict[str, list[Any]] = field(default_factory=dict)
+    rewrites: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = field(default_factory=dict)
+
+    def ops(self) -> list[str]:
+        return [op for op, _ in self.calls]
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        op = _op(request)
+        sent = {h: request.headers[h] for h in self.headers if h in request.headers}
+        self.calls.append((op, sent))
+        response = await self.inner.handle_async_request(request)
+        raw = await response.aread()
+        answer = json.loads(raw) if raw else None
+        if op in self.rewrites and response.status_code == 200:
+            answer = self.rewrites[op](answer)
+            raw = json.dumps(answer).encode()
+        self.answers.setdefault(op, []).append(answer)
+        kept = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in _REBUILT]
+        return httpx.Response(response.status_code, headers=kept, content=raw)
+
+
+@dataclass
+class Refusing(httpx.AsyncBaseTransport):
+    """Wraps a client's inner transport: answers the first `times` requests of `op` (every
+    one when None) with `error` as the server answers it, body and headers, then passes
+    them through. `attempts` holds when each request of `op` came and the
+    `Idempotency-Key` it carried."""
+
+    inner: httpx.AsyncBaseTransport
+    op: str
+    error: LoomServerError
+    times: int | None = 1
+    refused: int = 0
+    attempts: list[tuple[float, str]] = field(default_factory=list)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if _op(request) != self.op:
+            return await self.inner.handle_async_request(request)
+        self.attempts.append((time.monotonic(), request.headers.get("Idempotency-Key", "")))
+        if self.times is not None and self.refused >= self.times:
+            return await self.inner.handle_async_request(request)
+        self.refused += 1
+        status = self.error.status_code
+        detail = classified(self.error.to_detail(), status)
+        return httpx.Response(status, json={"detail": detail}, headers=self.error.headers())

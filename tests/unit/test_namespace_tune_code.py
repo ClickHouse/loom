@@ -90,11 +90,11 @@ class World:
         async def readable_repo_ids(org: str, ids: Any) -> frozenset[str]:
             return frozenset(i for i in ids if i not in self.unreadable)
 
-        async def readable_repository(org: str, *, repo: str, namespace: str) -> Any:
+        async def readable_kept_repository(org: str, repo: str) -> Any:
             found = next((r for r in (SHOP, API) if repo in (r.name, r.repo_id)), None)
             if found is None or found.repo_id in self.unreadable:
                 return None
-            return SimpleNamespace(repository=found)
+            return found
 
         async def listed(inp: Any) -> Any:
             # Every status, kind and origin: a seed relation's words are taken too.
@@ -133,7 +133,7 @@ class World:
         monkeypatch.setattr(code_refs, "code_refs_writable", writable)
         monkeypatch.setattr(code_refs, "namespace_repositories", namespace_repositories)
         monkeypatch.setattr(code_refs, "readable_repo_ids", readable_repo_ids)
-        monkeypatch.setattr(ntc, "readable_repository", readable_repository)
+        monkeypatch.setattr(code_refs, "readable_kept_repository", readable_kept_repository)
         monkeypatch.setattr(ntc, "handle_namespace_list_ontology", listed)
         monkeypatch.setattr(memory_links, "indexed_head", indexed_head)
         monkeypatch.setattr(domain_types, "candidates", candidates)

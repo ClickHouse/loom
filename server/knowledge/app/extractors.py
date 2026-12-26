@@ -20,6 +20,7 @@ text is kept in a snapshot a background loop refreshes, which health and
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -32,9 +33,10 @@ import httpx
 
 from server.clients._http import new_client
 from server.core.ch import set_query_tag
+from server.core.diagnostics import codes_only
 from server.core.document_formats import MEDIA_FORMATS, routed_format_of, routing_media_type
 from server.knowledge.app import dependency_holds
-from server.knowledge.domain import hidden_text
+from server.knowledge.domain import convert, hidden_text
 from server.knowledge.domain.extract import (
     KNOWN_FORMATS,
     SCHEMA_VERSION,
@@ -45,7 +47,7 @@ from server.knowledge.domain.extract import (
     refuse_past_source,
 )
 from server.knowledge.domain.media import MediaCapabilities, media_capabilities_of
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 logger = logging.getLogger("loom.knowledge.extractors")
@@ -258,11 +260,16 @@ def _capabilities(data: bytes) -> Capabilities:
     )
 
 
+def _cached(url: str) -> Capabilities | None:
+    """What the service at `url` declared to a read within the last minute, if any."""
+    hit = _declared.get(url)
+    return hit[1] if hit is not None and hit[0] > time.monotonic() else None
+
+
 async def capabilities(url: str) -> Capabilities:
     """What the service at `url` declares, read at most once a minute."""
-    hit = _declared.get(url)
-    if hit is not None and hit[0] > time.monotonic():
-        return hit[1]
+    if (cached := _cached(url)) is not None:
+        return cached
     try:
         async with (
             asyncio.timeout(settings.document_extractor_timeout_s),
@@ -337,9 +344,8 @@ async def _declared_within(url: str, timeout_s: float) -> frozenset[str] | None:
     """`_formats_within` for a listing: None for a service not read, which is not
     read again for a minute (unless a capabilities read of it succeeds first)."""
     # A fresh read (an ingest's) wins over a mark a slower read left after it.
-    hit = _declared.get(url)
-    if hit is not None and hit[0] > time.monotonic():
-        return hit[1].formats
+    if (cached := _cached(url)) is not None:
+        return cached.formats
     if _unreadable.get(url, 0.0) > time.monotonic():
         return None
     formats = await _formats_within(url, timeout_s)
@@ -460,16 +466,23 @@ async def refresh_hidden_text_routes() -> None:
         for url in _endpoints(fmt):
             candidates.setdefault(url, []).append(fmt)
 
+    # Read once: the root below is decided on it, and a service it holds is not read.
+    held = {url: _cached(url) for url in candidates}
+
     async def read(url: str, formats: list[str]) -> HiddenTextRoute | None:
         try:
             async with asyncio.timeout(CAPABILITIES_READ_S):
-                caps = await capabilities(url)
+                caps = held[url] or await capabilities(url)
         except (ExtractorUnavailable, TimeoutError):
             return HiddenTextRoute(named.get(url, ""), tuple(formats), None)
         declared = tuple(f for f in formats if f in caps.formats)
         return HiddenTextRoute(named.get(url, ""), declared, caps.hidden_text) if declared else None
 
-    read_all = await asyncio.gather(*(read(u, f) for u, f in candidates.items()))
+    # A root only around a read that goes out: a tick that reads nothing would export an
+    # empty trace.
+    goes_out = None in held.values()
+    with roots.background("extractor_capabilities") if goes_out else contextlib.nullcontext():
+        read_all = await asyncio.gather(*(read(u, f) for u, f in candidates.items()))
     _hidden_routes = tuple(r for r in read_all if r is not None)
 
 
@@ -694,3 +707,30 @@ def _checked(body: bytes, fmt: str, cap: int, size: int) -> Artifact:
     artifact = parse_artifact(body, fmt=fmt, max_bytes=cap)
     refuse_past_source(artifact, size)
     return artifact
+
+
+@dataclass(frozen=True)
+class SourceReading:
+    """A source's file read by its extractor: the artifact, its Markdown, and the passages
+    the original hid with whether the extractor checked it."""
+
+    artifact: Artifact
+    content: str
+    hidden: hidden_text.HiddenMarks
+
+
+async def read_source_file(data: bytes, *, name: str, fmt: str, media_type: str) -> SourceReading:
+    """A source's file of format `fmt` read as Markdown, as a source's sync and its
+    worker's batch read one (`extract`, then `convert.artifact_markdown`). `name` is sent
+    as the file's name only where a diagnostic may carry one (`codes_only`)."""
+    artifact = await extract(
+        data,
+        name=f"source.{fmt}" if codes_only() else name,
+        media_type=media_type,
+        declared_format=fmt,
+    )
+    rendered = convert.artifact_markdown(artifact)
+    checked = artifact.attrs.get("hidden_checked") is True
+    return SourceReading(
+        artifact, rendered.content, hidden_text.HiddenMarks(rendered.spans, checked)
+    )

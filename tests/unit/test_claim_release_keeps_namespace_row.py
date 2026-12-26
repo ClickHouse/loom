@@ -17,6 +17,9 @@ from starlette.requests import Request
 import server.identity.app.claim_release as cr
 from server.settings import settings
 
+# A grant's expiry and reason, as the release reads each live grant.
+_UNENDED = {"expires_at": None, "reason": ""}
+
 _CREATED = datetime(2025, 1, 2, 3, 4, 5)
 
 _ROW: dict[str, Any] = {
@@ -60,7 +63,14 @@ class _FakeCH:
             return [{"namespace": "vault", "kind": "code", "active": False}]
         if "sso_links" in sql or "machine_identities" in sql:
             return []  # no SSO links or bots to drop
-        return [{"subject": "alice@acme.test", "role": "admin", "granted_by": "alice@acme.test"}]
+        return [
+            {
+                "subject": "alice@acme.test",
+                "role": "admin",
+                "granted_by": "alice@acme.test",
+                **_UNENDED,
+            }
+        ]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
         self.inserts.append((table, rows))

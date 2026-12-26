@@ -27,9 +27,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   the request's, else the code plane's for code.*, else the verified token's own
   org. A namespace is never authorized without an org:
   that is a refusal (IDENTITY_INCOMPLETE), not a flat-role pass.
-- `with_branch_name`: a code op's `namespace` spelled `<repository>@<branch>` becomes
-  the namespace of that branch, before validation, so the gate below authorizes the
-  namespace it names exactly as it does any other.
+- `with_branch_name`: a code op's `namespace` spelled `<repository>@<branch>`, or a
+  vector search op's (`namespace_resolve.BRANCH_NAMED_OPS`), becomes the namespace of
+  that branch, before validation, so the gate below authorizes the namespace it names
+  exactly as it does any other.
 - `with_single_user_identity`: on a single-user server, a call with no token
   gets the install's org, and on the everyday memory and search ops
   (SINGLE_USER_FILLED_OPS) its namespace and the op's agent, where it left
@@ -364,8 +365,9 @@ async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool
 async def with_branch_name(
     op: Operation, args: dict[str, Any], auth: AuthInfo | None
 ) -> dict[str, Any]:
-    """The arguments with a code op's `namespace` spelled `<repository or
-    namespace>@<branch>` replaced by the namespace that indexes that branch
+    """The arguments with the `namespace` of an op that may name a branch
+    (`namespace_resolve.names_branch`) spelled `<repository or namespace>@<branch>`
+    replaced by the namespace that indexes that branch
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
     that is not that form, or names no repository, is left for the gate to refuse; a
@@ -373,13 +375,14 @@ async def with_branch_name(
     counts as none.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
+    from server.transport import namespace_resolve as nr
+
     name = args.get("namespace")
-    if not (isinstance(name, str) and "@" in name and op.name.startswith("code.")):
+    if not (isinstance(name, str) and "@" in name and nr.names_branch(op.name)):
         return args
     org = resolve_org(op, args.get("org"), auth)
     if org is None:
         return args
-    from server.transport import namespace_resolve as nr
 
     async def readable(ns: str) -> tuple[bool, bool]:
         return (True, False) if auth is None else await may_read(auth, org, ns)
@@ -561,10 +564,13 @@ async def authorize(
 ) -> None:
     """The role + namespace gate for an authenticated call, fail closed, then
     what an admitted call leaves (restricted-access audit, first-write
-    registration). No-op without a principal (auth off), but for `@me`, a mirror's name,
-    on a cell the tenancy check, and a namespace with a default label
-    (`namespace_labels.filter_reach`)."""
+    registration). No-op without a principal (auth off), but for `@me`, a mirror's name
+    and on a cell the tenancy check. First, for a keyed call, whether the call's org may
+    hold a labelled row (`note_key_org`), unless `key_sent` read that org: a token that
+    names no org, and one that acts in another org than its own, have it read here."""
     from server.auth.sharing import PERSONAL_ALIAS
+
+    await note_key_org(target.org)
 
     # HTTP maps `@me` to the end user's personal collection before this gate;
     # anywhere else it names nothing, and is never a namespace of its own.
@@ -580,16 +586,11 @@ async def authorize(
     # or writes for the call (docs/architecture/cells.md).
     await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
-        from server.auth import namespace_labels
-
-        # Auth off checks no claim or grant, but a namespace with a default label is still
-        # refused: the label step is the gate's last on every path.
-        await namespace_labels.filter_reach(None, target.org, target.namespace, op.required_role)
         _note_admitted(target)
         return
     bot_flags_gate(op, auth, target, transport=transport)
     from server.auth.answer_tokens import is_answer_token
-    from server.auth.authz import scope_flags
+    from server.auth.authz import gate_flags
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
     from server.code.app.member_writes import authorize_op
@@ -626,7 +627,7 @@ async def authorize(
     try:
         with cut:
             await authorize_op(
-                auth, op, org=target.org, namespace=target.namespace, **scope_flags(op)
+                auth, op, org=target.org, namespace=target.namespace, **gate_flags(op)
             )
     except IdentityIncompleteError as e:
         # The gate had no namespace to check because the default was refused: answer
@@ -875,7 +876,7 @@ async def _replay_recorded(
     if recording is not None:
         checked = [*hit.handler_checks, hit.row_namespace]
         await run_reads.record_replay(
-            recording, op, namespace, hit.body, checked, hit.served_namespaces
+            recording, op, namespace, hit.body, checked, hit.served_namespaces, hit.served_items
         )
 
 
@@ -1117,9 +1118,9 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     return with_read_identity(input_obj, result)
 
 
-# Ops that refuse an audience that narrows themselves, with a next step of their own: the
-# assistant (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
-_REFUSES_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
+# Ops that keep their answer to an audience themselves: the assistant, whose answer token
+# carries the audience to every read it makes (`server.assistant.app.runtime.answer_token`).
+_KEEPS_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
 
 
 def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, result: Any) -> Any:
@@ -1127,8 +1128,9 @@ def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, r
     which every reader of the namespace reads. A call that names a user's rows (a
     `user_id`, a token pinned to a user, `own_session`) is refused, a scope the token's
     own claims do not resolve stays refused, and so is an op that cannot keep its answer
-    inside that scope: fail closed."""
-    from server.identity.domain.read_scope import ReadFilters, honours_read_scope, pinned_user
+    inside that scope: fail closed. An op that admits each namespace it reads for the
+    audience itself (`AUDIENCE_SCOPED_OPS`) is served though a pinned token is not."""
+    from server.identity.domain.read_scope import ReadFilters, keeps_audience, pinned_user
 
     user_id = getattr(input_obj, "user_id", None)
     if (
@@ -1143,7 +1145,7 @@ def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, r
         )
     if isinstance(result, Exception):
         raise result
-    if not honours_read_scope(op.name) and op.name not in _REFUSES_AUDIENCE_ITSELF:
+    if not keeps_audience(op.name) and op.name not in _KEEPS_AUDIENCE_ITSELF:
         raise AuthInsufficientError(
             f"{op.name} cannot keep its answer to an audience; call it without one",
             reason="audience_unsupported",
@@ -1434,6 +1436,36 @@ class Replay:
     in_progress: bool = False
 
 
+async def key_sent(op: Operation, client_key: str, token_org: str | None) -> None:
+    """Each transport calls this once the token is verified and the early charge and the
+    org's slot have passed, whose refusal rows keep no argument, and before any gate whose
+    refusal row keeps the call's arguments. A call sent with a key on an op that replays
+    may resend one whose answer touched a labelled row, so until the store answers
+    (`idempotency_check`) its ledger row keeps no argument in an org that may hold one
+    (`request_work.note_repeat_unknown`): a refusal by a check of its body, the rate tiers,
+    the bot's cost, the admission or the history policy, and an erased commit, among them.
+    The token's org is read here (`note_key_org`), and holds for a row filed under it; a
+    token that names no org (`ratelimit.caller_org`), or one that acts in another org,
+    has the call's org read once `authorize` knows it, and a row filed under an org not
+    read keeps no argument (`request_work.args_withheld`)."""
+    if client_key and not op.read_only and op.replays:
+        request_work.note_repeat_unknown()
+        await note_key_org(token_org)
+
+
+async def note_key_org(org: str | None) -> None:
+    """Read whether `org` may hold a labelled row, for a call whose ledger row would
+    withhold its arguments on an unknown repeat alone, unless `org` is the org last read
+    (`request_work.wants_org_labels`): in an org that holds no label set and no removal
+    entry the repeat names no labelled row, and a row filed under it keeps its arguments.
+    Until it is read, the row keeps none."""
+    if org and request_work.wants_org_labels(org):
+        from server.auth import namespace_labels
+
+        possible = await namespace_labels.may_hold_labelled_rows(org)
+        request_work.note_org_labels(org, possible)
+
+
 async def idempotency_check(
     op: Operation,
     auth: AuthInfo | None,
@@ -1449,7 +1481,8 @@ async def idempotency_check(
     (its answer must not outlive what it names) or a dry run of one with
     `dry_run_replays=False` (it answers a read under the caller's access now), so none
     costs a lookup or an in-progress claim. Otherwise the key scoped to the verified caller,
-    the end user its token is pinned to included (an anonymous call to the target's org), and
+    the end user its token is pinned to and the parties its call runs through
+    (`acting_parties`) included (an anonymous call to the target's org), and
     the op, the validated input's hash — `unset` names fields the transport filled for the
     caller, the audience the call reads for stands in its `audience` field, and a private
     note's team and session in the fields that sent them — and what the replay cache holds
@@ -1469,7 +1502,17 @@ async def idempotency_check(
     namespace holds where the caller does not reach the row, and the stored answer stays
     as it is. A stored answer of a content op is served once it is recorded as the
     resend's run's reads, and refused as `handled` refuses a handler's answer
-    (`_replay_recorded`)."""
+    (`_replay_recorded`).
+
+    The call's ledger row follows what its answer touched, as no handler runs to note it.
+    It keeps no argument until the store answers (`key_sent`) in an org that may hold a
+    labelled row, so neither does a call whose store did not answer or whose answer's
+    commit was erased, nor one refused because a request with the key still runs or the
+    key holds other arguments (`request_work.note_repeat_unknown`): each repeats a call
+    that may have touched one. Once the stored answer recorded a labelled row
+    (`request_work.note_labelled_repeat`), a replay, a resend the admission or the record
+    refuses, and one that goes on with no key keep none in any org."""
+    from server.auth.context import acting_parties
     from server.core import idempotency, pg
     from server.identity.domain.read_scope import pinned_user
     from server.memory.app import private_notes
@@ -1477,6 +1520,7 @@ async def idempotency_check(
     idempotency.unbind()
     unkept_dry_run = not op.dry_run_replays and getattr(input_obj, "dry_run", False) is True
     if op.read_only or not op.replays or not client_key or unkept_dry_run:
+        request_work.note_key_read()  # no answer under the key is read
         return Replay()
 
     keyed_org = auth.org if auth is not None else (target.org or "")
@@ -1486,6 +1530,7 @@ async def idempotency_check(
         subject=auth.subject if auth is not None else "",
         operation=op.name,
         pinned_user=pinned_user(auth),
+        acting_parties=acting_parties(auth),
         filed_under=target.org or keyed_org,
     )
     bound = reach.current()
@@ -1507,6 +1552,9 @@ async def idempotency_check(
         except BackendUnavailableError:  # `idempotency.unanswered()`
             idempotency.note(op.name, "refused")
             raise
+    request_work.note_key_read()
+    if cached.hit is not None and cached.hit.touched_labelled:
+        request_work.note_labelled_repeat()
     if cached.hit is not None and not await _stored_answer_admitted(
         op, auth, target, cached.hit, transport=transport
     ):
@@ -1517,6 +1565,7 @@ async def idempotency_check(
         reach.note_served()  # the stored answer is the call's reply
     elif cached.conflict:
         idempotency.note(op.name, "in_progress" if cached.in_progress else "conflict")
+        request_work.note_repeat_unknown()
     return Replay(
         scope=scope,
         body_hash=body_hash,

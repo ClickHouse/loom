@@ -19,7 +19,6 @@ from server.core import label_scope, pg
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
-from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import current_budget
 from server.core.repo_base import query_all_sliced
 from server.core.request_work import note_document_section
@@ -85,12 +84,12 @@ from server.memory.domain.decision_schema import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
-from server.memory.domain.provenance import fenced_class
+from server.memory.domain.provenance import copied_of, fenced_class
 from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
 from server.memory.store import reads as memory_reads
-from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.memory.store.sql import FILE_LISTING_VISIBLE, INDEX_SET_CAP
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -191,42 +190,65 @@ _ORDER_BY = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
 """
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
-# What a read keeps of its namespaces' rows: those naming the file, or those its code
-# links name.
-_NAMING_FILE = f"  AND arrayExists(f -> {_FILE_MATCH}, files)"
-_LINKED = "  AND memory_id IN {linked:Array(UUID)}"
+# The tail of a read's statement: which of its namespaces' rows it keeps, their order and
+# their limit. `_naming_file` keeps those naming the file; this, those its code links name.
+_LINKED = f"  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
 _ROW_NAMESPACE = ", CAST(namespace AS String) AS row_namespace"
+# Rows that name no repository, or one the request's `repo:` tags name.
+_IN_REPO = (
+    "(NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
+    "OR hasAny(tags, {repo_tags:Array(String)}))"
+)
 
 
-def _namespace_sql(names: str, kept: str) -> str:
-    """The caller's namespace's rows `kept` keeps (`_NAMING_FILE` or `_LINKED`), under
-    `names`, its namespace condition (`label_scope.where`)."""
-    return f"{_select(names)}{kept}{_ORDER}"
+def _naming_file(keys: str, order: str = _ORDER) -> str:
+    """The statement's tail for the rows that name the file, of the keys under `keys`, the
+    namespace names alone (`label_scope.key_sql`) with the read's tag terms, ordered and
+    limited by `order`. `FINAL` reads each selected column of every row in scope before it
+    filters on `files`, so the keys of the rows that name the file are read first, without
+    `FINAL`, from `files`, the sort key and the columns `keys` tests, and the merged read
+    takes only those keys. A key is kept when any of its versions names the file, so the
+    merged read judges each kept key's newest version on its whole condition, the label's
+    terms included. Past `INDEX_SET_CAP` keys, the set filters the merged read without
+    pruning it."""
+    return (
+        f"  AND arrayExists(f -> {_FILE_MATCH}, files)\n"
+        "  AND (org, namespace, agent, user_id, session_id, memory_key) IN (\n"
+        "    SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory\n"
+        f"    WHERE org = {{org:String}} AND {keys} AND arrayExists(f -> {_FILE_MATCH}, files))"
+        f"{order}{INDEX_SET_CAP}\n"
+    )
 
 
-def _own_sql(names: str, kept: str) -> str:
+def _namespace_sql(names: str, tail: str) -> str:
+    """The caller's namespace's rows under `names`, its namespace condition
+    (`label_scope.terms`), the statement ended by `tail`: which rows it keeps, their order
+    and their limit (`_naming_file` or `_LINKED`)."""
+    return f"{_select(names)}{tail}"
+
+
+def _own_sql(names: str, tail: str) -> str:
     """The caller's other namespaces in one statement, under `names`, their namespace
-    condition: the rows `kept` keeps that the caller wrote there, under any spelling of
-    their principal; every row only for a call with no principal on a deployment with auth
-    off, where `any_actor` says so. Otherwise no spelling reads nothing."""
+    condition, the statement ended by `tail` (`_naming_file` or `_LINKED`): the rows it
+    keeps that the caller wrote there, under any spelling of their principal; every row only
+    for a call with no principal on a deployment with auth off, where `any_actor` says so.
+    Otherwise no spelling reads nothing."""
     mine = f"{names} AND ({{any_actor:UInt8}} = 1 OR actor IN {{actors:Array(String)}})"
-    return f"{_select(mine, _ROW_NAMESPACE)}{kept}{_ORDER}"
+    return f"{_select(mine, _ROW_NAMESPACE)}{tail}"
 
 
-def _taken_up_sql(names: str) -> str:
+def _taken_up_sql(names: str, keys: str) -> str:
     """The namespaces the caller took up, or the home of their private notes, in one
     statement, under `names`, the condition on which of their rows are read, each with the
-    row bound of its own: every writer's rows, as a team's are read. A row tagged for a
-    repository is that repository's alone, so it is read only for a request that carries
-    its tag, never for one that names none; a row with no `repo:` tag is read by its
-    path."""
-    repo = (
-        f"{names} AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
-        "OR hasAny(tags, {repo_tags:Array(String)}))"
-    )
+    row bound of its own: every writer's rows, as a team's are read. `keys` is their
+    namespace names alone with the private-note term, for the read of the keys first
+    (`_naming_file`); the repository term is added to both. A row tagged for a repository is
+    that repository's alone, so it is read only for a request that carries its tag, never
+    for one that names none; a row with no `repo:` tag is read by its path."""
+    order = f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
     return (
-        f"{_select(repo, _ROW_NAMESPACE)}{_NAMING_FILE}"
-        f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
+        f"{_select(f'{names} AND {_IN_REPO}', _ROW_NAMESPACE)}"
+        f"{_naming_file(f'{keys} AND {_IN_REPO}', order)}"
     )
 
 
@@ -480,8 +502,8 @@ def _body(
 def _copied(hit: Mapping[str, Any]) -> bool:
     """Whether the row was copied from outside Loom (`UNTRUSTED_CLASSES`): an import, or a
     row read back from an upstream, such as a merged PR description. A row that stores no
-    class, or one this build does not know, counts as copied (`provenance.fenced_class`)."""
-    return fenced_class(str(hit.get("source_class") or "")) in UNTRUSTED_CLASSES
+    class, or one this build does not know, counts as copied (`provenance.copied_of`)."""
+    return bool(copied_of(str(hit.get("source_class") or "")))
 
 
 def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
@@ -1151,9 +1173,11 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     it is linked to: another writer may hold a row under the same key). No new state: both
     stay live until the older's author or a maintainer removes it, or a verdict retires it. Two
     key-identified rows (decisions, definitions) never pair: such a row's key is its identity,
-    so one cross-linked to another is a second row, not a newer version. A row's peer is
-    looked up in its own namespace: a restored namespace keeps the ids, so `rows` can hold
-    the same pair once a namespace."""
+    so one cross-linked to another is a second row, not a newer version. Nor does a pinned
+    row under a newer one nobody pinned: a new key close to a pinned rule is flagged
+    conflicted with it after its answer (`set_after_answer`), and the pin keeps the rule
+    standing. A row's peer is looked up in its own namespace: a restored namespace keeps the
+    ids, so `rows` can hold the same pair once a namespace."""
     by_id = {(r.get("namespace"), str(r.get("memory_id"))): r for r in rows if r.get("memory_id")}
     newer_of: dict[int, list[dict[str, Any]]] = {}
     for r in rows:
@@ -1170,6 +1194,8 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 new, old = r, peer
             else:
                 new, old = peer, r
+            if old.get("pinned") and not new.get("pinned"):
+                continue
             ids = new.setdefault("supersedes_ids", [])
             if str(old.get("memory_id")) in ids:
                 continue  # the pair again, seen from its other row
@@ -1237,10 +1263,10 @@ async def _rows_for(
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
     }
-    names = await label_scope.where(params, org=input.org, targets=[namespace])
+    names, keys = await label_scope.terms(params, org=input.org, targets=[namespace])
     ch = get_client()
     found, read = await asyncio.gather(
-        ch.query_all(_namespace_sql(names, _NAMING_FILE), params), linked
+        ch.query_all(_namespace_sql(names, _naming_file(keys)), params), linked
     )
     links_of = read or {}
     if include_source_links:
@@ -1570,15 +1596,16 @@ async def _read_own(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names = await label_scope.where(params, org=input.org, targets=mine)
-    names = " AND ".join([names, *record_kinds.private_where("", params)])
+    names, keys = await label_scope.terms(params, org=input.org, targets=mine)
+    private = record_kinds.private_where("", params)
+    names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     ch = get_client()
     # The memory and link statements end on ClickHouse at the bound the wait for them has.
     # The namespaces and the principal are resolved above, outside the scope: their loads
     # are shared with other requests.
     with statement_timeout(_OWN_ROWS_SECONDS):
         found, links = await asyncio.gather(
-            ch.query_all(_own_sql(names, _NAMING_FILE), params), _linked(input, path, mine)
+            ch.query_all(_own_sql(names, _naming_file(keys)), params), _linked(input, path, mine)
         )
         links_of = links or {}
         ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
@@ -1715,11 +1742,12 @@ async def _read_taken_up(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names = await label_scope.where(params, org=input.org, targets=namespaces)
-    names = " AND ".join([names, *record_kinds.private_where(private_tag, params)])
+    names, keys = await label_scope.terms(params, org=input.org, targets=namespaces)
+    private = record_kinds.private_where(private_tag, params)
+    names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
-        found = await get_client().query_all(_taken_up_sql(names), params)
+        found = await get_client().query_all(_taken_up_sql(names, keys), params)
     # One row a key in a namespace, the best first, as the request's own rows are told
     # apart: the statement answers them in the block's order.
     best: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1821,6 +1849,7 @@ async def guided_file_rows(
     *,
     local_code_changes: set[str] | None = None,
     unchecked: frozenset[str] = frozenset(),
+    verified_at: tuple[str, str] | None = None,
     want: frozenset[str] = GUIDANCE_WIRE,
     names: bool = False,
     namespace: str = "",
@@ -1847,7 +1876,9 @@ async def guided_file_rows(
         marks,
     ) = await asyncio.gather(
         asyncio.gather(
-            guidance_code_states(org, rows),
+            guidance_code_states(org, rows, verified_at=verified_at)
+            if verified_at
+            else guidance_code_states(org, rows),
             guidance_source_states(org, rows),
             guidance_event_flags(org, [_with_status(row) for row in rows]),
             row_flags(org, rows, op="memory.for_file"),

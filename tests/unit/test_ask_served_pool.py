@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import pg, request_work
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.ask import completion, identifiers, pool
 from server.memory.store import pg_memory
@@ -82,6 +82,137 @@ async def test_an_injected_fact_carries_its_row_and_a_chunk_none(monkeypatch) ->
     assert by_key["user_117831"]._row_identity == ("a", "-", "-")
     assert by_key["user_117831"].version == 7
     assert by_key["chunk:s:0"]._row_identity is None
+
+
+def _label(label_set_id: int) -> dict[str, Any]:
+    return {"label_set_id": label_set_id, "reach_removed": []}
+
+
+@pytest.mark.asyncio
+async def test_an_injected_labelled_row_is_recorded_where_it_is_stored(monkeypatch) -> None:
+    """The identifier lookups read a readable derived shadow with the namespace: an
+    injected fact and a chunk of a labelled row are each this answer's item in the shadow
+    (a chunk as the memory it was cut from), and the window's note records the label set
+    each lookup selected with the row, and the completion rows likewise."""
+    import server.memory.store as memory_repo
+    from server.memory.app.read_receipts import ask_items, note_window
+    from server.settings import settings
+
+    shadow = "n~derived"
+
+    async def _facts(**_k: Any) -> list[dict[str, Any]]:
+        return [{**_row("user_117831", 7), "namespace": shadow, **_label(3)}]
+
+    async def _chunks(**_k: Any) -> list[dict[str, Any]]:
+        chunk = {"memory_key": "chunk:s:0", "content_excerpt": "c", "created_at": "2026-09-02"}
+        return [{**chunk, "namespace": shadow, "parent_memory_key": "user_117831", **_label(4)}]
+
+    class _Emb:
+        async def embed(self, q: str) -> list[float]:
+            return [0.1, 0.2]
+
+    monkeypatch.setattr(memory_repo, "find_by_identifier", _facts)
+    monkeypatch.setattr(memory_repo, "find_chunks_by_identifier", _chunks)
+    monkeypatch.setattr(settings, "memory_ask_identifier_inject_chunks", 1)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: _Emb())
+    si = SimpleNamespace(
+        query="what is 117831", org="o", namespace="n", scope="private", agent="a", user_id=None
+    )
+    hits = await identifiers._inject_identifier_memories(si, ["117831"], [])
+    (completed,) = completion._completion_hits(
+        [{**_row("k1", 5), "namespace": shadow, **_label(5)}], [], "facet completion"
+    )
+    with request_work.collect_served() as served:
+        note_window("n", [*hits, completed])
+    # The model's window can hold them past the answer's results: the run's record has each
+    # row's own set, not every set the request reads in the shadow.
+    assert served.label_sets == {(shadow, 3), (shadow, 4), (shadow, 5)}
+    assert served.namespaces == {"n"} and not served.fallback_shadows
+    out = SimpleNamespace(results=[*hits, completed], _knowledge_passages=[])
+    items = {
+        (i.namespace, i.key, i.version) for i in ask_items(SimpleNamespace(namespace="n"), out)
+    }
+    assert items == {(shadow, "user_117831", 7), (shadow, "user_117831", 0), (shadow, "k1", 5)}
+    assert all(h.model_dump()["namespace"] != shadow for h in hits)
+
+
+def test_a_window_hit_that_cannot_be_read_leaves_the_runs_record_unknown() -> None:
+    """A hit of the model's window whose row cannot be read marks the run's record unknown
+    (`Served.unknown`), on which the record refuses a bot that can write, and the note
+    raises nothing: the answer is whole. Fails when the note lets the error through, or
+    passes over the hit so that the record reads as if the whole window were noted."""
+    from server.memory.app.read_receipts import note_window
+
+    class _Unreadable:
+        @property
+        def parent_memory_key(self) -> str:
+            raise RuntimeError("the hit holds no row")
+
+    read = SimpleNamespace(memory_key="k1", parent_memory_key="", namespace="n")
+    with request_work.collect_served() as served:
+        note_window("n", [read])
+    assert not served.unknown and served.namespaces == {"n"}
+    with request_work.collect_served() as served:
+        note_window("n", [read, _Unreadable()])
+    assert served.unknown
+
+
+_SET_7 = (7, ("finance#0:default_label",), ())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "label", "window", "shown"),
+    [
+        # An anchor-pool or key-match row: its leg reads no label columns.
+        ("anchor", None, 15, "text of shadowed"),
+        ("chunk", _SET_7, 15, "text of shadowed"),
+        # Past the window: the model reads the row's key in the elision line.
+        ("anchor", None, 2, "keys: shadowed"),
+    ],
+)
+async def test_a_row_the_model_reads_past_the_answers_results_goes_to_the_runs_record(
+    monkeypatch: pytest.MonkeyPatch, source: str, label: Any, window: int, shown: str
+) -> None:
+    """The ask's receipt names only its `results`, and the model reads more: its window and
+    the key and date of each ranked row the window leaves out. A row of a derived shadow
+    that the pool ranks past `top_k` goes to the run's record with the label set its leg
+    read, or without one as its shadow's fallback, so a write the run makes next takes the
+    label."""
+    import server.memory.app.search as hsearch
+    from server.memory.api.models_search import MemorySearchOutput
+    from tests.unit.memory_ask_world import _hit, ask_memory, make_env
+
+    env = make_env(monkeypatch)
+    shadowed = _MemorySearchHit(
+        memory_key="shadowed",
+        memory_type="semantic",
+        content_excerpt="text of shadowed",
+        distance=0.2,
+        similarity=0.8,
+        rank_score=0.8,
+        source=source,
+    )
+    shadowed._row_namespace = "ns~derived"
+    shadowed._row_label = label
+
+    async def search(search_input: Any) -> MemorySearchOutput:
+        hits = [_hit("m1", "met Samantha at the beach"), _hit("m2", "likes hiking"), shadowed]
+        return MemorySearchOutput(results=hits, embedding_model="fake-embed")
+
+    monkeypatch.setattr(hsearch, "handle_memory_search", search)
+    monkeypatch.setattr(settings, "memory_ask_context_memories", window)
+    monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
+    with request_work.collect_served() as served:
+        out = await ask_memory(top_k=1)
+    assert [r.memory_key for r in out.results] == ["m1"]
+    assert shown in env.llm.synth_calls()[0][1]
+    if label is None:
+        assert "ns~derived" in served.fallback_shadows and not served.label_sets
+    else:
+        assert served.label_sets == {("ns~derived", 7)} and not served.fallback_shadows
+        assert served.removals == {"finance#0"}
+    assert served.namespaces == {"ns"}
 
 
 @pytest.mark.asyncio

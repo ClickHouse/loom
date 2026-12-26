@@ -39,6 +39,7 @@ working_memory_set = Operation(
     name="working_memory.set",
     session_content=True,
     stores_content=True,
+    contract=2,
     input_model=WorkingMemorySetInput,
     output_model=WorkingMemoryMutationOutput,
     handler=handle_working_memory_set_op,

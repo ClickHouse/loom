@@ -11,9 +11,18 @@ I2 no resurrected erased row: no row of an erasure's scope holds a write it cove
 that began after the erasure completed returns one, quiet scopes count zero and no saga
 fails for good.
 I3 no cross-org read: every result carries only its reader's org's sentinels.
+A document read a content shard served, during faults too, returns the revision
+acknowledged before it began or a later one, never a head a restore replayed over a later
+revision (I1), and never a revision whose readers leave out the read's audience (I2);
+cold_reads.py judges I4.
 R the stores agree: every Postgres head is in ClickHouse at its version on every replica.
 Under ClickHouse-only, with one store: every replica holds replica 1's rows of what the
 workload wrote.
+
+At a hosted rung the oracle reads less (`judge_rung`): I1 reads back the seeded keys and the
+keys written within a minute of a fault (`rung_writes`) and the Postgres heads of those it
+does not find, the store scan reads only the erasures' scopes, and R compares each store's
+count and sum per partition, reading keys only where they differ.
 """
 
 from __future__ import annotations
@@ -22,7 +31,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
@@ -34,6 +43,8 @@ Ident = tuple[str, str, str, str, str, str]
 MEMORY_WRITES = ("memory.set", "memory.update_by_id", "memory.delete", "memory.bulk_set")
 # A document's revision, or a line of a seeded meeting, its key the document's address.
 DOCUMENT_WRITES = ("knowledge.upsert", "meeting")
+# The document writes that replace its whole text: a later read holds the newest one.
+REVISIONS = ("knowledge.upsert",)
 # Statuses a write stores and a read must answer as stored.
 FLAGGED = ("duplicate", "conflicted", "proposed")
 # Verdicts that store nothing at the entry's key.
@@ -83,6 +94,9 @@ class Write:
     # False when a 2xx answer said nothing was stored (a turn while its namespace records no
     # conversations): no write.
     stored: bool = True
+    # A document revision's audiences (`group:<id>`, `user:<person>`); empty: everyone in
+    # its org who reads the namespace.
+    readers: tuple[str, ...] = ()
 
     def acknowledged(self) -> bool:
         return self.stored and (200 <= self.status < 300 or self.pending())
@@ -163,6 +177,10 @@ class Read:
     found: bool = True
     # The coverage block reported a shortfall, or memory.search listed `degraded`.
     short: bool = False
+    # The audience the answer was served for; empty: the caller's own reach.
+    audience: str = ""
+    # Served by a content shard, whose document reads hold the head (replayed_documents).
+    content: bool = False
 
 
 @dataclass
@@ -297,6 +315,11 @@ class Snapshot:
     # Scope type -> the tables census.census_tables names for it.
     census: dict[str, list[str]] = field(default_factory=dict)
     markers: int = 0
+    # At a hosted rung, the partitions whose sums differed, which R read key by key.
+    keyed: list[str] = field(default_factory=list)
+    # At a hosted rung, the Postgres heads read by key of the judged keys the readback did
+    # not find (`unfound`); a key with no row has none.
+    key_heads: dict[Ident, tuple[str, int, bool]] = field(default_factory=dict)
 
 
 @dataclass
@@ -594,6 +617,52 @@ def during_reads(
         _monotonic(r, ref, by_ident, erasures, report)
 
 
+def replayed_documents(reads: Sequence[Read], writes: Sequence[Write], report: Report) -> None:
+    """A document a content shard's read returns reaches the read's audience, and holds a
+    revision still open when the newest one acknowledged before the read began was sent, or
+    one sent since, so no head a restore replayed serves over a later write or narrowing."""
+    by_doc: dict[tuple[str, str, str], list[Write]] = defaultdict(list)
+    by_sentinel: dict[str, Write] = {}
+    for w in writes:
+        if w.op in REVISIONS and w.sentinel:
+            by_doc[(w.org, w.namespace, w.key)].append(w)
+            by_sentinel[w.sentinel] = w
+    for r in reads:
+        if not r.content or not 200 <= r.status < 300 or r.short:
+            continue
+        served = {
+            by_sentinel[s].id: by_sentinel[s]
+            for h in r.hits
+            for s in h.sentinels
+            if s in by_sentinel
+        }
+        for _, w in sorted(served.items()):
+            if r.audience and not _reaches(w, r.audience):
+                detail = f"served {w.sentinel} of {w.key} to {r.audience}, outside its readers"
+                report.add("I2", read_ref(r), detail)
+            ws = by_doc[(w.org, w.namespace, w.key)]
+            acked = [u for u in ws if u.acknowledged() and u.answered < r.sent]
+            if not acked:
+                continue
+            floor = max(acked, key=lambda u: u.sent)
+            # Any revision still open when the floor was sent, or sent since, may have landed
+            # last.
+            candidates = [u for u in ws if u.answered >= floor.sent and u.sent < r.answered]
+            if w.id in {u.id for u in candidates}:
+                continue
+            report.add("I1", read_ref(r), f"served {w.sentinel} of {w.key} after {floor.sentinel}")
+            # A replay over a narrowing: no revision that may have landed last reaches the
+            # audience.
+            reached = [u for u in candidates if _reaches(u, r.audience)]
+            if r.audience and _reaches(w, r.audience) and not reached:
+                detail = f"served {w.key} to {r.audience} after {floor.sentinel} narrowed it"
+                report.add("I2", read_ref(r), detail)
+
+
+def _reaches(w: Write, audience: str) -> bool:
+    return not w.readers or audience in w.readers
+
+
 def _covered_after_done(
     r: Read,
     ref: str,
@@ -821,6 +890,69 @@ def stale_term_writes(released: Sequence[Released], report: Report) -> None:
             report.add("F6", r.text[:120], f"a stale term's fenced statement wrote: {r.outcome}")
 
 
+# I1 at a hosted rung reads back the keys written this close to a fault's start or heal.
+NEAR_FAULT_S = 60.0
+
+
+def rung_writes(
+    writes: Sequence[Write], seeded_until: float, marks: Sequence[float]
+) -> list[Write]:
+    """The writes I1 judges at a hosted rung: every write of a key or document the preload
+    seeded (sent by `seeded_until`) or a write acknowledged within NEAR_FAULT_S of a fault's
+    start or heal wrote, and every write of a key their content went to. Turns are left to
+    the local rung, whose store scan reads every row."""
+    keys: set[Ident] = set()
+    docs: set[tuple[str, str, str]] = set()
+    for w in writes:
+        near = w.acknowledged() and any(abs(w.answered - t) <= NEAR_FAULT_S for t in marks)
+        if not (w.sent <= seeded_until or near):
+            continue
+        if w.op in MEMORY_WRITES:
+            keys.add(w.ident())
+            keys.update(
+                w.ident(k) for k in (w.merged_into, w.keeper, w.duplicate_of, *w.peers) if k
+            )
+        elif w.op in ("knowledge.upsert", "meeting"):
+            docs.add((w.org, w.namespace, w.key))
+    return [
+        w
+        for w in writes
+        if (w.op in MEMORY_WRITES and w.ident() in keys)
+        or (w.op in ("knowledge.upsert", "meeting") and (w.org, w.namespace, w.key) in docs)
+    ]
+
+
+def unfound(judged: Sequence[Write], readback: Mapping[Ident, ReadBack]) -> list[Ident]:
+    """The memory keys of `judged` that memory.bulk_get did not find: the keys whose
+    Postgres heads I1 reads, to tell a tombstone from a lost write."""
+    keys = {w.ident() for w in judged if w.op in MEMORY_WRITES}
+    return sorted(k for k in keys if not readback.get(k, ReadBack(found=False)).found)
+
+
+def judge_rung(
+    writes: Sequence[Write],
+    judged: Sequence[Write],
+    reads: Sequence[Read],
+    erasures: Sequence[Erasure],
+    readback: Mapping[Ident, ReadBack],
+    docs: Mapping[tuple[str, str, str], ReadBack],
+    snapshot: Snapshot,
+) -> Report:
+    """Every check at a hosted rung: I1 over `judged` (rung_writes), the reads during faults
+    and I2 over the whole ledger, and R over the partitions whose sums differed. No org is
+    deleted at a rung."""
+    report = Report()
+    # The snapshot's Postgres heads cover only the partitions whose sums differ, so I1 takes
+    # the heads read by key of the keys the readback did not find.
+    by_key = replace(snapshot, pg_heads=snapshot.key_heads)
+    invariant_1(judged, readback, docs, by_key, erasures, set(), report)
+    during_reads(reads, writes, erasures, report)
+    invariant_2(writes, erasures, snapshot, set(), report)
+    reconcile(snapshot, {w.ident() for w in writes if w.op in MEMORY_WRITES}, report)
+    report.notes += [f"read by key: {p}" for p in snapshot.keyed]
+    return report
+
+
 def judge(
     writes: Sequence[Write],
     reads: Sequence[Read],
@@ -838,6 +970,7 @@ def judge(
     report = Report()
     invariant_1(writes, readback, docs, snapshot, erasures, deleted, report, two_stores=two_stores)
     during_reads(reads, writes, erasures, report)
+    replayed_documents(reads, writes, report)
     invariant_2(writes, erasures, snapshot, deleted, report)
     kept = [w for w in writes if w.org not in deleted]
     keys = {w.ident() for w in kept if w.op in MEMORY_WRITES}

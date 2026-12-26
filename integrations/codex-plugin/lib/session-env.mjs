@@ -10,7 +10,7 @@ import { appendEnvLine } from "./env-file.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { planeEnabled } from "./loom-client.mjs";
 import { RUN_ID_RE, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
-import { PROTECTION_ENV } from "./session-protection.mjs";
+import { PROTECTION_ENV, isRootName, protectionName } from "./session-protection.mjs";
 
 // Ends every line this module writes: the last one is the id the shell holds.
 const RUN_ID_MARKER = "# loom: session run id";
@@ -45,18 +45,37 @@ export function exportRunId(
 
 // Ends every line exportProtection writes.
 const PROTECTION_MARKER = "# loom: session protection root";
-const ROOT_ID_RE = /^[0-9a-f-]{36}$/;
-export const protectionEnvLine = (id) => `export ${PROTECTION_ENV}='${id}'  ${PROTECTION_MARKER}`;
+/** The line that names a session's protection root in its shell. The caller checks
+ *  the value (a root id or UNKEPT_ROOT), so the shell that reads the file runs
+ *  nothing of it. */
+export const protectionEnvLine = (name) => `export ${PROTECTION_ENV}='${name}'  ${PROTECTION_MARKER}`;
 
-/** Name the session's protection root (startProtection's `root`) in its shell,
- *  so a child started there (`claude -p`) shares the session's flag. Only under
- *  Claude Code, which names the file, and not on Windows, where no root is kept.
- *  True when the file's last such line names it. */
+/** Name the session's protection root (protectionName of startProtection's answer)
+ *  in its shell, so a child started there (`claude -p`) shares the session's flag;
+ *  a start whose state could not be kept names UNKEPT_ROOT, which the child reads
+ *  as flagged. Only under Claude Code, which names the file, and not on Windows,
+ *  where no root is kept. False when the line is due and the file's last such line
+ *  does not name it after: the children would start clean. */
 export function exportProtection(
-  root,
+  protection,
   { env = process.env, platform = process.platform, client = hookClient(process.argv, env) } = {},
 ) {
-  if (!env.CLAUDE_ENV_FILE || platform === "win32" || client !== "claude-code" || !ROOT_ID_RE.test(root?.id ?? ""))
-    return false;
-  return appendEnvLine(env.CLAUDE_ENV_FILE, protectionEnvLine(root.id), { marker: PROTECTION_MARKER });
+  const name = protectionName(protection);
+  if (!name || !env.CLAUDE_ENV_FILE || platform === "win32" || client !== "claude-code") return true;
+  if (!isRootName(name)) return false;
+  return appendEnvLine(env.CLAUDE_ENV_FILE, protectionEnvLine(name), { marker: PROTECTION_MARKER });
 }
+
+/** What a start whose shell file could not name the root (exportProtection false)
+ *  says once for `session`: the children of its shell start with state of their
+ *  own, so they do not stop sending when the session does (lib/attention.mjs). */
+export const unsharedNotice = (session) => ({
+  priority: 2,
+  key: `session-protection-unshared:${String(session ?? "").toLowerCase()}`,
+  text:
+    "Loom could not write CLAUDE_ENV_FILE, so a `claude -p` started from this session's shell does not " +
+    "share this session's rule: once this session keeps nothing automatically, such a child may still " +
+    "send what it reads.",
+  once: true,
+  machine: true,
+});

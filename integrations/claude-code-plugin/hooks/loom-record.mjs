@@ -94,7 +94,6 @@
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { codeCall } from "../lib/code-answer.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
-import { onceNotice } from "../lib/attention.mjs";
 import {
   agentMode,
   applySessionRule,
@@ -122,8 +121,13 @@ import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.m
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
-import { protectedNotice } from "../lib/session-protection.mjs";
-import { actionFailedLine, applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
+import {
+  actionFailedLine,
+  applyPromptSwitch,
+  noRecallNow,
+  offView,
+  protectedPromptNotice,
+} from "../lib/session-switches.mjs";
 import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
@@ -414,10 +418,12 @@ function withRefusalNotice(sessionId, lines) {
 
 /** A prompt's `lines` with the session rule's line after each, once per session:
  *  at the prompt whose recall flagged it, or the first after a Loom tool's answer
- *  did. The agent reads it too: the person may ask it to save something. */
-function withProtectionNotice(payload, lines) {
-  if (!offView(payload).protected) return lines;
-  const notice = onceNotice(protectedNotice(payload.session_id), { systemMessage: true })?.systemMessage;
+ *  did, unless the switch (`switched`) answered with it. The agent reads it too:
+ *  the person may ask it to save something. */
+function withProtectionNotice(payload, switched, lines) {
+  const notice = protectedPromptNotice(offView(payload), payload.session_id, switched.person, {
+    systemMessage: true,
+  })?.systemMessage;
   const join = (line) => [line, notice].filter(Boolean).join(" ");
   return notice ? { ...lines, person: join(lines.person), agent: join(lines.agent) } : lines;
 }
@@ -455,6 +461,13 @@ async function hook(script, event, client) {
       ? applyPromptSwitch(payload, { client: hookClient(), context: () => switchContext(payload) })
       : { view: offView(payload) };
   const { off } = switched.view;
+  if (
+    process.env.LOOM_PROMPT_FOCUS === "on" ||
+    process.env.LOOM_PROMPT_OVERLAP === "on" ||
+    process.env.LOOM_PROMPT_REUSE === "on"
+  ) {
+    (await import("../lib/prompt-focus.mjs")).noteFocus(event, payload, switched.view);
+  }
   const base = switched.stripped ?? payload;
   // The topic gate reads a no-recall prompt, whose switch line is gone by then.
   const unasked =
@@ -580,7 +593,7 @@ async function hook(script, event, client) {
   const maxBytes = lines.briefs?.length ? (await import("../lib/session-start.mjs")).PRIMER_TEXT_MAX : Infinity;
   const results = waited ? await waited : [];
   // After the scripts: the recall this prompt ran may have flagged the session.
-  const shown = prompt ? withProtectionNotice(payload, lines) : lines;
+  const shown = prompt ? withProtectionNotice(payload, switched, lines) : lines;
   const answer = mergedAnswer(event, results, shown, { maxBytes });
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));

@@ -36,6 +36,7 @@ from server.memory.app import bulk_set as _bulk_set_mod
 from server.memory.app import labels
 from server.memory.app import memory_import as _import_mod
 from server.memory.app.memory_import import handle_memory_import
+from server.memory.domain import temporal_sql
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
@@ -913,40 +914,40 @@ _CAPITALS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("valid_at", "survivor", "valid_to"),
+    ("valid_at", "active", "valid_to"),
     [
-        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], 0, None),  # newest first; naive is UTC
-        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], 1, None),
-        ([None, None], 1, None),  # undated: the later in the request
-        (["2021-01-01T00:00:00Z", None], 1, None),  # an undated item counts as said now
-        ([None, "2021-01-01T00:00:00Z"], 0, None),
-        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], 1, None),
-        # An undated item that has ended counts as said a second before its end, so the
-        # fact that replaced it stays the newest.
-        (["2024-06-01T00:00:00Z", None], 0, [None, "2021-01-01T00:00:00Z"]),
-        ([None, "2024-06-01T00:00:00Z"], 1, ["2021-01-01T00:00:00Z", None]),
+        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], {0}, None),  # newest first; naive is UTC
+        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], {1}, None),
+        ([None, None], {1}, None),  # undated: the later in the request
+        (["2021-01-01T00:00:00Z", None], {1}, None),  # an undated item counts as said now
+        ([None, "2021-01-01T00:00:00Z"], {0}, None),
+        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], {1}, None),
+        # An item that has ended neither retires another nor is retired.
+        (["2024-06-01T00:00:00Z", None], {0, 1}, [None, "2021-01-01T00:00:00Z"]),
+        ([None, "2024-06-01T00:00:00Z"], {0, 1}, ["2021-01-01T00:00:00Z", None]),
         # One whose end is still ahead counts as said now, as an undated one does: the
         # later in the request.
-        ([None, None], 1, ["2025-01-01T00:00:00Z", None]),
+        ([None, None], {1}, ["2025-01-01T00:00:00Z", None]),
     ],
 )
 async def test_an_import_keeps_the_newest_statement_of_an_attribute(
     harness,
     monkeypatch,
     valid_at: list[str | None],
-    survivor: int,
+    active: set[int],
     valid_to: list[str | None] | None,
 ) -> None:
     """Under newest_wins, entries stating one attribute differently: whatever order the
-    source exported them in, only the newest stays active, and each result keeps its own
-    entry's key."""
+    source exported them in, only the newest stays active beside those that have ended, and
+    each result keeps its own entry's key."""
 
     async def _row(*_: Any, **__: Any) -> dict[str, Any]:
         return {"default_conflict_policy": "newest_wins"}
 
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", _row)
-    # The import's clock: an end at or before it has passed.
-    monkeypatch.setattr(_import_mod, "naive_utc_now", lambda: datetime(2024, 9, 1))
+    # An undated item is said at this time, and an end at or before it has passed.
+    for clock in (_import_mod, temporal_sql):
+        monkeypatch.setattr(clock, "naive_utc_now", lambda: datetime(2024, 9, 1))
     ch = _StoreCH()
     harness(ch)
     ends = valid_to or [None] * len(valid_at)
@@ -959,7 +960,7 @@ async def test_an_import_keeps_the_newest_statement_of_an_attribute(
     assert {r.outcome for r in out.results} == {"written"}
     status = {json.loads(r["value"]): r["status"] for r in ch.rows_for("loom.memory")}
     assert [status[e["value"]] for e in entries] == [
-        "active" if i == survivor else "superseded" for i in range(len(entries))
+        "active" if i in active else "superseded" for i in range(len(entries))
     ]
 
 
@@ -1174,11 +1175,46 @@ async def test_the_batchs_audit_row_names_each_entrys_declaration(
     assert subject["labels"] == {
         import_key("Dog is Biscuit."): {
             "label_checked": True,
-            "label_unchecked_reason": "",
             "declaration": "external",
             "derived_from_run": "",
         }
     }
+
+
+@pytest.mark.asyncio
+async def test_an_entry_its_label_refuses_is_answered_refused_with_the_reason(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose `labels` declare an access mirror, or whose per-item reads
+    pass what one row carries, is answered as a key that holds its text already
+    (`skipped`, `unchanged`): its write was refused and nothing was stored."""
+    from server.core.errors import DerivedFromMirrorError, PerItemLabelOverLimitError
+    from server.memory.domain.labels import LabelSet
+
+    harness(_StoreCH())
+    mirror = "acl-0123456789abcdef01234567"
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> Any:
+        if declared.labels == (mirror,):
+            return DerivedFromMirrorError(f"names {mirror}", namespaces=[mirror])
+        if declared.labels == ("wide",):
+            return PerItemLabelOverLimitError(cause="kept_limit")
+        return LabelSet((), (), "bot", "service_account")
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "labels": [mirror]},
+            {"value": "Cat is Miso.", "labels": ["wide"]},
+            {"value": "Fish is Bubbles."},
+        )
+    )
+    assert _outcomes(out) == [
+        ("refused", "derived_from_mirror"),
+        ("refused", "per_item_label_over_limit"),
+        ("written", ""),
+    ]
+    assert out.results[0].message == f"names {mirror}"
 
 
 @pytest.mark.asyncio
@@ -1620,6 +1656,47 @@ async def test_a_key_is_read_under_the_namespace_alone_when_no_shadow_set_is_ser
     got = await _import_mod._key_heads(body, ["k"], None)
     assert read == ["c"]
     assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c", 3)]
+
+
+async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import leaves out a derived shadow whose label sets the loader capped,
+    or judges a version there without its `input_namespaces`: a read admits that version,
+    so a re-run would not find the entry an earlier run stored there and would write it
+    again."""
+    from server.core import label_scope
+
+    entries = ["r1#0"]
+    read: list[str] = []
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        if ns != "c~derived":
+            return []
+        head = {"memory_key": "k", "deleted": False, "head_version": 5}
+        return [
+            {
+                **head,
+                "head_label_set_id": label_scope.label_identity(entries, 0),
+                "head_input_namespaces": entries,
+            }
+        ]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("c",),
+            capped=frozenset({"c~derived"}),
+            org="acme",
+            admit=label_scope.AdmitContext(allowed=frozenset(entries)),
+        )
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["k"], None)
+    assert read == ["c", "c~derived"]
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c~derived", 5)]
 
 
 def test_a_refused_entry_says_why_as_its_write_does() -> None:

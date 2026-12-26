@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, pg, pg_registry
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
@@ -80,7 +81,7 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, conflict_with, sensitivity,
+               pinned, created_at, valid_at, conflict_with, sensitivity,
                {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
@@ -229,6 +230,7 @@ async def count_conflict_backlog(
     namespace: str,
     *,
     scope: ReadFilters,
+    label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, int]]:
     """Count conflicted rows by resolver mark and conservative source evidence.
@@ -241,10 +243,13 @@ async def count_conflict_backlog(
     Without a current embedding mark, an unresolved memory still needs review. Both sides
     read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
     Only the rows the namespace's label scope admits count; a mark joins to such a row.
+    The scope is `label` when given (`mentor.brief`'s, resolved for the reach its caller's
+    profile is counted under), else the request's.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    label = await label_scope.scope(org, [namespace])
+    if label is None:
+        label = await label_scope.scope(org, [namespace])
     scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
     conflicted = f"""
                 FROM loom.memory FINAL
@@ -456,7 +461,7 @@ async def settle(
                 # retired.
                 raise ValueError(f"memory {mid} is on neither side of the write")
             version = version_over(row)
-            superseded.append(memory_change(row, version))
+            superseded.append(memory_change(row, version) | {"tags": row.tags})
             return {**superseded_behind(superseded_by, when), **_note(row), "version": version}
 
         # `write_versions_by_ids` mirrors the status onto memory_embeddings, so the losing

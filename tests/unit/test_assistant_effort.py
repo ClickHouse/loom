@@ -1,7 +1,7 @@
 """A reasoning effort, the request's or else the deployment's default, goes in the
 provider's own field on the anthropic and openai routes and nowhere else; reasoning blocks
-go back to the provider unchanged and are never streamed, stored or logged; reasoning
-tokens are recorded where the provider reports them
+go back to the provider unchanged and are never streamed, stored or logged, with thinking
+asked for or not; reasoning tokens are recorded where the provider reports them
 (docs/architecture/assistant.md#reasoning-effort)."""
 
 from __future__ import annotations
@@ -142,23 +142,25 @@ def _stream(
     wire: Wire,
     *,
     route: str = "anthropic",
+    model_name: str = "",
     options: AskOptions = NO_OPTIONS,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
-    """A greeting answered on `route` through `wire`: the answer and the events its client
-    reads."""
+    """A greeting answered on `route` through `wire`, by `model_name` or else the route's
+    model: the answer and the events its client reads."""
     monkeypatch.setattr(
         agent_http,
         "get_model_client",
         lambda: httpx.AsyncClient(transport=httpx.MockTransport(wire)),
     )
+    name = model_name or MODELS[route]
     return run_answer(
         monkeypatch,
         "hi",
-        agent_model=agent_http.HTTPAgentModel(route, MODELS[route]),
+        agent_model=agent_http.HTTPAgentModel(route, name),
         options=options,
         assistant_provider=route,
-        assistant_model=MODELS[route],
+        assistant_model=name,
         assistant_price_model="claude-haiku-4-5" if route == "anthropic" else "gpt-4o-mini",
         assistant_answer_ceiling_usd=5.0,
         anthropic_base_url="https://provider.invalid",
@@ -403,14 +405,19 @@ def test_the_option_takes_only_a_known_effort() -> None:
 # ---- reasoning blocks
 
 
+@pytest.mark.parametrize("thinking", ["", "adaptive"])
 @pytest.mark.parametrize("redacted", [False, True])
 def test_reasoning_goes_back_to_the_provider_unchanged_and_nowhere_else(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, redacted: bool
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, redacted: bool, thinking: str
 ) -> None:
+    """Whether the answer asks for thinking (`assistant_thinking`) or the model reasons by
+    default, a turn's reasoning goes back as it came and is shown nowhere."""
     caplog.set_level(logging.DEBUG)
     wire = Wire(_reasoned_call(redacted=redacted), ANTHROPIC_TEXT)
-    answer, events, done = _answer(monkeypatch, wire)
+    answer, events, done = _answer(monkeypatch, wire, assistant_thinking=thinking)
     first, second = wire.bodies
+    for body in (first, second):
+        assert body.get("thinking") == ({"type": "adaptive"} if thinking else None)
     sent_back = second["messages"][1]
     assert sent_back == {
         "role": "assistant",

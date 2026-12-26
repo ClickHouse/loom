@@ -8,6 +8,34 @@ is the operator side. How a client sees unknown and removed fields is in the [HT
 reference](../reference/http-api.md#unknown-and-removed-fields). Which releases get fixes, and which
 SDK works with which server: [supported versions](./supported-versions.md).
 
+An upgrade keeps the deployment's stores and its type. Moving it onto others (Loom Lite to
+a ClickHouse server, a self-managed ClickHouse to ClickHouse Cloud, adding the Postgres
+memory authority) is a [deployment move](./deployment-moves.md), run with the build you
+upgraded to. The two never run at once: a ClickHouse deployment on 1.4 upgrades in place
+to this release, then moves to ClickHouse and Postgres, and `loom deployment move` refuses
+stores that are not at its build's version.
+
+## Which release upgrades to which
+
+A release upgrades from the release line before it (N-1), on the type the deployment has.
+This release upgrades from 1.4: every 1.4 build ends at ClickHouse migration 119 and
+Postgres migration 014. `loom migrate` and the boot refuse stores whose migration ledger
+stops short of those, with `this deployment is older than Loom 1.4, the release this
+version upgrades from`: upgrade to the newest 1.4 release first and let it migrate, then
+to this one. A new deployment, with no ledger yet, is not an upgrade, nor is one that
+another process is migrating: a run that applies judges a refusal again on the ledger it
+reads under the migration lock. From 1.4, a deployment that holds a code index runs the
+table rebuild of migration 165, `loom.code_chunks`, in step 2 of the
+[upgrade procedure](#upgrade-procedure) before the new build boots: the boot refuses the
+file while the old table holds rows. The deployment-moves
+gate (`scripts/gates/deployment_moves.py`) upgrades a ClickHouse deployment and a
+ClickHouse and Postgres deployment from the last release, with every kind of state, a
+volume of users, memories and documents with their original files, and an indexed
+repository, runs that rebuild, and reads them all back.
+
+[Consolidating installations](./consolidation.md) joins deployments of one type and one
+version: upgrade each team's deployment in place first.
+
 ## How migrations run
 
 The journal, numbering, runner directives and the rules for writing a migration are in
@@ -267,14 +295,146 @@ python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
 Each build reads the partition's three excerpt columns once and writes only the index
 files.
 
+## Code search's text index
+
+Migration 413 replaces the text index on `loom.code_chunks.lexemes`: the `splitByNonAlpha`
+index `idx_code_chunks_lexemes` is dropped and `idx_code_chunks_lexeme_tokens`, which splits
+on spaces, takes its place, since a column takes one text index. `code.search`'s lexical leg
+looks each query token up whole in it
+([architecture](../architecture/code-index-architecture.md#query-patterns)). The drop
+removes the old index's files from each part, and the add changes metadata only: inserts and
+merges build the index into every new part. Parts written before it stay without it until it
+is built, out of band; until then the leg reads those parts' `lexemes` and answers the same,
+more slowly than before the upgrade (about three times on ClickHouse 26.8), so run the build
+once the migration has applied, and the `code_text_indexes` check of `ops.health` warns with
+the count of those parts and this command:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table code_chunks \
+  --index idx_code_chunks_lexeme_tokens --yes
+```
+
+`code_chunks` has no partition key, so the build is one mutation over the table, and an
+erasure delete on `code_chunks` issued meanwhile waits for it to end. It reads the `lexemes`
+column once and writes only the index files. A build issued while the previous release
+serves changes nothing it reads: its lexical statement gives the same rows with or without
+the index.
+
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
 method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
-it has none. No other read takes that method or that setting. On `exact`, every write
-reads its candidates at full precision, which on a large namespace costs several times
-the CPU of a codes-first read. An install that set the setting to `exact` sets it to
-`codes_first` before the upgrade unless it wants that cost on every write.
+it has none. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
+On `exact`, every write reads its candidates at full precision, which on a large
+namespace costs several times the CPU of a codes-first read. An install that set the
+setting to `exact` sets it to `codes_first` before the upgrade unless it wants that cost
+on every write.
+
+## Memory search reads its graphs
+
+Memory search ranks each scope by the namespace's memory vector method. A scope whose
+method is `hnsw` and whose graph is ready is ranked from the keys its graph proposes; any
+other scope is ranked by the scan it was ranked by before
+([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+
+A build of the memory index that chose its own namespaces, the largest ones, wrote
+their `method` rows in the worker's name, `process:memory-vector-index`. The migration
+writes `default` over each memory `method` row that says `hnsw` in that name, so those
+namespaces follow `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` again and their graphs are
+dropped. To keep such a namespace on a graph, write an `hnsw` row in the operator's
+name over its row before the upgrade, so that the migration finds no row of the
+worker's for it. The rows the worker wrote:
+
+```sql
+SELECT org, namespace FROM loom.memory_vector_state FINAL
+WHERE slot = 'method' AND value = 'hnsw' AND actor = 'process:memory-vector-index'
+```
+
+and the row for the namespaces to keep, here `support` of the org `acme`:
+
+```sql
+INSERT INTO loom.memory_vector_state
+    (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'hnsw', '{}', 'operator',
+       greatest(now64(3), written_at + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+WHERE slot = 'method' AND value = 'hnsw' AND actor = 'process:memory-vector-index'
+  AND (org, namespace) IN (('acme', 'support'))
+```
+
+Each row is newer than the one it replaces. Every memory graph built before the upgrade
+is built again once every process runs the migration, with a row for each memory's key
+vector beside its value vector; searches scan the namespace until the new graph is
+ready.
+
+After the upgrade a namespace admin turns a namespace's memory graph on with
+`knowledge.vector_search_set`, here for `support`; the server before this one refuses
+the memory class's `hnsw` (`method_unavailable`). `memory_vector_index` then builds the
+graph, and searches read it once the build is ready. A
+`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no graph, and a save of it with
+`loom settings set` is refused (`fleet_not_ready`) until every live process runs the
+migration.
+
+```bash
+loom knowledge vector-search set hnsw --namespace support --class memory --apply
+```
+
+The migration adds the column `leg` to `loom.memory_vectors` and
+`loom.memory_vectors_staging`: metadata only. A memory version's key vector gets an index
+row of its own once every live process runs the migration; until then no memory graph is
+built, no search reads one, and `knowledge.vector_search_set` refuses a memory `hnsw`
+with `rollout_incomplete`. A build copies up to twice the rows and vector bytes of a
+build of value vectors alone, and a dry run prices the graph by those rows.
+
+## Document namespaces kept on their scan
+
+A document namespace with no vector `method` row follows the documents default, `hnsw`.
+One that held chunks before the deployment applied `444_vector_staging_tables.sql` was
+searched by a scan, so once every live server runs that migration the index worker gives
+each such namespace a `codes_first` row of its own, once per organization: it keeps its
+scan and begins no build. A namespace whose method was set keeps it. The audit log
+records `vector_index.upgrade_kept` for each organization that kept a namespace, with
+how many it kept (`kept`) and how many of those hold at least
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks (`past_min`).
+
+The status of such a namespace reads source `upgrade` and, past that size, warns
+`kept_by_upgrade`. To have it follow the class default, set `default` for it
+(`loom knowledge vector-search set default --namespace <ns> --apply`); setting any method
+makes the choice the admin's
+([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
+
+## Class graph indexes
+
+Migration 454 creates a graph table, a staging table and a state table for each of the
+vector classes `code`, `conversations`, `entities`, `tracker` and `other`
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
+start empty, and every search of those classes reads the scan it read before. No
+class build begins while a process below migration 454 is live
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 913).
+
+A namespace admin moves a namespace's class to a graph with `knowledge.vector_search_set`,
+as for documents, here the code class of the namespace that indexes the branch `main` of
+`acme/webapp`. A dry run prints what the graph costs, and `--apply` writes the
+namespace's `hnsw` row in the class's state table; the worker `code_vector_index` then
+builds the graph, and searches read it once the build is ready:
+
+```bash
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main --apply
+```
+
+A class default of `hnsw` builds no graph. A set to `codes_first` or `exact` turns the
+namespace back to the scan, and the build then drops its partitions. A conversation's
+graph holds a partition for each agent and serves the reads of one agent; a read across
+agents scans, and an agent's scope takes a scan alone.
+
+A build below migration 454 kept these classes' `method` and `build` rows in
+`loom.chunk_vector_state`, under `method/<class>/<scope>` and `build/<class>/<scope>`,
+and no step copies them into the class state tables. A scan override set there is not
+read once the upgrade is done: the scope reads its class default until an admin sets it
+again. List the overrides with `loom knowledge vector-search status` before the upgrade,
+and set each again with `loom knowledge vector-search set` once every process runs the
+new build.
 
 ## Session search's word indexes and statistics
 
@@ -582,6 +742,47 @@ uploads no document that carries a list and counts it `withheld_n1`, so no copy 
 reader of the namespace reads is made of it. A worker release that sends no list stops
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
+
+## A first-run window on a worker's source
+
+Upgrade the source workers before setting `backfill_days` on a source whose reader
+follows moves. A worker release that sends no `moved_from` reports gone the listed copy
+of a document it finds moved to an id with no copy and last changed before the window:
+the upload answers `unchanged`, the copy is removed, and the window keeps the document
+out from then on, upgraded worker or not. A window on any other source needs nothing of
+the workers: a release that does not read the claim's `item_floor` fetches every item,
+and the server keeps out what the window does
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 850).
+
+## Source worker settings
+
+A source worker sends a turn's uploads in batches of up to 500
+(`knowledge.source.worker.put_batch`) to a server whose claim answer lists `put_batch`,
+and its `documents_per_turn` default is 500. While an upgrade rolls, a replica of the
+build before answers the op 404, and the worker sends the rest of that turn by
+`knowledge.source.worker.put`, one document a call and a token of the namespace's
+`source.worker.write` bucket each, until the turn's deadline. Such a turn uploads fewer
+documents; the next turn goes on from its checkpoint and sends batches again. Upgrade
+the worker binary before a settings file names `batch_entries` or sets
+`documents_per_turn` above 1,000: a worker release without the key stops at start on a
+key it does not know, and one whose bound is 1,000 on a value past it. Before rolling a
+worker back to such a release, remove `batch_entries` and set `documents_per_turn` to
+1,000 or less.
+
+## Table walks and turns at once in source workers
+
+A source worker's table reader lists a full walk newest first and writes a checkpoint
+the worker release before does not read. The first turn of each table source after the
+upgrade walks its table once from the newest row; the rows whose copies have their
+revision upload nothing. A release that meets a checkpoint it does not read starts its
+listing over, so a source whose turns alternate between workers of two releases starts
+over at each change of release: upgrade every worker that syncs a source together.
+
+`turn_concurrency` (1 by default, 16 at most) runs that many turns of one worker process
+at once, each for a source of its own. It needs nothing of the server, whose turn lease
+already holds a source to one claim. As with `batch_entries`, upgrade the worker binary
+before a settings file names `turn_concurrency`. The memory a process needs grows with
+its turns; the chart's `sync.memoryLimit` sets the sync Pod's limit, 512 MiB by default.
 
 ## The permission bound's cap
 
@@ -965,23 +1166,46 @@ sent during the rollout does depends on the release it upgrades from:
 
 Once every replica runs this release, a switch is served from the next request.
 
+## Tracker feed retention
+
+A repository of a [feed record](../features/tracker/github-feed.md#retention) can follow
+the retention and first-run window of the knowledge table source that reads its
+documents. It needs record version 8, which adds `feed_retention`. No migration of
+Loom's database is involved. Upgrade in this order:
+
+1. Roll out this release to every scheduled feed job. A feed job of the earlier release
+   refuses a version-8 record at its first read, and a writer that holds `ALTER DELETE`.
+2. Run `loom tracker-feed init` once with the record's usual flags. It creates
+   `feed_retention` and writes the version-8 owner row; an earlier build cannot read
+   the record again.
+3. To follow a source, check that the record's ClickHouse runs 25.3 or later: the reads
+   that decide a bound repository's scans and deletes send the
+   `use_query_condition_cache` setting, which an earlier server refuses as unknown, so
+   `retention --follow` refuses such a server. Grant the writer `ALTER DELETE`
+   on the record's database and run, for each repository,
+   `loom tracker-feed retention --org <org> --source <tracker source> --writer-user <writer> --repo <repository> --follow <namespace>/<name>`.
+   The next `sync` of the repository retires its items past the source's retention, at
+   most 5,000 a run. A record none of whose repositories follows a source needs no new
+   grant and keeps its whole history.
+
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is
-written under it, no Loom token or `X-Loom-On-Behalf-Of` header carries it as its subject,
-and no self-signup, org claim or `namespace.register` gives a new account that login
-handle (422 `VALIDATION_FAILED`, reason `public_reserved`). An account whose login handle
-is already `public` signs in to nothing: a password sign-in answers 403
-`AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
-page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
-tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
-revocable by name in each org (`loom revoke-token --subject public --org <org>`,
-`POST /v1/admin/revoke_subject`), which ends the tokens a replica of the previous release
-still serves. A new grant to its
-verified email is refused, since it would be written under the handle, and so is that
-person's `namespace.join` where it would write over a row the handle holds; the grants it
-holds keep serving its email, read through the directory as before. An instance import and
-a snapshot restore leave out a grant they would write under `public` and count it as
+written under it but a collection's confirmed public grant ([public
+grants](../features/namespaces-and-sharing.md#public-grants)), no Loom token or
+`X-Loom-On-Behalf-Of` header carries it as its subject, and no self-signup, org claim or
+`namespace.register` gives a new account that login handle (422 `VALIDATION_FAILED`,
+reason `public_reserved`). An account whose login handle is already `public` signs in to
+nothing: a password sign-in answers 403 `AUTH_INSUFFICIENT`, reason `public_reserved`, an
+SSO or device sign-in shows a denied page, an OAuth token or refresh request answers
+`invalid_grant`, and its tokens, and the tokens delegated from them, are refused as a
+token for `everyone` is. Its subject stays revocable by name in each org (`loom
+revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`), which ends
+the tokens a replica of the previous release still serves. A new grant to its verified
+email is refused, since it would be written under the handle, and so is that person's
+`namespace.join` where it would write over a row the handle holds; the grants it holds
+keep serving its email, read through the directory as before. An instance import and a
+snapshot restore leave out a grant they would write under `public` and count it as
 `grants_public_reserved`. No migration is involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an
@@ -1012,6 +1236,16 @@ login handle is `public`, and would otherwise open its collection to every calle
 the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
 first, and give each such person an account under another handle with the grants the
 rows held. A rollback does not restore the revoked rows.
+
+A collection's confirmed public grant is stored under `public` too, and a build before
+migration 347 reads it as the grant of an account whose login handle is `public`, not as
+the public's. Before rolling back to such a build, list the live rows under `public` with
+the second statement in [the reserved subject `public`](#the-reserved-subject-public),
+and revoke each collection's grant:
+
+```bash
+loom call grants.revoke org=<org> namespace=<collection> subject=public
+```
 
 The ledger's `bot` column now names the bot each request ran as, and a bot's
 `daily_cost_usd` quota counts its spend from those rows. Until this release no row named
@@ -1143,43 +1377,70 @@ equal generation another value applies only what both values allow, and the
 `code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
 older configuration during the rollout writes nothing over a newer one.
 
-## The document vector copy back-fill
+## Document vectors stored in the coded copy
 
-This release copies every document vector stored before the coded copy existed into
-`loom.chunk_ivf`, once every server of every deployment runs it. The
-`knowledge_vector_index` worker runs the back-fill after its index and cluster builds,
-inside the same pass budget:
+From this release `loom.chunks` stores the vector of an access mirror's and a derived
+shadow's chunks alone. Every other document chunk's vector is in its coded copy,
+`loom.chunk_ivf`, where searches, the lexical leg's distances, the near-duplicate check
+and the index and cluster builds read it.
 
-- The namespaces searched most over the last week go first, then the largest; the
-  order is read once a day.
-- Each namespace's copy takes a build slot (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
-  `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`) from its start until it is ready, and
-  the index and cluster builds count it among theirs; the others wait `queued`.
-- A batch copies at most 1,000 documents' rows inside ClickHouse, at the `background`
-  traffic class of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`, as do the back-fill's reads. A
-  namespace with centroids reads batches of at most 4,096 rows into the process, fewer
-  for vectors wider than 1,024 dimensions (1,365 at 3,072), gives each row its cluster
-  and inserts it.
-- A namespace whose method row says `hnsw`, with at least
-  `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains its centroids first, so
-  each of its vectors is written once.
+- **The upgrade.** Before it applies migration 441 (`441_chunk_vectors_in_copy.sql`),
+  the runner copies into `loom.chunk_ivf`, inside ClickHouse, about twenty thousand
+  chunk rows a statement, the vectors of every namespace whose copy is not complete.
+  From 1.4, whose releases keep no copy, that is every chunk vector no erasure stamped,
+  a retired version's too. A coded copy takes vectors of its codec's width alone: the
+  run leaves out a chunk vector of another width, an earlier model's that no search
+  reads, and says how many. The first boot lasts about as long as ClickHouse takes to
+  read `chunks.embedding` once and write it again: on a 32-core server shared with other
+  work, 15 to 40 seconds per GiB of 3,072-dimension vectors this query reports, spread
+  over six monthly partitions, with the database `LOOM_CH_DATABASE` sets in place of
+  `<LOOM_CH_DATABASE>`:
 
-The copy holds each vector at full precision with its Quantized codes, about 2 bytes per
-dimension a row before compression (6 KiB a row at 3,072 dimensions), so plan for about
-as many bytes as the chunks' own vector column. Until a namespace's copy is ready its
-searches read `loom.chunks`; once it is, a search that ranks it by brute force
-reads its vectors from the copy and only the hits' rows from `loom.chunks`, for as many
-namespaces as hold no more rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`.
+  ```sql
+  SELECT formatReadableSize(sum(data_compressed_bytes)) FROM system.parts_columns
+  WHERE active AND database = '<LOOM_CH_DATABASE>' AND table = 'chunks'
+    AND column = 'embedding'
+  ```
 
-Watch the back-fill with `loom doctor`'s `vector_copy` line, `N of M namespaces ready
-(backfilling x, queued y)`, which warns until every copy is ready, with the gauge
-`loom.vector_index.copy_namespaces{state}`, or per namespace with
-`loom knowledge vector-search status --namespace <ns>` (its `Vector copy:` line) and the
-dashboard's namespace settings, which print the same progress figure. A ready copy is
-checked hourly for a chunk row written since without its copy row; one found reads
-`backfilling` again with `reason` `copy_rows_missing` and fills what is missing. With
-`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0 the copies still fill, and no centroids are
-trained.
+  `loom migrate --dry-run` says how many namespaces the run copies and how many chunk
+  vectors they hold, and the run prints a line per million rows it copied. More
+  partitions of `loom.chunks` and many small namespaces take longer than the size alone
+  says: a statement reads some rows past its range in every part it reaches, and each
+  namespace takes an insert of its own. A run stopped part way copies only what is still
+  missing when it runs again. Where the copy may pass the startup probe's 15 minutes
+  (`probes.startup`), run the new build's `loom migrate` before it starts, as step 6 of
+  [the full stop](#the-full-stop-from-14) says, or raise
+  `probes.startup.failureThreshold`: a pod the probe stops keeps what it copied, but the
+  rollout waits through its restarts.
+
+- **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
+  until every live server process of every deployment runs this release: an older one
+  reads it there.
+- **After the rollout.** The `chunk_vector_clear` worker empties the vectors that older
+  rows still hold, one partition a pass, with an `ALTER TABLE … UPDATE` mutation that it
+  does not wait for. It sends one only while the table has no other unfinished
+  mutation, so an erasure's delete never waits behind more than one partition, and not
+  until an hour after it first finds the last one finished, so a document purge whose
+  pass met a clear runs again before the next one. The freed space is about the size of
+  the copy's vector column.
+- **A coded `chunks.embedding`.** An install whose `chunks.embedding` was created with
+  the Quantized codec cannot store an empty array there: its writes keep a placeholder
+  as wide as a vector, and the worker clears nothing. Rebuild the column plain in a
+  maintenance window
+  ([moving `chunks` off the codec](maintenance.md#moving-chunks-off-the-codec)).
+- **Model changes.** The migrations refuse while a model change is pending: finish or
+  discard it on the previous release first. Then save none until every replica runs
+  this release, since the previous release's embedding rebuild publishes the copy
+  empty, and this release reads every namespace's vectors there. A replica of this
+  release takes no part in a model change while an older one serves: it neither drains
+  for it nor runs its steps, so a change saved during the rollout waits, its model work
+  held, until the last older replica stops. A change the previous release began after
+  `loom migrate` applied the migration, before a replica of this release started, stops
+  at its verification with `the chunk_ivf twin holds N rows for M chunk vectors`:
+  discard it in Admin > Models and save it again.
+
+`loom doctor`'s `vector_copy` line reads `complete` once the ledger records the
+migration.
 
 ## Run reads
 
@@ -1251,6 +1512,51 @@ reads no shadow: it leaves a labelled row behind without refusing, so run
 350 once a labelled row is stored: a build before it reads a shadow as an ordinary
 namespace.
 
+## Undeclared bot writes
+
+A bot's write that declares nothing after its runs read nothing is refused 422
+`VALIDATION_FAILED` with reason `derivation_required` on every op that labels what it
+stores, and stores nothing. `memory.set`, `memory.bulk_set`, `knowledge.bulk_add` and
+`working_memory.set` are at contract 2: a bulk entry is refused on its own result, and no
+answer carries `label_unchecked_reason`
+([stable contracts](../reference/operations.md#stable-contracts)). Before the upgrade,
+read `loom.write.derivation_missing` by op: each write it counts is refused after the
+upgrade. Make each such bot send `derived_from`, `derived_from_run` or `labels` (`[]` for
+content from outside Loom)
+([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from)).
+During the upgrade a replica of the previous release still stores such a write unlabelled,
+answers `label_checked: false` and counts it with no `outcome`; this release's replicas
+refuse it and count it with `outcome` `refused`. Read the counter's sum over both.
+
+The Python SDK sends a burst of `memory.set` calls as one `memory.bulk_set`, and one that
+predates the resend of an entry refused for its label
+([coalesced sets](../architecture/labels.md#each-entry-of-a-bulk-write)) reads an entry
+refused this way as a write that changed nothing, with no error. Upgrade such a bot to
+this release's SDK before the server, or build its `Agent` with `coalesce_sets=False`, so
+each refused set raises. The Dify, n8n, Langflow and Hermes integrations send such a
+write once more with `labels: []`, the text they write coming from outside Loom. So do
+the SDK framework adapters that write `memory.set`, from this release's SDKs: in Python,
+CrewAI's `remember`, AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`,
+LangGraph's `put` and Strands' `add`; in TypeScript, LangGraph.js's `put`, Mastra's
+`LoomMemoryStorage` and Strands' `add`. Each write such a token sends before any of its
+writes is stored counts one refusal: one for writes sent one after another, one per write
+for writes sent at once. A set the Python SDK coalesces into `memory.bulk_set` counts
+under that op, and can count again under `memory.set` when the SDK sends it alone before
+another write is stored. Once one write is stored, the token's later writes count none.
+An adapter of an earlier SDK has each such write refused, so upgrade the SDK of a bot
+that uses one before the server.
+
+Three changes to bot writes reach every bot, each applied by the release named:
+
+- A bot's undeclared write on a stable op is refused: this release.
+- A labelled row is stored in and served from its target's derived shadow: the release
+  that runs migration 373 ([labelled writes](#labelled-writes)).
+- Every credential that is not a person's own follows the bot writer rules, agents from
+  `loom init --agent` and plugin self-signup, service-account tokens, `loom token create`,
+  `admin/token.mint`, and minted and workload subjects included: the release whose tokens
+  name their credential kind
+  ([which writer rule a credential follows](../guides/headless-bots.md#which-writer-rule-a-credential-follows)).
+
 ## Person entries and people's writes
 
 A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
@@ -1266,6 +1572,50 @@ follow from builds that predate them:
   rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
   a label set that holds the user's entry in a bot's form, and its census does not count
   that set.
+
+## Removals that lapse on a grant to the public
+
+A release decides whether a removal lapsed from the grants to the public too ([lapsed
+removals](../architecture/labels.md#lapsed-removals)): once the public reaches a target (a
+`public` grant on it or `public` in its repository's audience grants, or either on every
+namespace of a working namespace's default label), its rows' `everyone` and
+`org_readable` removals lapse, and a `public` removal holds while its namespace keeps the
+grant. A replica of the previous build reads no grant to the public: it serves those rows
+as before the grant, and hides every row that carries a `public` removal from a reader who
+cannot read the namespace the removal names. During a rolling
+upgrade the two builds answer such a row differently until every replica runs the new one;
+the lapses both builds share (`everyone` revoked, a move, a narrowed default label, an
+erased namespace) apply on every replica. `grants.revoke` with `dry_run` is refused by a
+replica of the previous build, which names the field it does not know, so a dry run never
+revokes. Neither does a replica of the previous build list in a repository's audience
+grants dry run the rows a change of `public` there withholds (`withheld`).
+
+The same facts change what a labelled write stores on the new build. A write that read a
+collection granted to the public, or a repository whose audience grants name the public,
+stores a `public` removal of it in place of a label entry, and a write into a target the
+public reaches keeps a collection granted to everyone as a label entry in place of an
+`everyone` removal. Until every replica runs the new build, a replica of the previous one
+hides a row carrying such a `public` removal from every reader of the target who cannot
+read the namespace the removal names.
+
+The new build labels every copy ([the copy's
+label](../architecture/copy-rules.md#the-copys-label)) and stores a copy whose label names
+a namespace in the destination's derived shadow. A copy rule's run on a replica of the
+previous build reads the destination under its own name only. It does not see a copy in
+the shadow, and proposes the same source a second time, in the destination itself with no
+label. Like every copy a rule makes, that proposal is served to no reader until a review
+accepts it, and runs of the new build leave it as it is. A source a rule proposes twice
+during the upgrade has one proposal of each kind: accepting the one in the destination
+itself serves the source's content to every reader of the destination.
+
+A replica of the previous build still refuses what the new one copies with a label: a
+source row that carries a label or a removal (422 `LABELLED_COPY_REFUSED`, a rule's
+`labelled`), and a source namespace with a default label (422 `VALIDATION_FAILED`, reason
+`source_labelled`, and a rule out of one stands `restricted`). A copy that replica refused
+during the upgrade writes nothing, and is asked again once every replica runs the new
+build. The new build's dashboard and `loom copy-rule run` no longer word the rule's
+`labelled` and `labelled_copy_refused`: a run that replica answered lists such a memory as
+held back for a reason the dashboard does not know, and the CLI prints the code.
 
 ## The speaker erasure request
 
@@ -1438,6 +1788,29 @@ WHERE org = '<org>' AND tombstoned_at IS NULL
 GROUP BY namespace
 ORDER BY escaped DESC
 ```
+
+## Letting one kept-out document back in
+
+`erasure.suppressions_remove` with `address` lets one document a keep-out entry holds whole back
+in, confirmed with the address. A build without it ignores `address` and refuses a `confirm` other
+than the entry id with `CONFIRM_REQUIRED`, removing nothing. While such a build serves, a request
+with `address` may answer that code: the dashboard, the CLI and the Python SDK say "This server
+cannot remove one document yet; nothing was removed." and do not resend. Resend once every replica
+runs the new build. Never resend with the entry id as `confirm`: an older build takes that as a
+removal of the whole entry, and the person's words come back in every later sync of the namespace.
+
+## Tool results checked for an answer's audience
+
+From this release an assistant answer for a group, a person, everyone or the public
+withholds each tool result that holds an item the audience may not read, before its model
+reads it
+([sinks for shared destinations](../architecture/security.md#sinks-for-shared-destinations)).
+The check runs on the replica that streams the answer. During a rolling upgrade, an answer
+a replica of the previous release streams is bounded by its reads alone, as it was before;
+the check holds for every answer once every replica runs this release. No step is needed.
+
+The chat app's check of a conversation just before it posts an answer holds whatever
+release the server runs: it reads only the platform and the audience the answer echoes.
 
 ## Upgrade procedure
 
@@ -2408,8 +2781,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `loom migrate --target` from the new build, then run the dry run again until it passes.
    Size the stop first: past a million turns, which this counts as migration 200's check
    does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
-   per 100 million turns. Put the database `LOOM_CH_DATABASE` sets in place of
-   `<LOOM_CH_DATABASE>`:
+   per 100 million turns, and the first boot copies every document chunk's vector into
+   its coded copy ([document vectors stored in the coded
+   copy](#document-vectors-stored-in-the-coded-copy)). Put the database
+   `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
    ```sql
    SELECT sum(rows) FROM system.parts
@@ -2559,7 +2934,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    learnings queue, the conversation threads, the messages' saved state, the knowledge
    reports and the corrections among them; a boot would do both under the startup probe's
    budget, and refuses to copy more than 1,000,000 conversation thread rows or saved
-   messages, naming `loom migrate`. No sync state is read before their copy ends (rules 322,
+   messages, naming `loom migrate`. Under either authority, where the copy of the document
+   vectors may pass the startup probe's 15 minutes ([document vectors stored in the coded
+   copy](#document-vectors-stored-in-the-coded-copy) sizes it), run the new build's
+   `loom migrate` first too, with the chart as `new_job loom-migrate 'loom migrate'`
+   (`new_job` is defined in step 2 of the [upgrade procedure](#upgrade-procedure)), while
+   every 1.4 process stays stopped. No sync state is read before their copy ends (rules 322,
    370, 561 and 572 of [rolling upgrades](../architecture/rolling-upgrades.md#the-rules)
    give the queries that size the sync states, the learnings queue, the knowledge reports
    and the corrections). The copy of the working-memory blocks and the conflict allowlist
@@ -3106,15 +3486,18 @@ it lists was set to a scan or cleared to its class default, and only the newer b
 drops its graph. One still listed after the rollback keeps its graph, and an erasure the
 older build runs waits for a drop that never comes: write `brute_force` over its
 `method` row with the second statement
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). That turns a
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). A namespace whose
+move to `codes_first`, or under `default` to a class default of `codes_first` or `ivf`,
+failed its recall check keeps its `build` row `failed` and stays listed: the second
+statement is its step too (rule 912). That turns a
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with
 `loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
 for a row of `loom.memory_vector_state`).
 
-Run the ClickHouse statements on `loom.memory_vector_state`, which is in ClickHouse
-under either authority, and on `loom.chunk_vector_state`:
+Run the ClickHouse statements on `loom.chunk_vector_state`, then again with
+`loom.memory_vector_state` in its place, which is in ClickHouse under either authority:
 
 ```sql
 SELECT org, namespace, anyIf(value, slot = 'method') AS method
@@ -3182,15 +3565,19 @@ their tables are empty: an erasure that build runs does not reach the index's ro
 `SELECT count() FROM loom.chunk_vectors` and `SELECT count() FROM loom.memory_vectors`
 until both answer 0; the index builds drop each index about 90 seconds after they read
 the setting, and need the `knowledge_vector_index` and `memory_vector_index` workers
-running. The chosen methods stay stored, and each index is built again once the newer
-build serves alone and the budget is unset
-([rolling upgrades](../architecture/rolling-upgrades.md), rules 141 and 173). A rollback
-to a build that has the indexes but not the memory budget needs no step: that build
-reads its own namespace caps, ignores the budget's settings, and begins every `queued`
-or `held` build again under its cache check (rule 507). A build held under the budget
-may then be built, or fail for the cache, there. Before rolling back to a build without
-`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
-running process and wait until the table carries no TTL (rule 231):
+running. Before rolling back below migration 444, also wait until
+`SELECT count() FROM loom.chunk_vectors_staging` and
+`SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
+know the staging tables, and its erasure does not reach them (rule 886). The chosen
+methods stay stored, and each index is built again once the newer build serves alone
+and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
+rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
+needs no step: that build reads its own namespace caps, ignores the budget's settings,
+and begins every `queued` or `held` build again under its cache check (rule 507). A
+build held under the budget may then be built, or fail for the cache, there. Before
+rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is
+above 0, set it to 0 on every running process and wait until the table carries no TTL
+(rule 231):
 
 ```sql
 SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables
@@ -3384,7 +3771,8 @@ such erasure again once the newer build serves alone
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace
-([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
+([labels](../architecture/labels.md#rolling-upgrades)). A default label is set with
+`namespace.set` or `collection.set`;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
 While any row carries a `reach_removed` entry, do not roll back past the build whose every
@@ -3631,6 +4019,23 @@ loom call delegation.revoke org=<org> consent_id=<consent_id>
 Then turn the setting on again, or keep it off while that build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 683).
 
+Before rolling back to a build without `loom instance absorb`, wait for every absorb to
+end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
+previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
+one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 874). Under
+the ClickHouse memory authority:
+
+```sql
+DELETE FROM loom.instance_transfers WHERE kind = 'absorb'
+```
+
+Under the Postgres memory authority, where a transfer is a job:
+
+```sql
+DELETE FROM loom.jobs WHERE kind = 'instance_transfer' AND payload->>'kind' = 'absorb'
+```
+
 Before rolling back to a build older than the release that takes `withdraw_version` on
 `memory.delete_version`, pause the callers that send it and let the checks of their
 withdrawals finish. That build closes a withdrawal's check that is still owed without
@@ -3681,13 +4086,18 @@ upstream ids and mirrors).
 
 ### Rolling back below the label releases
 
-Three releases are named by their migrations: the release that reads labels (migration
-350), the release that writes them (migration 394) and the release that reads a
-working-memory block in a shadow (migration 408). A build below the block release reads a
-block under its namespace alone; a build below the writing release stores a bot's write
-without the label its reads call for; a build below the reading release serves labelled
-rows to every reader of the namespace. Before any rollback, run the check on the build you
-roll back from, with the target build's schema version (its `loom doctor --json` prints
+Five releases are named by their migrations: the release that reads labels (migration
+350), the release that writes them (migration 394), the release that reads a
+working-memory block in a shadow (migration 408), the release whose derived rows carry
+removals (migration 420) and the release that checks a label's per-item entries
+(migration 427). A build below the per-item release serves a row whose label carries
+items to every reader its other entries admit; a build below the derived release serves a
+thread title, a link, a facet or a derivation record that carries removals to every
+reader of its namespace; a build below the block release reads a block under its
+namespace alone; a build below the writing release stores a bot's write without the label
+its reads call for; a build below the reading release serves labelled rows to every
+reader of the namespace. Before any rollback, run the check on the build you roll back
+from, with the target build's schema version (its `loom doctor --json` prints
 `schema_version`):
 
 ```bash
@@ -3726,14 +4136,51 @@ Follow its lines:
   drops the block's earlier text. Roll forward instead, or delete those blocks
   (`working_memory.delete`) first. On ClickHouse it waits up to
   `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+- `rollback_derived_state`, below the derived release, fails while a derived row in
+  ClickHouse, or a thread head in Postgres under its authority, carries removals. Title
+  those threads again with `conversation.update`, which stores a title with no removals,
+  declassify or erase the documents the other rows came from, or roll forward instead. Its
+  ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+- `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
+  fails while a shadow row's label set carries them: a build below the per-item release
+  serves such a row by its namespaces alone, and a later one below the write release
+  stores its own revision, consolidation, declassification or copy of the row without
+  them, for every reader of its target. Under the Postgres memory authority it fails while
+  any label set carries them, read from Postgres, since ClickHouse may not yet hold every
+  row Postgres committed. Its ClickHouse reads wait up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase those rows first, or roll forward
+  instead.
+- `rollback_per_item_reads`, below the release that records per-item reads, warns while
+  any is held. Each names the person who read a mirrored document and the document's
+  address. In ClickHouse the older build purges a document without deleting its item
+  reads, and what it leaves expires at most `run_reads_retention_days` after its last
+  read. Under the Postgres memory authority none of its erasures, org deletions, document
+  purges or retention sweeps reads `loom.run_read_items`, so its rows stay until the
+  deployment rolls forward to a build that records per-item reads. Once no process of the
+  newer build serves, `DELETE FROM loom.run_read_items` removes them.
+- `rollback_isolating_bots`, below the release that records per-item reads, warns with
+  every active bot registered with `--isolates-contexts`. The tokens the newer build
+  minted for such a bot carry the flag, which the older build cannot read, so it refuses
+  them 503 `bot_flags_pending` until they expire. On the older build, restart the bot's
+  jobs so they mint new tokens from their proofs, which carry no flag, or re-create the
+  bot there with `loom bot create --replace`, which ends its earlier tokens. After the
+  roll-forward, where `loom bot list` no longer shows the flag, re-create the bot with the
+  command the line prints, which carries every setting of its registry row; a bot that
+  signs in with a key also needs `--public-key` and its public key file.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
 
-Ledger rows for private namespaces may be absent; the audit rows of `memory.set` and
-`knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
-could still write. On a build at or above the reading release, labelled rows stay hidden
-from every read until the roll-forward.
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
+`knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
+the registered-bot warning lists every bot that could still write. On a build at or above
+the reading release, labelled rows stay hidden from every read until the roll-forward.
+
+A `namespace.snapshot` payload taken once every live process ran migration 420 holds each
+labelled memory with its label fields. A build below the derived release ignores them: its
+`namespace.restore` writes every row of the payload into the target unlabelled, readable
+by every reader of the target. No check sees a payload a client keeps, so restore such a
+snapshot only on a build at or above the derived release.
 
 ### Downgrading an installer install
 
@@ -3790,4 +4237,5 @@ changed between two builds with `scripts/codegen/wire_changelog.py <previous> <n
 - [Deployment](./deployment.md#zero-downtime-pair): the pair that makes an upgrade a swap
 - [Migrations](../development/migrations.md): the rules a new migration follows
 - [Rolling upgrades](../architecture/rolling-upgrades.md): the rules for builds N-1 and N
+- [Deployment moves](./deployment-moves.md): onto other stores, with every row
 - [Troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)

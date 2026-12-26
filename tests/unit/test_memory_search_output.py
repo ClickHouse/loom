@@ -312,6 +312,21 @@ async def test_a_computed_row_takes_no_recall_credit(
     assert (len(decided), credited) == ((1, [held]) if held else (0, []))
 
 
+async def test_a_replaced_row_does_not_rise_in_place_of_the_row_that_holds_its_text(
+    world: SimpleNamespace,
+) -> None:
+    """The window ends with an undecided row, and past it stand two sessions' rows of one key
+    with one text, the replaced one first: the row that holds rises."""
+    _hold(world, a=(), b=(), x=(UNDECIDED,), engine=())
+    held = world.hits_by_ns["ns"]
+    new = replace(held.pop(), status="active")
+    old = replace(new, status="superseded", identity=("a", "-", "s-old"), rank_score=0.875)
+    held += [old, new]
+    out = await handler.handle_memory_search_op(_asked(include_superseded=True))
+    assert _keys(out) == ["a", "b", "engine"]
+    assert out.results[2].status == "active"
+
+
 async def test_an_answer_with_no_such_row_is_the_one_without_the_step(
     world: SimpleNamespace,
 ) -> None:

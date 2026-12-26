@@ -110,7 +110,9 @@ export function noItemWords(report: Pick<ReportRow, "target_kind" | "target_key"
 
 /** The item a report is about, as its row in the Reports list names it. */
 export function reportItem(
-  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what"> & { cited_document?: string },
+  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what" | "removal_item"> & {
+    cited_document?: string;
+  },
 ): string {
   if (report.kind === "remove") return [removalAsk(report), report.target_key].filter(Boolean).join(" · ");
   if (!report.target_kind) return "Read report";
@@ -119,41 +121,51 @@ export function reportItem(
 
 /** A report where another surface names it: its kind and its item ("Incorrect:
  *  policy/refund-window"), or its kind alone for a report with no target. */
-export function reportName(report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what">): string {
+export function reportName(
+  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what" | "removal_item">,
+): string {
   const kind = kindLabel(report.kind);
   return report.target_kind || report.kind === "remove" ? `${kind}: ${reportItem(report)}` : kind;
 }
 
-// A removal request: a participant asks the namespace's admins to remove a meeting or a
-// thread, or their words in it.
+// A removal request: a participant asks the namespace's admins to remove a meeting, a
+// thread (a chat, issue, change request or email thread) or a page that names who wrote its
+// blocks, or their words in it.
 
-/** Whether a removal request's item is a Slack thread or a meeting: by its address, or by
- *  the document a decision cites, which only its admins are served. A decision whose
- *  document the caller is not served names neither. */
-export function removalNoun(report: Pick<ReportDetail, "target_kind" | "target_key" | "cited_document">): string {
+type RemovalItem = Pick<ReportDetail, "target_kind" | "target_key" | "cited_document" | "removal_item">;
+
+/** A removal request's item by what the server says its document is, as Ask to remove
+ *  names it: a chat, issue, change request or email thread is a thread. */
+const REMOVAL_NOUN: Partial<Record<string, string>> = { meeting: "meeting", chat: "thread", page: "page" };
+
+/** What a removal request's item is: as the server says of its document; else a Slack
+ *  address, or the Slack document a decision cites (served to its admins only), names a
+ *  thread. Any other item may be a meeting or a thread, so both are named. */
+export function removalNoun(report: RemovalItem): string {
+  const named = REMOVAL_NOUN[report.removal_item ?? ""];
+  if (named) return named;
   const address = report.target_kind === "document" ? report.target_key : report.cited_document;
-  if (!address) return "meeting or thread";
-  return address.startsWith("slack://") ? "thread" : "meeting";
+  return address?.startsWith("slack://") ? "thread" : "meeting or thread";
 }
 
 /** What a removal request asks, as its row says it: "remove my words", "remove this meeting". */
-export function removalAsk(
-  report: Pick<ReportDetail, "remove_what" | "target_kind" | "target_key" | "cited_document">,
-) {
+export function removalAsk(report: Pick<ReportDetail, "remove_what"> & RemovalItem) {
   return report.remove_what === "my_words" ? "remove my words" : `remove this ${removalNoun(report)}`;
 }
+
+/** Ends the requester's line once an erasure of their words resolved the request, whether
+ *  or not a legal hold kept anything: the one line that names a hold. `loom reports` prints
+ *  it too, in the same bytes (tests/unit/test_cli_reports.py). */
+export const HOLD_COPIES_CLAUSE =
+  "Copies a legal hold keeps in the namespaces this erasure covered are removed when the hold is released.";
 
 /** What the requester reads of a removal request: what was done and when, or why it was
  *  declined; null while nothing was, and for a request whose removal was cancelled. A
  *  being-removed line is dated by the version that took it, a done line by the one that
  *  resolved it. "Removed" is said only once Loom removed the item, which is when the
- *  server resolves the request; an exclusion is out of search and agents, not removed. No
- *  line names a legal hold. */
+ *  server resolves the request; an exclusion is out of search and agents, not removed. */
 export function requesterOutcome(
-  report: Pick<
-    ReportDetail,
-    "kind" | "state" | "resolution_action" | "updated_at" | "target_kind" | "target_key" | "cited_document"
-  >,
+  report: Pick<ReportDetail, "kind" | "state" | "resolution_action" | "updated_at"> & RemovalItem,
 ): string | null {
   const action = report.resolution_action;
   if (report.kind !== "remove" || !action) return null;
@@ -167,7 +179,7 @@ export function requesterOutcome(
     return null;
   }
   if (report.state !== "resolved") return null;
-  if (action.kind === "speaker_erasure") return "Your words were removed from Loom.";
+  if (action.kind === "speaker_erasure") return `Your words were removed from Loom. ${HOLD_COPIES_CLAUSE}`;
   if (action.kind === "deleted_for_good") return `Done: this ${noun} was removed from Loom on ${date}.`;
   if (action.kind === "rule_added")
     return `Done: this ${noun} was removed from Loom and won't be read again (${date}).`;
@@ -186,17 +198,18 @@ export const SEND_REQUEST = "Send request";
 export const REQUEST_SENT = "Request sent. You'll see what happens under Reports you filed.";
 export const OPEN_REPORTS_FILED = "Open Reports you filed";
 
-// What an admin does about a removal request on the opened report.
-export const START_SPEAKER_PREVIEW = "Start a speaker preview";
+// What an admin does about a removal request on the opened report, naming the erasure of a
+// person's words and items by its label and the namespace it covers.
+export const startPersonPreview = (namespace: string) => `Preview their words and items in ${namespace}`;
 export const NO_VERIFIED_EMAIL =
   "This person has no verified email in Loom. Add their email or Slack member ID in the preview.";
 export const DECLINE = "Decline…";
 export const DECLINE_REASON = "Why is this declined?";
 export const DECLINE_HINT = "Shown to the person who asked.";
 export const SEND_DECLINE = "Decline request";
-export const DONE_BY_ERASURE = "Done by a speaker erasure…";
-export const PICK_ERASURE = "Speaker erasure";
-export const NO_SPEAKER_ERASURE = "No speaker erasure covers this namespace.";
+export const doneByErasure = (namespace: string) => `Done by an erasure of their words and items in ${namespace}…`;
+export const PICK_ERASURE = "Erasure of a person's words and items";
+export const NO_SPEAKER_ERASURE = "No erasure of a person's words and items covers this namespace.";
 /** The search for the namespace's speaker erasures stopped after the org's `read` newest. */
 export const olderErasuresUnread = (read: number) =>
   `Only the organization's ${read.toLocaleString("en-US")} newest erasures were read; an older one is not listed.`;

@@ -263,9 +263,9 @@ async function main() {
     content: truncate(redactHead(turn.content, MAX_CONTENT, token), MAX_CONTENT),
   }));
 
-  // A conversation.append embeds server-side and can take seconds, so the
-  // detached flusher awaits the appends and owns the cursor: it advances only
-  // when every turn landed, and the next Stop retries otherwise.
+  // A Stop can carry many turns, each its own conversation.append sent in
+  // order, so the detached flusher awaits the appends and owns the cursor: it
+  // advances only when every turn landed, and the next Stop retries otherwise.
   dispatch(appends, cp, advanceTo, sessionId, citation);
   scheduleExit(0);
 }

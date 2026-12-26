@@ -11,8 +11,8 @@ import {
   NOTICE_LINE_MAX,
   UNCONFIRMED_GRACE_MS,
   appendNotice,
+  asideKeys,
   asideLine,
-  asideOf,
   dueNotices,
   keptLine,
   keptOf,
@@ -151,19 +151,43 @@ test("a failed and a kept save give two sentences on one line", () => {
   );
 });
 
-test("rows kept in the person's own memories are counted from the write's answer, not the list", () => {
-  const kept = { withheld: { reason: "derived_from_mirror", kept_in: { namespace: "me", user_id: "u" } } };
-  assert.equal(asideOf(kept), 1);
-  assert.equal(asideOf({ written: [kept, {}, kept], ...kept }), 2);
-  assert.equal(asideOf({ written: [{}] }), 0);
-  assert.equal(asideOf({ withheld: { reason: "x" } }), 0);
-  assert.equal(asideOf(null), 0);
-  // The list returned none of them: the save is no empty one.
-  assert.equal(person([save("a"), { ...done("a", 0), aside: 2 }]), asideLine(2));
-  assert.equal(person([save("a"), { ...done("a", 1), aside: 1 }]), `${KEPT_A} ${asideLine(1)}`);
+test("rows kept in the person's own memories are named by the write's answer and said once", () => {
+  const kept = (key) => ({
+    memory_key: key,
+    withheld: { reason: "derived_from_mirror", kept_in: { namespace: "me", user_id: "u" } },
+  });
+  assert.deepEqual(asideKeys(kept("k1")), ["k1"]);
+  assert.deepEqual(asideKeys({ written: [kept("k1"), { memory_key: "k2" }, kept("k3")], ...kept("k9") }), ["k1", "k3"]);
+  assert.deepEqual(asideKeys({ written: [{ memory_key: "k2" }] }), []);
+  assert.deepEqual(asideKeys({ withheld: { reason: "x" } }), []);
+  assert.deepEqual(asideKeys(null), []);
+  // The list returned the kept row (`own`): one memory, said once where it went.
+  const listed = keptOf([{ memory_key: "k1", value: "A" }], ["k1"]);
+  assert.deepEqual([listed.n, listed.aside, listed.unlisted], [1, 1, undefined]);
+  const ONLY_A = `${KEPT_A} It is in your own memories only: it drew on content not every reader here may see.`;
+  assert.equal(person([save("a"), { ...done("a", 1), aside: 1 }]), ONLY_A);
   assert.equal(
-    person([save("a"), { ...done("a", 0), aside: 1 }, save("b", T0 + 5), done("b", 0)]),
+    person([save("a"), { ...done("a", 2), aside: 1 }]),
+    "Loom kept 2 memories from your save: A · B. 1 of them is in your own memories only: it drew on content not every reader here may see.",
+  );
+  // The list left them out (`false`): counted from the answer alone, and the save is no empty one.
+  const unlisted = keptOf([{ memory_key: "k2", value: "B" }], ["k1"]);
+  assert.deepEqual([unlisted.n, unlisted.aside, unlisted.unlisted], [1, undefined, 1]);
+  // One the list returned held for review counts as held alone, not as left out too.
+  const held = keptOf([{ memory_key: "k1", value: "A", status: "proposed" }], ["k1"]);
+  assert.deepEqual([held.n, held.proposed, held.aside, held.unlisted], [0, 1, undefined, undefined]);
+  assert.equal(person([save("a"), { ...done("a", 0), unlisted: 2 }]), asideLine(2));
+  assert.equal(
+    person([save("a"), { ...done("a", 1), unlisted: 1 }]),
+    `${KEPT_A} Loom also kept 1 memory from your save in your own memories only: it drew on content not every reader here may see.`,
+  );
+  assert.equal(
+    person([save("a"), { ...done("a", 0), unlisted: 1 }, save("b", T0 + 5), done("b", 0)]),
     `Loom, from your last 2 saves: nothing new to keep. ${asideLine(1)}`,
+  );
+  assert.equal(
+    person([save("a"), { ...done("a", 1), aside: 1 }, save("b", T0 + 5), done("b", 1, { titles: titled("B") })]),
+    "Loom, from your last 2 saves: kept 2 memories: A · B. 1 of them is in your own memories only: it drew on content not every reader here may see.",
   );
 });
 

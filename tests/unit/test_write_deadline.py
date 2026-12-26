@@ -502,10 +502,15 @@ def erasures(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
             raise
         seen["steps"].append("ran to its end")
 
+    async def no_plan(org: str, names: Any) -> str:
+        return ""
+
     monkeypatch.setattr(saga.erasure_ledger, "insert_request_checkpoint", checkpoint)
     monkeypatch.setattr(saga.audit, "emit", nothing)
     monkeypatch.setattr(saga.webhooks, "announce_erasure", nothing)
     monkeypatch.setattr(saga, "_run_steps", steps)
+    # No label namespace's rows to reach: the request reads no label state.
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", no_plan)
     return seen
 
 
