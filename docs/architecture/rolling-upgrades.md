@@ -68,7 +68,6 @@ in ClickHouse as before.
    reading and writing every table it knew (`tests/unit/test_migrations_additive.py`).
    N-1 booting on N's schema logs one WARNING naming the migrations it does not carry
    (`server/boot.py::warn_newer_schema`) and serves.
-
 2. **A version row keeps columns its build does not know.** `loom.memory`,
    `loom.shared`, `loom.memory_embeddings`, `loom.session_summaries`,
    `loom.entity_summaries` and `loom.documents` are `ReplacingMergeTree(version)`: the
@@ -133,7 +132,6 @@ in ClickHouse as before.
      is stale.
    - A hand-written `INSERT … SELECT` with a column list is not carried. Only operator
      commands (`loom reembed`) write those; run them when one build serves.
-
 3. **New enum or status values:** N ships readers that accept them, and only N+1
    writes them. N-1's Pydantic `Literal` would answer 500 on a value it does not know.
    A projection failure's name is a plain string that N-1 already tolerates: its repair
@@ -163,7 +161,6 @@ in ClickHouse as before.
    An N-1 turn rewrites a sync state's status and waits and keeps its `dependency_hold`
    key, so N reads that hold only beside the `dependency_hold` status, and counts the
    failed items by class from the waits when it reads them, storing no counts.
-
 4. **Wire formats** (cursors, session and run ids, worker resume cursors, JSON stored in
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
@@ -218,11 +215,9 @@ in ClickHouse as before.
    from a checkpoint N wrote for the owed step; N-1's says neither.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
    at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
-
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
-
 6. **Workers:** one leader runs them, elected by a lease: a KeeperMap key under
    ClickHouse-only, a `loom.leases` row under the Postgres authority. Workers stay
    idempotent under one overlapping in-flight statement: only the leader-only Postgres
@@ -239,12 +234,9 @@ in ClickHouse as before.
    as a `code.refresh` on a web pod of either build already runs one entry's ingest, link
    recheck and anchor follow, and rule 4 covers the code index rows and cursors two builds
    write.
-
 7. **Settings:** a removed setting warns at boot rather than refusing to start. A new
    setting's default accepts what N-1 is configured with.
-
 8. **Retiring a column or table:** stop using it in N, drop it in N+1 or later.
-
 9. **Replica-wide state lives in the deployment's stores, never in a process.** Anything a
    replica must agree on (leases, runs, the conflict resolver's queue, the similarity
    calibration, the frontend bundle of every live build) is in a ClickHouse table, so a
@@ -258,7 +250,6 @@ in ClickHouse as before.
    ClickHouse. A build that does not read that row's location answers such a download 410
    and cannot erase such an object, so the store is switched on after the rollout, and no
    rollback goes past this build while rows name objects.
-
 10. **A `task.create` key's exclusion holds only among N's replicas.** `task.create` with an
     idempotency key holds a lease on the poster and its key (`_one_create_per_key`) and
     inserts under the key's dedup token (`insert_created_task`); the coverage watch's
@@ -287,14 +278,12 @@ in ClickHouse as before.
     backfill after misses the creation, as it misses any event landing behind it. A retry
     that reads an N-1 create's task between its row and its event logs such a backfill
     too. N-1's readers do not drop it; that ends once N-1 stops serving.
-
 11. **A link N adds is not yet complete.** N links each value to the triples and edges
     it stated (`entity_triple_rows`, `entity_edge_rows`); N-1 links only keys, just after
     it writes the row. So a value with no row link still holds by its key link when that
     link is no older than the value and no row of the key links the fact, and a close N
     runs keeps what an N-1 row states. A key that rows of both builds link to one fact
     reads as N's: there an N-1 row can lose that fact until it is stated again.
-
 12. **A request field N adds is ignored by N-1** until N-1 stops serving: it answers the
     call as if the field were not sent, naming it in `ignored_args`. `dry_run` and
     `preview_sha256` are the exception: an op that changes state and has no field for one
@@ -454,7 +443,6 @@ in ClickHouse as before.
     raises the SDK's not-applied error. So does an answer with no `audience` echo, for an
     op whose row names `audience`, when the body or an `X-Loom-Audience` header sent one.
     A field no row names is the caller's to read in `ignored_args`.
-
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -476,7 +464,6 @@ in ClickHouse as before.
     single-valued fact N writes for `tomas` leaves open the value a row holds for `toma`,
     which N-1 would have closed: both stay current until the row that states the older one
     is superseded, expires or is deleted.
-
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
     know `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows`, so an erasure
     it runs during the rollout leaves their rows in its scope and still records the saga
@@ -492,7 +479,6 @@ in ClickHouse as before.
     else:
     data written in the scope after the erasure finished, its links included, stays,
     tombstoned by `memory.delete` or not.
-
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -508,14 +494,12 @@ in ClickHouse as before.
     round: N's `memory.pin` holds the key's write lock, N-1's does not, so during the
     rollout an N-1 pin racing an N retirement can leave the pinned row's vector
     superseded until the row's next write (or `loom reconcile-status`).
-
 16. **A triple row N-1 writes arrives at its whole second.** N-1 does not set
     `entity_triples.seen_at` (migration 067), so its rows take the column's default,
     their `last_seen` second (`.000000`). Two values of a single-valued relation
     starting the same day and arriving in the same second, one from each build, then
     order the N-1 row first, whichever arrived later; the next write of either fact
     orders them again.
-
 17. **N-1 does not know N's retirement intents.** A user erasure N-1 runs deletes no
     projection failure (N-1 erases them by namespace only), so a point-write retirement
     intent naming that user in `retired[]` stays until N erases the user again, or the
@@ -523,12 +507,10 @@ in ClickHouse as before.
     (rule 3), `triples_follow_owed`, `entity_edges_drop_undeclared`,
     `entity_edges_restore` and `sensitivity_facts_owed` among them, active
     as `unsupported_projection`; N's repair replays them once N-1 stops serving.
-
 18. **A new revocation key** (such as SCIM's `SCIM_PREFIX`): N-1 does not read
     it, so a token it revokes still works on an N-1 replica. The feature that writes
     it is turned on only once no N-1 replica serves: SCIM provisioning
     (`LOOM_SCIM_TOKEN`) after the whole rollout.
-
 19. **A new access rule** (such as collections, [sharing](sharing.md)): N-1 does not
     know that a `col-` namespace opens only through grants, so an org admin's wildcard
     token reads one on an N-1 replica, and a personal collection is one too. An end-user
@@ -545,12 +527,10 @@ in ClickHouse as before.
     `conversation.save_message` only once every serving replica runs the build that
     preserves saved messages. A rollback pauses saved-message writes and compaction
     until every replica supports that state again.
-
 21. **An extraction policy** (`extraction_policy.set`): N-1 does not read
     `loom.extraction_policies` and extracts without it. Set a policy only once no N-1
     replica serves. A rollback leaves the rows in place but no replica applies them
     until the build that reads them is back.
-
 22. **A new side effect of a write** (such as memory webhook events): N-1 does not
     perform it. A memory write served by an N-1 replica leaves no
     `loom.memory_webhook_outbox` row, so it sends no event, and an erasure saga run by
@@ -562,7 +542,6 @@ in ClickHouse as before.
     day's part once its last row is 3 days old). Rolling forward again, N's worker sends
     none of an erased user's events, because it skips an event whose key has no history
     left in `loom.memory_versions`, which every build's erasure deletes.
-
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the
@@ -575,7 +554,6 @@ in ClickHouse as before.
     promoted bot rule to every agent in the namespace. To keep a rule to its bot,
     delete the documents tagged `source-kind:assistant_turn` with `knowledge.delete`
     before the rollback; otherwise accept the wider serving.
-
 24. **A namespace guide** (`namespace.guide_set`): N-1 does not serve the guide ops,
     shows no guide in `namespace.browse`, `namespace.get` or the session-start pack,
     and a namespace erasure it runs has no step for `loom.namespace_guides`. So
@@ -626,7 +604,6 @@ in ClickHouse as before.
     or of a saga it resumes. No gate holds the rollout: the cost is the actor named on
     those audit rows, nothing is lost or refused, and it ends once no N-1 replica serves.
     The mixed-version gate does not check this rule.
-
 28. **A new document-source kind** (`recording` or `notion` in
     `loom.knowledge_sources.kind`): N-1 refuses to add one (`BAD_KIND`) and lists and
     inspects one like any source. Its `check` and `rotate` of one fail with a server
@@ -638,7 +615,6 @@ in ClickHouse as before.
     so a hand-off between the builds mines a `notion` document again. No gate holds the
     rollout: the cost is that status, shown until N's turn, and those extra mining
     calls, and it ends once no N-1 replica serves.
-
 29. **Typed datasets** (`loom.datasets`, `loom.dataset_rows`, migration
     `083_knowledge_datasets.sql`): N-1 ingests a file without its datasets and serves no
     dataset op. A dataset is served only while the source's live document row has the
@@ -653,7 +629,6 @@ in ClickHouse as before.
     `completed`: once N-1 stops serving, request the erasures completed since the
     rollout began again, which N's saga runs through every table. No gate holds the
     rollout.
-
 30. **Extracted decisions in the model's words** (`loom decisions extract`, the
     document-source sync's mining step): N records a decision's reasons in the model's
     words and retires a row only when its support check finds it gone twice; N-1
@@ -665,7 +640,6 @@ in ClickHouse as before.
     run by N writes them again from the document; a `source-changed` tag stays until a
     run by N emits the key and finds it stated. No gate holds the rollout: the cost is
     that churn while N-1 serves, and after a rollback until the document is mined by N.
-
 31. **A new shared-folder file kind** (`docx` in a `gdrive` source's `include`): N
     accepts the kind and writes it only when a caller names it; a config without
     `include`, and the dashboard form's default, take the four kinds N-1 knows. N-1 has
@@ -683,7 +657,6 @@ in ClickHouse as before.
     back every folder of `.docx` files, while the cost falls on the sources a maintainer
     opts in, ends with the rollout, and loses nothing. The mixed-version gate does not
     check this rule.
-
 32. **A native document's pictures out of its export** (the `gdrive` sync's `docs`
     conversion): N drops each pasted picture's base64 reference definition from a native
     document's Markdown export; N-1 stores the export as it comes. A document N-1 writes
@@ -697,7 +670,6 @@ in ClickHouse as before.
     document N-1 writes holds until N's next full listing, and the check, which reads
     each document's stored text on every full listing, stays while a build that stores
     raw exports may serve. The mixed-version gate does not check this rule.
-
 33. **The memory authority** (`loom.storage_authority`, migration
     `085_storage_authority.sql`; `schemas/pg_migrations/`): N records the deployment's
     authority at the first boot that runs its migrations (`LOOM_BOOT_MIGRATE`) and refuses
@@ -708,7 +680,6 @@ in ClickHouse as before.
     later build's Postgres schema with a warning naming the files it does not carry ([Postgres
     migrations](../development/migrations.md#postgres-migrations)). The mixed-version gate
     does not check this rule.
-
 34. **A user purge deletes the memory rows last** (`memory.retire`): N-1 has no
     `memory.retire`, and its `loom erasure-re-verify --resume` runs a user saga as a
     tombstone, so a user saga N started and N-1 resumes can keep the answers that quoted
@@ -717,7 +688,6 @@ in ClickHouse as before.
     step on N, so a step resumed across builds submits its mutation again; the
     statements are idempotent. No gate holds the rollout, and the mixed-version gate
     does not check this rule.
-
 35. **One token mint** (`service_accounts.create`, `caller_home.minted_home`,
     `token_saves_to`, `me_service_accounts.dev_caller`, `admin_routes.admin_token_mint`).
     - _Where a token saves._ N sends a delegated token's unaddressed calls to the
@@ -776,7 +746,6 @@ in ClickHouse as before.
       by naming its owner: `subject=dev` and the token's `org` (`default` for one made on
       the Tokens page) on `GET /v1/me/service_accounts` and
       `POST /v1/me/service_accounts.revoke`.
-
 36. **The memory a cached `code.ask` answer quoted** (`loom.code_answers.memory_namespace`
     and `memory_keys`, migration `086_code_answer_memory_scope.sql`): N-1 writes an
     answer without them, and a tombstone N-1 writes of an entry N stamped (a stale entry,
@@ -795,7 +764,6 @@ in ClickHouse as before.
     ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 9); after a
     rollback, clear it once N-1 serves alone and again once N serves again. No gate holds
     the rollout.
-
 37. **What a summary of the user's memories fed** (its history, chunks, entity vectors,
     graph rows and shared copies; [erasure saga](memory-architecture.md#erasure-saga)):
     N-1's user saga and census reach only the user's own, so a user erasure N-1 runs
@@ -814,7 +782,6 @@ in ClickHouse as before.
     rollback, those requested since the rollback once N serves again
     ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 10, which
     names what the new saga also erases); no gate holds the rollout.
-
 38. **Knowledge document heads** (`loom.knowledge_heads`, Postgres migration
     `002_knowledge_documents.sql`): under the Postgres authority N commits each document
     write as its source's head; N-1 writes `loom.documents` alone. N reads both and
@@ -877,7 +844,6 @@ in ClickHouse as before.
     request's retirement lands, and the document serves no search hits until it is
     written again. No gate holds the rollout, and the mixed-version gate does not check
     this rule.
-
 39. **The chunks a knowledge head serves** (`chunks_revision`, `chunks_version` on
     `loom.knowledge_heads`, Postgres migration `004_knowledge_chunk_heads.sql`): under
     the Postgres authority N's search, outline, synthesis and `memory.stack` knowledge
@@ -900,11 +866,9 @@ in ClickHouse as before.
     N-1's search returns both. Both versions' chunks stay stored until the source's next
     N write that inserts chunks, which retires the earlier ones. No gate holds the
     rollout, and the mixed-version gate does not check this rule.
-
 40. **Knowledge ingestion jobs** (`loom.knowledge_jobs`, Postgres migration
     `005_knowledge_jobs.sql`): every job is Postgres's under the Postgres authority, and
     rule 376 says what N serves and what N-1 would.
-
 41. **The erasure receipt** (`loom.erasure_requests.census`, migration
     `091_erasure_census.sql`): N writes every count of a complete census with the verify
     columns of a saga's terminal and failed rows, and the recovery worker's abandonment
@@ -914,7 +878,6 @@ in ClickHouse as before.
     purge a saga applies to the `purge` column (false for a single namespace), which N-1
     reads as before, since N-1 never purged a single namespace either. No gate holds the
     rollout, and the mixed-version gate does not check this rule.
-
 42. **The knowledge dataset catalog** (`loom.knowledge_datasets`, Postgres migration
     `007_knowledge_datasets.sql`): under the Postgres authority N commits each catalog
     row there and projects it into `loom.datasets`, best effort, so N-1 may read a
@@ -938,7 +901,6 @@ in ClickHouse as before.
     them; once N-1 stops serving, run such an erasure again with N ([upgrade
     procedure](../operations/upgrades.md#upgrade-procedure), step 12). No gate holds the
     rollout, and the mixed-version gate does not check this rule.
-
 43. **A revision's delivery time** (`delivered_at` on `loom.memory_revisions`, Postgres
     migration `010_revision_delivered_at.sql`): N neither stamps nor reads it, and runs no
     payload clearing pass; migration 137 empties the rows older builds wrote, and migration
@@ -980,7 +942,6 @@ in ClickHouse as before.
     step runs: rows promoted before the erasure are tombstoned, or deleted after a
     purge. An older erasure's rows cannot be found and stay. No gate holds the rollout,
     and the mixed-version gate does not check this rule.
-
 46. **An `/assistant` history entry** (the dashboard's expanded assistant window has no
     address): an N-1 tab pushed `/assistant` entries, and after the ReloadBar's reload
     on N, Back or Forward onto one reaches N in the same document. N answers it: the
@@ -1020,7 +981,6 @@ in ClickHouse as before.
     still serving there has its inserts of a tenant org's rows refused, so such a cell is
     rolled out in one step ([upgrades](../operations/upgrades.md), step 2). The
     mixed-version gate does not check this rule.
-
 48. **Knowledge gaps** (`loom.search_misses` and `loom.knowledge_gaps`, migration 95):
     N-1's erasure saga has no step for either table. So while any live replica's schema
     version is below 95, or no heartbeat has been read, no miss is recorded, a
@@ -1036,7 +996,6 @@ in ClickHouse as before.
     namespace with a mirrored source the curator does not count it, so drafts there wait
     until such misses leave the 7-day count
     ([the curator](curator.md#questions-in-a-mirrored-namespace)).
-
 49. **A document source's items** (`loom.knowledge_sources.source_kind`, `items_json`,
     `secret_enc`, migration `096_knowledge_source_items.sql`): N writes a source whose
     items the id-list `config` can hold (only non-recursive folders, at most 20 of
@@ -1068,7 +1027,6 @@ in ClickHouse as before.
     `tests/unit/test_knowledge_source_sync.py` that a folder turn over such a row ends
     before any request; N-1's `check` and `rotate` failing is read from its code, and
     the mixed-version gate does not check this rule.
-
 50. **A source's document bound** (`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`): N reads a
     source's stored copies in pages and holds back new files past the setting, for
     every kind. N-1 reads at most 50,001 of them: its `gdrive` turn holds back new files
@@ -1101,7 +1059,6 @@ in ClickHouse as before.
     (`server/knowledge/app/mirrors.py`, rule 54), so no such namespace is ever taken
     for a mirror. `tests/unit/test_mirror_names_refused.py` checks N's side, and the
     mixed-version gate does not check this rule.
-
 52. **The mirror registry** (migration `098_knowledge_mirrors.sql`): N adds
     `loom.knowledge_mirrors` and the `access` column of `loom.knowledge_sources`, whose
     default (`namespace`) is what every row N-1 writes means. N stores a source whose
@@ -1135,7 +1092,6 @@ in ClickHouse as before.
     N-1 would carry a list through its rewrites (rule 2). No op's input or output has
     the field. `tests/unit/test_access_list.py` and
     `tests/unit/test_document_row_builder.py` check N's side.
-
 54. **Mirrored folder sources sync** (migration `100_knowledge_source_listings.sql`):
     N's sync worker runs a mirrored `gdrive` source, while its ops still refuse one
     (`SOURCE_NOT_SERVED`, rule 52). Each turn lists every file with its permissions,
@@ -1161,7 +1117,6 @@ in ClickHouse as before.
     a metadata edit it fetches and writes the file again, as it does today.
     `tests/unit/test_knowledge_source_sync_mirror.py` and
     `tests/unit/test_knowledge_source_revisions_sql.py` check N's side.
-
 55. **The mirrored sources' share of a pass**: N runs the mirrored sources first,
     until a third of the time the pass starts work in has passed (a quarter of
     `knowledge_source_sync_max_pass_seconds`) and under their own document bound
@@ -1351,7 +1306,6 @@ in ClickHouse as before.
     already refuses the form, and the one gap is a name an N-1 process registers or
     writes after the migration ran. `tests/unit/test_store_names_refused.py` checks N's
     side, and the mixed-version gate does not check this rule.
-
 69. **Workspace crawl sources** (migration `119_workspace_crawl.sql`): N adds a source's
     approval, registrant, selection and credential hash columns and a listing's source
     generation. A crawl source is stored with `credential_mode` `crawl`, mirrored access
@@ -2580,7 +2534,6 @@ in ClickHouse as before.
      that a link delete and an erasure remove their links from it, and that the file
      runs twice. The mixed-version gate has N-1 insert a row link and then delete it,
      and checks that the link enters and then leaves the projection.
-
 125. **A list ordered by date** (`order` on `knowledge.list`; no migration): N answers
      `order: "recent"` with the documents newest first by the `dated_at` column of rule
      106, which N's schema holds before N serves, and issues for that order a cursor
@@ -2598,7 +2551,6 @@ in ClickHouse as before.
      ignores the field again. `tests/unit/test_knowledge_list_order.py` checks N's side
      and that the two forms N-1 reads refuse a cursor by date; the mixed-version gate
      does not check this rule.
-
 126. **Row links for what a key link holds** (`loom.entity_triple_rows`,
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
@@ -2998,7 +2950,6 @@ in ClickHouse as before.
      `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
      nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting, and
      the mixed-version gate does not check this rule.
-
 142. **The usage counters are read beside the row** (`loom.memory_usage_counters`, Postgres
      migration `020_memory_usage_counters.sql`, and `server/core/usage_counters.py`): N's
      fold writes no `loom.memory` row and no Postgres head. Under the Postgres authority it
@@ -3374,7 +3325,6 @@ in ClickHouse as before.
      settings fills the history once and that the command counts and deletes the rows an
      erasure without the step left; the mixed-version gate checks that a promote by each
      build and a demote by N-1 are in the history (`shared_history_across`).
-
 159. **The receipt of a document read under a read scope that does not resolve** (rows
      of `loom.read_receipts`, no migration, no column): `knowledge.search` and
      `knowledge.get` take no user and no session, so a token narrowed to a session, or
@@ -3805,7 +3755,6 @@ in ClickHouse as before.
      projection and the settings stay. `tests/integration/test_run_as_served.py`
      checks that a row inserted without the column reads as a current read, and the
      mixed-version gate does not check this rule.
-
 181. **The receipt of a document passage a packed answer shows** (rows of
      `loom.read_receipts`, no migration, no column): N writes one receipt for each
      document passage that a `context.pack` or a `memory.stack` prints and for each
@@ -3833,7 +3782,6 @@ in ClickHouse as before.
      account through its creator), which an N-1 replica refuses as taken. Nothing is
      written differently and a rollback needs no step. `tests/unit/test_namespace_claimable.py` checks N's side,
      and the mixed-version gate does not check this rule.
-
 183. **Discarding a failed model change** (no migration): N rewrites a failed
      transition's own `provider_configuration` row as `active` or `environment`, values
      every build reads, with its parent's settings. An N-1 process holding admission for
@@ -4139,7 +4087,6 @@ in ClickHouse as before.
      serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
      mixed-version gate does not check this rule
      ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
-
 198. **An empty user or session is the default one** (no migration): N reads `user_id: ""`
      or `session_id: ""` as `'-'` on every op that writes or addresses a memory by the
      identity its request names: the ops built on the shared identity model (`memory.set`,
@@ -4203,7 +4150,6 @@ in ClickHouse as before.
      and `tests/unit/test_procedure_found_identity.py` check N's side,
      `tests/integration/test_identity_sentinels.py` checks the rows stored under the empty
      string, and the mixed-version gate does not check this rule.
-
 199. **A row link names its row's key** (migration `191_graph_link_row_key.sql`, the
      columns `agent`, `session_id` and `memory_key` of `loom.entity_edge_rows` and
      `loom.entity_triple_rows`, default ''). N writes the sort key of a link's memory
@@ -4931,7 +4877,6 @@ in ClickHouse as before.
      a stored `rewritten:` reason with an id as rewritten whoever wrote it, and
      `tests/integration/test_curator.py` that N refuses such a reason from a caller;
      the mixed-version gate does not check this rule.
-
 235. **Code hook events** (`loom.code_hook_events`, migration `212_code_hook_events.sql`):
      N-1 never inserts into the table, serves no read of it and answers
      `code.hook_events` with the unknown-op error, so a batch it refused is stored only
@@ -4944,7 +4889,6 @@ in ClickHouse as before.
      the table and its rows, which age out under its 180-day TTL.
      `tests/unit/test_code_agent_use_migration.py` checks the table, and the
      mixed-version gate does not check this rule.
-
 236. **Session and branch rows end** (no migration): N ends a branch row written
      by the time a pull request from its branch merged, as `code_pr_history.head_ref`
      records it: the automatic surfaces stop serving it on that branch, and
@@ -5115,7 +5059,6 @@ in ClickHouse as before.
      `tests/unit/test_user_corrections_ops.py` and
      `tests/unit/test_user_contradicted_mark.py` check N's side, and the mixed-version gate
      does not check this rule ([user corrections](../features/memory/user-corrections.md)).
-
 246. **The entity graph's marks in Postgres** (`loom.graph_inflight` and
      `loom.graph_writes`, Postgres migration `034_graph_marks.sql`): under the Postgres
      authority, N records each graph projection in flight and each graph write in the two
@@ -5135,7 +5078,6 @@ in ClickHouse as before.
      `tests/unit/test_traverse_reads_own_graph_writes.py` checks each authority's marks,
      and `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts
      on one Postgres; the mixed-version gate does not check this rule.
-
 247. **Document writes record their sections and anchors** (`loom.document_parses` and
      `loom.document_anchors`, migrations `219_document_parses.sql` and
      `220_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
@@ -5892,7 +5834,6 @@ in ClickHouse as before.
      rollback leaves the columns and the stored protection, which N-1 enforces nowhere,
      so list what is protected before rolling back
      ([upgrades](../operations/upgrades.md)).
-
 286. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
      entry of `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
      row in `loom.code_repos`, the row N-1 already reads as a namespace no operator
@@ -6538,7 +6479,6 @@ in ClickHouse as before.
      rollback leaves the retired edges, which N-1 neither reads nor writes, and the
      tombstoned decisions restorable for 14 days. The mixed-version gate does not check
      this rule.
-
 321. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
      form): N answers invalid request `-32600` under the id `loom-transport`, and runs
      nothing, for a request whose `id` is not a string of valid UTF-8 and at most 4,096
@@ -8868,7 +8808,6 @@ in ClickHouse as before.
      alone and shows rows. Nothing is written, so a rollback leaves nothing behind.
      `tests/unit/test_conflict_pair_count_sql.py` checks N's count; the mixed-version gate
      does not check this rule.
-
 425. **`/v1/health` says the deployment's policy mode** (`GET /v1/health`; no migration):
      N answers `policy_mode` (`off`, `shadow` or `enforce`, from `LOOM_POLICY_MODE`), and
      N's dashboard lists its Policies page only while the mode is `shadow` or `enforce`.
@@ -10157,7 +10096,6 @@ in ClickHouse as before.
      `tests/unit/test_me_default_namespace.py`, `tests/unit/test_sdk_cli.py`,
      `tests/unit/test_cli_demo.py` and `tests/unit/test_loom_ingest.py` check N's side; the
      mixed-version gate does not check this rule.
-
 473. **An end-user issuer's required claim conditions** (`268_issuer_conditions_gate.sql`,
      no statement; the Postgres migration `105_issuer_required_claims.sql` adds
      `loom.org_token_issuers.required_claims`, default `{}`). N-1 does not read the column
@@ -10176,7 +10114,6 @@ in ClickHouse as before.
      [rollback](../operations/upgrades.md#rollback) disables those issuers first.
      `tests/unit/test_org_issuers.py` checks N's gate; the mixed-version gate has no
      Postgres leg and does not check this rule.
-
 474. **The assistant's chat route keeps the caller's request id, and `/v1/whoami` reports
      the subject the acting-for header resolves to** (no migration, no stored form): N's
      `POST /v1/assistant/chat/completions` takes a valid `X-Request-Id` as the answer's
@@ -10908,7 +10845,6 @@ in ClickHouse as before.
      wrote in them, which N-1 never reads. `tests/unit/test_agent_turn_usage.py` and
      `tests/integration/test_agent_turn_usage.py` check N's side; the mixed-version gate
      checks both builds (`agent_turn_prompts_across`).
-
 509. **The governance outbox** (`loom.governance_outbox`, ClickHouse migration
      `279_governance_outbox.sql` and Postgres migration `117_governance_outbox.sql`): N
      writes one row per removal before the removal's first write when a journal store is
@@ -10926,7 +10862,6 @@ in ClickHouse as before.
      the orgs they remove. `tests/unit/test_governance_journal_record.py` and
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
-
 510. **Archive import jobs, the hold on their parts and the absence guard** (migration
      `280_knowledge_source_archive_imports.sql`): N creates
      `loom.knowledge_source_archive_imports`, which N-1 never reads. N's originals sweep
@@ -10970,7 +10905,6 @@ in ClickHouse as before.
      build's leg leaves a job whose undo waits or runs to a turn of a build that undoes,
      and one left unmoved for seven days stalls and gets back the ended state it came
      from.
-
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -11020,7 +10954,6 @@ in ClickHouse as before.
      side; the mixed-version gate checks that N refuses a bound of 1,000,000 while N-1
      serves and stores nothing, then stores it once N-1 stops and clears it before N-1
      starts again (`document_bound_waits_for_the_fleet`).
-
 513. **Relation fields of the namespace ontology wait for the whole fleet** (migration
      283, seven columns of `loom.namespace_ontology` with defaults; no `rmt_carry`): N-1
      reads and writes the table as before, and its insert leaves the new columns at their
@@ -11041,7 +10974,6 @@ in ClickHouse as before.
      checks that N-1 names `inverse` in `ignored_args` and stores none, that N refuses it
      with a 503, a 30-second retry and reason `rollout_incomplete` while N-1 serves, and
      that N registers an entry without relation fields meanwhile.
-
 514. **Source cards** (`loom.knowledge_source_cards`, migration
      `284_knowledge_source_cards.sql`): N writes a source's or a repository document
      set's card from `knowledge.source.add`, `knowledge.source.update` and
@@ -11083,7 +11015,6 @@ in ClickHouse as before.
      fetch, without those lines. `tests/unit/test_discussion_turns_store.py` and
      `tests/unit/test_knowledge_source_sync_slack.py` check N's side; the mixed-version
      gate does not check this rule.
-
 516. **A sync turn ends with its kind's revalidation pass** (no migration): N ends each
      turn of a kind that has a revalidator with a pass that hands it the source's
      oldest-checked copies, and keeps the pass's rotation in the source's sync state
@@ -11291,7 +11222,6 @@ in ClickHouse as before.
      [rollback note](../operations/upgrades.md#rollback)).
      `tests/unit/test_live_sources.py` checks the refusal; the mixed-version gate does
      not check this rule.
-
 526. **Drive spreadsheets, text files and comments** (`291_gdrive_formats_gate.sql`, no
      statement; `GDRIVE_FORMATS_MIGRATION`). N's `gdrive` sources take the file kinds
      `sheets`, `xlsx`, `md`, `txt`, `csv` and `html` (`GDRIVE_FORMATS`) and the option
@@ -11312,7 +11242,6 @@ in ClickHouse as before.
      it does not know and writes copies without comments.
      `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
      gate does not.
-
 527. **How a removal was decided** (`292_document_removal_mechanism.sql`, four columns of
      `loom.document_removals` with defaults): nothing is gated. N names on every removal
      record its mechanism, a listing's count and digest and the profile digest, and
@@ -11874,7 +11803,6 @@ in ClickHouse as before.
      added: the value holds numbers, and the metrics carry no tenant value.
      `tests/unit/test_source_rate_budget.py` checks N's side; the mixed-version gate does
      not check this rule.
-
 549. **A namespace's attribution opt-out list** (`305_attribution_opt_out.sql`, and the
      namespace registry's `129_attribution_opt_out.sql` under the Postgres authority;
      `attribution_optout.ATTRIBUTION_OPT_OUT_MIGRATION`): a namespace gains
@@ -13270,7 +13198,6 @@ in ClickHouse as before.
      jobs nor `job_headers`, and the bucket's lifecycle rule expires their objects.
      `tests/integration/test_code_paths_jobs_pg.py` checks the jobs; the mixed-version gate
      does not check this rule.
-
 594. **A Slack source that reads private channels** (`320_slack_private_channels_gate.sql`,
      no statement; `sources.SLACK_PRIVATE_MIGRATION`). N stores a `slack` source with
      `kind_options.private_channels` and `audience_attested`, and with
@@ -13335,7 +13262,6 @@ in ClickHouse as before.
      `tests/unit/test_catalog_sets.py`, `tests/unit/test_catalog_stats.py` and
      `tests/unit/test_catalog_cards.py` check N's side; the mixed-version gate checks a
      catalogue chain read on by the other replica of N, and N-1's answer to N's cursor.
-
 596. **Vocabulary plugins ahead of the server** (no migration): nothing is gated and
      nothing stored changes. The Claude Code and Codex plugins send
      `vocabulary_manifest` on the startup `context.pack`, and `include_vocabulary`,
@@ -16211,7 +16137,6 @@ in ClickHouse as before.
      behind. `tests/unit/test_memory_get_if_version.py` and
      `tests/unit/test_live_vectors.py` check N's side; the mixed-version gate does not
      check this rule.
-
 697. **A branch is registered from its entry as the entry reads under its account
      claim** (no migration, no stored form, no wire field): N's `code.repo.add_branch`
      reads what the branch takes from its entry (classification, join rule, token, git
@@ -16493,7 +16418,6 @@ in ClickHouse as before.
      the same purge rows, so N's read finds the rows N-1 wrote. Nothing is stored, so a
      rollback needs no step. `tests/unit/test_audit_mirror_purges.py` checks N's side;
      the mixed-version gate does not check this rule.
-
 705. **Who holds a memory, when its code changed and what a namespace protects**
      (migrations `364_context_plane_columns.sql` and, on Postgres,
      `153_namespace_governance.sql`): each column's default is what a row without it
@@ -17829,7 +17753,6 @@ in ClickHouse as before.
      checked by `tests/unit/test_notion_source_sync.py` and
      `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
      this rule.
-
 749. **Source profiles read machine blocks and strip boilerplate** (no migration; rows
      of kinds `machine_block` and `boilerplate` in `loom.knowledge_source_rules`, the
      facet rule kinds `block`, `stack_signature` and `dictionary`, and a stored copy's
@@ -18235,7 +18158,6 @@ in ClickHouse as before.
      step. `tests/unit/test_replay_by_id_row_namespace.py` and
      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
      mixed-version gate does not check this rule.
-
 764. **A tracker source's private teams, archived issues and deleted comments**
      (`387_linear_lifecycle_gate.sql`, no statement;
      `sources.LINEAR_LIFECYCLE_MIGRATION`). N reads the `archived`, `private_teams` and
@@ -18678,7 +18600,6 @@ in ClickHouse as before.
      write of `[]`, N-1's `ignored_args`, N's write of a class once N-1 stops and its
      role change that keeps it, and that a grant N-1 revokes and writes again lists no
      class.
-
 778. **Writes are labelled once every replica stores labelled rows**
      (`394_write_labels_gate.sql`, no statement; `label_scope.WRITE_LABELS_MIGRATION`): N
      stores a `memory.set`, `memory.pin` or `knowledge.upsert` whose label names a
@@ -18812,7 +18733,6 @@ in ClickHouse as before.
      mixed-version gate does not check it; `tests/unit/test_live_leg_identity.py`,
      `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
      check N's side.
-
 782. **A recording source's meeting transcripts and summaries**
      (`397_recording_content_gate.sql`, no statement). N's recording config takes
      `transcripts` (`all` | `cloud`, default `all`) and `summaries` (default false). N
@@ -19846,7 +19766,6 @@ in ClickHouse as before.
      `tests/unit/test_bulk_get_serves_memory_get_fields.py` and
      `tests/unit/test_decision_trust_reviews.py` check N's side; the mixed-version gate
      does not check this rule.
-
 818. **Entity types take a parent type** (`409_ontology_types.sql`: `parent_type` and
      `source` on `loom.namespace_ontology`, both `DEFAULT ''`). N-1 writes every column it
      knows, so its register over a row resets both to `''`. N stores a non-empty
@@ -19873,7 +19792,6 @@ in ClickHouse as before.
        until one of its registers rewrites the row. `tests/unit/test_namespace_ontology_types.py`
        checks N's gate and that its writes keep `source`, `tests/unit/test_type_tree.py` its
        checks, and `tests/unit/test_vocabulary_cache.py` the parent types its lines name.
-
 819. **A definition claim names `imported` for a head that names no class** (no migration;
      no wire field added or removed). On `memory.definitions.disputes` (`claims[]`) and on
      each read that serves the other claims of a disputed definition
@@ -20301,7 +20219,6 @@ in ClickHouse as before.
      `tests/unit/test_consent_exchange.py` and `tests/unit/test_principal_of.py` check N's
      side; the mixed-version gate does not check this rule, since it runs both builds with
      delegation off and a delegated run needs a person's consent.
-
 834. **`live.query` is served for an audience that narrows the read** (no migration; no
      wire field added or removed). N runs a call of `live.query` (`loom_query` over MCP)
      sent for such an audience only in a namespace both the caller and the audience read,
@@ -21281,7 +21198,6 @@ in ClickHouse as before.
      `tests/integration/test_speaker_erasure_per_item.py` a confirmation refused while a
      replica runs a build before 439, and `tests/unit/test_erasure_census_speaker.py` ties
      the constant to the file; the mixed-version gate does not check this rule.
-
 869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no
      migration; wire change: `memory.set` gains the output `older`). N reads the rows of the
      candidates its verdict already found and answers them with a `next`; N-1 answers without
@@ -22219,7 +22135,6 @@ in ClickHouse as before.
      rollback keeps the extractor's type rows, which N-1 serves.
      `tests/unit/test_extraction_offer.py` and `tests/unit/test_entity_extractor_typed.py`
      check N's side; the mixed-version gate does not check this rule.
-
 907. **The namespaces' label settings are backed up with the governance group too, under
      backup layout 1** (no migration; the path tag `-g1`; `backup_groups.MOVES`): N's
      `loom backup run` backs up `loom.namespace_label_settings` with the governance group
@@ -22337,7 +22252,6 @@ in ClickHouse as before.
      N, and a rollback needs no step. `tests/unit/test_replay_by_id_row_namespace.py` and
      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the mixed-version
      gate does not check this rule.
-
 912. **A move of a document namespace to a scan or to clusters keeps the method it moves
      from serving until its recall check passes** (no migration; the `build` row of
      `loom.chunk_vector_state` names the target under `method`, what serves meanwhile
@@ -22443,7 +22357,6 @@ in ClickHouse as before.
      computed. `tests/unit/test_stored_advice.py`, `tests/unit/test_namespace_health.py` and
      `tests/unit/test_mentor.py` check N's side; the mixed-version gate does not check this
      rule.
-
 917. **Under the Postgres authority a head is hashed and checked as the text it serves**
      (no migration, no stored format change): nothing is gated, and both builds serve a
      head's text. A head's JSON column can hold the object as ClickHouse renders it: in a
@@ -22457,7 +22370,6 @@ in ClickHouse as before.
      needs no step. `tests/unit/test_served_row_value.py` and
      `tests/integration/test_pg_authority.py` check N; the mixed-version gate does not check
      this rule.
-
 918. **On ClickHouse a delete by id lands only over the head it judged, and a write over a
      blacklist sweep's tombstone it did not read starts over** (no migration, no stored
      form or wire field changes): nothing is gated. The check belongs to the build that
@@ -22471,7 +22383,6 @@ in ClickHouse as before.
      rollback needs no step.
      `tests/unit/test_sweep_write_races_sql.py` and `tests/integration/test_blacklist.py`
      check N; the mixed-version gate does not check this rule.
-
 919. **An object that gives one path two values, or a value and members, is stored in the
      row's text, with `{}` in its JSON column** (no migration, no new stored form): nothing
      is gated. N-1 serves such a row from its text, as it does an object whose only member
@@ -22482,7 +22393,6 @@ in ClickHouse as before.
      both builds until N writes the key's value again. A rollback needs no step.
      `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
      check N; the mixed-version gate does not check this rule.
-
 920. **A cited ad hoc statement is kept as a proven query only once every live process
      erases one** (`457_memory_actor_subject_index.sql`, Postgres migrations
      `177_learning_candidates_private_kinds.sql` and
