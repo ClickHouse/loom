@@ -38356,6 +38356,7 @@ class MemoryListEntry(TypedDict, total=False):
     expired: NotRequired[bool]
     valid_at: NotRequired[Optional[str]]
     tombstoned_at: NotRequired[Optional[str]]
+    restore_refused: NotRequired[bool]
     status: NotRequired[str]
     pinned: NotRequired[bool]
     verified_by: NotRequired[str]
