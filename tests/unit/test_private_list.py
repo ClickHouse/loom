@@ -175,7 +175,7 @@ async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_wo
 
     async def listed(identity: Any, **k: Any) -> list[Any]:
         if identity.namespace == HOME and not answers:
-            # The marks' own bound, started here, would end after the private read's cut.
+            # The marks' own bound, started after this wait, would end past the private read's cut.
             await asyncio.sleep(private_notes.READ_S / 2)
         return [held[identity.namespace]]
 
@@ -224,7 +224,7 @@ async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_wo
     try:
         asked = MemoryListInput(org="acme", namespace=TEAM, agent="helper", deleted_only=True)
         # On a clock that moves only while every task waits: the two times are 50 ms apart.
-        with idle_time(loop, ManualClock(t=loop.time())):
+        with idle_time(loop, ManualClock(t=1000.0)):
             out = (await asyncio.wait_for(query.handle_memory_list_op(asked), 10)).model_dump()
     finally:
         set_current_auth(None)

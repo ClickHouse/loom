@@ -1152,10 +1152,10 @@ The links are read where the code is:
   `memory.restore` needs on the namespace;
   [Automatic clean-up](../features/memory/retention-and-erasure.md#automatic-clean-up) says
   which entries are looked up and which reads get no mark. The role read and the lookup
-  start only when the pool of the store that holds them has a free slot, and are cut 200 ms
-  after they start; under the Postgres memory authority the list then waits for the cut
-  read's connection, one second at most. When the caller's role or the policy cannot be
-  read, or not in that time, no entry carries a mark and `degraded` names
+  start only when the pool of the store that holds them has a free slot, and are cut at
+  most 200 ms after they start; under the Postgres memory authority the list then waits for
+  the cut read's connection, one second at most. When the caller's role or the policy
+  cannot be read, or not in that time, no entry carries a mark and `degraded` names
   `restore_refusals_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
