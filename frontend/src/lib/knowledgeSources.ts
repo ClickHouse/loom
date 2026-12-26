@@ -166,6 +166,8 @@ export interface KnowledgeSourceRevalidation {
   last_retired: number;
   /** Moved copies whose old address it retired. */
   last_moved: number;
+  /** Copies, missing or moved, whose retirement it deferred under a legal hold, which leaves them live. */
+  last_held: number;
 }
 
 /** One container of a source: a Slack channel or a Linear project, with its own health. */
@@ -1989,10 +1991,11 @@ export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" 
 }
 
 /** What a source's last recheck did, and when its walk over every copy started or the last
- *  one ended; "" before its first pass. A pass stopped while it read copies again retires
- *  none of them, and one stopped while retiring leaves the rest to the next pass, so a
- *  partial pass that retired nothing says so. A failed pass names what it retired before
- *  the failure. */
+ *  one ended; "" before its first pass. A copy whose retirement a legal hold deferred is
+ *  still live, so it is counted apart, and only when there is one. A pass stopped while it
+ *  read copies again retires none of them, and one stopped while retiring leaves the rest
+ *  to the next pass, so a partial pass that retired and held nothing says so. A failed
+ *  pass names what it retired or held before the failure. */
 export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefined): string {
   if (!r?.last_pass) return "";
   const when = r.rotation_started_at
@@ -2000,15 +2003,16 @@ export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefine
     : r.previous_rotation_ended_at
       ? ` (last rotation ended ${relativeTime(r.previous_rotation_ended_at)})`
       : "";
-  const retired = r.last_retired + r.last_moved > 0;
-  const counts = `${fmtInt(r.last_retired)} retired, ${fmtInt(r.last_moved)} moved`;
+  const applied = r.last_retired + r.last_moved + r.last_held > 0;
+  const held = r.last_held ? `, ${fmtInt(r.last_held)} kept under a legal hold` : "";
+  const counts = `${fmtInt(r.last_retired)} retired, ${fmtInt(r.last_moved)} moved${held}`;
   if (r.last_pass === "error") {
-    return `The last recheck failed${retired ? ` after ${counts}` : ""}; the next sync pass tries again${when}`;
+    return `The last recheck failed${applied ? ` after ${counts}` : ""}; the next sync pass tries again${when}`;
   }
   const n = r.last_checked;
   const line = `Rechecked ${fmtInt(n)} ${n === 1 ? "copy" : "copies"}: ${counts}${when}`;
   if (r.last_pass !== "partial") return line;
-  return `${line}; last pass partial${retired ? "" : ": nothing retired"}`;
+  return `${line}; last pass partial${applied ? "" : ": nothing retired"}`;
 }
 
 /** Under a containers table that lists fewer than the source has; "" when it lists all. */

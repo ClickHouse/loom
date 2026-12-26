@@ -24,13 +24,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import covered_sql
-from server.knowledge.domain.removals import (
-    MECHANISM_OF_CAUSE,
-    RETIREMENT_QUEUE,
-    STATES,
-    Removal,
-    record_doc_id,
-)
+from server.knowledge.domain.removals import MECHANISM_OF_CAUSE, STATES, Removal, record_doc_id
 
 TABLE: Final = "loom.document_removals"
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
@@ -272,16 +266,14 @@ async def deferred_of(
     ch: _CHClient | None = None,
 ) -> list[Removal]:
     """Each of these addresses' newest `store_retired` record of the source a legal hold
-    deferred and the hold's release retires: never one the retirement queue owns, which
-    the release cancels."""
+    deferred."""
     return await _by_hashes(
         org,
         namespace,
         hashes,
-        "state = 'deferred' AND cause = 'store_retired' AND change_id != {queue:String}"
-        " AND source_name = {name:String}",
+        "state = 'deferred' AND cause = 'store_retired' AND source_name = {name:String}",
         "ORDER BY address_sha256, changed_at DESC LIMIT 1 BY address_sha256",
-        {"name": source_name, "queue": RETIREMENT_QUEUE},
+        {"name": source_name},
         ch,
     )
 

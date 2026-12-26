@@ -15,9 +15,11 @@ checked later still.
 A stopped pass, by the turn's bounds or by the upstream's rate or budget, hands fewer
 copies next time (`next_take`), as many as it got through, 50 at the least; a pass whose
 retirements the turn's bounds stop sets it to the copies before the first one it did not
-retire, 50 at the least. Each pass that completes doubles that back toward the setting: a
-pass stopped every turn would otherwise never complete, and only a complete pass retires
-a copy.
+retire, 50 at the least. A pass stopped behind the first copy it reported, with none of
+its copies done, sets it to exactly what it got through, below 50 too, so the next pass
+fits and applies the report. Each pass that completes doubles that back toward the
+setting: a pass stopped every turn would otherwise never complete, and only a complete
+pass retires a copy.
 """
 
 from __future__ import annotations
@@ -31,7 +33,9 @@ from typing import Any, Final, Literal, get_args
 MARKS_MAX = 24  # not a setting: marks a rotation keeps, halved when over, the last kept
 PAGE = 500  # not a setting: copies one page read returns
 SCAN_PAGES = 40  # not a setting: pages one pass reads, so it scans 20,000 copies at most
-TAKE_MIN = 50  # not a setting: the fewest copies a pass hands after a stopped one (`next_take`)
+# Not a setting: the fewest copies a pass hands after a stopped one, unless it stopped
+# behind the first copy it reported (`next_take`).
+TAKE_MIN = 50
 
 STATE_KEY = "revalidate"  # the sync state's key of the rotation
 # How the last pass ended, as its `last` entry says; '' before the first.
@@ -212,8 +216,9 @@ def shown(stored: Any) -> dict[str, Any] | None:
     """What a source's status shows of its sync state's `revalidate` entry: when the
     rotation in progress started and when the previous one ended, how the last pass ended,
     the copies the upstream answered for (checked, gone or moved, never skipped), the gone
-    ones it retired and the moved ones whose old address it retired. None without an
-    entry, before the first pass; a malformed value reads as none."""
+    ones it retired, the moved ones whose old address it retired and those of either kind
+    whose retirement a legal hold deferred. None without an entry, before the first pass;
+    a malformed value reads as none."""
     if not isinstance(stored, Mapping):
         return None
     r = rotation_of(stored)
@@ -231,4 +236,5 @@ def shown(stored: Any) -> dict[str, Any] | None:
         "last_checked": count("checked", "gone", "moved"),
         "last_retired": count("retired"),
         "last_moved": count("relocated"),
+        "last_held": count("held"),
     }

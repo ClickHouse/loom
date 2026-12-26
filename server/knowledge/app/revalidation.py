@@ -234,7 +234,7 @@ async def run_phase(
     record_revalidation(src.kind, {**counts, "partial": int(partial)})
     log.info(
         "knowledge_revalidation: %s: checked=%d changed=%d gone=%d moved=%d skipped=%d"
-        " retired=%d relocated=%d pass=%s",
+        " retired=%d relocated=%d held=%d pass=%s",
         src.source_id,
         result.checked,
         result.changed,
@@ -243,6 +243,7 @@ async def run_phase(
         result.skipped,
         applied.retired,
         applied.relocated,
+        applied.held,
         outcome,
     )
 
@@ -334,14 +335,15 @@ def _checked_prefix(picked: Sequence[RevalidationCopy], result: RevalidateResult
 @dataclass(slots=True)
 class _Applied:
     """What `_apply` did: how many of the picked copies, from the first, it is done with;
-    the gone copies it retired; and the moved ones whose old address it retired. A copy
-    whose retirement a legal hold defers counts too, but not one whose retirement already
-    waits on a hold, nor one no longer the source's. The counts are filled when a
-    retirement fails too, from what the pages before it did."""
+    the gone copies it retired; the moved ones whose old address it retired; and the
+    copies of either kind whose retirement a legal hold deferred, not one whose retirement
+    already waits on a hold. None counts a copy no longer the source's. The counts are
+    filled when a retirement fails too, from what the pages before it did."""
 
     done: int = 0
     retired: int = 0
     relocated: int = 0
+    held: int = 0
 
 
 async def _apply(
@@ -376,9 +378,9 @@ async def _apply(
             out_of_time=lambda: bool(run.cut_by()),
         )
     finally:
-        applied = got.retired | got.deferred
-        kinds = [kind for i, kind in reports.items() if picked[i].source_uri in applied]
+        kinds = [kind for i, kind in reports.items() if picked[i].source_uri in got.retired]
         into.retired, into.relocated = kinds.count("gone"), kinds.count("moved")
+        into.held = len(got.deferred)
     into.done = places[got.done] if got.done < len(places) else len(picked)
 
 
@@ -392,6 +394,7 @@ def _counts(result: RevalidateResult, applied: _Applied) -> dict[str, int]:
         "moved": len(result.moved),
         "retired": applied.retired,
         "relocated": applied.relocated,
+        "held": applied.held,
     }
 
 

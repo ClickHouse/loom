@@ -15,7 +15,6 @@ from server.core import ch_params
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import (
     NIL_DOC_ID,
-    RETIREMENT_QUEUE,
     Decided,
     deferral_id,
     listing_digest,
@@ -205,8 +204,7 @@ async def test_the_deferrals_of_addresses_answer_each_ones_newest_of_the_source(
 ) -> None:
     """Fails when the read answers an address not asked about, another source's deferral,
     a record no longer deferred, an older deferral of the address than its newest, or a
-    deferral the hold's release cancels instead of retiring: a removed source's, or one
-    the retirement queue owns."""
+    removed source's deferral, which the hold's release cancels instead of retiring."""
     held = {"kind": "restorable", "cause": "store_retired", "hold_ids": [7]}
     retired = {**held, "cause": "source_retired", "mechanism": "source_removed"}
     await _versions(
@@ -219,9 +217,8 @@ async def test_the_deferrals_of_addresses_answer_each_ones_newest_of_the_source(
         _row("doc://c", "cancelled", removal_id="c1", **held),
         _row("doc://d", "deferred", removal_id="d1", **held),
         _row("doc://e", "deferred", removal_id="e1", **retired),
-        _row("doc://f", "deferred", removal_id="f1", change_id=RETIREMENT_QUEUE, **held),
     )
-    asked = [address_sha256(u) for u in ("doc://a", "doc://b", "doc://c", "doc://e", "doc://f")]
+    asked = [address_sha256(u) for u in ("doc://a", "doc://b", "doc://c", "doc://e")]
     found = await store.deferred_of(ORG, NS, asked, source_name="tracker", ch=kept)
     assert [(r.source_uri, r.removal_id) for r in found] == [("doc://a", "newer")]
 

@@ -2233,6 +2233,7 @@ describe("a source's recheck", () => {
       last_checked: 40,
       last_retired: 2,
       last_moved: 1,
+      last_held: 0,
     };
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,

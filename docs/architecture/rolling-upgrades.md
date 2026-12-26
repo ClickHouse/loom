@@ -13052,14 +13052,14 @@ in ClickHouse as before.
      migration): once the revalidator has gone through every copy it was handed, N's
      pass retires each copy reported gone and the address each moved copy left, writing
      no address alias, and keeps in the `revalidate` entry of the source's sync state
-     `take`, the most copies the next pass hands, and the pass's `last.retired` and
-     `last.relocated` ([revalidation](document-sources.md#revalidation)). N-1 is rule
-     516's N, whose pass applies nothing. While both builds serve:
+     `take`, the most copies the next pass hands, and the pass's `last.retired`,
+     `last.relocated` and `last.held` ([revalidation](document-sources.md#revalidation)).
+     N-1 is rule 516's N, whose pass applies nothing. While both builds serve:
      - N-1's pass moves its cursor past the copies reported gone or moved, so they come
        back in the next rotation, when N's pass applies them.
      - N-1 hands the setting's count whatever `take` holds, and writes the entry over
-       the one it read, so `take` stays. Its `last` holds no `retired` or `relocated`,
-       which N's status block reads as 0.
+       the one it read, so `take` stays. Its `last` holds no `retired`, `relocated` or
+       `held`, which N's status block reads as 0.
      - A pass of either build and a turn of the other never overlap: both take the
        source's turn lease.
 

@@ -11068,10 +11068,12 @@ export interface KnowledgeSourceRevalidation {
   last_pass?: "" | "complete" | "partial" | "error";
   /** The copies the upstream answered for in the last pass: read again, answered missing or moved. A copy the revalidator skipped is not counted. */
   last_checked?: number;
-  /** The copies it retired because the upstream answered them missing, with each copy whose retirement it deferred under a legal hold. */
+  /** The copies it retired because the upstream answered them missing. */
   last_retired?: number;
-  /** The copies the upstream moved whose old address it retired, with each retirement it deferred under a legal hold. */
+  /** The copies the upstream moved whose old address it retired. */
   last_moved?: number;
+  /** The copies, missing or moved, whose retirement it deferred under a legal hold, which leaves them live. */
+  last_held?: number;
 }
 
 export interface KnowledgeSourceDocument {

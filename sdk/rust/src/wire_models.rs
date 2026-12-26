@@ -56359,6 +56359,8 @@ pub struct KnowledgeSourceRevalidation {
     pub last_retired: Integer,
     #[serde(default = "default_knowledge_source_revalidation_last_moved")]
     pub last_moved: Integer,
+    #[serde(default = "default_knowledge_source_revalidation_last_held")]
+    pub last_held: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129476,6 +129478,9 @@ fn default_knowledge_source_revalidation_last_retired() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_revalidation_last_moved() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_revalidation_last_held() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_sync_revalidated() -> Option<KnowledgeSourceRevalidation> {

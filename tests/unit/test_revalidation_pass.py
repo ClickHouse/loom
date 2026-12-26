@@ -112,6 +112,7 @@ async def test_a_complete_pass_retires_a_gone_copy_and_the_address_a_moved_one_l
         "moved": 1,
         "retired": 1,
         "relocated": 1,
+        "held": 0,
     }
     # The rotation went past them to the source's last address.
     assert entry["previous_marks"][-1][0] == _uri(4) and entry["take"] == 0
@@ -302,12 +303,14 @@ async def test_a_held_gone_copy_is_deferred_once_and_kept(
     (call,) = records.deferrals
     assert call["docs"] == {_uri(1): (7,)} and call["cause"] == "store_retired"
     assert call["decided"] == Decided("lookup")
-    assert _entry(state)["last"]["retired"] == 1
+    # Counted as held, never as retired: the copy stays live.
+    assert (_entry(state)["last"]["retired"], _entry(state)["last"]["held"]) == (0, 1)
+    assert world.counter.added == {"checked": 2, "gone": 1, "held": 1}
     # A later rotation reads it again: its retirement already waits on the hold, so no
-    # second record and audit row is written, and the pass retired nothing.
+    # second record and audit row is written, and the pass neither retired nor held one.
     turn, state = await _phase()
     assert len(records.deferrals) == 1 and (turn.removed, turn.deferred) == (0, 0)
-    assert _entry(state)["last"]["retired"] == 0
+    assert (_entry(state)["last"]["retired"], _entry(state)["last"]["held"]) == (0, 0)
 
 
 async def test_a_source_removed_during_the_rereads_retires_nothing(
@@ -346,7 +349,7 @@ async def test_a_retirement_failing_on_a_later_page_counts_the_earlier_ones(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a pass whose retirements fail part way records and counts none of the
-    copies the earlier pages retired."""
+    copies the earlier pages retired or deferred."""
     _copies(world, 4)
     moved = Moved("item-2", "https://docs.example.com/p/r2")
     _registered(world, outcomes={"item-0": "gone", "item-2": moved, "item-3": "gone"})
@@ -362,14 +365,15 @@ async def test_a_retirement_failing_on_a_later_page_counts_the_earlier_ones(
     _, state = await _phase()
     entry = _entry(state)
     assert (entry["last"]["pass"], entry["last"]["retired"]) == ("error", 1)
-    assert entry["last"]["relocated"] == 1 and "after" not in entry
+    assert (entry["last"]["relocated"], entry["last"]["held"]) == (0, 1)
+    assert "after" not in entry
     assert world.counter.added == {
         "error": 1,
         "checked": 1,
         "gone": 2,
         "moved": 1,
         "retired": 1,
-        "relocated": 1,
+        "held": 1,
     }
 
 
@@ -389,6 +393,7 @@ async def test_the_status_shows_the_rotation_and_what_the_last_pass_retired(
         "last_checked": 4,
         "last_retired": 1,
         "last_moved": 1,
+        "last_held": 0,
     }
     # Before the first pass, and for a state without the entry, there is no block.
     shown = domain.sync_shown(_source(), json.dumps({"status": "ok"}))

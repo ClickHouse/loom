@@ -59,6 +59,7 @@ async def test_an_open_items_changed_child_record_is_written_and_a_closed_item_i
         "moved": 0,
         "retired": 0,
         "relocated": 0,
+        "held": 0,
     }
     assert world.retired == [] and turn.removed == 0
     assert world.counter.added == {"checked": 2, "changed": 1}

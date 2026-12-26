@@ -23522,6 +23522,7 @@ class KnowledgeSourceRevalidation(TypedDict, total=False):
     last_checked: NotRequired[int]
     last_retired: NotRequired[int]
     last_moved: NotRequired[int]
+    last_held: NotRequired[int]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):

@@ -228,6 +228,7 @@ async def test_a_sync_turn_ends_with_the_pass_and_retires_nothing(
         "moved": 0,
         "retired": 0,
         "relocated": 0,
+        "held": 0,
     }
     assert entry["previous_marks"][-1][0] == _uri(2)
 

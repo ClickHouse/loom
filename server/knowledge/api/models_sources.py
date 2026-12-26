@@ -846,14 +846,18 @@ class KnowledgeSourceRevalidation(BaseModel):
     last_retired: int = Field(
         default=0,
         ge=0,
-        description="The copies it retired because the upstream answered them missing, "
-        "with each copy whose retirement it deferred under a legal hold.",
+        description="The copies it retired because the upstream answered them missing.",
     )
     last_moved: int = Field(
         default=0,
         ge=0,
-        description="The copies the upstream moved whose old address it retired, with "
-        "each retirement it deferred under a legal hold.",
+        description="The copies the upstream moved whose old address it retired.",
+    )
+    last_held: int = Field(
+        default=0,
+        ge=0,
+        description="The copies, missing or moved, whose retirement it deferred under a "
+        "legal hold, which leaves them live.",
     )
 
 

@@ -217,6 +217,7 @@ def test_the_status_shows_the_rotation_and_the_last_passs_counts() -> None:
         "moved": 3,
         "retired": 0,
         "relocated": 0,
+        "held": 2,
     }
     assert shown({**asdict(r), "last": last}) == {
         "rotation_started_at": iso(_ago(1)),
@@ -225,6 +226,7 @@ def test_the_status_shows_the_rotation_and_the_last_passs_counts() -> None:
         "last_checked": 36,
         "last_retired": 0,
         "last_moved": 0,
+        "last_held": 2,
     }
 
 
@@ -233,18 +235,14 @@ def test_the_status_shows_the_rotation_and_the_last_passs_counts() -> None:
     [
         None,
         "complete",
-        {"pass": "resting", "checked": -3, "retired": "2", "relocated": 1.5},
+        {"pass": "resting", "checked": -3, "retired": "2", "relocated": 1.5, "held": True},
     ],
 )
 def test_the_status_reads_a_malformed_last_pass_as_none(last: object) -> None:
     out = shown({"last": last})
     assert out is not None
-    assert (out["last_pass"], out["last_checked"], out["last_retired"], out["last_moved"]) == (
-        "",
-        0,
-        0,
-        0,
-    )
+    counts = ("last_checked", "last_retired", "last_moved", "last_held")
+    assert out["last_pass"] == "" and [out[k] for k in counts] == [0, 0, 0, 0]
 
 
 def test_a_state_without_the_entry_shows_no_status() -> None:
