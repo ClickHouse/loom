@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ORIGIN_WORDS } from "../lib/decisionWords";
 
-// The decision surfaces name every origin: none keeps copy that names one product or only
+// The decision surfaces name every origin: none keeps copy that names a chat product or only
 // meetings and chats, which would tell a reader of an email or issue decision it is not theirs.
 
 const SOURCES = import.meta.glob<string>(
@@ -18,7 +18,7 @@ const SOURCES = import.meta.glob<string>(
 const NARROW = [/meeting or chat/i, /meeting and chat/i, /meetings and chat/i, /slack/i];
 
 describe("decision copy", () => {
-  it("names no single product and no meetings-and-chat-only scope", () => {
+  it("names no chat product and no meetings-and-chat-only scope", () => {
     expect(Object.keys(SOURCES)).toHaveLength(6);
     const found = Object.entries(SOURCES).flatMap(([path, text]) =>
       text

@@ -2861,6 +2861,21 @@ describe("ReviewQueue", () => {
     expect(new URLSearchParams(window.location.search).get("kind")).toBeNull();
   });
 
+  // Fails if the Decisions tab's kind filter outlives a namespace switch: the new namespace's
+  // Decisions tab would open on its departed owners alone.
+  it("clears the Decisions tab's kind filter on a namespace switch", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ discussion_decision: 1, decision_owner_inactive: 1 }));
+    window.history.replaceState(null, "", `${QUEUE}?tab=meetings_chat&kind=owner_inactive`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Decisions/), WAIT);
+    seed("ns-b", "admin");
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("kind")).toBeNull(), WAIT);
+    expect(address()).toBe(QUEUE);
+    selected(/Decisions/);
+  });
+
   // Fails if Decisions leaves Browse while nothing waits in it and no decision is
   // marked wrong, which leaves its Sample mode no way in from the page, or if the page reads
   // the tab's list before the tab is opened.

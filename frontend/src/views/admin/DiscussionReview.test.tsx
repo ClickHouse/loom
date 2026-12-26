@@ -501,6 +501,18 @@ describe("DiscussionReviewPanel", () => {
     expect(listDecisionEntries).not.toHaveBeenCalled();
   });
 
+  // Fails if the entries, a worklist read of every kind, are read for a list they do not head.
+  it.each([
+    ["under a kind filter", "&kind=owner_inactive", false, "No open decision's owner has left."],
+    ["for one pinned decision", "&key=decision%3A1", false, "No decisions wait for review."],
+    ["on Marked wrong", "", true, "No decision is marked wrong."],
+  ])("reads no entries %s", async (_when, query, marked, empty) => {
+    window.history.replaceState(null, "", `/admin/review_queue?tab=meetings_chat${query}`);
+    render(<DiscussionReviewPanel probe={{ total: 0, participant_items: 0 }} marked={marked} />);
+    await screen.findByText(empty, {}, WAIT);
+    expect(listDecisionEntries).not.toHaveBeenCalled();
+  });
+
   it("reads the entries while the count says some wait, or is not known", () => {
     const counted = (n: number, capped = false) => ({
       counts: { decision_owner_inactive: { n, capped, settleRole: "writer" } },

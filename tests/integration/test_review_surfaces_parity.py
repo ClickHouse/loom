@@ -2,10 +2,11 @@
 the same decisions: for each origin, and with none, the queue holds what `loom review list
 --origin <origin> --json` prints, in the same order and with the same counts. And `loom
 review correct --owner` stores the owner the tab's Edit and confirm… stores, with the same
-basis and review record. What each chip sends is the dashboard's own test.
+basis, review record and `decision.review` audit row. What each chip sends is the
+dashboard's own test.
 
 A defect these fail on: a command that lists another window or origin than the op, or a
-correction that stores its owner otherwise from one surface than from the other.
+correction that stores or audits its owner otherwise from one surface than from the other.
 
 Runs against a server (LOOM_BASE_URL) with its ClickHouse (LOOM_CH_HOST); skips without.
 """
@@ -23,6 +24,7 @@ import pytest
 from server.core.datetimes import utc_now
 from server.knowledge.domain.discussion import Participant
 from tests.integration import _reviews as rv
+from tests.integration._eventually import eventually
 from tests.integration.test_review_queue import (  # noqa: F401 — `org` is the fixture
     QUEUE,
     _meeting,
@@ -36,6 +38,8 @@ ANA = "ana@acme.com"
 WRITER = "writer@acme.com"
 # The origins the tab's chips send; All sends none.
 ORIGINS = ("meeting", "chat", "email", "issue", "document")
+# The audit subject's fields that name one review: its decision, record and hashes.
+PER_REVIEW = frozenset({"memory_id", "review_id", "sha256_before", "sha256_after"})
 
 
 async def _cli(
@@ -145,3 +149,21 @@ async def test_correct_owner_stores_the_same_field_from_either_surface(
         stored.append((row.get("owner"), row.get("owner_basis"), review["fields"], review["actor"]))
     assert stored[0] == stored[1], stored
     assert stored[0][:2] == ("Dana Lee", "reviewed") and stored[0][3] == f"human:{WRITER}"
+
+    # Each review's audit row, which the call does not wait for: the same actor and subject
+    # but the fields that name the review.
+    async def audited() -> dict[str, dict[str, Any]]:
+        page = await people.call(WRITER, "audit.list", event_type="decision.review", limit=20)
+        rows: dict[str, dict[str, Any]] = {}
+        for r in page["rows"]:
+            subject = json.loads(r["subject"])
+            if subject.get("memory_id") in (by_tab, by_cli):
+                rows[subject["memory_id"]] = {**subject, "actor": r["actor"]}
+        return rows if len(rows) == 2 else {}
+
+    rows = await eventually(audited, description="both reviews' audit rows")
+    shapes = [
+        {k: v for k, v in rows[mid].items() if k not in PER_REVIEW} for mid in (by_tab, by_cli)
+    ]
+    assert set(rows[by_tab]) == set(rows[by_cli]) and shapes[0] == shapes[1], rows
+    assert (shapes[0]["action"], shapes[0]["changed"]) == ("correct", True), shapes[0]

@@ -1087,11 +1087,11 @@ conversation, an email thread, an issue or a document. A sensitive decision's re
 alone, with the served sentence in place of **Accept…** and **Decline…**: its drawer reads and accepts it. A proposed
 revision is also accepted or declined with `loom review accept` and `loom review decline`. While a decision waits,
 the memory drawer's confirmation label and **Copy link to this decision** open the tab on that decision
-(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`, with `kind=owner_inactive` when its owner left), whose row
-offers **Show all from** its item, the decisions of that item at every date (`source_uri` in the address). A
-decision the list leaves out keeps a plain label, and its Copy link opens it in the memory drawer. A sensitive
-decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command line,
-which lists every kind and origin ([without the
+(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`, with `kind=owner_inactive` when its owner's departure is
+all it waits for), whose row offers **Show all from** its item, the decisions of that item at every date (`source_uri`
+in the address). A decision the list leaves out keeps a plain label, and its Copy link opens it in the memory drawer.
+A sensitive decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command
+line, which lists every kind and origin ([without the
 dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
 
 ```bash

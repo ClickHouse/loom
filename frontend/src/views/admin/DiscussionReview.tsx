@@ -11,13 +11,14 @@ import {
   type MinedOrigin,
   type QueueQuote,
   type QueueRow,
-  type ReviewKind,
   type ReviewQueueFilters,
 } from "../../api/reviewQueue";
 import type { ReviewWork } from "../../api/reviewWork";
 import {
   CheckFlagChips,
   ConfirmationLabel,
+  type FilteredKind,
+  isFilteredKind,
   OriginBadge,
   QuoteWords,
   SaidBy,
@@ -108,9 +109,9 @@ const WORDS: Record<Origin, { noneMine: string; none: string; noneMarked: string
 export const MINE_CHIP = "Decisions I took part in or confirmed";
 export const MARKED_CAPTION =
   "Decisions marked wrong in a review, newest mark first, from every origin and from recorded decisions.";
-/** The kind filters the address may hold, each as its removable chip, and the empty line of
- *  its list. */
-const KIND_FILTERS: Partial<Record<ReviewKind, { chip: string; none: string }>> = {
+/** The kind filters the address may hold, one for each kind the tab lists only under its own
+ *  filter, each as its removable chip, and the empty line of its list. */
+const KIND_FILTERS: Record<FilteredKind, { chip: string; none: string }> = {
   owner_inactive: { chip: "Owner left: everyone", none: "No open decision's owner has left." },
 };
 export const SHOW_OWNER_LEFT = "Show decisions whose owner left";
@@ -261,7 +262,7 @@ export function DiscussionReviewPanel({
   const sourceUri = useUrlParam("source_uri") ?? "";
   const memoryKey = useUrlParam("key") ?? "";
   const kindParam = useUrlParam("kind") ?? "";
-  const kind = Object.hasOwn(KIND_FILTERS, kindParam) ? (kindParam as ReviewKind) : undefined;
+  const kind = isFilteredKind(kindParam) ? kindParam : undefined;
   const [view, setView] = useState<View>(openMarked ? "marked" : "waiting");
   const [origin, setOrigin] = useState<Origin>("all");
   // A kind filter lists every such decision, whoever took part: it opens with the
@@ -292,7 +293,7 @@ export function DiscussionReviewPanel({
     setViewParam("key", key);
     setPins((n) => n + 1);
   };
-  const filterKind = (k: ReviewKind | null) => {
+  const filterKind = (k: FilteredKind | null) => {
     setViewParam("kind", k);
     if (k) setMine(false);
     setPins((n) => n + 1);
@@ -318,10 +319,13 @@ export function DiscussionReviewPanel({
     [origin, marked, memoryKey, kind, mine, pinned, withFlags, needsEvidence, sourceUri, older],
   );
 
-  // One read of the worklist's decision entries; a failed read lists none.
+  // One read of the worklist's decision entries, made only while the list they head shows:
+  // not on Marked wrong, under a kind filter or pinned to one item or decision. A failed read
+  // lists none.
+  const entriesShow = ownersLeft && !marked && !kind && !pinned;
   useAbortableEffect(
     (signal, live) => {
-      if (!ownersLeft) {
+      if (!entriesShow) {
         setEntries(NO_ENTRIES);
         return;
       }
@@ -333,7 +337,7 @@ export function DiscussionReviewPanel({
           if (live()) setEntries(NO_ENTRIES);
         });
     },
-    [identity.org, identity.namespace, reviews, ownersLeft],
+    [identity.org, identity.namespace, reviews, entriesShow],
   );
 
   useAbortableEffect(
@@ -431,14 +435,14 @@ export function DiscussionReviewPanel({
           )}
           {kind && !marked && (
             <Chip
-              label={KIND_FILTERS[kind]?.chip ?? ""}
+              label={KIND_FILTERS[kind].chip}
               onRemove={() => filterKind(null)}
               removeLabel="Show every decision that waits"
             />
           )}
         </div>
       )}
-      {!marked && !kind && !pinned && entries.entries.length > 0 && (
+      {entriesShow && entries.entries.length > 0 && (
         <OwnerLeftEntries listed={entries} onShow={() => filterKind("owner_inactive")} />
       )}
       {marked ? (
@@ -476,7 +480,7 @@ export function DiscussionReviewPanel({
                   : mine && !pinned
                     ? words.noneMine
                     : kind
-                      ? (KIND_FILTERS[kind]?.none ?? words.none)
+                      ? KIND_FILTERS[kind].none
                       : listed.olderTotal > 0 && !older
                         ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
                         : words.none

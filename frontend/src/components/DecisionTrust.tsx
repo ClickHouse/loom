@@ -11,6 +11,7 @@ import type {
   DecisionQuote,
   DecisionReview,
 } from "../api";
+import type { ReviewKind } from "../api/reviewQueue";
 import { chipLabel, type FlagSpan, flagGroups, flagNote, flagSpans, spanOf } from "../lib/checkFlags";
 import { codePointSlice, goToText, type LowConfidenceSpan, spanPieces } from "../lib/discussion";
 import { isModifiedClick } from "../lib/graphLink";
@@ -322,7 +323,13 @@ export interface QueueFacts {
 
 /** The kinds the Decisions tab lists only under their own filter: a decision that waits for
  *  nothing else is not in its default view. */
-const FILTERED_KINDS: ReadonlySet<string> = new Set(["owner_inactive"]);
+export const FILTERED_KINDS = ["owner_inactive"] as const satisfies readonly ReviewKind[];
+export type FilteredKind = (typeof FILTERED_KINDS)[number];
+
+/** Whether `kind` is one the Decisions tab lists only under its own filter. */
+export function isFilteredKind(kind: string): kind is FilteredKind {
+  return (FILTERED_KINDS as readonly string[]).includes(kind);
+}
 
 /** The decision waits in the Review queue's Decisions tab: while the read names any kind it
  *  waits for, a confirmed decision with a proposed revision and a recorded one whose owner no
@@ -346,7 +353,7 @@ export function waitsInQueue({ origin, confirmation, status, source_gone, review
  *  waits for (the default view leaves such a decision out). */
 export function queueQuery(memoryKey: string, kinds: readonly string[] = []): Record<string, string> {
   const first = kinds[0] ?? "";
-  return FILTERED_KINDS.has(first)
+  return isFilteredKind(first)
     ? { tab: "meetings_chat", key: memoryKey, kind: first }
     : { tab: "meetings_chat", key: memoryKey };
 }

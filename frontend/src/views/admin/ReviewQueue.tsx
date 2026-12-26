@@ -819,7 +819,7 @@ export function ReviewQueue() {
     setMoved("");
     setAutoOpened(false);
     setAnswersFirst(null);
-    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor", "decisions_mode"])
+    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor", "decisions_mode", "kind"])
       setViewParam(key, null);
   }, [scopeKey]);
 
