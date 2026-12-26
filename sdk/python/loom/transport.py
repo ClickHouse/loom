@@ -79,6 +79,7 @@ from loom.errors import (
     NETWORK_ERROR_CODE,
     AuthInvalid,
     BackendUnavailable,
+    DelegationRequired,
     LoomError,
     NotAppliedError,
     PastTimeNotAnswered,
@@ -1446,6 +1447,8 @@ class Transport:
                     resp.status_code != 429
                     and policy.retries_status(resp.status_code)
                     and err.code not in _NEVER_RETRIED
+                    # A consent only the person gives: no resend passes it.
+                    and not isinstance(err, DelegationRequired)
                     # Only the server's `configuration` class stops a resend; `retryable: false`
                     # alone does not (an INTERNAL_ERROR on an idempotent op is worth one).
                     and err.detail.get("category") != "configuration"

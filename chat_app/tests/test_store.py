@@ -57,6 +57,17 @@ async def row(store: Store, t: NewTurn) -> Turn:
     return found
 
 
+async def waited(backend: Backend, seconds: int) -> None:
+    """Every open turn has waited `seconds` more for a slot."""
+    backend.clock.advance(seconds)
+    if backend.kind == "postgres":
+        await backend.pg(
+            "UPDATE chat_turns SET queued_since = queued_since - make_interval(secs => $1) "
+            "WHERE state IN ('stored', 'admitted')",
+            float(seconds),
+        )
+
+
 async def test_put_stores_a_turn_once(store: Store) -> None:
     q = new("m1")
     assert await store.put(q)
@@ -348,6 +359,25 @@ async def test_counts_and_due_report_the_turns_by_state_and_those_due(
     assert due.turns == 2 and due.oldest_s >= 9
 
 
+async def test_the_slot_wait_leaves_out_a_turn_held_back_and_a_retry_not_yet_due(
+    store: Store, backend: Backend
+) -> None:
+    q1, q2, q3 = new("m1"), new("m2", seconds=1), new("m3", "member-2", seconds=2)
+    await admitted(store, q1, q2)
+    assert await store.pick("a", TTL) is not None  # Q1, which holds Q2 back
+    await waited(backend, 20)
+    assert await store.slot_wait() == 0.0
+    # A retry waits for its next attempt first.
+    to = await store.requeue(
+        q1.turn_id, "a", to="admitted", counted=True, delay_s=5, reason="busy", max_attempts=5
+    )
+    assert to == "admitted"
+    assert await store.slot_wait() == 0.0
+    await admitted(store, q3)
+    await waited(backend, 10)
+    assert 10 <= await store.slot_wait() < 15
+
+
 async def test_the_embedded_store_refuses_a_sqlite_without_strict_tables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -440,6 +470,23 @@ async def test_set_delivery_writes_only_under_the_turns_lease(store: Store) -> N
     assert await store.pick_stored("a", TTL) is not None
     assert not await store.set_delivery(q.turn_id, "b", "asker")
     assert (await row(store, q)).delivery == "thread"
+
+
+async def test_turn_by_dm_finds_the_turn_whose_answer_is_that_direct_message(
+    store: Store,
+) -> None:
+    q, other = new("m1"), new("m2")
+    assert await store.put(q)
+    assert await store.pick_stored("a", TTL) is not None
+    landed = {"dm_conversation": "D1", "dm_message_key": "171.2"}
+    assert await store.set_delivery(q.turn_id, "a", "asker", **landed)
+    assert await store.put(other)
+    found = await store.turn_by_dm("testing", "workspace-1", "D1", "171.2")
+    assert found is not None and found.turn_id == q.turn_id
+    assert await store.turn_by_dm("testing", "workspace-1", "D1", "171.3") is None
+    assert await store.turn_by_dm("testing", "workspace-2", "D1", "171.2") is None
+    # A turn whose answer went nowhere direct is never found by an empty key.
+    assert await store.turn_by_dm("testing", "workspace-1", "", "") is None
 
 
 async def older_meta(backend: Backend, seconds: int) -> None:

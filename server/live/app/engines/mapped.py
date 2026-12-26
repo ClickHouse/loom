@@ -232,7 +232,9 @@ def _operation(
     found: list[SpecRefusal] = []
     roles = mapped.item_roles(op)
     columns = {name for name, _ in op.columns}
-    if roles is not None and not {v for v in roles.model_dump().values() if v} <= columns:
+    # An empty role is checked too, as it names no column: only an unset one is left out.
+    named = {v for v in roles.model_dump().values() if v is not None} if roles else set()
+    if not named <= columns:
         found.append(SpecRefusal(f"{at}.item", "shape", "item_roles_not_columns"))
     if op.kind == "get" and not _required_string(op, "id"):
         found.append(SpecRefusal(at, "get_needs_id", op.id))
@@ -322,6 +324,9 @@ def _golden_code(reply: WorkerLiveOpReply | str, op: Operation) -> str | None:
         return reply if reply in ("denied", "reconnect", "timeout") else "upstream_error"
     if reply.status == "refused" and reply.reason == "mapping_changed":
         return "mapping_changed"
+    if reply.status == "refused" and reply.reason == "param_invalid":
+        # The worker's schema refuses the golden parameters: no retry passes.
+        return "golden_params_invalid"
     if reply.status == "cut_off":
         # The golden parameters ask for more than the operation's byte bound: no retry passes.
         return "cut_off"
@@ -349,7 +354,8 @@ async def check_spec(
     failed and its code (`mapping_changed`, `denied`, `reconnect`, `columns_missing`,
     `cut_off` for an answer past the operation's byte bound, `upstream_error`, `timeout`,
     `no_account`, or `golden_params_invalid` for golden parameters that no longer bind,
-    sending nothing); a worker or profile no longer configured fails its own item."""
+    sending nothing, or that the worker's schema refuses); a worker or profile no longer
+    configured fails its own item."""
     from server.knowledge.app.mcp_worker_read import LiveOpScope, WorkerReadRefused
 
     opts = MappedOptions.model_validate_json(row.engine_json)

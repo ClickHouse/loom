@@ -40,7 +40,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -240,8 +240,17 @@ def _newest_copies(copies: Iterable[dict[str, str]]) -> dict[str, dict[str, str]
     """Each page's copy of the newest revision, the latest read among those, by page id. A
     page that moved keeps its old copy while a hold defers that copy's retirement, at an
     address in any order to the new, so the order the store reads copies in tells none."""
-    ordered = sorted(copies, key=lambda d: (d["source_revision"], d.get("read_at", "")))
-    return {d["file_id"]: d for d in ordered}
+    newest: dict[str, dict[str, str]] = {}
+    for d in copies:
+        kept = newest.get(d["file_id"])
+        if kept is None or _recency(d) >= _recency(kept):
+            newest[d["file_id"]] = d
+    return newest
+
+
+def _recency(copy: Mapping[str, str]) -> tuple[str, str]:
+    """What orders a page's copies, the newest last: its revision, then its read time."""
+    return copy["source_revision"], copy.get("read_at", "")
 
 
 def _stored_map(raw: Any) -> dict[str, str]:
@@ -596,7 +605,7 @@ async def _handle(
         _mark(t, page_id, holder, KEPT)  # fail closed: not written, its copy kept
         return True
     f = pages.page_item(obj)
-    uri = sync.bound_source_uri(t.src, sync.source_uri_of(f))
+    uri = _bound_uri(t, f)
     prior = t.stored.get(page_id)
     read = _Read()
     fetch_and_write = functools.partial(_fetch_and_write, t, f, uri, read)
@@ -620,8 +629,12 @@ def _note_creator_excluded(t: _WorkspaceTurn, obj: dict[str, Any]) -> None:
     listing's unread record at the address its copy would have, under the item's index and
     never the creator (`kinds.notion.creator_rule`)."""
     if rule := kind.creator_rule(obj, t.src.items):
-        uri = sync.bound_source_uri(t.src, sync.source_uri_of(pages.page_item(obj)))
-        source_unread.note("creator_excluded", uri, rule_id=rule)
+        source_unread.note("creator_excluded", _bound_uri(t, pages.page_item(obj)), rule_id=rule)
+
+
+def _bound_uri(t: _WorkspaceTurn, f: dict[str, Any]) -> str:
+    """The address a page's copy has in the turn's source, from its item `f`."""
+    return sync.bound_source_uri(t.src, sync.source_uri_of(f))
 
 
 async def _fetch_and_write(t: _WorkspaceTurn, f: dict[str, Any], uri: str, read: _Read) -> str:

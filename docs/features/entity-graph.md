@@ -19,7 +19,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.entity_edges` (+ `entity_edge_memories`, `entity_edge_rows`)       | One row per co-occurrence observation (`co_occur = 1`); readers sum per pair. Source key per pair, and the row and value that named it. |
 | `loom.entity_triples` (+ `entity_triple_memories`, `entity_triple_rows`) | Typed triples with `confidence` and the extractor model as `adapter_name`. Source key per triple, and the row and value that stated it. |
-| `loom.entity_type_rows`                                                  | The accepted type an extraction gave an entity in one row ([entity types](#entity-types)).                                              |
+| `loom.entity_type_rows`                                                  | The accepted type a writer or an extraction gave an entity in one row, and when ([entity types](#entity-types)).                        |
 | `loom.entity_degree`                                                     | Each entity's total co-occurrence degree (`SummingMergeTree`); the hub rules read it.                                                   |
 | `loom.entity_canonical_map`                                              | Mention text → canonical entity.                                                                                                        |
 | `loom.entity_name_keys`                                                  | The blocking keys of each name the map holds, by which a new name's candidates are read.                                                |
@@ -207,8 +207,48 @@ does not hold that way is not stored and draws a note ([team vocabulary](team-vo
 typed entity of a row the write stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
 stores it.
 
-- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once:
-  a row whose value was given two types votes for the first by name. An entity typed in more than 256 rows is voted on
+**A writer's types.** `memory.set`, `memory.pin`, `memory.update`, `memory.update_by_id` and each `memory.bulk_set`
+entry take `entity_types`, a map of at most 32 entities to a type's name or alias (over HTTP and in the SDKs' typed
+operations, not in the MCP listing). A pair is stored when its entity is one the write names, in `entities` or as an
+end of a triple it keeps, and its type resolves to an accepted one; any other pair draws a note
+([team vocabulary](team-vocabulary.md#notes-on-a-write)) and is not stored. A write that sends no `entities` names the
+ones its row keeps: a `memory.set` or a `memory.bulk_set` entry that restates the value its key holds names that row's,
+and a `memory.update` or `memory.update_by_id` all the stored ones over an unchanged value, else the stored ones its
+new value still names. A map sets exactly the value's types: each pair it resolves is stored as a type row. A row
+keeps its id across its values, so the type rows an earlier write gave a value vote again whenever the row holds that
+value. A map sent to a key that held a row therefore clears (an empty type) each entity typed in the value the row now
+holds that the map leaves out, of those the write names or the row it replaces named: a re-type or an empty map takes
+effect over the unchanged value and over a value the row held before. A typing that an earlier write of that value gave
+an entity neither names keeps its vote while the row holds the value. An entity the map names with a type that is not
+stored keeps its typing. A `memory.update` or `memory.update_by_id` that sends no `entity_types` and changes the value keeps the
+type of each entity the new value still names, the row's latest typing of it to a type still accepted, and none when
+its vocabulary cannot be read (`identity: ontology_unread` in its degradations); a `memory.set` of a new value keeps
+none. A `memory.bulk_set` entry answered as unchanged types the stored row it restates and
+answers the notes on its types; it writes no triple, so it answers no note on a relation.
+
+Each type row is stamped with the time of the write (`typed_at`), or 1 ms past the row's latest typing of the entities
+the write types or clears when a server whose clock runs ahead stamped that one later, so the latest write's typing takes the vote whatever server wrote the
+one before. A write that types the row its key already held reads that row's type rows for both, the entities a map
+clears and the latest typing, by the key range of each entity it types or may clear, about one 128-row granule an
+entity whatever the namespace holds: one read per write, one per `memory.bulk_set` batch in a statement per form
+field's worth of entities (an extraction's types included, which ask only for the entities they type). A revision that
+keeps types reads them, and that latest typing, by the names it keeps. The answer's `types_resolved` counts the pairs of its entries' maps that resolved on a row whose facts the write
+stores, which it stores as type rows (absent when no entry sent a map, 0 on a dry run, which resolves none). A `memory.set`, `memory.pin`, `memory.update`
+or `memory.update_by_id` row that states no graph fact gets no type and answers no notes: a `high`, proposed, deleted
+or expired one, or one a labelled write stores in its target's derived shadow. A `memory.bulk_set` entry's types are
+written with its triples, so a `high` row and one stored in a derived shadow get none; a proposal gets its types and
+notes, and its types vote once it is accepted, which keeps its id and value. While a namespace accepts no type a map
+stores and clears nothing.
+
+**A memory's types.** `memory.get` and `memory.get_by_id` with `with_entity_types: true` answer `entity_types`, the
+served type of each entity of the row's `entities` that has one, from the vote the facts reads take; `null` when that
+vote failed (`entity_types_unread` in the degradations), never a failed read. They read today's state: a read at
+another time that asks for them is refused. `facts.list` and `facts.related` serve the type of an entity the row names
+only as a relation end. The dashboard's Memory inspector names each typed entity's type in brackets after it.
+
+- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once,
+  for the latest typing of its value (`typed_at`): of the types one write gave it, the first by name, and none for a
+  clear. A clear and a type of the same instant leave the type. An entity typed in more than 256 rows is voted on
   256 of them, chosen by a hash of the row id among every row that ever gave it an accepted type, so a retired or
   deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
   and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
@@ -220,14 +260,16 @@ stores it.
   it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does not: a
   type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served, and its rows
   take no place in an entity's 256 votes: the read binds the types the namespace's cached vocabulary accepts, and the
-  table's sort key skips the granules that hold only the other types' rows, so those count toward no row cap.
-- Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
-  row stored before its namespace accepted a type gets one only when a write changes it.
+  table's sort key skips the granules that hold only the other types' rows, so those count toward no row cap. A row
+  whose latest typing is to such a type votes for the typing before it.
+- An extraction types only the rows it stores: one that restates a stored fact unchanged stores nothing, so a row
+  stored before its namespace accepted a type gets one only when a write changes it or a writer's map types it.
 - `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
   votes stop: an entity only they typed reads untyped until a later write types it again.
 - A failed type write is neither logged to `loom.memory_projection_failures` nor replayed: it loses that write's votes
-  only, and an entity keeps its type while another live row gives it. `memory.set_from_messages` names it
-  `entity_types_dropped` in the reply's degradations; a deferred extraction (`defer=true`) logs it.
+  only, and an entity keeps its type while another live row gives it. `memory.bulk_set` and `memory.set_from_messages`
+  name it `entity_types_dropped` in the reply's degradations, a point write `entity_types_unwritten`; a deferred
+  extraction (`defer=true`) logs it.
 - The read takes the type rows of the page's entities and checks those that vote against their `loom.memory` row
   under `FINAL`, found by the row's identity, which the type row carries and which is that table's sort key. Both
   tables keep 128-row granules, so the read costs the page's type rows, read three times, and about one `loom.memory`
@@ -236,7 +278,7 @@ stores it.
   one): past it the page is answered without types and the reply's degradations name `entity_types_unread`. The
   256-vote limit keeps one heavily typed entity from carrying its page past that cap; a page of several, in a
   namespace of millions of rows spread over many months, can still pass it.
-- `memory.set` and the `entity_extractor` worker type no entity.
+- The `entity_extractor` worker types no entity.
 - `namespace.tune` drafts the verbs a namespace's facts already use and, on an admin's request, entity types a model
   groups the entities its facts are most about into; nothing is registered until an admin accepts a draft
   ([ontology drafts](namespaces-and-sharing.md#ontology-drafts)).
@@ -256,14 +298,14 @@ of a live status, not expired, its validity not ended. A triple also needs a row
 triple's own interval is tested as well, and it is half-open: a triple is served from its `valid_from` up to, not
 including, its `valid_to`.
 
-| The row is                                            | Its facts                                                                                                                                                                                                                                               |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deleted                                               | Not served. A fact another live row states stays, with that row as its source, until that row is retired too.                                                                                                                                           |
-| Revised                                               | Those of the new value. A triple the new value still states is served at once; one it no longer states is not served on the strength of that row. Its pairs are those the new version is linked to ([entities on a revision](#entities-on-a-revision)). |
-| Expired                                               | Not served from the second the expiry passes, before any sweep. A touch that extends the row serves them again.                                                                                                                                         |
-| Rejected, superseded, or past the end of its validity | Not served. A triple the winner of a supersession still states is served from the winner.                                                                                                                                                               |
-| A proposal                                            | Its pairs are served once it is accepted. Its relations are written neither when it is proposed nor when it is accepted: they are served once a later write states them.                                                                                |
-| Restored (`memory.restore`)                           | Served again: the row holds a value its links were written for. A rollback restates no triple a revision ended ([limits](#limits)).                                                                                                                     |
+| The row is                                            | Its facts                                                                                                                                                                                                                                                                                 |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deleted                                               | Not served. A fact another live row states stays, with that row as its source, until that row is retired too.                                                                                                                                                                             |
+| Revised                                               | Those of the new value. A triple the new value still states is served at once; one it no longer states is not served on the strength of that row. Its pairs are those the new version is linked to ([entities on a revision](#entities-on-a-revision)).                                   |
+| Expired                                               | Not served from the second the expiry passes, before any sweep. A touch that extends the row serves them again.                                                                                                                                                                           |
+| Rejected, superseded, or past the end of its validity | Not served. A triple the winner of a supersession still states is served from the winner.                                                                                                                                                                                                 |
+| A proposal                                            | Its pairs are served once it is accepted. A `memory.bulk_set` proposal's triples are written with it and served once it is accepted; a `memory.set` proposal's relations are written neither when it is proposed nor when it is accepted: they are served once a later write states them. |
+| Restored (`memory.restore`)                           | Served again: the row holds a value its links were written for. A rollback restates no triple a revision ended ([limits](#limits)).                                                                                                                                                       |
 
 **`as_of`.** The fact's recorded interval is tested at `as_of`, and the rows behind it are tested now: the graph
 keeps no history of which row stood behind a fact at a past time. An observation with no recorded end counts while
@@ -504,8 +546,10 @@ type always lies in the filter. An entity with no type passes no filter.
   filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,
   `entity_types_unread`, `retry_after_s: 10`): a filtered read never answers unfiltered.
 - **Counts.** `namespace.list_ontology` with `counts: true` adds `type_counts`, the entities of each accepted type,
-  whatever the list's filters, each entity under the type most of its rows give it; the count is approximate, as it does not check that
-  each row still holds the value that typed it. A failed count answers `type_counts: null` and lists
+  whatever the list's filters, each entity under the type most of its rows give it by their latest typing, as the vote
+  counts them, so a re-type or a clear counts as it is served; the count is approximate, as it does not check that each
+  row still holds the value that typed it, and a row that gave an entity two types at one instant (written before
+  `typed_at`) counts it under either. A failed count answers `type_counts: null` and lists
   `namespace.list_ontology: type_counts_unread` in `degraded`. `loom ontology list --counts` prints them.
 
 Each filtered read is counted in `loom.ontology.type_filter_reads` by `kind`: `anchored`, or `set` for a list with no

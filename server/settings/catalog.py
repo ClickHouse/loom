@@ -101,6 +101,15 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # Charts one answer may declare over its query results; 0 offers no chart tool, and a
+    # declaration past the limit is left out as too_many_charts.
+    assistant_charts_per_answer: Annotated[int, LIVE] = Field(default=2, ge=0, le=8)
+    # Rows one chart may plot: a result with more is refused as too_many_points, which
+    # bounds the answer's payload and the client's drawing.
+    assistant_chart_max_points: Annotated[int, LIVE] = Field(default=1000, ge=10, le=10000)
+    # Series one chart may draw (distinct color values, or an arc's slices); more is refused
+    # as too_many_series.
+    assistant_chart_max_series: Annotated[int, LIVE] = Field(default=5, ge=1, le=20)
     # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes;
     # false sends no marker, and no answer waits on another.
     assistant_prompt_cache: Annotated[bool, LIVE] = True
@@ -1103,6 +1112,9 @@ class AuthSettings(BaseModel):
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
     # it every row that carries a removal is hidden from every reader (fails closed).
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
+    # Most rows one governance.declassify call may select; a larger selection is refused
+    # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.
+    declassify_rows_max: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
     # Days a run's record of the namespaces it read is kept: a run begun within it may be
     # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
     # their expiry from the write, so a change applies to rows written after it.
@@ -1960,9 +1972,9 @@ class CodeSettings(BaseModel):
     # Address space (MB) one tree-sitter parse may take; one runs at a time per server process,
     # which holds up to this plus about 170 MB for it. Past it the file is chunks without symbols.
     code_parse_memory_mb: Annotated[int, LIVE] = Field(default=256, ge=128, le=65536)
-    # The ingest pass's own deadline (seconds), kept at the supervisor's cap;
+    # The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap;
     # `code_ingest_pass_budget_fraction` keeps a pass under it.
-    code_ingest_max_pass_seconds: int = 900
+    code_ingest_max_pass_seconds: int = Field(default=900, ge=60)
     # Share of the commit phase one oversized commit may take per pass while
     # other entries wait (it is sliced across passes).
     code_ingest_slice_share: float = Field(default=0.5, ge=0.05, le=1.0)
@@ -3091,6 +3103,9 @@ class ErasureSettings(BaseModel):
     # People one namespace keeps out at most (erasures refused at it, writes stopped past it);
     # each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000.
     erasure_keep_out_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=50_000)
+    # Seconds the words-kept-out list gives its count of documents kept out whole, all its
+    # statements together (at most the read timeout); past it the page answers without it.
+    erasure_held_out_read_s: Annotated[float, LIVE] = Field(default=5.0, gt=0, allow_inf_nan=False)
     # Namespaces with meetings or chats an org-wide person preview accepts, counted over the
     # requester's view; more are refused 422 preview_org_too_large.
     erasure_preview_org_max_namespaces: Annotated[int, LIVE] = Field(
@@ -3491,8 +3506,8 @@ class KnowledgeSettings(BaseModel):
     # loaded the graph, else the allocator's block model. Unset = 80% of the replica's
     # vector_similarity_index_cache_size. 0 turns every index off: no search reads one,
     # no write copies a vector into one and the index workers drop every partition. Set
-    # 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a
-    # rollback to a build without the indexes.
+    # 0 and wait for loom.chunk_vectors, loom.memory_vectors and their staging tables
+    # to empty before a rollback to a build without the indexes or the staging tables.
     vector_index_memory_budget_bytes: Annotated[int | None, LIVE] = Field(default=None, ge=0)
     # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
     # past it the org's own builds are held. 1.0 = no per-org share.
@@ -3735,11 +3750,8 @@ class KnowledgeSettings(BaseModel):
     # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with
     # 413 before any of it is stored. A replica holds about five times this in memory at once.
     knowledge_upload_max_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
-    # Largest original a source worker uploads under its turn's claim (POST
-    # /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with
-    # 413, and a put naming a larger file answers `too_large` before any upload. A replica
-    # holds about five times this in memory while a worker uploads one or a put reads a
-    # transcript original back, apart from the plain uploads: lower it on a small pod.
+    # Largest original a source worker uploads under its turn's claim, in bytes (larger: 413, or
+    # `too_large` to its put); a replica holds five times this while it takes one.
     knowledge_source_worker_max_original_bytes: Annotated[int, LIVE] = Field(
         default=256 * 1024 * 1024, ge=1024 * 1024, le=2 * 1024 * 1024 * 1024
     )
@@ -4124,9 +4136,10 @@ class KnowledgeSettings(BaseModel):
     # The share of the copies of a source assigned to a worker subject that one full turn may
     # retire because its listing no longer names them. A turn that finds more absent retires none
     # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the
-    # share of a recording source's copies that its store deletions may remove while it follows
-    # the store: past it, none is removed until following is turned off. A source of fewer than
-    # 20 copies is not held; 1 never holds.
+    # share of a recording source's copies its open store deletions may be while it follows the
+    # store: past it, each governance pass removes none until one finds them within it, and
+    # turning following off cancels them. A source of fewer than 20 copies is not held; 1 never
+    # holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
     # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
@@ -9646,6 +9659,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One agent answer: a model turn per tool call (measured p95 10.7 s, at most 15 s
     # over the deployed qualification).
     "assistant.ask": 30000,
+    # Two reads of one namespace's labels in the window and a cached gate check per
+    # namespace the page names.
+    "assistant.feedback.list": 1000,
     # A keyed read of the answer row, the labeler's checks and one insert.
     "assistant.feedback.submit": 400,
     "audit.list": 200,
@@ -10038,6 +10054,19 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "facts.related": 60,
     # One frontier query per hop, up to max_hops.
     "facts.traverse": 200,
+    # A p99 target, not measured: a selection of at most declassify_rows_max rows, one
+    # decision statement per table; a confirm then rewrites each row in turn: a head read
+    # under both names and a fenced insert, then a supersede and a queue write for a row
+    # that moves, or the embedding and chunk relabels for one that stays; a document as
+    # knowledge.move moves one. 100 documents that move, one at a time, take about this
+    # long by knowledge.move's measurement.
+    "governance.declassify": 30000,
+    # A page of at most 200 rows over the rewritten tables, with at most two audit reads for
+    # their cited items, the second only for rows a later version wrote, and two title
+    # reads. A page and the target counts each read the whole target: on one of 1,000,000
+    # memory rows and 200,000 documents, half in its shadow, each took about 0.2 s. The
+    # audit reads are not measured.
+    "governance.labelled_list": 800,
     "grants.accept_invite": 150,
     "grants.approve": 80,
     "grants.cancel_invite": 80,

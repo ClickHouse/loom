@@ -169,6 +169,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_entity import RecordState
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
@@ -2089,6 +2090,9 @@ class DocumentAnswer(FetchEvidence):
     # How its writer knows the text: `firsthand`, `reported` or `inferred`; '' when
     # unknown.
     evidence_class: str | None = None
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled document.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None
     # For an extracted file: the extractor's parser and version that read it.
@@ -2441,12 +2445,11 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride, and so do the
-    # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
-    # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list, and a held document's
-    # `on_hold` and `hold_ids`. The Documents page names the eleven fields its rows render
-    # and drops the 24 kB of content_preview.
+    # every field. `namespace`, `source_uri` and `source_class` always ride, and so does
+    # each field of `_LIST_WHEN_SET` (`server.knowledge.app.document_reads`) whose value
+    # is neither null nor the value that map gives a document without it, and a held
+    # document's `on_hold` and `hold_ids`. The Documents page names the eleven fields
+    # its rows render and leaves out content_preview, a third of an unprojected page.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
     # lists every author's drafts of the last 30 days.

@@ -330,10 +330,12 @@ correctness, judge errors and reader tokens. The reader has no tools, so the arm
 what the delivered text changes in an answer, not tool calls. The paid arm refuses to
 start when its worst case exceeds what `--max-usd` leaves, and starts only after the free
 report is written and every free gate passed. Its verdict sets the exit code (1 on `fail`,
-3 when `withheld` or `unresolved`), so the arm prints its verdict on every run, as the
-block for a published pair and as the reason for a withheld one, and the harness takes
-no `--gate`. `--agent --dry-run` prints its calls and worst-case spend. Run the paid arm
-only on the owner's request.
+3 when `withheld`, `unresolved` or `advisory`), so the arm prints its verdict on every
+run, as the block for a published pair and as the reason for a withheld one, and the
+harness takes no `--gate`. Without a passing `--trust-snapshot` of its judge's
+fingerprint the verdict reads `advisory`
+([the judge's trust](./methodology.md#the-judges-trust)). `--agent --dry-run` prints its
+calls and worst-case spend. Run the paid arm only on the owner's request.
 
 ## 1. Prepare a server with real providers
 
@@ -489,6 +491,31 @@ oracle split is the cheap smoke run and is not comparable to S:
 Run `make bench-quick` before changing the `LOOM_LLM_MODEL` or `LOOM_EMBEDDING_MODEL`
 default, or making another LLM provider the default.
 
+A judged gate's verdict stands only under a passing trust snapshot of its judge's
+fingerprint ([judge trust](./methodology.md#judge-trust)); without one it reads
+`advisory`, with the statistical verdict beside it. Measure the judge against people's
+labels, then pass the snapshot, and the thresholds it must reach, to the gate:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode snapshot \
+  --judgments bench/out/judgments.jsonl --labels bench/out/answer_labels.jsonl \
+  --trust-thresholds bench/out/trust_thresholds.json --out bench/out/trust_snapshot.json
+PYTHONPATH=$PWD .venv/bin/python bench/locomo_qa.py --compare A.csv B.csv --gate \
+  --trust-snapshot bench/out/trust_snapshot.json \
+  --trust-thresholds bench/out/trust_thresholds.json
+```
+
+`--labels-from loom --namespace <ns>` reads people's labels from Loom in place of
+`--labels`. Each judgments line is one answer: `answer_id` (the id people's labels
+name), `item_id`, `cohort`, `judge` (the fingerprint), `repeat_labels` (two or more),
+`usd` and `budget_usd`. No harness in `bench/` writes this file: write it from a run of
+the judge over the labelled answers, in the shape of
+`bench/fixtures/judge_trust/judgments.jsonl`. The command prints `PASSING`, or `FAILING`
+with each figure that misses, and exits 2 with nothing written when its inputs cannot
+measure the judge. `bench/fixtures/judge_trust/` holds inputs that write a passing
+snapshot. A `read_surface.py` plan states the thresholds
+(`plan --trust-thresholds`) and `goal_report.py` reads the snapshot its manifest names.
+
 ### Replaying a ranking-neutral change
 
 A change that claims not to move ranking replays `memory.search` on main and on the
@@ -634,10 +661,31 @@ BENCH_N=3 make bench-matrix                     # smoke: 3 items per config
 `bench/matrix_runs/`. Neither is gitignored; keep them out of a commit. Pass the
 calibration JSON to any gated bench with `--judge-calibration`.
 
+People's labels on a namespace's assistant answers export to a file of labels with
+`--labels-from loom`, which reads `assistant.feedback.list` as an admin of the namespace
+and makes no model call:
+
+```bash
+LOOM_BASE_URL=http://localhost:7777 LOOM_API_KEY=<admin token> LOOM_ORG=<org> \
+  .venv/bin/python bench/judge_calibration.py --labels-from loom --namespace <ns> \
+  --since <ISO date> --labels-out bench/out/answer_labels.jsonl
+```
+
+Each line is one person's latest label of one answer: `answer_id` (the run id),
+`label`, `labeler` and `labeler_kind`. Withdrawn labels and labels from automation or the
+online judge are left out. `labeler` is a pseudonym, the first 16 hex characters of an
+HMAC-SHA256 of the stored labeler key under a random key drawn for the export and kept
+nowhere. The file keeps labelers apart without holding a key an erasure could not reach,
+and nobody can recompute a person's pseudonym from their email; the same person gets a
+different pseudonym in each export. Without `--since` the export reads the list's default
+30 days.
+
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
 has an item with no result or more broken runs than `--gate-failure-limit` allows.
-`--gate` adds the statistical verdict block.
+`--gate` adds the statistical verdict block. A judged verdict reads `advisory` unless
+`--trust-snapshot` names a passing snapshot of its judge
+([release and regression gates](#release-and-regression-gates)).
 
 ### Document search
 
@@ -2057,10 +2105,11 @@ prompt or model changes. Loops, judges and embeddings add their planning figures
    the pilot record reads healthy, with one line per failed condition.
 4. `make bench-raw-vs-extracted STAGE=beam` runs BEAM 500K, then BEAM 100K. It
    refuses unless the `lme` record is healthy, and exits 0 with `BEAM skipped` when the
-   `lme` results already decide. The 100K run starts only when the 500K record reads
-   healthy (a 500K run that exits 0 can still fail an arm's proof). Once the 500K run has a
-   record, the 100K run starts or continues only with `STAGE=beam RESUME=1`; a plain
-   `STAGE=beam` then runs nothing and prints that command.
+   `lme` gate fails and both is not clearly best. An advisory gate counts by its
+   statistical verdict: the same judge would grade BEAM. The 100K run starts only when
+   the 500K record reads healthy (a 500K run that exits 0 can still fail an arm's proof).
+   Once the 500K run has a record, the 100K run starts or continues only with
+   `STAGE=beam RESUME=1`; a plain `STAGE=beam` then runs nothing and prints that command.
 5. Print the matched decision rows ("Gap widens with scale" needs both BEAM records). When
    BEAM was skipped, pass the `lme` record alone:
 
@@ -2338,6 +2387,11 @@ parts:
 - `worker_cost`: Loom's background cost over a window, as `usd`, `questions`, the window
   and its `basis`.
 - `cutovers` (`cohort`, `at`) and `exceptions` (`cohort`, `owner`, `reason`, `figures`).
+- `trust_snapshot` (`{path, sha256}`): the trust snapshot of the plan's judge
+  (`bench/judge_calibration.py --mode snapshot`). The answer-quality gates read it with
+  the plan's `gate.trust_thresholds`; without it, or with a snapshot of another judge,
+  each answer-quality verdict reads `advisory`, the cohort takes the notice
+  `judge_untrusted`, and no saving is claimed on it.
 - `baseline_report` (a stored `report.json` of an earlier step), `replay_classes`
   (`{"semantic" | "identifier": {n, delta_pp, lb_pp}}` of recall@10, each class with all
   three) and `rollup` (a saved turn roll-up,
@@ -2370,7 +2424,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time                                                | per principal and class: present, missing by state, the map's reasons, gaps, unmapped, deleted upstream, stale map rows         |
 | 2 retrieval | `knowledge.search` of each query (`search.query` under `--op search.query`), once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss; the gaps the searches named |
-| checks      | `ops.capabilities` once, then each check row's read                                                                                | one comparison row per check and a summary per signal, beside the gates                                                         |
+| checks      | `ops.capabilities`, read to its end, then each check row's read                                                                    | one comparison row per check and a summary per signal, beside the gates                                                         |
 
 **Recording.** JSONL, one recorded query or check a line; unknown keys are ignored. At most
 100,000 queries, 10,000 checks, and 1 MiB a line.
@@ -2434,7 +2488,9 @@ present: on `knowledge.get`, `links`, `explain`, `items`, `fresh`, `include_turn
 `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or
 `recheck_permissions`. Such a check, and a check of any other op, such as `live.query`,
 reads the present, and its row says `as_of: "live"`, since its figure may differ by time.
-A `knowledge.search` check sends `rerank: "none"`, so no check calls a model.
+A `knowledge.search` check sends `rerank: "none"`, so no check calls a model, and
+`namespace_scope: "this"` unless it sets the field, so it reads the namespace it names
+alone whether or not it is timed, as phase 2 does.
 `search.query` is not among the ops: it takes no `rerank`, and its legs rerank and expand
 the query as the deployment's defaults say.
 
@@ -2442,9 +2498,10 @@ A figure under a `knowledge.get` graph (`/graph/...`) cut at the node cap or the
 budget is read on: the graph's `cut.next` is followed, up to 10 pages, each sent the
 check's `audience`; the figure's lists from several pages are concatenated, less a node
 an earlier page listed (a graph lists its item on every page), and counts summed. No
-other cut is read on. The answer's own `cut.next` reads on through the text and
-would read the figure again, and a `live.query` call's `next` reads a stored handle's page
-or reads every group again under a wider limit, so such a figure is `incomplete`. Leave
+other cut is read on. The answer's own `truncated` and `cut.next` say its text was cut,
+so a graph figure reads past them, since the graph names its own cut; on any other figure
+they mean `incomplete`. A `live.query` call's `next` reads a stored handle's page or reads
+every group again under a wider limit, so such a figure is `incomplete`. Leave
 `links.limit` unset in a check: a node cut on its own, past the limit or as a hub, is not
 read on, so the figure of a graph that lists one is `incomplete`.
 

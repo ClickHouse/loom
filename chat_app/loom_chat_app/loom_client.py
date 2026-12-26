@@ -7,14 +7,17 @@ runs one answer per turn however many replicas ask, and tells a second asker whe
 that answer is still running or completed. It carries the turn's request id, so Loom's
 ledger row of the answer is found by the id the turn's notes show. `classify` decides
 what a turn does after a failure. `whoami` and `call` are the checks the app makes before
-it asks, and `members_in` whether a conversation's members all belong to a group.
+it asks, and `members_in` whether a conversation's members all belong to a group. The
+client keeps when Loom last refused a request for want of room, and `no_room_within`
+tells the status command whether that was lately.
 """
 
 from __future__ import annotations
 
 import contextlib
 import re
-from collections.abc import AsyncIterator, Mapping, Sequence
+import time
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -22,6 +25,9 @@ import loom
 from loom.assistant import (
     AssistantAnswer,
     AssistantCitation,
+    AssistantCompletion,
+    AssistantHistoryUsed,
+    AssistantNotChecked,
     AssistantProgress,
     AssistantStep,
     AssistantTextRetry,
@@ -38,6 +44,8 @@ AGENT_NAME = "chat-app"
 UNMAPPED_HEADER = "X-Loom-Unmapped-Person"
 # Seconds an OVERLOADED answer waits when Loom names no wait.
 OVERLOADED_WAIT_S = 5.0
+# The codes of a request Loom refused for want of room.
+_NO_ROOM = frozenset({"OVERLOADED", "RATE_LIMITED"})
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,19 @@ class AnswerResult:
     namespaces_read: tuple[str, ...] = ()
     # The coverage of its searches: what they left out, by reason; None without one.
     coverage: Mapping[str, Any] | None = None
+    # What Loom did with the history to fit its budget; None from a server that does
+    # not fit it.
+    history_used: AssistantHistoryUsed | None = None
+    # How far the answer rests on what Loom holds: supported, unsupported, unchecked or
+    # none, for an answer that found nothing.
+    support: str = "unchecked"
+    # One entry per distinct search the answer ran, as its sources and filters read.
+    searched: tuple[str, ...] = ()
+    # Whether it stopped early as a budget ran out, and the calls refused after that.
+    wrapped_up: bool = False
+    not_checked: tuple[AssistantNotChecked, ...] = ()
+    # Its time and cost; None when the stream carried no completion.
+    completion: AssistantCompletion | None = None
 
 
 @dataclass(frozen=True)
@@ -243,8 +264,14 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
 
 
 class LoomClient:
-    def __init__(self, app: ChatAppConfig) -> None:
+    def __init__(
+        self, app: ChatAppConfig, *, monotonic: Callable[[], float] = time.monotonic
+    ) -> None:
         self._cfg = cfg = app.loom
+        self._monotonic = monotonic
+        # When Loom last refused a request of this process for want of room, by
+        # `monotonic`, which a step of the wall clock never moves; None before.
+        self._no_room_at: float | None = None
         # One login per process, which renews the bot's token before it runs out.
         self._login = (
             MachineLogin(
@@ -365,7 +392,19 @@ class LoomClient:
                     elif isinstance(event, AssistantAnswer):
                         yield Final(_result(event))
         except LoomError as e:
-            raise LoomFailure.of(e, req.request_id) from e
+            raise self._failure(e, req.request_id) from e
+
+    def _failure(self, e: LoomError, request_id: str) -> LoomFailure:
+        """`e` as a `LoomFailure`, its time kept when Loom had no room for the request."""
+        if e.code in _NO_ROOM:
+            self._no_room_at = self._monotonic()
+        return LoomFailure.of(e, request_id)
+
+    def no_room_within(self, seconds: float) -> bool:
+        """Whether Loom refused a request of this process for want of room in the last
+        `seconds`, measured on the clock that kept the refusal's time."""
+        at = self._no_room_at
+        return at is not None and self._monotonic() - at <= seconds
 
     async def whoami(
         self, *, on_behalf_of: str | None, request_id: str, ceiling_access: bool = False
@@ -381,7 +420,7 @@ class LoomClient:
                     "GET", "/v1/whoami", params=params, headers=headers, request_id=request_id
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
 
     async def health_ready(self, *, request_id: str) -> int:
         """The status `/v1/health/ready` answers; `LoomFailure` when Loom answered an
@@ -392,7 +431,7 @@ class LoomClient:
                     "GET", "/v1/health/ready", request_id=request_id
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
         return resp.status_code
 
     async def call(
@@ -402,17 +441,21 @@ class LoomClient:
         *,
         request_id: str,
         on_behalf_of: str | None = None,
+        unmapped_person: str = "",
     ) -> dict[str, Any]:
-        """The op's answer to `body`, sent as given, acting for `on_behalf_of` when named;
-        `LoomFailure` when Loom refused or could not be reached."""
+        """The op's answer to `body`, sent as given, acting for `on_behalf_of` when named,
+        else naming `unmapped_person` when given; `LoomFailure` when Loom refused or could
+        not be reached."""
         headers = {"X-Loom-On-Behalf-Of": on_behalf_of} if on_behalf_of else {}
+        if unmapped_person and not on_behalf_of:
+            headers[UNMAPPED_HEADER] = unmapped_person
         try:
             async with self._agent_now(request_id) as agent:
                 result = await agent.transport.post_with_meta(
                     f"/v1/{op}", dict(body), request_id=request_id, extra_headers=headers
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
         return result.data
 
     async def members_in(self, group: str, persons: Sequence[str], *, request_id: str) -> bool:
@@ -450,4 +493,10 @@ def _result(answer: AssistantAnswer) -> AnswerResult:
         answer.audience,
         answer.namespaces_read,
         answer.coverage,
+        answer.history_used,
+        answer.support,
+        answer.searched,
+        answer.wrapped_up,
+        answer.not_checked,
+        done,
     )

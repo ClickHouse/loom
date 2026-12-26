@@ -798,19 +798,43 @@ When they cannot be read, the dialog says the change may open imported documents
 offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
-which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out, the labelling of people's writes and the labels; and
-**Vector search**, which holds the **Document vector search** block (a repository's
-namespace has the same tabs, with nothing to set under Governance or Vector search).
-Anyone else reads one pane with no tab bar: General with every field locked and the
-reason, then the vector search method and its state. A field the server does not return,
-as from a server a release behind, is read-only with "This server does not serve this
-setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to its
-admins and to platform admins (anyone else sees it unavailable with the role it needs), on
-the same four tabs: General and Governance hold the same archive, person grouping, opt-out
-and label fields as a namespace's, saved through `collection.settings_set`, and Answers
-and Vector search have nothing to set yet. A server without `collection.settings_set` is
-said: "This server does not serve collection settings yet."
+which holds the fields below; **Answers**, which holds the default answer set;
+**Governance**, which holds the attribution opt-out, the labelling of people's writes and
+the labels; and **Vector search**, which holds the **Document vector search** block (a
+repository's namespace has the same tabs, with nothing to set under Governance or Vector
+search). Anyone else reads one pane with no tab bar: General with every field locked and
+the reason, then the vector search method and its state. A field the server does not
+return, as from a server a release behind, is read-only with "This server does not serve
+this setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to
+its admins and to platform admins (anyone else sees it unavailable with the role it
+needs), on the same four tabs: General and Governance hold the same archive, person
+grouping, opt-out and label fields as a namespace's, saved through
+`collection.settings_set`, Answers holds the same default answer set, and Vector search
+has nothing to set yet. A server without `collection.settings_set` is said: "This server
+does not serve collection settings yet."
+
+On both, Answers' **Default answer set** is the namespaces an answer there reads when its
+question names none, each reader seeing only the ones they can read. It lists, as tick
+boxes, the namespaces its admin reads besides the namespace or collection itself: those in
+their namespace list and the collections they read, one shared with them through a parent
+collection, a group or everyone included, read the first time the tab is shown. They are
+grouped as Collections and Personal and working namespaces and named as the Library names
+them, with a filter above a long list. A stored member in neither list stays ticked,
+marked "not in your namespaces"; an org admin's namespace list holds the namespaces they
+belong to or opened, so a namespace they read only through the org is marked too. For an
+admin who reads more than 10,000 collections the tab says only the first 10,000 are
+listed, and a stored collection past them is not marked. Once the set reaches the server's
+limit, the namespace or collection itself counted, every unticked box is unavailable under
+"Up to &lt;limit> namespaces, this namespace included." ("this collection included." on a
+collection's), and a save over the limit says the same. **Save changes** sends the set
+through `namespace.register` or `collection.settings_set`; until every replica runs the
+release that stores it, a save is refused with the upgrade's words, and a server a release
+behind that ignores the field is said, the change kept. Where `namespace.get` served the
+set filtered to the members the caller reads, as it does to the owner completing a
+namespace's registration, who manages it without administering it, and to an admin whose
+admin check it could not read, the set is locked under "Only an admin of the namespace
+changes this set." ("Only an admin of the collection changes this set." on a
+collection's).
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -2887,7 +2911,10 @@ searched ("Searched: Wiki; all sources") and each part it did not search, with i
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
 were not complete, a source behind or a count withheld, the server's sentence for it follows
-the sources. While it answers, its working line shows the label of its latest step
+the sources. An answer that charted its query results draws each chart under its text,
+before its sources, with **Show data** to open the chart's values as a table, and a muted
+line for each chart it left out, with why ([charts](../architecture/assistant.md#charts)).
+While it answers, its working line shows the label of its latest step
 ("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer" once its
 text starts), or "Answering…" before the first. Under the finished answer the disclosure
 **What it read (n)** opens with a muted line that says what the answer cost and how long it
@@ -3186,6 +3213,34 @@ bar's Ask AI opens the panel, which shows the starters on an empty conversation 
 starts one). An old link to `/memories?section=insights` opens the panel on the audit's
 card, nothing asked.
 
+**Each answer reads a set of namespaces**, and the chip first in the row above the field
+says which: "Reads: &lt;namespace> +2" names the namespace the conversation is about and
+counts the others. It opens a popover, **Namespaces this answer reads**, with that
+namespace ticked and fixed, then a tick box for each other namespace the person reads, as
+the Answers tab lists, groups and names them, with the same filter and limit. It starts
+from the namespace's default answer set within that list, so a default member the list
+does not hold, as a namespace an org admin reads only through the org, is not sent; a
+namespace with no settings stored has no default set, and starts with none. A change goes
+with every later question on that namespace, and is remembered in this browser for that
+person and namespace until **Use default** forgets it; signing out forgets it too, as does
+another person signing in here. Until the namespace's settings, the person's namespaces
+and the collections they read are read, the chip says "Reads: default set" and a question
+sends no set, so the server reads the default one; when one of those reads fails the
+popover says so and offers **Try again**. A question from a person who reads more than
+10,000 collections sends no set either, and the popover says so, since a set picked from
+part of them could leave out a default member. The settings and the collections are read
+again when the panel opens 30 seconds or more after the last read, and after a save of the
+settings in this tab, so a default set, limit or share changed meanwhile is the one the
+next question follows; a read again that fails keeps the last one and the person's choice.
+Against a server a release behind, which reads the namespace alone, the popover offers
+only that namespace. After an answer comes back without the set it read, the popover
+offers only that namespace too, and the answer says so; this lasts until an answer names
+what it read. An answer that left some of its set unread, as namespaces the person cannot
+read or that do not exist, says so under it. A set longer than the server's limit is
+refused with the limit, and a stored default longer than it with Loom's words that an
+admin must shorten it. The chip is absent while the panel cannot ask on the conversation's
+namespace.
+
 **Each question says which page it is asked from**, and shows it: a chip above the field,
 "Includes: Memories", sends one leading line with the question (`Context: Memories page`),
 which the transcript shows as the chip, not as text. The answer reads the line, but the
@@ -3290,13 +3345,15 @@ anywhere. Typing never asks: choosing the option (a click, or Enter while it is 
 asks the question through the assistant as the panel's **Ask** does, in the conversation
 shown when it is about the header's namespace and otherwise in a new one, with the page's
 line (none once the panel's page chip is removed) but without an item **Ask about this** set
-for the panel's field; what is typed in the panel's field stays. A card headed **Ask AI**
+for the panel's field; what is typed in the panel's field stays. It reads the namespace's
+default answer set, never the set the panel's Reads chip picked. A card headed **Ask AI**
 then sits on top of the results, which stay listed under it: the answer's first lines as
 they stream, each citation in them drawn as its number that, once checked, links to its row
 under the card, its working line, and once checked the label and sources the panel shows (on
-a phone, 44 px rows with their text centred); its end is said once in the assistant's live
-region. Its one action, **Continue in chat**, the first option under it, opens the panel on
-that conversation, the question and answer its last turn. A question the card could not ask
+a phone, 44 px rows with their text centred), with the panel's note when some of the set
+went unread; its end is said once in the assistant's live region. Its one action,
+**Continue in chat**, the first option under it, opens the panel on that conversation, the
+question and answer its last turn. A question the card could not ask
 (another answer coming in, or another tab holding the conversation) waits in the panel's
 empty field. Closing the search while it answers leaves it answering: Ask AI shows the
 answer coming in, then ready. Where the chat is not set up, a reason keeps the assistant
@@ -3493,14 +3550,14 @@ not shown), **Progress** (how far its current listing has come, in the words the
 Progress column gives a listing: "40 of ~120,000 documents, 2 pages so far · 1,210/h"; a
 re-derivation's progress, which that column shows while no listing is counted, is not
 shown here), **Success age / bound** (the time since its last successful sync against the
-age its copies may reach before it reads as behind: "2h 0m / 3h 0m"; a failing source keeps
-ageing), upstream rate in a namespace you administer, **Failures** (its failed items by
-class: "3 failed (item) · 5 queued", or "none") and **Probe** (how its last probe ended,
-why, and when: "Failed ×3: credential refused"), with the last error under the state. A line above the table totals the sources
-and the failing ones among them ("7 sources · 2 failing"). **Live sources** lists live
-sources with their engine, breaker and outcomes of the last 24 hours, the three largest
-first. For an org or platform admin a line above the
-synced table says how many sync turns each pod that runs them runs at once
+age its copies may reach before it reads as behind: "2h 0m / 3h 0m"; a failing source
+keeps ageing), upstream rate in a namespace you administer, **Failures** (its failed items
+by class: "3 failed (item) · 5 queued", or "none") and **Probe** (how its last probe
+ended, why, and when: "Failed ×3: credential refused"), with the last error under the
+state. A line above the table totals the sources and the failing ones among them ("7
+sources · 2 failing"). **Live sources** lists live sources with their engine, breaker and
+outcomes of the last 24 hours, the three largest first. For an org or platform admin a
+line above the synced table says how many sync turns each pod that runs them runs at once
 (`knowledge_source_sync_concurrency`), read again with the rows.
 
 An org or platform admin reads the org's sources a page at a time with **Previous** and
@@ -3518,14 +3575,14 @@ last 7 days.
 A namespace admin reads the namespaces they administer five at a time, with **Show more**,
 from each namespace's own lists, and the totals line counts the rows loaded. Those lists
 give a source's state, success age and bound only when it is shown to every reader of its
-namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells. Both
-paths show the first complete listing and the progress that the source's
+namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells.
+Both paths show the first complete listing and the progress that the source's
 `knowledge.source.list` entry answers the caller; a server that does not report them shows
-"—". The
-live table lists the live sources registered in those namespaces, up to 1,000 of each: a
-line above the table names a namespace that answered 1,000. The tab reads the rows shown
-again every 30 seconds, only the first five namespaces on a namespace admin's tab, and a
-failed refresh keeps the rows with a line that names when they were read and **Retry**.
+"—". The live table lists the live sources registered in those namespaces, up to 1,000 of
+each: a line above the table names a namespace that answered 1,000. The tab reads the rows
+shown again every 30 seconds, only the first five namespaces on a namespace admin's tab,
+and a failed refresh keeps the rows with a line that names when they were read and
+**Retry**.
 
 Each row of the workers' table says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a
@@ -3589,8 +3646,10 @@ of the namespaces the reader administers, newest first, 50 a page. It shows to a
 to an admin of any namespace of the org, whichever namespace is picked, and to nobody else. The
 filters are labelled by what they match: **Namespace** (every namespace the reader administers
 by default), **Reader (exact principal)**, **Person (as reader, person read for or audience)**,
-**Bot**, **Source**, **Item kind** with **Item key**, and **Request id**; **Apply filters** sends
-them. The window is the page's **Time window**. The table always shows the time, namespace,
+**Bot**, **Source**, **Item kind** with **Item key**, **Request id** and **Run id**; **Apply
+filters** sends them. An address with `?run_id=` opens the tab filtered by that run, as a
+labelled output's **Reads of this run** link does, and the address follows the run filter
+applied. The window is the page's **Time window**. The table always shows the time, namespace,
 operation and item, and of the source, leg, credential, bot, reader, person read for and
 audience columns only those that hold a value on the query's first page; the choice holds
 across **Next** and **Previous** until a filter or the window changes. A row's **Open request**
@@ -3845,6 +3904,32 @@ The To decide tabs, in order:
   opens there on **Marked wrong**. While a replica still runs a build without the list,
   the tab says so.
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
+- **Labelled outputs**: the rows an agent derived from namespaces that some readers of
+  their target cannot read, which stay hidden from those readers until they are
+  declassified ([labels](../architecture/labels.md#labelled-outputs)). It is offered to a
+  caller whose `/v1/whoami` answers `declassifies: true` (it holds the declassify role of a
+  namespace a label names, or answers for a target that holds derived rows or asks for
+  review), and to the namespace's admin, under **Browse** while nothing waits for their
+  review. Its count is one `namespace.worklist` read of the `labelled_output` kind, which
+  the rail's badge adds to the Review queue count; on a namespace that holds no memory,
+  such as a collection, it is the page's one tab, and the rail lists Review queue there
+  for such a caller alone. **Waiting for review** lists the runs whose rows wait, each
+  opening the dry run of that run's rows, or of its Declared complete writes with **Mark
+  reviewed**. Under it, **Rows** and **Removal lapsed** list a label namespace's rows,
+  each with its cited items and how many it cites that the caller cannot read, and
+  **Declared complete** and **External content** list a target's writes, with a target
+  admin's count of the rows it cannot read; a write's **Declassify** drops the namespaces
+  of its label whose declassify role the caller holds, and **Mark reviewed** marks its
+  run's writes reviewed, those made in no run included. A row written in a run links
+  **Reads of this run** to the Audit log's [Reads tab](#the-admin-drawer) filtered by that
+  run, for a caller that tab is shown to. A row whose label names a namespace the caller
+  does not read shows how many in place of its title.
+  **Declassify** opens the dry run (`governance.declassify`): its count, the titles the
+  caller reads, the rest grouped, and the namespaces dropped; the confirm sends the dry
+  run's hash, and a selection that changed since is refused, read again and shown with
+  "The selection changed; review the new count before confirming." A run with more rows
+  than one call takes (`declassify_rows_max`) is declassified in parts: the dialog takes a
+  written-from and written-before time and dry-runs the run's rows written in that range.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, misleading memories, evidence that changed, stale document
   sections, team vocabulary terms and verifications, overdue stewardship reviews, suite
@@ -4694,6 +4779,11 @@ Where a person reaches each operation of this page that is not served the same w
 everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
 operation.
 
+- `assistant.feedback.list` ([reference](../reference/operations/assistant.md#assistantfeedbacklist)):
+  the dashboard's client can list a namespace's answer labels, and no page shows them yet;
+  `loom call assistant.feedback.list namespace=<ns> include_notes=true`. Not served over
+  MCP: an admin reads answer labels outside the chat
+  ([answer feedback](../architecture/assistant.md#answer-feedback)).
 - `assistant.feedback.submit` ([reference](../reference/operations/assistant.md#assistantfeedbacksubmit)):
   the dashboard's Ask AI client can send a label, and no control under an answer calls it
   yet; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an

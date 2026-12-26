@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
 
@@ -31,7 +32,14 @@ from loom_chat_app.adapters.base import (
     ThreadMessage,
     ThreadRef,
 )
-from loom_chat_app.adapters.testing import DIRECT, member, render
+from loom_chat_app.adapters.testing import (
+    DIRECT,
+    LIMITS,
+    member,
+    message,
+    plain_mentions,
+    render,
+)
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -59,6 +67,7 @@ CREATE TABLE IF NOT EXISTS fake_holds (turn_id text PRIMARY KEY);
 
 class PgPlatform:
     name = NAME
+    limits = LIMITS
     SETTLED: ClassVar[frozenset[str]] = frozenset({"no_post", "no_mark"})
     GONE: ClassVar[frozenset[str]] = frozenset()
 
@@ -93,7 +102,18 @@ class PgPlatform:
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         pool = await self._conn()
         text = await pool.fetchval("SELECT text FROM fake_messages WHERE message_key = $1", ref.key)
-        return None if text is None else ThreadMessage(ref, "", text, False)
+        return None if text is None else message(ref, "", text, datetime.now(UTC))
+
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
+        return []  # questions are at the top of their conversation
+
+    async def count_since(
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
+    ) -> tuple[int, bool]:
+        return 0, False
+
+    async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
+        return f"https://chat.example.com/{ref.conversation}/{ref.key}"
 
     async def person(self, user_id: str) -> Person:
         return member(user_id)
@@ -148,6 +168,9 @@ class PgPlatform:
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
 
+    async def plain_mentions(self, text: str) -> str:
+        return plain_mentions(text)
+
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
@@ -179,7 +202,7 @@ class PgPlatform:
         return [FoundPost(Posted(target.conversation, row["message_key"])) for row in rows]
 
 
-__all__ = ["NAME", "PgPlatform", "factory", "render"]
+__all__ = ["LIMITS", "NAME", "PgPlatform", "factory", "render"]
 
 
 def factory(cfg: ChatAppConfig) -> PgPlatform:

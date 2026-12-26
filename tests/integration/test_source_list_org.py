@@ -429,7 +429,8 @@ async def test_a_backfill_reads_alike_on_both_lists_and_the_cli(
     assert row["first_full_at"] == entry["sync"]["first_full_at"] == ""
     assert row["last_good_pass"] == entry["last_good_pass"] == []
 
-    # The CLI words the list's answer: the same refresh, read once.
+    # The CLI words the list's answer: the same refresh, read once. The served app runs
+    # in-process with no listening port, so the CLI is handed the answer the list gave.
     sent: list[tuple[str, dict[str, Any]]] = []
 
     def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, Any]:

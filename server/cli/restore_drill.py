@@ -463,16 +463,7 @@ async def warm_up(
                 scope = scope_id(cls, s)
                 start = time.monotonic()
                 try:
-                    for key in await store.sample(s.org, s.namespace, model=model, vectors=1):
-                        await store.load_probe(
-                            s.org,
-                            s.namespace,
-                            model=model,
-                            of=key,
-                            count=vi.CANDIDATE_COUNT,
-                            candidate_list=build.candidate_list(),
-                            seconds=vi.VERIFY_READ_SECONDS,
-                        )
+                    await build.keep_loaded(store, s.org, s.namespace, model=model)
                     parts = await store.parts(s.org, s.namespace, model=model)
                 except Exception as e:  # noqa: BLE001 — a graph that does not load is a finding of the drill
                     print(

@@ -241,10 +241,10 @@ NOT_READS: dict[str, frozenset[str]] = {
             "commit",
             "complete",
             "complete_own",
+            "content_key",  # a claimed delivery's key read again: no document
             "decode_row",
             "delete_pg_knowledge_by_uris",
-            "delete_revision_copies",
-            "delete_revision_deliveries",
+            "delete_revisions",
             "drop_purged",
             "drop_unbacked",
             "drop_version",
@@ -259,6 +259,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "refuse_unstorable_keys",
             "release",
             "release_held",
+            "rotate_keys",  # a purge's seal again of a source's rows under its new key: a write
             "sweep_erasure_evidence",
             "sweep_settled",
         }
@@ -374,8 +375,11 @@ APPLIES = frozenset(
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "memory.app.declassify.Reader.admits",
+        "memory.app.declassify.Reader.served",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
+        "memory.app.labelled_list._derived",
         "tracker.app.loom_gate.read_scope",
     }
 )
@@ -549,6 +553,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._rows_there": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
+    # a declassify's move of a document whose label emptied, read by its head
+    "knowledge.app.move.relabel": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
@@ -831,9 +837,9 @@ TABLE_MODULES: dict[str, str] = {
     # past it.
     "server/knowledge/store/source_governance.py": "retirement and sync",
     # A source's sync, retirement and worker turns read its copies, a withheld one too;
-    # inspect drops the documents a read leaves out before it names them
-    # (`knowledge.app.sources._served_documents`).
-    "server/knowledge/store/sources.py": "worker, retirement and sync, count",
+    # inspect drops the documents a read leaves out before it names them.
+    "server/knowledge/store/sources.py": "worker, retirement and sync, count, "
+    "through: knowledge.app.sources._served_documents",
     # A speaker preview's statements find one person's words wherever the erasure that
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
@@ -848,7 +854,18 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/workers/chunk_terms.py": "text",
     "server/knowledge/workers/chunk_vector_clear.py": "text",
     "server/knowledge/workers/retired_purge.py": "text",
+    # A declassify and the labelled lists name the document table to tell a row's kind;
+    # their statements are the store's below.
+    "server/memory/app/declassify.py": "text",
+    "server/memory/app/declassify_places.py": "text",
+    "server/memory/app/labelled_list.py": "text",
     "server/memory/store/curator.py": "count",
+    # A declassify's selection, the lists' pages and a Declared complete write's head serve
+    # a document's title only when `Reader.admits` finds its address served; a cited
+    # document's head is read only for the addresses `_derived` kept. A confirm reads the
+    # heads it rewrites, and the counts, runs and label sets name no document.
+    "server/memory/store/declassify.py": "writer, count, "
+    "through: memory.app.declassify.Reader.admits, through: memory.app.labelled_list._derived",
     # The decision cascade reads whether each edge's document is stored live, a withheld
     # copy included: a copy withheld is not removed, so the decisions mined from it stay.
     # The fingerprints and the orphan check are figures over the namespace.

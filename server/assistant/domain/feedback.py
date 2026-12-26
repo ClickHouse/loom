@@ -1,11 +1,13 @@
 """Labels on an assistant answer's run, and the record they rest on: what a finished
 answer leaves (its text's hash, the namespaces it read, the items it cited, its
-audience), who labels it and with what. Pure: the store builds the rows, the app layer
-decides who may label (docs/architecture/assistant.md, "Answer feedback")."""
+audience), who labels it and with what, which label a run counts and who may read its
+notes. Pure: the store builds the rows, the app layer decides who may label and list
+(docs/architecture/assistant.md, "Answer feedback")."""
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
@@ -14,11 +16,21 @@ from server.core.principals import EVERYONE, PUBLIC
 
 AnswerLabel = Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]
 LabelerKind = Literal["person", "automation"]
+# Who gave a label, the online judge included, in the order a label counts.
+EffectiveKind = Literal["person", "automation", "judge"]
 # An answer's run id, as the native runtime names it (`agent.State.run_id`).
 RUN_ID_PATTERN: Final = r"^assistant-[0-9a-f]{32}$"
 MAX_CITED_ITEMS: Final = 64  # not a setting: bounds one answer row's array
-MAX_NOTE_CHARS: Final = 8000  # the wire bound: the most answer_feedback_note_chars allows
+# not a setting: the request schema's `maxLength` on a note, and the ceiling of
+# answer_feedback_note_chars, the setting that lowers it
+MAX_NOTE_CHARS: Final = 8000
 EPOCH: Final = datetime(1970, 1, 1)  # closed_at of an open label
+# not a setting: the list's default window before `until`, which the request schema's
+# description of `since` states as 30 days; a caller widens it with `since`
+LIST_WINDOW_DAYS: Final = 30
+MAX_LIST_LIMIT: Final = 200  # not a setting: the most answers one list page holds
+# A person's label outranks automation's, which outranks the judge's.
+_RANK: Final[Mapping[str, int]] = {"person": 3, "automation": 2, "judge": 1}
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,3 +100,38 @@ def audience_admits(audience: str, principals: frozenset[str]) -> bool:
     if not audience:
         return False
     return audience in (EVERYONE, PUBLIC) or audience in principals
+
+
+@dataclass(frozen=True, slots=True)
+class LabelRow:
+    """One labeler's latest label of a run, or the online judge's."""
+
+    labeler: str
+    labeler_kind: EffectiveKind  # a judge row reads 'judge'
+    label: str
+    note: str
+    closed: bool
+    version: int
+    recorded_at: datetime  # the row's `ts`
+    fingerprint: str
+
+
+def effective_label(rows: Sequence[LabelRow]) -> LabelRow | None:
+    """The label a run counts: among the rows not `retracted`, the highest class (person,
+    then automation, then judge), and within it the latest `recorded_at`, then the highest
+    version (a close copies its label's `ts`). None when every row is retracted or there
+    is none. The rows are already one per labeler."""
+    return max(
+        (r for r in rows if r.label != "retracted"),
+        key=lambda r: (_RANK[r.labeler_kind], r.recorded_at, r.version),
+        default=None,
+    )
+
+
+def note_visible(
+    *, admin_of_home: bool, reach: Mapping[str, bool | None], namespaces_read: Sequence[str]
+) -> bool:
+    """Whether a caller may read the notes on a run: they administer its home namespace and
+    `reach` says True for every namespace the answer read. A name missing from `reach`, or
+    one whose check could not be verified (None), withholds the notes."""
+    return admin_of_home and all(reach.get(n) is True for n in namespaces_read)

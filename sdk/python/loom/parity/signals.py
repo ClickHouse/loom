@@ -68,6 +68,11 @@ _REFUSED: Final = {
 }
 # Sent on every check whose op takes the field, so no deployment default calls a model.
 _NO_MODEL: Final = {"rerank": "none"}
+# Sent on every check whose op takes the field and whose arguments leave it unset, as phase
+# 2 sends it: the server's default for an agent token reads every namespace of the caller
+# live and the named one alone at a past time, so a check's reach would hang on whether
+# the replay sends `known_as_of`.
+_ONE_NAMESPACE: Final = {"namespace_scope": "this"}
 # The check's fields every page reads under, which a graph's `cut.next` leaves out: a
 # page read for the token's whole reach would mix two reaches in one figure.
 _CARRIED: Final = ("audience",)
@@ -435,7 +440,10 @@ def _cut(
     from), a cut beside a field on the path (a hit's `linked_cut` beside its `linked`), a
     `live.query` call that stopped before its end, or `entity.history` matches, read by
     the figure, as many as the op lists at most. The cursor of `entity.history` pages its
-    decisions and joins, never its matches, so a matches figure reads past it."""
+    decisions and joins, never its matches, so a matches figure reads past it. A figure
+    under a block that names its own cut (`_READ_ON`) reads past the answer's own
+    `truncated`, which says the text was cut: `knowledge.get` puts any cut of its graph
+    on the graph."""
     timed = ops.PAST_TIME_OPS.get(op)
     coverage = answer.get(timed[1] if timed else "coverage")
     if isinstance(coverage, dict) and coverage.get("complete") is False:
@@ -444,19 +452,21 @@ def _cut(
         return True
     if _live_call(op, answer, pointer).get("status") in _CALL_CUT:
         return True
-    if op == "entity.history" and _tokens(pointer)[:1] == ["matches"]:
-        matches = answer.get("matches")
-        if isinstance(matches, list) and len(matches) >= ENTITY_MATCHES_MAX:
-            return True
-    elif answer.get("next_cursor"):
+    tokens = _tokens(pointer)
+    by_matches = op == "entity.history" and tokens[:1] == ["matches"]
+    if answer.get("next_cursor") and not by_matches:
+        return True
+    matches = answer.get("matches") if by_matches else None
+    if isinstance(matches, list) and len(matches) >= ENTITY_MATCHES_MAX:
         return True
     path = _path(answer, pointer)
     # Each object on the path and the field read from it, whose `<field>_cut` beside it
     # names what the field leaves out.
-    beside = zip(path, _tokens(pointer), strict=False)
+    beside = zip(path, tokens, strict=False)
     if any(isinstance(n, dict) and n.get(f"{t}_cut") for n, t in beside):
         return True
-    return any(_truncated(n, read_on) for n in path)
+    under_own_cut = len(tokens) > 1 and tokens[0] == _READ_ON.get(op)
+    return any(_truncated(n, read_on) for n in (path[1:] if under_own_cut else path))
 
 
 def _address(entry: Any) -> str | None:
@@ -671,14 +681,18 @@ async def run_check(
     `when` on an op whose `request_fields` in `served` (`Capabilities.ops`, read from
     `ops.capabilities`) list it, unless the check asks for what the op answers only for
     the present (`_reads_present`); any other check reads the present and its row says
-    `live`. The `cut.next` of a cut graph the figure is under (`_continued`) is followed
-    with the check's `_CARRIED` fields, up to CHECK_PAGES_MAX pages in all, the figure's
-    pages merged (`_merged`). A `live.query` call that answered no rows is an error row
-    naming its status and reason. `detail` adds the links by relation, the facet values
-    and the named-read rows one side alone holds (`--show-queries`)."""
+    `live`. A check that leaves `namespace_scope` unset reads the namespace it names
+    alone (`_ONE_NAMESPACE`), timed or live. The `cut.next` of a cut graph the figure is
+    under (`_continued`) is followed with the check's `_CARRIED` fields, up to
+    CHECK_PAGES_MAX pages in all, the figure's pages merged (`_merged`). A `live.query`
+    call that answered no rows is an error row naming its status and reason. `detail` adds
+    the links by relation, the facet values and the named-read rows one side alone holds
+    (`--show-queries`)."""
     listed = served.get(check.op, {}).get("request_fields") or ()
     timed = "known_as_of" in listed and not _reads_present(check)
-    fixed = {k: v for k, v in _NO_MODEL.items() if k in _request_fields(check.op)}
+    fields = _request_fields(check.op)
+    fixed = {k: v for k, v in _NO_MODEL.items() if k in fields}
+    fixed |= {k: v for k, v in _ONE_NAMESPACE.items() if k in fields and k not in check.arguments}
     fixed |= {k: check.arguments[k] for k in _CARRIED if k in check.arguments}
     if timed:
         fixed["known_as_of"] = when

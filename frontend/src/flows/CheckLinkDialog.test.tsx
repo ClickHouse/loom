@@ -24,15 +24,20 @@ import {
   TOO_LONG,
   TOO_MANY,
 } from "./CheckLinkDialog";
+import { LET_BACK, LET_IT_BACK, TYPE_ADDRESS } from "./LetDocumentBackDialog";
+
+vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 
 const PLACE = { org: "acme", namespace: "docs" };
 const LOCATE = "/v1/knowledge.source.locate";
+const REMOVE = "/v1/erasure.suppressions_remove";
 
 type Answer = Record<string, unknown> | [number, unknown, Record<string, string>?];
 let answers: Answer[];
 const fetchMock = vi.fn(async (path: string, _init: { body: string; signal?: AbortSignal }) => {
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), { status, headers });
+  if (path === REMOVE) return json({ removed: true, returns: "", address: "wiki:page:1" });
   if (path !== LOCATE) return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
   const next = answers.shift() ?? { entries: [] };
   return Array.isArray(next) ? json({ detail: next[1] }, next[0], next[2]) : json(next);
@@ -184,6 +189,46 @@ describe("Check a link", () => {
     render(<CheckLinkDialog place={PLACE} onClose={() => {}} />);
     await check("notion:page:1");
     expect(screen.getByRole("alert")).toHaveTextContent(/req-7f3a/);
+  });
+
+  // Fails when a holder that keeps the person's turns alone out offers a let-back, the
+  // dialog opens without the match's address, or the answer is not read again after.
+  it("offers Let a document back in beside each entry that keeps the document out whole", async () => {
+    const holders = [
+      { entry_id: "sx_1", created_at: "2026-03-04T00:00:00+00:00", whole: true },
+      { entry_id: "sx_2", created_at: "2026-02-01T00:00:00+00:00", whole: false },
+    ];
+    const answer = {
+      entries: [
+        {
+          entry: "https://wiki.example.com/p/1",
+          matches: [
+            { ...MATCH, source: "handbook", state: "excluded", address: "wiki:page:1", reason: "person", holders },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+      ],
+    };
+    answers = [answer, answer];
+    render(<CheckLinkDialog place={PLACE} onClose={() => {}} />);
+    const user = await check("https://wiki.example.com/p/1");
+    expect(screen.queryByRole("button", { name: `${LET_BACK} for entry sx_2` })).toBeNull();
+    await user.click(screen.getByRole("button", { name: `${LET_BACK} for entry sx_1` }));
+    const dialog = screen.getByRole("dialog", { name: "Let one document back in to docs?" });
+    expect(dialog).toHaveTextContent("wiki:page:1");
+    expect(within(dialog).getByRole("list", { name: "Other entries" })).toHaveTextContent(
+      "Entry sx_2, 2026-02-01, the person's turns only",
+    );
+    await user.type(within(dialog).getByRole("textbox", { name: TYPE_ADDRESS }), "wiki:page:1");
+    await user.click(within(dialog).getByRole("button", { name: LET_IT_BACK }));
+    await settle();
+    const removes = fetchMock.mock.calls.filter(([path]) => path === REMOVE).map(([, init]) => JSON.parse(init.body));
+    expect(removes).toEqual([
+      expect.objectContaining({ entry_id: "sx_1", confirm: "wiki:page:1", address: "wiki:page:1" }),
+    ]);
+    expect(screen.queryByRole("dialog", { name: "Let one document back in to docs?" })).toBeNull();
+    expect(sent()).toHaveLength(2);
   });
 
   // Fails when more lines than the server reads can be sent.

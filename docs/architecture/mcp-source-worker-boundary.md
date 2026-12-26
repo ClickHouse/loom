@@ -412,8 +412,9 @@ token minted again
 listing, a fetch, or a removal or move check, to the turn's share of the worker
 connection's upstream budget, which Loom answers with the turn's exchanges
 ([remote holders](upstream-budgets.md#remote-holders)). A mapped reader awaits the share
-before each call of a step after its first, a listing level's page or a follow-up, so
-the share counts every call it sends. Any other step counts once: a sitemap fetch that
+before each call of a step after its first, a listing level's page or a follow-up, and
+before every call of its removal check, which the turn takes no step for, so the share
+counts every call it sends. Any other step counts once: a sitemap fetch that
 reads a page's Markdown source and then the page sends the rest at the reader's own
 pace. A rate limit of the upstream ends the turn, and its last commit carries the
 upstream's answer to Loom as a status and its rate-limit headers alone.
@@ -649,14 +650,14 @@ only whole: a reason that does not fit the status, a parameter outside `param_in
 a wait outside `rate_limited`, rows outside `ok`, a row whose cells do not match the
 columns, a key it does not know or another request's id is `denied`.
 
-| Status         | Reason            | Meaning                                                                                                                   |
-| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when a row or a long cell was left out                          |
-| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share    |
-| `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called |
-| `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer; nothing was sent                                 |
-| `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                              |
-| `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                |
+| Status         | Reason            | Meaning                                                                                                                                                                  |
+| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when a row or a long cell was left out                                                                         |
+| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share                                                   |
+| `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called                                                |
+| `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer, or a path and query past 2,048 characters once percent-encoded, named by none; nothing was sent |
+| `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                                                                             |
+| `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                                                               |
 
 The worker's own refusals keep the channel's words: `denied` for a grant, profile,
 organization, operation, mode or record it does not serve, and for the upstream's `403`,

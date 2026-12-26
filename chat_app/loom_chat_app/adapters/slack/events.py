@@ -11,8 +11,9 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import re
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
@@ -50,9 +51,20 @@ def _field(parent: Mapping[str, Any], name: str, key: str) -> str:
     return _text(child.get(key)) if isinstance(child, Mapping) else ""
 
 
-def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
+def _mentions(message: object, user_id: str) -> bool:
+    """Whether the message's text mentions the user."""
+    if not user_id or not isinstance(message, Mapping):
+        return False
+    return re.search(rf"<@{re.escape(user_id)}[|>]", _text(message.get("text"))) is not None
+
+
+def to_event(
+    payload: Mapping[str, Any], envelope_id: str, own_user: str = ""
+) -> PlatformEvent | None:
     """A message event in a direct conversation with the app, a mention of the app in
-    any conversation, or a person stopping the app's session; None for anything else."""
+    any conversation, a person stopping the app's session, opening the app's Home tab or
+    starting a conversation in the agent view; None for anything else. An edit says
+    whether it added a mention of `own_user`, the app's own user id."""
     event = payload.get("event")
     if not isinstance(event, Mapping):
         return None
@@ -60,6 +72,10 @@ def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | No
         return _mention(payload, event, envelope_id)
     if event.get("type") == "agent_session_stopped":
         return _session_stopped(payload, event, envelope_id)
+    if event.get("type") == "app_home_opened":
+        return _home_opened(payload, event, envelope_id)
+    if event.get("type") == "assistant_thread_started":
+        return _thread_started(payload, event, envelope_id)
     if event.get("type") != "message" or event.get("channel_type") != "im":
         return None
     subtype = str(event.get("subtype") or "")
@@ -76,6 +92,11 @@ def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | No
         return None
     bot_id = str(message.get("bot_id") or "")
     thread_ts = str(message.get("thread_ts") or "")
+    if inner:
+        subtype = str(message.get("subtype") or "")  # the edited message's own
+    added = kind == "edit" and (
+        _mentions(message, own_user) and not _mentions(event.get("previous_message"), own_user)
+    )
     return PlatformEvent(
         kind,
         NAME,
@@ -89,6 +110,7 @@ def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | No
         _NEUTRAL_SUBTYPES.get(subtype, subtype),
         envelope_id,
         bot_id,
+        mention_added=added,
     )
 
 
@@ -141,6 +163,51 @@ def _session_stopped(
     )
 
 
+def _home_opened(
+    payload: Mapping[str, Any], event: Mapping[str, Any], envelope_id: str
+) -> PlatformEvent | None:
+    """A person opened the app's Home tab; None for its other tabs."""
+    if event.get("tab") != "home" or not _text(event.get("user")):
+        return None
+    return PlatformEvent(
+        "home_opened",
+        NAME,
+        _text(payload.get("team_id")) or _text(event.get("team")),
+        "",
+        "",
+        "",
+        _text(event.get("user")),
+        datetime.now(UTC),
+        False,
+        "",
+        envelope_id,
+    )
+
+
+def _thread_started(
+    payload: Mapping[str, Any], event: Mapping[str, Any], envelope_id: str
+) -> PlatformEvent | None:
+    """A person started a conversation with the app in the agent view: its conversation
+    and thread, and who started it."""
+    channel = _field(event, "assistant_thread", "channel_id")
+    thread = _field(event, "assistant_thread", "thread_ts")
+    if not channel or not thread:
+        return None
+    return PlatformEvent(
+        "conversation_started",
+        NAME,
+        _text(payload.get("team_id")) or _text(event.get("team")),
+        channel,
+        "",
+        thread,
+        _field(event, "assistant_thread", "user_id"),
+        datetime.now(UTC),
+        False,
+        "",
+        envelope_id,
+    )
+
+
 def to_action(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
     """A click on one of the app's buttons, the action named without its prefix; None
     for any other interaction."""
@@ -174,16 +241,27 @@ def to_action(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | N
     )
 
 
-# The envelope types the app reads, by their reader.
-_READERS: Final[Mapping[str, Callable[[Mapping[str, Any], str], PlatformEvent | None]]] = {
-    "events_api": to_event,
-    "interactive": to_action,
-}
+def _read(kind: object, payload: object, envelope_id: str, own_user: str) -> PlatformEvent | None:
+    """The event an envelope of a type the app reads carries; None for any other."""
+    if not isinstance(payload, dict):
+        return None
+    if kind == "events_api":
+        return to_event(payload, envelope_id, own_user)
+    if kind == "interactive":
+        return to_action(payload, envelope_id)
+    return None
 
 
 class SocketEvents:
-    def __init__(self, web: WebApi, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        web: WebApi,
+        *,
+        own_user: Callable[[], Awaitable[str]] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._web = web
+        self._own_user = own_user  # the app's own user id, which edits are read against
         self._clock = clock
         self._ws: ClientConnection | None = None
         self._greeted = self._replaced = False
@@ -217,6 +295,7 @@ class SocketEvents:
     async def _connection(self) -> AsyncIterator[PlatformEvent]:
         """One connection's events, until it closes or the platform asks for a new one."""
         self._greeted = self._replaced = False
+        own_user = await self._own_user() if self._own_user is not None else ""
         url = (await self._web.call("apps.connections.open"))["url"]
         async with websockets.connect(url, max_size=FRAME_MAX) as ws:
             self._ws = ws
@@ -232,12 +311,8 @@ class SocketEvents:
                         self._replaced = True
                         return
                     elif envelope_id := str(frame.get("envelope_id") or ""):
-                        payload = frame.get("payload")
-                        read = _READERS.get(str(frame.get("type")))
-                        event = (
-                            read(payload, envelope_id)
-                            if read is not None and isinstance(payload, dict)
-                            else None
+                        event = _read(
+                            frame.get("type"), frame.get("payload"), envelope_id, own_user
                         )
                         if event is None:
                             await self.ack(envelope_id)

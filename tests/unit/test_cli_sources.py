@@ -617,14 +617,15 @@ def test_show_prints_the_held_store_deletions_and_the_way_out(
     at = lines.index("Delete transcripts Zoom has deleted: on.")
     assert code == 0
     assert lines[at + 1] == (
-        "  Zoom deleted 4 copies at once, more than Loom removes on its own: none was removed."
+        "  Loom holds 4 copies of meetings Zoom deleted or trashed, more than it removes on its "
+        "own: none was removed."
     )
     assert "--name board-calls --no-follow-store" in lines[at + 2]
     assert "--name board-calls --check-store" in lines[at + 3]
     assert "--name board-calls --follow-store --dry-run" in lines[at + 4]
     wired(ScriptedServer(knowledge_source_inspect=[view | {"follow_store": False}]))
     _, out, _ = _run(capsys, "show")
-    assert "Zoom deleted" not in out
+    assert "Loom holds" not in out
 
 
 @pytest.mark.parametrize(

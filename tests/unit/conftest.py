@@ -2218,14 +2218,16 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
     """Every gate check reads its org's namespace label settings (`namespace_labels`)
-    through the grant cache, and a labelled read its org's removal entries. Unit fakes
-    answer statements by shape, so no namespace has a label setting and no org a removal
-    entry, with no read, unless a test is marked `label_state`."""
+    through the grant cache, a labelled read its org's removal entries, and a keyed call
+    whether its org holds a label set. Unit fakes answer statements by shape, so no
+    namespace has a label setting and no org a removal entry or a label set, with no read,
+    unless a test is marked `label_state`."""
     from server.auth import namespace_labels
     from server.core import label_scope
 
     before = namespace_labels._load
     removals = namespace_labels._load_removals
+    any_set = namespace_labels._load_any_set
     if not request.node.get_closest_marker("label_state"):
 
         async def _none(org: str) -> namespace_labels._OrgState:
@@ -2234,15 +2236,21 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
         async def _no_removals(org: str) -> tuple[label_scope.Removal, ...]:
             return ()
 
+        async def _no_set(org: str) -> bool:
+            return False
+
         namespace_labels._load = _none  # type: ignore[assignment]
         namespace_labels._load_removals = _no_removals  # type: ignore[assignment]
+        namespace_labels._load_any_set = _no_set  # type: ignore[assignment]
     # A test that boots the token state installs the label scope loader and its bot
     # resolver; the next one starts without them.
     loader, bot_of = label_scope._loader, namespace_labels._bot_of
     yield
     namespace_labels._load = before  # type: ignore[assignment]
     namespace_labels._load_removals = removals  # type: ignore[assignment]
+    namespace_labels._load_any_set = any_set  # type: ignore[assignment]
     namespace_labels._unread_at.clear()
+    namespace_labels._sets_unread_at.clear()
     label_scope._loader, namespace_labels._bot_of = loader, bot_of
 
 

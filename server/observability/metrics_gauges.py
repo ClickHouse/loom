@@ -44,6 +44,12 @@ _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# The labelled outputs of every org that wait for review, the age of the oldest and when
+# they were read (Unix seconds), set at each pass of `label_upkeep`
+# (`server/memory/workers/label_upkeep.py`); reported for `LABELLED_BACKLOG_FRESH_S` after
+# it, which also bounds how long that worker keeps an unfinished sweep.
+_labelled_backlog: list[tuple[int, float, float]] = []
+LABELLED_BACKLOG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
 # By format (audio, video): the age of the oldest open job of the format waiting for its
 # transcript, whether a route declared the format, when they were read (Unix seconds) and
 # for how long after that the process reports them, set by the knowledge_transcribe pass
@@ -848,6 +854,35 @@ def _register_process_gauges(meter: Any) -> None:
         _register_scan_pool_gauges(meter)
 
 
+def _register_config_changed_gauge(meter: Any) -> None:
+    """When the deployment last changed its build or a live setting: LoomAnswerQualityShift
+    reads a rise in answers that are unsupported or failed a citation or name check only
+    within a day of it. Both inputs are in memory; no store is touched. A process with no
+    live read of the instance rows observes nothing, so its own start never reads as a
+    change."""
+
+    def _config_changed_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core import instances, runtime_overrides
+
+        build_s = instances.build_started_s()
+        if build_s is None:
+            return []
+        settings_s = runtime_overrides.newest_version_ns(runtime_overrides.SETTING) / 1e9
+        return [Observation(max(build_s, settings_s))]
+
+    meter.create_observable_gauge(
+        name="loom.config.changed_at_seconds",
+        callbacks=[_config_changed_cb],
+        description="Unix time of the last change of the build or of a live setting: the "
+        "first start of this build among the live processes, or the newest settings "
+        "override set or cleared, whichever is later; nothing from a process with no live "
+        "read of the instance rows",
+        unit="s",
+    )
+
+
 def _register_pg_pool_gauges(meter: Any) -> None:
     """This process's Postgres connections (server/core/pg.py): the pool, the sessions
     it opens outside it by class, and the refusals of each with 503 OVERLOADED. A
@@ -1421,6 +1456,24 @@ def _register_worker_gauges(meter: Any) -> None:
         "survived (pass_context.note_failure), per supervised worker. "
         "0 = the last pass was clean.",
         unit="1",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.governance.labelled_awaiting_review",
+        callbacks=[_labelled_backlog_items],
+        description="Labelled outputs waiting for review (labelled_output worklist items) "
+        "across every org, as the label_upkeep pass last read them. Reported for an hour "
+        "after that pass, by its process.",
+        unit="1",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.governance.labelled_awaiting_review_oldest_s",
+        callbacks=[_labelled_backlog_age],
+        description="Seconds the oldest labelled output has waited for review, as the "
+        "label_upkeep pass last read it, aged since. 0 with none. Reported for an hour "
+        "after that pass, by its process.",
+        unit="s",
     )
 
     meter.create_observable_gauge(
@@ -2179,6 +2232,7 @@ def register_state_gauges(
         _register_search_leg_gauges(meter, search_leg_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
+        _register_config_changed_gauge(meter)
         _register_read_batch_gauges(meter)
         _register_rerank_gauges(meter)
         _register_store_gauges(meter, reading)
@@ -2427,6 +2481,38 @@ def set_purge_lag(lag_s: float) -> None:
             _purge_lag[:] = [(float(lag_s), time.time())]
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_labelled_backlog(items: int, oldest_s: float) -> None:
+    """Publish the labelled outputs waiting for review and the age of the oldest. Never
+    raises."""
+    try:
+        with _worker_failure_lock:
+            _labelled_backlog[:] = [(int(items), float(oldest_s), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _labelled_backlog_items(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        held = list(_labelled_backlog)
+    now = time.time()
+    return [Observation(n) for n, _, at in held if now - at <= LABELLED_BACKLOG_FRESH_S]
+
+
+def _labelled_backlog_age(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        held = list(_labelled_backlog)
+    now = time.time()
+    return [
+        Observation(age + max(0.0, now - at) if age > 0 else 0.0)
+        for _, age, at in held
+        if now - at <= LABELLED_BACKLOG_FRESH_S
+    ]
 
 
 def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool, fresh_s: float) -> None:

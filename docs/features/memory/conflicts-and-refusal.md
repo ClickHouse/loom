@@ -248,8 +248,8 @@ type and not `high`, with no `relations`, not stored in a derived shadow by its 
 proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
 chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verdict` is
 `pending`, `peers` and `next` are empty, and the row has no search document yet.
-`memory.get` by key reads it at once. The blacklist, the erased-content and legal-hold
-refusals and a pinned key still answer on the request.
+`memory.get` by key reads it at once. The blacklist, the erased-content, review-rule,
+protection and required-suite refusals and a pinned key still answer on the request.
 
 Who waits:
 
@@ -281,17 +281,23 @@ Who waits:
 
 After the answer the write embeds the row and stores its search document, then judges it and
 lands the verdict on the row while the row still holds the value judged; the search document
-takes the status the verdict leaves. A conflict flags the row and its peers `conflicted`, a
-refinement retires the rows it refines, a duplicate or a merge marks the row
-`status='duplicate'` with `duplicate_of` (a merge also reinforces the canonical row when the
-writer may read it), and a close pinned row, whether the writer may read it or not, flags
-the row `conflicted` with the pinned row in `conflict_with`, leaving the pinned row as it
-is. The answer of such a write names no row a refinement retired;
+takes the status the verdict leaves. A row verified or pinned meanwhile holds that value and
+takes the verdict, except that an agent's save never marks a
+[protected](#protected-memories) one a duplicate; one given another value or redacted does
+not. A conflict flags the row and its peers `conflicted`, a refinement retires the rows it
+refines, a duplicate or a merge marks the row `status='duplicate'` with `duplicate_of` (a
+merge also reinforces the canonical row when the writer may read it), and a close pinned
+row, whether the writer may read it or not, flags the row `conflicted` with the pinned row
+in `conflict_with`, leaving the pinned row as it is. The answer of such a write names no row
+a refinement retired;
 [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
 lists it, and `memory.restore` brings it back. When the canonical row was itself marked a
 duplicate since the check, the row it duplicates takes its place. A canonical row deleted or
 ended since the check, or an idea nobody decided that the row restates as decided, leaves
-the row as it is.
+the row as it is. A conflict, a close pinned row or a duplicate the step lands leaves a
+hash-only `memory.set.verdict` audit row, and a refinement leaves `memory.auto_supersede`
+for the rows it retires and `memory.auto_supersede_refused` for a peer of higher standing it
+leaves live ([audit](../observability/audit.md)).
 
 The search document follows the row as it is when the document is stored: an attestation, an
 amended field, a lock or a status that another call wrote meanwhile is on it. A row that
@@ -301,13 +307,13 @@ another value or made `high` meanwhile is owed neither.
 
 A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
 `LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before the search
-document is stored, or a process that stops first, leaves the row to the embedding worker, which
-embeds it with no verdict; a later write close to it is judged against it. After a hard stop, or
-while ClickHouse is down, nothing queues the row, so the worker takes it once it is older than
-`LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then `memory.get`
-reads it and `memory.search` does not find it. A step that fails records a `set.verdict` drop
-(`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
-drops](../../operations/maintenance.md#memory-ingest-drops)).
+document is stored, or a process that stops first, leaves the row to the embedding worker,
+which embeds it with no verdict; a later write close to it is judged against it. After a
+hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes it once
+it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then
+`memory.get` reads it and `memory.search` does not find it. A step that fails records a
+`set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
+(`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
 writes that both answer before their verdict, on any Loom process, the later is judged
@@ -414,6 +420,16 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
   and the sensitivity `high`, which takes it out of search.
   Saying the same text again, a use, a tag and a conflict mark pass. The refusal carries
   the call that [asks a person for the change](#asking-for-a-change).
+- **A write that carries a [label](../../architecture/labels.md) is judged as any other.** An
+  agent that read another namespace is refused the same way, and by `memory.copy_to` and
+  `memory.cross_promote` into the namespace. Saying the same text again is refused too, since
+  the labelled memory would have fewer readers than the one it replaces. Where the write's
+  label names a namespace that the memory's label does not, the refusal has no `next`: the
+  request would show the memory's readers a text they may not read. A person's own labelled
+  write passes.
+- **A memory the caller may not read** is held too. The refusal then says that the key is
+  held, and whether by a pin or by a person's verification, with an empty `memory_id`, and
+  nothing else of the memory.
 - **A call over many memories goes on.** It leaves each protected memory it would change in
   one of those ways and counts it in `skipped_protected`: `memory.apply` (the row answers
   `refused` with the detail `memory_protected`; an `expire` to a later end and a `demote`
@@ -474,10 +490,12 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   out, and the refusal says to add it as `value`. An agent can add a `reason`, up to 1,000
   characters.
 - **No `next`** is sent to a person or a worker, to a repository's member who writes its
-  team rules without the writer role, for a memory the caller may not read, for a text that
-  no request stores (below), for a write refused because its text is close to a pinned
-  memory under another key, for one memory of a call over many, or before every replica can
-  store a request.
+  team rules without the writer role, for a memory the caller may not read, for a memory
+  stored apart from its namespace because of its
+  [label](../../architecture/labels.md#one-current-version-per-key), for a text written from
+  a namespace the memory's readers may not read, for a text that no request stores (below),
+  for a write refused because its text is close to a pinned memory under another key, for
+  one memory of a call over many, or before every replica can store a request.
 - **What is refused.** A memory that is neither pinned nor protected answers 409
   `NOT_PROTECTED`: the agent changes it itself. A text the [blacklist](#refusal-the-blacklist)
   refuses is refused here too. So is one that was deleted or erased for the memory's user

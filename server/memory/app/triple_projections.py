@@ -1,19 +1,21 @@
-"""The triples a point write states, and their reconcile when a revision, an Undo or a
-follow changes what a row holds."""
+"""The triples and entity types a point write states, and the triples' reconcile when a
+revision, an Undo or a follow changes what a row holds."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
+from server.identity.app import namespace_ontology
 from server.identity.app.namespace_ontology import relation_map_or_identity
+from server.identity.domain.ontology_notes import named_set
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
 from server.memory.app import entity_resolution, graph_holders, graph_support
 from server.memory.app.projection_errors import (
@@ -36,12 +38,16 @@ from server.memory.app.projections import (
     open_triples_among,
     reopen_triples,
     repair_intervals,
+    restated_types,
     triple_row_link,
     write_entity_triples,
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import triples_follow_rows as tfr
+from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import is_single_valued_relation
+from server.memory.store import entity_type_rows
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.identity.domain.relation_map import RelationMap
@@ -86,6 +92,79 @@ async def project_stated_relations(
             org=row["org"], namespace=row["namespace"], agent=row["agent"], user_id=row["user_id"]
         )
         await reconcile_row_facts(scope, [str(row["memory_id"])], reopen=False, op=op, ch=ch)
+
+
+async def project_stated_types(
+    row: Mapping[str, Any],
+    types: Mapping[str, str] | None,
+    relations: Sequence[Sequence[str]],
+    *,
+    sent: Iterable[str] = (),
+    revised: bool,
+    also_named: Iterable[str] = (),
+    keep_from: str | None,
+    typed_at: datetime | None = None,
+    op: str,
+    ch: Any,
+) -> None:
+    """Write the types a point write states as type rows of `row`, stamped past the row's
+    latest typing (`typed_after`): another replica's clock may run ahead. Over a key that
+    held a row (`revised`) a map also clears what it leaves out (`restated_types`), since
+    the row keeps its id and an earlier typing of its value votes again; with no map, a
+    revision of the value hashed `keep_from` keeps that value's typing of the entities the
+    row still names. Fail-open with no replay record (`entity_types_unwritten`)."""
+    if (types is None and keep_from is None) or not graph_holders.states_graph_facts(row):
+        return
+    try:
+        latest: datetime | None = None
+        if types is None:
+            named = named_set(public_entities(row.get("entities")), relations)
+            stated, latest = await _kept_types(row, str(keep_from), named, ch=ch)
+        elif revised:
+            value = (str(row["memory_id"]), str(row["content_sha256"]))
+            entities = [*public_entities(row.get("entities")), *public_entities(also_named)]
+            typed = await entity_type_rows.typed_names(
+                ch,
+                org=row["org"],
+                namespace=row["namespace"],
+                values={value},
+                names={*types, *named_set(entities, relations)},
+            )
+            stated = restated_types(types, sent, typed.named.get(value, set()))
+            latest = typed.latest.get(value[0])
+        else:  # a new key's id: no type row names it yet
+            stated = dict(types)
+        if stated:
+            at = entity_type_rows.typed_after(latest, typed_at or row["updated_at"])
+            await entity_type_rows.insert_rows(
+                ch, entity_type_rows.type_rows(row, stated, typed_at=at)
+            )
+    except Exception as e:  # noqa: BLE001 — a projection; the write stands
+        degradations.partial(op, "entity_types_unwritten", e)
+        log.warning("%s: entity types not written: %s", op, error_summary(e))
+
+
+async def _kept_types(
+    row: Mapping[str, Any], previous: str, names: Collection[str], *, ch: Any
+) -> tuple[dict[str, str], datetime | None]:
+    """The typing the value hashed `previous` of `row`'s memory row gave each of `names`,
+    of the types the namespace accepts, and the latest typing of those names in the row
+    (`entity_type_rows.typing_of`). None while the namespace accepts no entity type or its
+    vocabulary is unread: a revision that sent no types then has nothing to carry over."""
+    if not names:
+        return {}, None
+    snapshot = await namespace_ontology.snapshot_or_none(row["org"], row["namespace"])
+    if snapshot is None:
+        return {}, None
+    return await entity_type_rows.typing_of(
+        ch,
+        org=row["org"],
+        namespace=row["namespace"],
+        memory_id=str(row["memory_id"]),
+        content_sha256=previous,
+        names=names,
+        accepted=tuple(snapshot.types.accepted),
+    )
 
 
 async def _holds_its_value(row: Mapping[str, Any], *, ch: Any) -> bool:

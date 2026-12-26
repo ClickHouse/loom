@@ -143,6 +143,8 @@ def test_identity_and_limits_load_with_their_defaults(
     per_person = cfg.limits.per_person
     assert (cfg.limits.queue_wait_s, per_person.questions, per_person.window_s) == (30, 6, 60)
     assert cfg.ui.marks.limited == "hourglass"
+    assert (cfg.threads.history_messages, cfg.threads.dm_message_cap) == (50, 50)
+    assert (cfg.ui.late_reply_after_s, cfg.ui.edit_window_s) == (60, 240)
     # Asking for the unmapped as the app needs no domain list.
     data = {**valid(files), "identity": {"unmapped": "service"}}
     assert load(write(tmp_path, data)).identity.email_domains == []
@@ -163,6 +165,16 @@ def test_identity_and_limits_load_with_their_defaults(
         ),
         ({"limits": {"queue_wait_s": 601}}, "out_of_bounds", "limits.queue_wait_s"),
         ({"ui": {"marks": {"limited": "Hour Glass"}}}, "invalid_value", "ui.marks.limited"),
+        # Loom takes at most 50 history messages.
+        (
+            {"threads": {"history_messages": 60}},
+            "history_messages_over_cap",
+            "threads.history_messages",
+        ),
+        ({"threads": {"history_messages": 0}}, "out_of_bounds", "threads.history_messages"),
+        ({"threads": {"dm_message_cap": 501}}, "out_of_bounds", "threads.dm_message_cap"),
+        ({"ui": {"late_reply_after_s": 5}}, "out_of_bounds", "ui.late_reply_after_s"),
+        ({"ui": {"edit_window_s": 3601}}, "out_of_bounds", "ui.edit_window_s"),
     ],
 )
 def test_a_limit_out_of_its_bounds_is_refused(
@@ -229,6 +241,36 @@ def test_a_help_pointer_on_one_line_with_no_end_mark_loads(
 ) -> None:
     data = {**valid(files), "ui": {"help_pointer": pointer}}
     assert load(write(tmp_path, data)).ui.help_pointer == pointer
+
+
+@pytest.mark.parametrize("key", ["docs_base_url", "dashboard_url"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "ftp://docs.example.com/loom",
+        "docs.example.com/loom",
+        "https://",
+        "https://reader@docs.example.com/loom",
+        "https://docs.example.com/loom?lang=en",
+        "https://docs.example.com/loom#top",
+        "https://docs.example.com/lo om",
+    ],
+)
+def test_a_link_base_that_is_no_plain_web_url_is_refused(
+    tmp_path: Path, files: dict[str, str], key: str, url: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "ui": {key: url}})
+    assert (error.code, error.path) == ("invalid_value", f"ui.{key}")
+    assert url not in str(error)
+
+
+@pytest.mark.parametrize("key", ["docs_base_url", "dashboard_url"])
+def test_a_link_base_loads_without_its_trailing_slash(
+    tmp_path: Path, files: dict[str, str], key: str
+) -> None:
+    data = {**valid(files), "ui": {key: "https://docs.example.com/loom/"}}
+    assert getattr(load(write(tmp_path, data)).ui, key) == "https://docs.example.com/loom"
 
 
 def test_the_platform_adapter_loads_with_both_credential_files(
@@ -501,3 +543,118 @@ def test_a_conversation_the_map_lists_twice_is_refused(
     text = yaml.safe_dump(data) + "audience:\n  map:\n    C1: group:eng\n    C1: group:staff\n"
     error = refused(tmp_path, text)
     assert (error.code, error.path) == ("audience_map_duplicate", "audience.map.C1")
+
+
+def _prompts(n: int, title: str = "Deploys") -> list[dict[str, str]]:
+    return [{"title": title, "message": "When are deploys frozen?"}] * n
+
+
+@pytest.mark.parametrize(
+    ("ui", "code", "path"),
+    [
+        ({"suggested_prompts": _prompts(5)}, "out_of_bounds", "ui.suggested_prompts"),
+        (
+            {"suggested_prompts": _prompts(1, "x" * 41)},
+            "out_of_bounds",
+            "ui.suggested_prompts.0.title",
+        ),
+        (
+            {"suggested_prompts": [{"title": "Deploys"}]},
+            "missing_key",
+            "ui.suggested_prompts.0.message",
+        ),
+        ({"commands": {"sources": "HELP"}}, "command_word_duplicate", "ui.commands.sources"),
+        ({"commands": {"status": "what now"}}, "command_word_space", "ui.commands.status"),
+        ({"commands": {"help": "x" * 33}}, "out_of_bounds", "ui.commands.help"),
+        ({"commands": {"stop": "stop"}}, "unknown_key", "ui.commands.stop"),
+    ],
+)
+def test_the_commands_and_the_prompts_are_refused_by_their_code_and_path(
+    tmp_path: Path, files: dict[str, str], ui: dict[str, Any], code: str, path: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "ui": ui})
+    assert (error.code, error.path) == (code, path)
+    assert "what now" not in str(error)
+
+
+def test_the_commands_load_with_their_words_and_two_may_be_off(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    cfg = load(write(tmp_path, valid(files)))
+    words = cfg.ui.commands
+    assert (words.help, words.sources, words.status) == ("help", "sources", "status")
+    assert cfg.ui.suggested_prompts == []
+    off = {**valid(files), "ui": {"commands": {"help": "", "status": ""}}}
+    assert load(write(tmp_path, off)).ui.commands.sources == "sources"
+
+
+TABLE = "| a | b |\n| - | - |\n| 1 | 2 |"
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("x" * 3001, "home_markdown_too_long"),
+        # The help command posts it in one message of 50 blocks, with its own line.
+        ("\n\n".join(["Ask."] * 50), "home_markdown_too_long"),
+        # A message shows one table.
+        (f"{TABLE}\n\nAnd:\n\n{TABLE}", "home_markdown_too_long"),
+        (b"\xff\xfe", "home_markdown_unreadable"),
+        (None, "home_markdown_unreadable"),
+    ],
+)
+def test_a_home_file_too_long_or_unreadable_is_refused(
+    tmp_path: Path, files: dict[str, str], text: str | bytes | None, code: str
+) -> None:
+    home = tmp_path / "home.md"
+    if isinstance(text, bytes):
+        home.write_bytes(text)
+    elif text is not None:
+        home.write_text(text, encoding="utf-8")
+    error = refused(tmp_path, {**valid(files), "ui": {"home_markdown_file": str(home)}})
+    assert (error.code, error.path) == (code, "ui.home_markdown_file")
+    assert "xxx" not in str(error)
+
+
+def table(rows: int, cols: int = 2) -> str:
+    return "\n".join(
+        "| " + " | ".join(cells) + " |"
+        for cells in (["h"] * cols, ["-"] * cols, *[[str(n)] * cols for n in range(rows)])
+    )
+
+
+@pytest.mark.parametrize(("rows", "cols"), [(21, 2), (2, 21)])
+def test_a_welcome_table_the_platform_shows_keeps_an_answer_table_s_bounds(
+    tmp_path: Path, files: dict[str, str], rows: int, cols: int
+) -> None:
+    home = tmp_path / "home.md"
+    home.write_text(table(rows, cols), encoding="utf-8")
+    slack = {
+        "adapter": "slack",
+        "credential_files": {"bot_token": files["token"], "app_token": files["key"]},
+    }
+    data = {**valid(files), "platform": slack, "ui": {"home_markdown_file": str(home)}}
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("home_markdown_too_long", "ui.home_markdown_file")
+    home.write_text(table(min(rows, 20), min(cols, 20)), encoding="utf-8")
+    assert load(write(tmp_path, data)).ui.welcome_text.startswith("| h |")
+    # A platform that shows a table as text bounds none.
+    home.write_text(table(rows, cols), encoding="utf-8")
+    assert load(write(tmp_path, {**data, "platform": {"adapter": "testing"}}))
+
+
+def test_the_welcome_is_the_home_file_else_the_default(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    assert load(write(tmp_path, valid(files))).ui.welcome_text == (
+        "Ask me about your organisation's sources. I answer with dated citations."
+    )
+    home = tmp_path / "home.md"
+    home.write_text("\n" + "é" * 3000 + "\n", encoding="utf-8")
+    cfg = load(write(tmp_path, {**valid(files), "ui": {"home_markdown_file": str(home)}}))
+    assert cfg.ui.welcome_text == "é" * 3000
+    # One message's blocks, one line left for the help command, and one table.
+    most = "\n\n".join([TABLE, *["Ask."] * 48])
+    home.write_text(most, encoding="utf-8")
+    cfg = load(write(tmp_path, {**valid(files), "ui": {"home_markdown_file": str(home)}}))
+    assert cfg.ui.welcome_text == most

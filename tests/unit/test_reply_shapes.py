@@ -489,6 +489,18 @@ def test_every_narrow_name_is_an_input_field():
     assert set(NARROW_HINTS) <= {n for op in ALL_OPERATIONS for n in op.input_model.model_fields}
 
 
+def test_a_field_that_shortens_one_lists_items_names_a_list_the_shape_cuts():
+    """Fails when `narrow_items` names a field the shape does not offer or a list it does not
+    cut, or when a shape that offers `snippet_chars` does not say which list it shortens."""
+    for op in ALL_OPERATIONS:
+        if (shape := op.reply_shape) is None:
+            continue
+        shortens = dict(shape.narrow_items)
+        assert set(shortens) <= set(shape.narrow), op.name
+        assert set(shortens.values()) <= set(shape.paths), op.name
+        assert ("snippet_chars" in shape.narrow) == ("snippet_chars" in shortens), op.name
+
+
 def _offset_shape_problems(op) -> list[str]:
     """What breaks the offset rule for `op`: an `offset` shape exactly when its input takes
     `ReplyResume` (`knowledge.get`, which pages itself, takes it with no such shape), and

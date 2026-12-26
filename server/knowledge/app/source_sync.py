@@ -1899,9 +1899,7 @@ async def _end_turn(
     # Every turn checked the tier, so a resolved mismatch clears at the next one.
     if TIER_MISMATCH not in turn.block_checked:
         turn.block_checked = (*turn.block_checked, TIER_MISMATCH)
-    summary = None
-    if await _ended_full_listing(src, state, turn):
-        summary = await _record_unread(unread, turn)
+    summary = await _record_unread(src, state, unread, turn)
     recorded = await _write_state(src, state, turn, wait_s=wait_s)
     if summary is not None and recorded:
         source_unread.recorded(summary)
@@ -1931,11 +1929,19 @@ async def _ended_full_listing(
     return _ends_full_listing(turn, json_object(row.get("detail", "")))
 
 
-async def _record_unread(unread: source_unread.Collector, turn: TurnResult) -> Summary | None:
-    """The summary of what the turn's complete full listing did not read, into the kind
-    state its sync state is written with: before the sources lease, so a slow insert holds
-    none. A record that fails leaves the summary the state had (None)."""
+async def _record_unread(
+    src: KnowledgeSource,
+    state: dict[str, str],
+    unread: source_unread.Collector,
+    turn: TurnResult,
+) -> Summary | None:
+    """The summary of what the turn did not read when it ended a complete full listing
+    (`_ended_full_listing`), into the kind state its sync state is written with: before
+    the sources lease, so a slow insert holds none. A read or a record that fails leaves
+    the summary the state had (None)."""
     try:
+        if not await _ended_full_listing(src, state, turn):
+            return None
         summary = await source_unread.flush(unread, listing_id=turn.pass_id, mirror=turn.mirror)
     except Exception as e:  # noqa: BLE001 — the unread record must not fail the turn
         log.warning(
@@ -2668,6 +2674,13 @@ async def room_for_new(src: KnowledgeSource, turn: TurnResult) -> bool:
         turn.quota_held += 1
         return False
     return True
+
+
+def hold_for_quota(turn: TurnResult) -> None:
+    """A new copy whose write the org's documents limit refused, reached since the turn
+    read its room: counted `quota_held`, and no later new copy of the turn is fetched."""
+    turn.quota_held += 1
+    turn.org_room = 0
 
 
 def took_room(turn: TurnResult) -> None:
@@ -3521,7 +3534,7 @@ async def _queue_media(
         item_id=str(f["id"]),
         file_id="",
         revision=str(f.get("modifiedTime") or ""),
-        size_bytes=_listed_size(f),
+        size_bytes=listed_size(f),
         address=uri,
     )
     media_type = str(f.get("mimeType") or "")
@@ -3532,7 +3545,7 @@ async def _queue_media(
     )
 
 
-def _listed_size(f: dict[str, Any]) -> int | None:
+def listed_size(f: Mapping[str, Any]) -> int | None:
     """The size the listing gave an uploaded file; None when it gave none."""
     try:
         size = int(f.get("size") or -1)
@@ -3709,8 +3722,7 @@ async def _fetch_and_write(
                 hidden=fetched.hidden,
             )
     except QuotaExceededError:  # the org reached its limit since the item was checked
-        turn.quota_held += 1
-        turn.org_room = 0
+        hold_for_quota(turn)
         return "skipped"
     except ChecksRequiredError as e:
         return hold_for_checks(f, turn, e)
@@ -3843,7 +3855,7 @@ def _over_size(f: dict[str, Any]) -> bool:
     else:
         return False
     # Unknown: the download's own bound catches it.
-    return (_listed_size(f) or 0) > bound
+    return (listed_size(f) or 0) > bound
 
 
 def wait(
@@ -5740,7 +5752,9 @@ __all__ = [
     "give_up",
     "hold_entry",
     "hold_for_checks",
+    "hold_for_quota",
     "index_with_room",
+    "listed_size",
     "mark_refetch",
     "mirror_state",
     "newest_first",

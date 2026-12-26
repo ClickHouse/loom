@@ -2415,7 +2415,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     # A column of each kind's rows, its value in a live row and in a deleted one (none
     # for ontology entries, operands and relation links, which have no deleted state; for
     # document rules, a row back at the defaults). An entity type's row is live while the
-    # memory row that gave it is.
+    # memory row that gave it is, and counts when it gives a type.
     held, gone = (f"toUUID('00000000-0000-0000-0000-00000000000{n}')" for n in (1, 2))
     marks = {
         "tasks": ("is_deleted", "0", "1"),
@@ -2475,7 +2475,10 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         extra, more = {
             # A task's key is its inbox, not its namespace.
             "tasks": (", inbox", "'{ns}'"),
-            "entity_types": (", agent, user_id, session_id, memory_key", "'a', 'u', 's', 'k{ns}'"),
+            "entity_types": (
+                ", agent, user_id, session_id, memory_key, entity_type",
+                "'a', 'u', 's', 'k{ns}', 'team'",
+            ),
         }.get(kind, ("", ""))
         # Where a count reads the newest version, the deleted row's older live version
         # lands first, in a part of its own that no merge folds: read without FINAL, the
@@ -2488,6 +2491,12 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
             first = _insert_marks(name, cols, [("gone", live)], more, 1 if version else None)
             setup += [f"SYSTEM STOP MERGES {name}", first]
         setup.append(_insert_marks(name, cols, rows, more, 2 if version else None))
+    # A clear (type '') of a live value gives no type: not counted.
+    setup.append(
+        "INSERT INTO loom.entity_type_rows (org, namespace, memory_id, agent, user_id, "
+        f"session_id, memory_key, entity, entity_type) VALUES ('o', 'n', {held}, 'a', 'u', "
+        "'s', 'kn', 'acme', '')"
+    )
 
     def got(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
         return [(r["kind"], r["namespace"], r["n"]) for r in left[str(only)]["rows"]]

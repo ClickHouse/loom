@@ -30,6 +30,7 @@ class Method:
 
 _CONVERSATIONS_READ: Final = frozenset({"channels:read", "groups:read", "im:read", "mpim:read"})
 _USERS_READ: Final = frozenset({"users:read", "users:read.email"})
+_HISTORY: Final = frozenset({"channels:history", "groups:history", "im:history"})
 
 # The signals' calls, the marks, the session status and the progress message's update
 # and delete, never wait: the core decides how long a signal may wait, and a clear left
@@ -40,21 +41,27 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
             "bot", frozenset({"chat:write"}), "POST_JSON", waits=False
         ),
         "apps.connections.open": Method("app", frozenset()),
+        # The suggested prompts of a new conversation in the agent view.
+        "assistant.threads.setSuggestedPrompts": Method(
+            "bot", frozenset({"assistant:write"}), "POST_JSON"
+        ),
         "auth.test": Method("bot", frozenset()),
         "chat.delete": Method("bot", frozenset({"chat:write"}), waits=False),
         "chat.postEphemeral": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "chat.postMessage": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "chat.update": Method("bot", frozenset({"chat:write"}), "POST_JSON", waits=False),
-        "conversations.history": Method("bot", frozenset({"im:history"}), "GET"),
+        # The newest messages at the top of a direct conversation, and how many were
+        # posted at the top of any conversation since a question.
+        "conversations.history": Method("bot", _HISTORY, "GET"),
         "conversations.info": Method("bot", _CONVERSATIONS_READ, "GET"),
         "conversations.members": Method("bot", _CONVERSATIONS_READ, "GET"),
-        "conversations.replies": Method(
-            "bot", frozenset({"channels:history", "groups:history", "im:history"}), "GET"
-        ),
+        "conversations.replies": Method("bot", _HISTORY, "GET"),
         "reactions.add": Method("bot", frozenset({"reactions:write"}), waits=False),
         "reactions.remove": Method("bot", frozenset({"reactions:write"}), waits=False),
         "users.info": Method("bot", _USERS_READ, "GET"),
         "users.list": Method("bot", _USERS_READ, "GET"),
+        # A person's Home tab.
+        "views.publish": Method("bot", frozenset(), "POST_JSON"),
     }
 )
 

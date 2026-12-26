@@ -1100,23 +1100,23 @@ The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,497 | 22.5 | 5,624 |
 | `core`, `compact` | 9 | 14,062 | 14.1 | 3,515 |
-| `core`, `full` | 9 | 106,838 | 106.8 | 26,709 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,361 | 36.4 | 9,090 |
-| `coding`, `standard` | 24 | 42,499 | 42.5 | 10,624 |
-| `coding`, `compact` | 24 | 29,728 | 29.7 | 7,432 |
-| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,010 | 16.0 | 4,002 |
-| `coding`, `plugin` | 21 | 26,821 | 26.8 | 6,705 |
+| `core`, `full` | 9 | 107,944 | 107.9 | 26,986 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,353 | 36.4 | 9,088 |
+| `coding`, `standard` | 24 | 42,491 | 42.5 | 10,622 |
+| `coding`, `compact` | 24 | 29,725 | 29.7 | 7,431 |
+| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,007 | 16.0 | 4,001 |
+| `coding`, `plugin` | 21 | 26,818 | 26.8 | 6,704 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,610 | 10.6 | 2,652 |
-| `coding`, `plugin`, `mode=code` | 14 | 16,078 | 16.1 | 4,019 |
+| `coding`, `plugin`, `mode=code` | 14 | 16,075 | 16.1 | 4,018 |
 | `atomic`, `standard` | 11 | 24,792 | 24.8 | 6,198 |
 | `tasks`, `standard` | 16 | 19,254 | 19.3 | 4,813 |
 | `tracker`, `standard` | 16 | 24,804 | 24.8 | 6,201 |
-| `readonly`, `standard` | 51 | 67,377 | 67.4 | 16,844 |
-| `assistant`, `standard` | 38 | 71,999 | 72.0 | 17,999 |
-| `all`, `standard` | 84 | 135,473 | 135.5 | 33,868 |
+| `readonly`, `standard` | 53 | 69,499 | 69.5 | 17,374 |
+| `assistant`, `standard` | 38 | 71,991 | 72.0 | 17,997 |
+| `all`, `standard` | 87 | 138,976 | 139.0 | 34,744 |
 | `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
 | `core+context`, `standard` | 11 | 30,261 | 30.3 | 7,565 |
-| `coding+context`, `standard` | 26 | 51,697 | 51.7 | 12,924 |
+| `coding+context`, `standard` | 26 | 51,689 | 51.7 | 12,922 |
 
 Other combinations of the selectors:
 
@@ -1125,20 +1125,20 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 19,548 | 19.5 | 4,887 |
 | `tasks`, `compact` | 16 | 14,148 | 14.1 | 3,537 |
 | `tracker`, `compact` | 16 | 14,914 | 14.9 | 3,728 |
-| `readonly`, `compact` | 51 | 52,344 | 52.3 | 13,086 |
-| `assistant`, `compact` | 38 | 57,460 | 57.5 | 14,365 |
-| `all`, `compact` | 84 | 100,078 | 100.1 | 25,019 |
+| `readonly`, `compact` | 53 | 54,070 | 54.1 | 13,517 |
+| `assistant`, `compact` | 38 | 57,457 | 57.5 | 14,364 |
+| `all`, `compact` | 87 | 103,021 | 103.0 | 25,755 |
 | `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
 | `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
-| `coding+context`, `compact` | 26 | 39,583 | 39.6 | 9,895 |
-| `all`, `full` | 84 | 604,313 | 604.3 | 151,078 |
-| `coding+tracker`, `standard` | 34 | 53,557 | 53.6 | 13,389 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 101 | 158,345 | 158.3 | 39,586 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 68 | 90,249 | 90.2 | 22,562 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,125 | 44.1 | 11,031 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 103 | 159,380 | 159.4 | 39,845 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,707 | 26.7 | 6,676 |
-| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,964 | 16.0 | 3,991 |
+| `coding+context`, `compact` | 26 | 39,580 | 39.6 | 9,895 |
+| `all`, `full` | 87 | 631,604 | 631.6 | 157,901 |
+| `coding+tracker`, `standard` | 34 | 53,549 | 53.5 | 13,387 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 104 | 161,840 | 161.8 | 40,460 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 92,363 | 92.4 | 23,090 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,117 | 44.1 | 11,029 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 106 | 162,875 | 162.9 | 40,718 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,704 | 26.7 | 6,676 |
+| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,961 | 16.0 | 3,990 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: mcp_footprint -->
@@ -1250,9 +1250,9 @@ or `members` when the section names none. Every list of hits counts: a memory an
 beside `results`. A `knowledge.search` answer whose `live` section serves an item, and a
 `live` section that serves rows of live sources' operations, keep the label on each hit:
 stated once, it would read as the label of those items too, and a live hit reads
-`personal` while an operation's row carries none. Under
-`explain: true`, and on the assistant toolset, each hit and fetched document keeps every
-label field but a document's `_meta`.
+`personal` while an operation's row carries none. When a call sets `explain` (`true` on a
+search, `"facets"` on `knowledge.get`), and on the assistant toolset, each hit and fetched
+document keeps every label field but a document's `_meta`.
 
 ### Result `_meta`
 
@@ -1282,11 +1282,11 @@ or `mixed`; a profile, tracker, catalogue or live hit stores no author and reads
 
 Each label is read from the full answer, so it holds what lean rendering left out, and
 `items` lists only what the reply budget kept, whatever `fields` and `format` make of the
-hits sent. A document that carries no label, from an answer a build that does not label
-stored, is listed `unknown`; any other hit with no label is counted in `unlabelled`. The
-reply budget measures `content` and `structuredContent` alone, so `_meta` never cuts a
-reply. A replayed answer keeps `idempotentReplay` beside `ifc`. A result with no hit and
-a `knowledge.get` that found no document carry no `ifc`.
+hits sent. A document that carries no label, as in an answer stored by a build that does
+not label documents, is listed `unknown`; any other hit with no label is counted in
+`unlabelled`. The reply budget measures `content` and `structuredContent` alone, so
+`_meta` never cuts a reply. A replayed answer keeps `idempotentReplay` beside `ifc`. A
+result with no hit and a `knowledge.get` that found no document carry no `ifc`.
 
 Every continuation a result's op declares, a document hit's `next` and a cut's `next`
 and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where
@@ -1538,8 +1538,9 @@ arguments."` followed by each field error, every unknown key with the field
   names the operation and request ID in its message. Its `error.data` carries
   `op`, `tool`, and `request_id`. A fault Loom names (`OVERLOADED`,
   `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
-  `detail`, `status` and, when specified, `retry_after_s`. For a retryable fault
-  without a specific next step, the message tells the caller when to retry. An unexpected fault
+  `detail`, `status` and, when specified, `retry_after_s`, as does a handler's coded
+  401, less any `consent_link`: that link goes only to the person the call acts for. For
+  a retryable fault without a specific next step, the message tells the caller when to retry. An unexpected fault
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.

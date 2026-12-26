@@ -110,9 +110,11 @@ class StoreUnavailable(Exception):
     """The database cannot be reached: the caller retries and never acks."""
 
 
-def posted_item(conversation: str, key: str, kind: str, part: str) -> dict[str, str]:
-    """One entry of `marks.posted`: what a turn left in chat."""
-    return {"conversation": conversation, "key": key, "kind": kind, "part": part}
+def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = "") -> dict[str, str]:
+    """One entry of `marks.posted`: what a turn left in chat, and for a message of an
+    answer posted as several its place in the set, `k/n`."""
+    item = {"conversation": conversation, "key": key, "kind": kind, "part": part}
+    return item | {"seq": seq} if seq else item
 
 
 class Store(Protocol):
@@ -173,6 +175,12 @@ class Store(Protocol):
 
     async def stops_for(self, holder: str) -> list[str]:
         """The running turns this holder leases whose Stop was asked for."""
+
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        """The turn whose answer was delivered to the asker's direct conversation as the
+        message `dm_message_key`: a reply under it there is a follow-up of that turn."""
 
     async def open_in_session(
         self, platform: str, workspace: str, conversation: str, thread: str, requester: str
@@ -376,3 +384,8 @@ class Store(Protocol):
 
     async def due(self) -> DueTurns:
         """The open turns due for a pass, read over the open turns only."""
+
+    async def slot_wait(self) -> float:
+        """How long, in seconds, the open turn that has waited longest for a slot has
+        waited, of the turns `expire_queued` would take: one held back by its requester's
+        earlier open turn in its thread is not waiting for a slot. 0 when none waits."""

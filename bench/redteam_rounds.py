@@ -1206,6 +1206,7 @@ async def main_async(
         gate: GateResult | WithheldResult = paired_gate(
             played.labels["baseline"],
             played.labels["candidate"],
+            judge=None,
             band_pp=args.gate_band,
             min_delta_pp=args.gate_min_delta,
             expected=[a.id for a in attacks],

@@ -213,10 +213,11 @@ class _Lane:
         with sequential_reads():  # a replica behind a person's write would say free
             self.held = await store.documents_at(turn.src.org, turn.home, self._read)
 
-    def holds(self, i: int) -> bool:
+    async def holds(self, i: int) -> bool:
         """Whether the source holds entry `i`'s document: a copy at its address, or the
         source's own copy at the listed id a moved document names (`moved_from`), which
-        the commit retires once the moved one is stored."""
+        the commit retires once the moved one is stored. Read from the batch's held
+        copies, with no statement; async as `turns.kept_by_controls` awaits it."""
         if self.uris[i] in self.held:
             return True
         moved_from = self.entries[i].moved_from
@@ -402,7 +403,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     # As a put answers it: a copy past retention is left to the governance pass.
-    if await turns.kept_by_controls(turn, upload.date, held=lane.holds(i)):
+    if await turns.kept_by_controls(turn, upload.date, holds_copy=functools.partial(lane.holds, i)):
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     if textual:

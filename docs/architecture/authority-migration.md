@@ -854,10 +854,12 @@ one. In order:
    - `idempotency`, the stored answers unexpired at the read, as `done`, each with the
      namespaces and roles its replay checks (`handler_checks`) and the namespaces its
      handler served from and the mirrored documents it served, which a replay records
-     under the resend's run (`served_namespaces`, `served_items`), plain for the first boot
-     to seal; one whose body, checks, served namespaces or documents Postgres cannot store
-     is left out, and a retry of its key runs the op again; the read turns the query
-     condition cache off, as a replay's does;
+     under the resend's run (`served_namespaces`, `served_items`), and whether its call
+     touched a labelled row (`touched_labelled`: true, or null for one that touched none),
+     which keeps the payload out of the ledger row of a resend after the switch; plain for
+     the first boot to seal; one whose body, checks, served namespaces or documents
+     Postgres cannot store is left out, and a retry of its key runs the op again; the read
+     turns the query condition cache off, as a replay's does;
    - `erasure_ledger`, the ended requests (completed or abandoned) in the ledger's days,
      with what a replay after a ClickHouse restore erases by: a namespace erasure's
      reach plan (`detail`, without its owner notices) and the person hashes a user

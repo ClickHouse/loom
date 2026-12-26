@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.core import audit_label, pg, pg_lease
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
@@ -49,6 +49,7 @@ from server.memory.app import (
     pg_admission,
     restates,
     webhooks,
+    write_notes,
 )
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
@@ -57,7 +58,10 @@ from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_unde
 from server.memory.app.graph_holders import states_graph_facts
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
-from server.memory.app.triple_projections import project_stated_relations
+from server.memory.app.triple_projections import (
+    project_stated_relations,
+    project_stated_types,
+)
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.conflicts import (
@@ -78,7 +82,7 @@ from server.memory.domain.request_repo import (
 )
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_publish, refusals
+from server.memory.store import pg_publish, protection_gate, refusals
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -428,6 +432,9 @@ class _SetWrite:
     # the served version's added (`labels.stored_label`), which selects the name it lands
     # in; None for an unlabelled row. The audit row records the computed label alone.
     label: LabelSet | None = None
+    # The write's ontology notes and the entity types it stores, read once its row is
+    # built and before anything is written (`write._set_read_notes`).
+    noted: write_notes.Noted = field(default_factory=lambda: write_notes.Noted([], None))
 
     @property
     def stored_in(self) -> str:
@@ -470,9 +477,12 @@ async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
 async def _store_label_state(w: _SetWrite) -> None:
     """Store the label set and removal entries of the label the write's row stores
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
-    before then leaves none. A dry run stores none."""
+    before then leaves none: one over a memory only a person may change, under either name,
+    is refused here as its commit would refuse it. A dry run stores none."""
     input = w.input
     if w.label is not None and not input.dry_run:
+        if w.pair is not None and labels.carries_label(w.label):
+            await protection_gate.refuse_row(w.memory_row, w.pair.live)
         await labels.record_write(
             input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
         )
@@ -719,18 +729,31 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
 
 
 async def _relations_and_follow(w: _SetWrite, ch: Any) -> None:
-    """The relations the write states (a revision's also close the facts its value
-    dropped), then the follow of the rows it retired, which sees the successor they
-    state. A plain insert retires none."""
+    """The relations and entity types the write states (a revision's relations also close
+    the facts its value dropped), then the follow of the rows it retired, which sees the
+    successor they state. A plain insert retires none."""
     input = w.input
     if not w.stored_apart:
-        await project_stated_relations(
-            w.memory_row,
-            input.value,
-            input.relations,
-            revised=w.had_existing_row,
-            op="memory.set",
-            ch=ch,
+        await asyncio.gather(
+            project_stated_relations(
+                w.memory_row,
+                input.value,
+                input.relations,
+                revised=w.had_existing_row,
+                op="memory.set",
+                ch=ch,
+            ),
+            project_stated_types(
+                w.memory_row,
+                w.noted.types,
+                input.relations,
+                sent=input.entity_types or (),
+                revised=w.had_existing_row,
+                also_named=w.existing.entities if w.existing is not None else (),
+                keep_from=None,
+                op="memory.set",
+                ch=ch,
+            ),
         )
     follow_beside_response(
         org=input.org,
@@ -1337,16 +1360,36 @@ async def _set_merge(
     # namespace policy is "auto_reinforce", unless the caller asked for none. Fire-and-forget.
     if merged_into_id and not apart and input._reinforce:  # never a row outside the read scope
         await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
+    stated: list[Awaitable[None]] = []
     if input.relations and own_row is not None and not apart:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.
-        await project_stated_relations(
-            own_row.model_dump(),
-            own_row.value,
-            input.relations,
-            revised=False,
-            op="memory.set",
-            ch=ch,
+        stated.append(
+            project_stated_relations(
+                own_row.model_dump(),
+                own_row.value,
+                input.relations,
+                revised=False,
+                op="memory.set",
+                ch=ch,
+            )
         )
+    if w.noted.types is not None and own_row is not None and not apart:
+        # Over the value the row holds, which its type rows already type.
+        stated.append(
+            project_stated_types(
+                own_row.model_dump(),
+                w.noted.types,
+                input.relations,
+                sent=input.entity_types or (),
+                revised=True,
+                also_named=w.memory_row.get("entities", ()),  # the write's, beside the row's
+                keep_from=None,
+                typed_at=naive_utc_now(),
+                op="memory.set",
+                ch=ch,
+            )
+        )
+    await asyncio.gather(*stated)
     # Canonical-form match: the caller restated a memory Loom already had.
     # No row was inserted, so this is the outcome that separates "still
     # ingesting" from "only ever hearing the same things again".
@@ -1369,9 +1412,13 @@ async def _set_merge(
         # and nothing was written.
         noop=True,
     )
-    # Its relations are stated on the writer's own row it merged into.
+    # Its relations and types are stated on the writer's own row it merged into, unless the
+    # write is stored apart.
     out._states_facts = (
-        bool(input.relations) and own_row is not None and states_graph_facts(own_row.model_dump())
+        (bool(input.relations) or w.noted.types is not None)
+        and own_row is not None
+        and not apart
+        and states_graph_facts(own_row.model_dump())
     )
     return out
 

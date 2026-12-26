@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Backend, eventually
+from conftest import T0, Backend, eventually
 from core.turns import QUESTION, TTL, both_passes, in_channel, put, turn
 from fake_loom import FakeLoom
 from loom.assistant import AssistantStep
@@ -27,12 +27,13 @@ from loom_chat_app.adapters.base import (
     Target,
     ThreadRef,
 )
-from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member, message
 from loom_chat_app.adapters.testing.memory import MemoryPost
 from loom_chat_app.audience import Resolution
 from loom_chat_app.lifecycle import Runner, TurnContext
 from loom_chat_app.loom_client import Asker, Step
 from loom_chat_app.progress import Label, label_of, label_text
+from loom_chat_app.renderer import ir
 from loom_chat_app.scheduler import Scheduler
 from loom_chat_app.store.base import Store
 
@@ -52,7 +53,7 @@ QUEUED = "Queued; I'll start as soon as I can."
 CONTEXT = TurnContext(
     "direct",
     Asker("person", "member-1@example.com"),
-    QUESTION,
+    message(MessageRef("dm-1", "m1"), "member-1", QUESTION, T0),
     Resolution(None, "thread", False, "direct"),
 )
 
@@ -154,7 +155,8 @@ async def test_the_signals_come_before_loom_answers_and_clear_after_it(
     question = MessageRef(conversation, "m1")
     assert platform.marks == [(question, "eyes")]
     session = ThreadRef(conversation, thread_key or "m1")
-    assert platform.statuses == [(session, "processing", "")]
+    # The session's title is its question, set with no model call.
+    assert platform.statuses == [(session, "processing", QUESTION)]
     assert shown(platform) == [WORKING] and firsts == [surface]
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
@@ -188,12 +190,14 @@ async def test_the_session_status_is_set_again_while_the_answer_runs(
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
     running = asyncio.create_task(runner.run_turn(answering))
-    # Each pass sets it, then the held answer sets it again every 0.1 s.
+    # Each pass sets it with the question as its title, then the held answer sets it
+    # again every 0.1 s with none, and the platform keeps the title.
     await eventually(lambda: len(platform.statuses) >= 5)
     fake_loom.gate.set()
     await running
     session = ThreadRef("dm-1", "m1")
-    *held, last = platform.statuses
+    first, second, *held, last = platform.statuses
+    assert first == second == (session, "processing", QUESTION)
     assert set(held) == {(session, "processing", "")} and last == (session, "idle", "")
     # Not once the answer ended.
     await asyncio.sleep(0.3)
@@ -649,7 +653,7 @@ async def test_a_turn_sent_to_the_asker_once_admitted_to_the_thread_moves_its_si
     [in_thread] = platform.posts
     assert in_thread.posted.conversation == "channel-1"
     session = ThreadRef("channel-1", "m1")
-    assert platform.statuses == [(session, "processing", "")]
+    assert platform.statuses == [(session, "processing", QUESTION)]
     # A guest joined before the turn was admitted again, on a replica that reads the
     # members afresh: the answer goes to the asker alone, read with their own reach.
     platform.members_of["channel-1"].append("guest-1")
@@ -699,7 +703,7 @@ async def test_a_turn_sent_back_to_the_thread_moves_its_progress_message_there(
     assert in_dm.posted in platform.deleted
     [message] = platform.posts
     assert (message.posted.conversation, message.metadata["part"]) == ("channel-1", "progress")
-    assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", "")]
+    assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", QUESTION)]
 
 
 async def test_a_claim_lost_to_a_message_where_the_answer_no_longer_goes_deletes_it(
@@ -765,10 +769,12 @@ async def test_a_resumed_turn_looks_for_its_answer_where_its_progress_message_we
     assert answering is not None
     # The answer reached the asker's direct conversation, and the replica was lost
     # before it recorded where.
-    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
+    part = (ir.Paragraph((ir.Text("Fridays."),)),)
     target = gone.answer_target(answering)
-    sent = await gone.post(answering, target, "answer", vars, part="answer", place="dm")
-    assert sent is not None and sent.conversation == dm_conversation("member-1")
+    [sent] = await gone.post_parts(
+        answering, target, "answer", [part], {"answer": "Fridays."}, run_id="", place="dm"
+    )
+    assert sent.conversation == dm_conversation("member-1")
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(tid, "stored")]
     again = await store.pick_stored("replica-a", TTL)
@@ -823,9 +829,11 @@ async def test_a_pass_that_takes_the_progress_message_records_the_direct_convers
         return None
 
     monkeypatch.setattr(store, "add_posted", lost)
-    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
+    part = (ir.Paragraph((ir.Text("Fridays."),)),)
     target = gone.answer_target(answering)
-    await gone.post(answering, target, "answer", vars, part="answer", place="dm")
+    await gone.post_parts(
+        answering, target, "answer", [part], {"answer": "Fridays."}, run_id="", place="dm"
+    )
     monkeypatch.setattr(store, "add_posted", add_posted)
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(tid, "stored")]
@@ -973,8 +981,9 @@ async def test_a_replay_that_finds_its_answer_posted_ends_with_one_done_mark(
     # The answer posted, and its replica stopped before the turn settled.
     answering = await store.pick(gone.holder, TTL)
     assert answering is not None
-    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
-    await gone.post(answering, gone.answer_target(answering), "answer", vars, part="answer")
+    part = (ir.Paragraph((ir.Text("Fridays."),)),)
+    target = gone.answer_target(answering)
+    await gone.post_parts(answering, target, "answer", [part], {"answer": "Fridays."}, run_id="")
     await backend.lapse_leases()
     calls = len(platform.calls)
     await runner.maintain()

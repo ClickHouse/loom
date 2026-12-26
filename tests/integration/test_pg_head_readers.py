@@ -187,7 +187,7 @@ async def test_a_commit_judges_the_same_locked_head(conn: Any) -> None:
     async def locked() -> dict[Any, dict[str, Any]]:
         async with conn.transaction():
             judged, heads = await pg_memory._judge(conn, [("o", "n")], [KEY, OTHER])
-        assert judged == {("o", "n"): 0}
+        assert judged == {("o", "n"): None}  # no generation row
         return heads
 
     heads = await _same_for_slim_heads(conn, locked)

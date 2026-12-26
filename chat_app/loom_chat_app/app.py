@@ -134,7 +134,9 @@ async def _serve(
             turns,
             scheduler.wake,
             automations=automations,
+            edit_window_s=cfg.ui.edit_window_s,
             on_stop=runner.progress.on_stop,
+            on_home=runner.home.on_event,
         )
     )
     scheduling = asyncio.create_task(scheduler.run())

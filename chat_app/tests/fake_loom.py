@@ -17,10 +17,19 @@ answers `health_status`.
 
 The stream's `loom.citations` event echoes what the answer read, as Loom does: the home
 namespace and the namespaces the request's `loom` object named, and the audience it sent,
-lower-cased, with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
+lower-cased, and `history_used` reporting every history message the request sent as read,
+with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
 replacing the fixture's coverage. `/v1/identity.members_in` answers whether every person
 is in `members[group]`, with `members_answer`, when set, sent as the answer instead and
-`members_error` refusing instead.
+`members_error` refusing instead. `/v1/stewardship.get` answers `stewards[target_kind]`,
+or not found, after `stewardship_delay_s`, with `stewardship_error` refusing instead,
+recording each body and its headers in `stewardship_asked`. `/v1/knowledge.catalog`
+answers `catalogs[person]`, by the person the request acts for ('' for the app itself), or
+no source, with the sources of the namespaces the request names, and `catalog_error`
+refusing instead, recording each body and its headers in `catalog_asked`.
+
+`ops` names every op called, in order, the chat route as `assistant.ask`: `/v1/whoami`,
+`/v1/health/ready` and the token endpoint are no ops.
 """
 
 from __future__ import annotations
@@ -88,6 +97,7 @@ class FakeLoom:
         self.token_forms: list[dict[str, str]] = []  # each token request's form
         self.redeem_error: tuple[int, dict[str, Any]] | None = None  # status, body
         self.questions: list[str] = []
+        self.messages: list[list[dict[str, Any]]] = []  # each request's messages, in order
         # The request id, the person acted for and the unmapped person of each request.
         self.headers: list[dict[str, str]] = []
         self.who: dict[str, Any] = {}  # fields replacing whoami's answer
@@ -110,6 +120,16 @@ class FakeLoom:
         self.members_error: tuple[int, dict[str, Any]] | None = None
         self.members_asked: list[dict[str, Any]] = []  # each identity.members_in body
         self.capabilities_asked: list[dict[str, Any]] = []  # each request's body
+        self.stewards: dict[str, dict[str, Any]] = {}  # target kind -> stewardship.get answer
+        self.stewardship_delay_s = 0.0
+        self.stewardship_error: tuple[int, dict[str, Any]] | None = None
+        # The body and the headers of each stewardship.get.
+        self.stewardship_asked: list[tuple[dict[str, Any], dict[str, str]]] = []
+        self.catalogs: dict[str, dict[str, Any]] = {}  # person acted for -> the answer
+        self.catalog_error: tuple[int, dict[str, Any]] | None = None
+        # The body and the headers of each knowledge.catalog.
+        self.catalog_asked: list[tuple[dict[str, Any], dict[str, str]]] = []
+        self.ops: list[str] = []  # every op called, in order
         self.health_status = 200
         # question -> an error event sent once the stream started
         self.stream_errors: dict[str, dict[str, Any]] = {}
@@ -172,10 +192,12 @@ class FakeLoom:
         request_id = request.headers.get("X-Request-Id", "")
         sent = {name: request.headers.get(name, "") for name in _SENT}
         with self._lock:
+            self.ops.append("assistant.ask")
             self.options.append(options)
             self.requests.append(key)
             self.bearers.append(request.headers.get("Authorization", ""))
             self.questions.append(question)
+            self.messages.append(list(body["messages"]))
             self.headers.append(sent)
         if question in self.errors:
             status, detail = self.errors[question]
@@ -186,7 +208,10 @@ class FakeLoom:
                 self.refused[reason] += 1
             status, detail = refusal(reason, run_id)
             return JSONResponse({"detail": detail}, status, {"X-Request-Id": request_id})
-        events = [self._echoed(e, options) for e in _replaced(self.events, "<run_id>", run_id)]
+        read = len(body["messages"]) - 1
+        events = [
+            self._echoed(e, options, read) for e in _replaced(self.events, "<run_id>", run_id)
+        ]
         if question in self.stream_errors:
             events = [events[0], {"error": self.stream_errors[question]}]
         answer = self.answers.get(question)
@@ -196,12 +221,13 @@ class FakeLoom:
             headers={"X-Request-Id": request_id},
         )
 
-    def _echoed(self, event: Any, options: dict[str, Any]) -> Any:
+    def _echoed(self, event: Any, options: dict[str, Any], read: int) -> Any:
         if not isinstance(event, dict) or event.get("object") != "loom.citations":
             return event
         echo: dict[str, Any] = {
             "namespaces_read": ["handbook", *(options.get("namespaces") or [])],
             "namespaces_unread_count": 0,
+            "history_used": {"read": read, "left_out": 0, "cut": 0},
         }
         if options.get("audience") is not None:
             echo["audience"] = str(options["audience"]).strip().lower()
@@ -213,6 +239,7 @@ class FakeLoom:
     async def _members_in(self, request: Request) -> Response:
         body = await request.json()
         with self._lock:
+            self.ops.append("identity.members_in")
             self.members_asked.append(body)
         if self.members_error is not None:
             status, detail = self.members_error
@@ -222,6 +249,33 @@ class FakeLoom:
         members = self.members.get(str(body.get("group")), set())
         persons = [str(p) for p in body.get("persons") or []]
         return JSONResponse({"all_members": all(p in members for p in persons), "unresolved": 0})
+
+    async def _stewardship(self, request: Request) -> Response:
+        body = await request.json()
+        with self._lock:
+            self.ops.append("stewardship.get")
+            self.stewardship_asked.append((body, {n: request.headers.get(n, "") for n in _SENT}))
+        if self.stewardship_delay_s:
+            await asyncio.sleep(self.stewardship_delay_s)
+        if self.stewardship_error is not None:
+            status, detail = self.stewardship_error
+            return JSONResponse({"detail": detail}, status)
+        found = self.stewards.get(str(body.get("target_kind")))
+        return JSONResponse(found if found is not None else {"found": False, "reviews": []})
+
+    async def _catalog(self, request: Request) -> Response:
+        body = await request.json()
+        sent = {n: request.headers.get(n, "") for n in _SENT}
+        with self._lock:
+            self.ops.append("knowledge.catalog")
+            self.catalog_asked.append((body, sent))
+        if self.catalog_error is not None:
+            status, detail = self.catalog_error
+            return JSONResponse({"detail": detail}, status)
+        answer = self.catalogs.get(sent["X-Loom-On-Behalf-Of"], {"sources": []})
+        named = {body.get("namespace"), *body.get("namespaces", ())}
+        sources = [c for c in answer.get("sources", ()) if c.get("namespace") in named]
+        return JSONResponse({**answer, "sources": sources})
 
     async def _whoami(self, request: Request) -> Response:
         asked = {name: request.headers.get(name, "") for name in _SENT}
@@ -257,6 +311,7 @@ class FakeLoom:
     async def _capabilities(self, request: Request) -> Response:
         body = await request.json()
         with self._lock:
+            self.ops.append("ops.capabilities")
             self.capabilities_asked.append(body)
         return JSONResponse(self.capabilities)
 
@@ -329,6 +384,8 @@ class FakeLoom:
                 Route("/v1/whoami", self._whoami, methods=["GET"]),
                 Route("/v1/ops.capabilities", self._capabilities, methods=["POST"]),
                 Route("/v1/identity.members_in", self._members_in, methods=["POST"]),
+                Route("/v1/stewardship.get", self._stewardship, methods=["POST"]),
+                Route("/v1/knowledge.catalog", self._catalog, methods=["POST"]),
                 Route("/v1/health/ready", self._health, methods=["GET"]),
             ]
         )

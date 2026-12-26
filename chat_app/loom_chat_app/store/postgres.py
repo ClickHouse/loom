@@ -173,6 +173,15 @@ ORDER BY posted_at, turn_id
 LIMIT 1
 """
 
+# The predicate on dm_message_key repeats the partial index's, so a generic plan of the
+# prepared statement still reads the index.
+_TURN_BY_DM = """
+SELECT * FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND dm_conversation = $3 AND dm_message_key = $4
+  AND dm_message_key <> ''
+LIMIT 1
+"""
+
 _OTHER_SESSION_OWNER = """
 SELECT 1 FROM chat_turns
 WHERE platform = $1 AND workspace = $2 AND conversation = $3 AND state = 'running'
@@ -447,6 +456,21 @@ FROM chat_turns
 WHERE state IN ('stored', 'admitted') AND next_attempt_at <= now()
 """
 
+# The longest wait for a slot, of the turns `_EXPIRE_QUEUED` takes; a retry's wait starts
+# at its next attempt.
+_SLOT_WAIT = """
+SELECT coalesce(extract(epoch FROM now() - min(t.queued_since)), 0)::float8
+FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= now()
+  AND NOT EXISTS (
+      SELECT 1 FROM chat_turns e
+      WHERE e.platform = t.platform AND e.workspace = t.workspace
+        AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+        AND e.requester = t.requester
+        AND e.state IN ('stored', 'admitted', 'running')
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+"""
+
 
 def _turn(row: Mapping[str, Any], was: State | None = None) -> Turn:
     return Turn(**{name: row[name] for name in TURN_COLUMNS}, was=was)
@@ -598,6 +622,15 @@ class PostgresStore:
         async with self._conn() as conn:
             rows = await conn.fetch(_STOPS_FOR, holder)
         return [row["turn_id"] for row in rows]
+
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(
+                _TURN_BY_DM, platform, workspace, dm_conversation, dm_message_key
+            )
+        return None if row is None else _turn(row)
 
     async def open_in_session(
         self, platform: str, workspace: str, conversation: str, thread: str, requester: str
@@ -896,3 +929,7 @@ class PostgresStore:
         async with self._conn() as conn:
             row = await conn.fetchrow(_DUE)
         return DueTurns(int(row["turns"]), float(row["oldest"]))
+
+    async def slot_wait(self) -> float:
+        async with self._conn() as conn:
+            return float(await conn.fetchval(_SLOT_WAIT))

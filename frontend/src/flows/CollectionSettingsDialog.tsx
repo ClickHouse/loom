@@ -15,10 +15,10 @@ import { NOTHING_TO_SET, SETTINGS_TAB_TITLE, tabsShown, type SettingsTab } from 
 
 /**
  * A shared collection's settings, for its admin, on the General, Answers, Governance and
- * Vector search tabs. General and Governance hold the `SETTING_FIELDS` rows, read through
- * `namespace.get` on the collection's namespace and saved through
- * `collection.settings_set`; Answers and Vector search say there is nothing to set yet. Its
- * budget, rules and regression suites keep their own entries in the collection's menu.
+ * Vector search tabs. General, Answers and Governance hold the `SETTING_FIELDS` rows, read
+ * through `namespace.get` on the collection's namespace and saved through
+ * `collection.settings_set`; Vector search says there is nothing to set yet. Its budget,
+ * rules and regression suites keep their own entries in the collection's menu.
  */
 export function CollectionSettingsDialog({
   org,
@@ -36,6 +36,10 @@ export function CollectionSettingsDialog({
   const subject = { kind: "collection", org, collection: collection.namespace, address: collection.namespace } as const;
   const tabs = tabsShown(subject, true);
   const [tab, setTab] = useState<SettingsTab>("general");
+  // Whether Answers was shown: its list reads every collection the caller reads, so it
+  // mounts the first time it is shown, then stays mounted with its draft.
+  const [answersShown, setAnswersShown] = useState(false);
+  if (tab === "answers" && !answersShown) setAnswersShown(true);
   // The collection's settings; an Error when the read failed or found no row.
   const [info, setInfo] = useState<NamespaceInfo | Error | null>(null);
 
@@ -58,8 +62,8 @@ export function CollectionSettingsDialog({
   };
 
   const body = (t: SettingsTab) => {
-    if (t === "answers" || t === "vector_search")
-      return <p className="m-0 text-sm text-text-muted">{NOTHING_TO_SET}</p>;
+    if (t === "vector_search") return <p className="m-0 text-sm text-text-muted">{NOTHING_TO_SET}</p>;
+    if (t === "answers" && !answersShown) return null;
     if (info === null) return <Loading label="Loading collection settings" />;
     if (info instanceof Error)
       return <p className="m-0 text-sm text-danger">{`Couldn't load the collection's settings: ${info.message}`}</p>;
@@ -81,7 +85,8 @@ export function CollectionSettingsDialog({
             </TabTrigger>
           ))}
         </Tabs.TriggersList>
-        {/* Every tab stays mounted, the inactive ones hidden: a tab switch keeps its drafts. */}
+        {/* Every tab stays mounted, Answers from the first time it is shown, the inactive ones
+            hidden: a tab switch keeps its drafts. */}
         {tabs.map((t) => (
           <Tabs.Content key={t} value={t} forceMount className="data-[state=inactive]:hidden">
             {body(t)}
