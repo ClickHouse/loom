@@ -1305,7 +1305,8 @@ The sweep of an `org` or `global` pattern puts them last whatever their namespac
 person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
 with `sweep` to remove it. Each sweep leaves one `loom.memory_drops` row, so `loom drops`
 shows what it removed. The sweep runs in ClickHouse with RE2, the engine the write path
-uses.
+uses, and judges each row's current text once more before it tombstones it: a row rewritten
+in between stays when the pattern no longer matches it.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/blacklist.add \
