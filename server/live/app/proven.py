@@ -466,9 +466,10 @@ async def approve_draft(
     spec: the digest approved. `approved_sha256` is the hash `served_drafts` gave the draft
     with those golden parameters, so the values approved are the values the admin read.
     Refused while an erasure of that record's writer is unfinished or has finished since
-    the read, asked before the spec is set and again once it is: a spec set while such an
-    erasure began is withdrawn, never approved. The caller holds the draft's claim and
-    read `row` under it.
+    the read, asked before the spec is set and again once it is: the draft's own pending
+    spec, one set while such an erasure began included, is then withdrawn, never
+    approved (`_refuse_erased`). The caller holds the draft's claim and read `row` under
+    it.
 
     Repeatable: an operation already in the approved spec answers that spec's digest, and
     a spec an earlier attempt left pending is approved without being set again, or set
@@ -504,19 +505,19 @@ async def approve_draft(
             "`approved_sha256` is not the hash of this draft with the golden parameters it "
             "would be approved with; list it again and approve what it holds"
         )
-    # Imported here: the live plane loads no knowledge module at import time.
-    from server.knowledge.app.record_writes import refuse_erased
-
-    # The golden parameters are the record writer's literals, and no user erasure reaches a
-    # spec: refused while the writer's erasure is unfinished or has finished since the read.
-    writer = {actor_subject(record.actor)}
-    await refuse_erased(org, namespace, read_s, writer)
     raw = spec.canonical(active)
     raw["operations"].append({**value["operation"], "golden_params": served["golden_params"]})
     new = _parsed(reg, raw)
     digest = new.digest if new is not None else ""
+    # The pending spec is the draft's own: this one, or one an earlier attempt set from an
+    # older record.
+    own = bool(reg.pending_spec) and (
+        digest == reg.pending_spec or await _own_pending(reg, new, op_id)
+    )
+    writer = {actor_subject(record.actor)}
+    await _refuse_erased(reg, reg.pending_spec if own else "", op_id, read_s, writer)
     if not digest or digest != reg.pending_spec:
-        if reg.pending_spec and not await _own_pending(reg, new, op_id):
+        if reg.pending_spec and not own:
             raise ValidationError(
                 f"the live source's spec {reg.pending_spec[:12]} is pending on the Live tab: "
                 "approve or replace it there, then approve this draft again"
@@ -527,20 +528,38 @@ async def approve_draft(
         digest = stored.digest
         # Asked again once the spec is stored: an erasure of the writer that began while it
         # was being set had no ledger entry for the first check to find.
-        try:
-            await refuse_erased(org, namespace, read_s, writer)
-        except ErasureRunningError:
-            await _withdraw(reg, digest)
-            raise
+        await _refuse_erased(reg, digest, op_id, read_s, writer)
     approve = LiveSourceApproveInput(org=org, namespace=namespace, name=name, digest=digest)
     approved = await handle_approve(approve)
     await _audited(live_source_approve, approve, approved)
     return approved.active_spec
 
 
-async def _withdraw(reg: SourceRow, digest: str) -> None:
-    """Retire the spec `digest` an approval set pending on `reg`'s live source, so it is
-    never approved; a spec another write set pending since is left as it is."""
+async def _refuse_erased(
+    reg: SourceRow, own_spec: str, op_id: str, read_s: int, writer: set[str]
+) -> None:
+    """Refuse while an erasure of the golden record's `writer` is unfinished or has
+    finished since `read_s`: the golden parameters are the writer's literals, and no user
+    erasure reaches a spec. The draft's own spec `own_spec` pending on `reg`'s live source
+    ("": none) is withdrawn first, so a spec an earlier attempt could not withdraw is
+    withdrawn by the next refused one."""
+    # Imported here: the live plane loads no knowledge module at import time.
+    from server.knowledge.app.record_writes import refuse_erased
+
+    try:
+        await refuse_erased(reg.org, reg.namespace, read_s, writer)
+    except ErasureRunningError:
+        if own_spec:
+            await _withdraw(reg, own_spec, op_id)
+        raise
+
+
+async def _withdraw(reg: SourceRow, digest: str, op_id: str) -> None:
+    """Retire the spec `digest` an approval set pending on `reg`'s live source, with the
+    golden parameters of its operation `op_id` emptied, so it is never approved and keeps
+    no literal of the writer being erased; a spec another write set pending since is left
+    as it is. The withdrawal writes an audit row of its own, with the caller as the actor
+    `_audited` names."""
     started = int(time.time())
     org, ns, name = reg.org, reg.namespace, reg.source_name
     async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
@@ -548,8 +567,24 @@ async def _withdraw(reg: SourceRow, digest: str) -> None:
         if cur is None or cur.deleted or cur.pending_spec != digest:
             return
         stored = await specs.rows(org, ns, name, digest)
-        retired = specs.retired_rows(stored, actor=writer_actor("explicit"), now=naive_utc_now_ms())
-        await registrations.write_next(cur, started, specs=retired, pending_spec="")
+        withdrawn = specs.withdrawn_rows(
+            stored, op_id, actor=writer_actor("explicit"), now=naive_utc_now_ms()
+        )
+        await registrations.write_next(cur, started, specs=withdrawn, pending_spec="")
+    await audit.emit(
+        "live.source.spec_withdrawn",
+        org=org,
+        namespace=ns,
+        actor=acting_subject() or "anonymous",
+        subject={
+            "org": org,
+            "namespace": ns,
+            "name": name,
+            "digest": digest,
+            "state": "retired",
+            "reason": ErasureRunningError.code,
+        },
+    )
 
 
 async def _audited(op: Operation, input: Any, answer: BaseModel) -> None:

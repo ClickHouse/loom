@@ -42,14 +42,17 @@ from server.live.domain.model import SourceRow, Spec
 from server.live.domain.proven import operation_id
 from server.live.store import specs as spec_store
 from server.live.store.proven import ShapeCount
-from server.memory.api.models_learnings import LearningsReviewInput
-from server.memory.app import definition_drafts, definition_review, learnings
+from server.memory.api.models_learnings import LearningsListInput, LearningsReviewInput
+from server.memory.app import after_write, definition_drafts, definition_review, learnings, query
 from server.memory.domain.definitions import LIVE_OPERATION_DRAFT_KIND
+from server.memory.domain.read_receipts import MEMORY
 from server.observability import audit
 from server.observability.budget_shape import budget_shape_var, current_budget_shape
 from server.observability.budgets import declared_budget_ms
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.definition_queue_fake import install
+from tests.unit.receipt_fakes import captured_inserts
 from tests.unit.test_live_promotion_pass import SHAPE, example
 from tests.unit.test_live_sources import Store, store  # noqa: F401 — fixture reuse
 from tests.unit.test_live_spec_ops import (  # noqa: F401 — fixture reuse
@@ -377,6 +380,44 @@ async def test_the_listed_hash_is_the_one_the_approval_takes(world: World) -> No
     world.records = []
     assert await proven.served_drafts("acme", "team", [world.draft()]) == {}
     assert world.noted[-1] == ("learnings.list", "acme", "team", [])
+
+
+@pytest.fixture
+def receipts(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    """Read receipts on and every live replica able to erase them: the rows of each
+    insert."""
+    yield from captured_inserts(monkeypatch)
+
+
+async def test_the_list_receipts_the_record_it_serves_golden_parameters_from(
+    world: World, receipts: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `learnings.list`, as registered, serves a person's kept values as a
+    draft's golden parameters with no read receipt or exposure entry naming the record
+    they come from, or with one naming a record it did not serve them from."""
+    await _ready(world)
+    for version, record in enumerate(world.records, 1):
+        record.version = version
+    exposed: list[tuple[str, list[str]]] = []
+
+    async def pending(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [world.draft()]
+
+    monkeypatch.setattr(learnings.learnings_repo, "list_by_status", pending)
+    monkeypatch.setattr(proven, "note_shared_served", query.note_shared_served)
+    monkeypatch.setattr(
+        query, "_record_read_exposure", lambda op, _identity, keys: exposed.append((op, keys))
+    )
+    handler = OPERATIONS_BY_NAME["learnings.list"].handler
+    out = await handler(LearningsListInput(org="acme", namespace="team"))
+    await after_write.drain()
+    [listed] = out.rows
+    assert listed.proposed_value["golden_params"] == {"p1": "checkout"}
+    key = f"proven_query:events:{SHAPE}:b"
+    assert [
+        (r["kind"], r["namespace"], r["item_key"], r["version"]) for b in receipts for r in b
+    ] == [(MEMORY, "team", key, 2)]
+    assert exposed == [("learnings.list", [key])]
 
 
 async def test_a_record_whose_head_is_in_the_shadow_gives_no_golden_parameters(
@@ -709,12 +750,61 @@ async def test_an_erasure_that_begins_while_the_spec_is_set_withdraws_it(
     with pytest.raises(ErasureRunningError):
         await learnings.handle_learnings_review(_review(world))
     digest = _digest(_with_operation(world))
-    head = world.store.rows[-1]
+    _assert_withdrawn(world, digest)
+    assert [event for event, _ in world.audited] == [
+        "live.source.set_spec",
+        "live.source.spec_withdrawn",
+    ]
+    assert world.audited[-1][1] == {
+        "org": "acme",
+        "namespace": "team",
+        "name": "events",
+        "digest": digest,
+        "state": "retired",
+        "reason": "ERASURE_RUNNING",
+    }
+
+
+def _assert_withdrawn(w: World, digest: str) -> None:
+    """The spec `digest` is retired unapproved, its operation's golden parameters emptied,
+    and the draft is pending."""
+    head = w.store.rows[-1]
     assert (head["active_spec"], head["pending_spec"]) == (DIGEST, "")
-    states = [r["state"] for r in world.store.specs if r["spec_digest"] == digest]
-    assert states and states[-1] == "retired"
-    assert world.checked == [] and [event for event, _ in world.audited] == ["live.source.set_spec"]
-    assert world.draft()["status"] == "pending"
+    stored = [r for r in w.store.specs if r["spec_digest"] == digest]
+    assert stored and stored[-1]["state"] == "retired"
+    [*_, operation] = [r for r in stored if r["operation"] == OP]
+    assert (operation["state"], json.loads(operation["definition"])["golden_params"]) == (
+        "retired",
+        {},
+    )
+    assert w.checked == [] and w.draft()["status"] == "pending"
+
+
+async def test_a_spec_a_withdrawal_left_pending_is_withdrawn_by_the_next_refusal(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a spec whose withdrawal could not be written stays pending, for the Live
+    tab to approve, once a later approval of the draft is refused before it sets a spec."""
+    await _ready(world)
+    monkeypatch.setattr(gaps, "erasure_since", _writer_erased_after(2))
+    withdraw = proven._withdraw
+
+    async def busy(*_: Any) -> None:
+        raise OverloadedError("live sources are being changed", retry_after_s=1)
+
+    monkeypatch.setattr(proven, "_withdraw", busy)
+    with pytest.raises(OverloadedError):
+        await learnings.handle_learnings_review(_review(world))
+    digest = _digest(_with_operation(world))
+    assert world.store.rows[-1]["pending_spec"] == digest
+    monkeypatch.setattr(proven, "_withdraw", withdraw)
+    with pytest.raises(ErasureRunningError):
+        await learnings.handle_learnings_review(_review(world))
+    _assert_withdrawn(world, digest)
+    assert [event for event, _ in world.audited] == [
+        "live.source.set_spec",
+        "live.source.spec_withdrawn",
+    ]
 
 
 async def test_a_withdrawal_leaves_a_spec_set_since_by_another_write(

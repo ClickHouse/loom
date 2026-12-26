@@ -259,15 +259,19 @@ calls the live source's `set_spec` with the active spec plus the operation, then
 Live tab, with the admin as the actor. The record is read through the namespace's
 ordinary memory read. The approval is refused while an erasure of the record's writer is
 unfinished or has finished since that read: it asks before `set_spec` and again once the
-spec is stored, and a spec it set when the second answer refuses is withdrawn, its rows
-retired as a replaced spec's are, rather than approved. So a spec is approved only with
-values stored before any erasure of their writer began; from then on they are spec
-content, which no user erasure reaches. A spec pending under another digest refuses
-rather than being replaced; the candidate's own pending spec is approved without a second
-`set_spec`, or set again when a newer record changed its golden parameters, and an
-operation already active needs no write. The review then marks the candidate promoted
-only while the active spec still holds the operation. Any refusal leaves the candidate
-pending. `destination` is refused.
+spec is stored. On a refusal the candidate's own pending spec, one this approval set
+included, is withdrawn rather than approved: its rows are retired with the operation's
+golden parameters emptied, and a `live.source.spec_withdrawn` audit row names its digest,
+with the admin as the actor. A withdrawal that cannot be written answers its own
+retryable refusal and leaves the spec pending with the values, approvable on the Live
+tab, until an approval of the candidate refused for the same erasure withdraws it. So
+the review approves a spec only with values stored before any erasure of their writer
+began; from then on they are spec content, which no user erasure reaches. A spec pending
+under another digest refuses rather than being replaced; the candidate's own pending
+spec is approved without a second `set_spec`, or set again when a newer record changed
+its golden parameters, and an operation already active needs no write. The review then
+marks the candidate promoted only while the active spec still holds the operation. Any
+refusal leaves the candidate pending. `destination` is refused.
 
 After approval the operation is spec content the approving admin read and approved, in
 `loom.live_specs`, its golden parameters included; the candidate follows the learnings

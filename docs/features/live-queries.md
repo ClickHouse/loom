@@ -802,9 +802,10 @@ that hash as `approved_sha256`, or
 to the source's active spec, unchanged otherwise, with those golden parameters, and
 approves the new spec as an approval on the Live tab does: its golden check runs, up to
 60 s. The spec's set and approval each write the audit row of `live.source.set_spec`
-and `live.source.approve`, with the admin as the actor. The operation is then called by
-its address like any other, by every reader of the namespace. The Python and TypeScript
-SDKs wait 120 s for `learnings.review`.
+and `live.source.approve`, and a withdrawal (below) a `live.source.spec_withdrawn` row,
+with the admin as the actor. The operation is then called by its address like any other,
+by every reader of the namespace. The Python and TypeScript SDKs wait 120 s for
+`learnings.review`.
 
 An approval leaves the draft pending when it cannot finish:
 
@@ -814,9 +815,9 @@ An approval leaves the draft pending when it cannot finish:
 - no record of the shape that the admin can read remains to take golden parameters from;
   the draft is then listed with no hash and no `golden_params`;
 - an erasure of the person who wrote the record the golden parameters come from is
-  running, a retryable refusal, also when it begins while the approval sets the spec,
-  which is then withdrawn: once it has removed their records, the list shows another
-  record's values and hash;
+  running, a retryable refusal, also when it begins while the approval sets the spec:
+  the draft's own pending spec is then withdrawn, keeping none of the values. Once the
+  erasure has removed their records, the list shows another record's values and hash;
 - `approved_sha256` is missing or is not the listed hash, as when a newer record changed
   the golden parameters since the list: a 409 `PRECONDITION_FAILED`, and listing the
   draft again shows the new values and hash;

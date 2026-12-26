@@ -374,7 +374,7 @@ async def _approve_operation(input: LearningsReviewInput) -> None:
     """Approve a proposed live operation into its live source's spec, before the review's
     private claim and writer fence: the approval runs the golden check, which outlasts
     both, under a claim of its own sized from that check's bound. A draft another review
-    decided or removed meanwhile is left to the review, which answers for it."""
+    promoted or removed meanwhile is left to the review, which answers for it."""
     from server.core import leases
     from server.core.errors import OverloadedError
     from server.live.app.proven import approve_draft, draft_claim_ttl_s
