@@ -22004,6 +22004,20 @@ in ClickHouse as before.
      walks an index beside N's writes, and N-1's build could see a key row only from N's
      write path or N's build, whose gates those unit tests check.
 
+904. **A namespace's decision sample** (`loom.decision_strata`, migration
+     `451_decision_strata.sql`; `DECISION_STRATA_MIGRATION`): N-1's erasure saga and
+     privacy purge have no step for the table. So `knowledge.suites.decision_sample`
+     answers `draw` and `close` with 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30), before any statement and writing nothing, until
+     `machines.fleet_at` says every live process runs migration 451; `get` only reads and
+     answers throughout. N-1 serves no such op and answers `UNKNOWN_OP`. A row expires by
+     its TTL 180 days after its task's draw. Before a rollback, delete the table's rows,
+     then delete again once every N process has exited and the send bound
+     (`rmt_carry.send_bound_s`) has passed since the last one exited
+     ([decision strata](../features/memory/decision-strata.md)).
+     `tests/unit/test_decision_strata_draw.py` checks the gate; the mixed-version gate
+     does not.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

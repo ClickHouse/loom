@@ -63,6 +63,7 @@ from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_covering as knowledge_covering
+from server.knowledge.api import ops_decision_strata as knowledge_decision_strata
 from server.knowledge.api import ops_drafts as knowledge_drafts
 from server.knowledge.api import ops_findings as knowledge_findings
 from server.knowledge.api import ops_gaps as knowledge_gaps
@@ -221,6 +222,7 @@ _OPERATION_MODULES = (
     skills,
     stewardship,
     knowledge_suites,
+    knowledge_decision_strata,
     knowledge_vector_search,
     knowledge_grep,
     knowledge_covering,

@@ -423,6 +423,10 @@ EXEMPT: dict[str, str] = {
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
             "knowledge.source.import_archive",
+            # A draw and a close pass the fleet gate first, which reads the heartbeats; a get
+            # reads the task's rows, ClickHouse's alone, then its items' document heads and
+            # decision records, Postgres's under its authority.
+            "knowledge.suites.decision_sample",
             "knowledge.suites.publish",
             # Its kinds gate reads the heartbeats, Postgres's under its authority, and an
             # unread fleet refuses.
