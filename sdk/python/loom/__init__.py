@@ -72,6 +72,7 @@ from loom.errors import (
 )
 from loom.publication import PartResult, Publication, PublicationError, PublicationSet
 from loom.push_session import (
+    PUSH_PROFILE_DIGEST,
     PushDocument,
     PushError,
     PushNotDue,
@@ -92,6 +93,7 @@ __all__ = [
     "INVALID_RESPONSE_CODE",
     "LOOM_TOOL_SPECS",
     "NETWORK_ERROR_CODE",
+    "PUSH_PROFILE_DIGEST",
     "ROLE_RANK",
     "WITHHELD_FOR_AUDIENCE",
     "Agent",

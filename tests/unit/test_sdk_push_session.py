@@ -18,10 +18,18 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, PushError, PushNotDue, PushResult, PushSession, PushTurnExpired
+from loom import (
+    PUSH_PROFILE_DIGEST,
+    Agent,
+    PushError,
+    PushNotDue,
+    PushResult,
+    PushSession,
+    PushTurnExpired,
+)
 from loom import push_session as push_module
 from loom.errors import NotAppliedError
-from loom.push_session import OBSERVATIONS_PER_COMMIT, PUSH_PROFILE_DIGEST, PushDocument
+from loom.push_session import OBSERVATIONS_PER_COMMIT, PushDocument
 
 
 class FakeTurn:
