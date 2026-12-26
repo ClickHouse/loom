@@ -22,7 +22,7 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   it waits `queued`;
 - 503 `rollout_incomplete` until every server reads the method slots, for a write, and
   for one that queues a graph until every server runs its index's migration
-  (`IndexSpec.migration`): a memory graph holds key rows.
+  (`IndexSpec.migration`): a memory graph holds key rows and is a scope's.
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row

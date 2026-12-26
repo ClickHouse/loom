@@ -397,7 +397,7 @@ async def admit(
     states: list[IndexState] = []
     with own_write_reads():
         for spec in specs:
-            states += await index_state.build_states(spec, ch=ch)
+            states += await index_state.budget_states(spec, ch=ch)
     wait = flights(s for s in states if org_registry.takes_work(s.org, working)).wait(build.org)
     return Admission(wait is None, wait is not None, wait)
 

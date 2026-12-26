@@ -9,8 +9,9 @@ refused, an index insert that spans more than 100 partitions, an index turned on
 state nobody could read or by a method row with no build row, a state statement while
 the index is turned off, an index row that does not carry its source row's `created_at`,
 an index insert that follows a state older than the wait for the publication's
-locks, and a key row written while a process below the key leg's migration is live,
-or of a key vector of another width.
+locks, a key row written while a process below the key leg's migration is live, or of
+a key vector of another width, and a write that leaves out the graph a process that
+builds namespaces whole serves while one is live.
 """
 
 from __future__ import annotations
@@ -82,6 +83,10 @@ class _CH:
         return [r for block in self.blocks.get(table, []) for r in block]
 
 
+# A `build` row's detail that names the model and the width.
+_BUILT = f'{{"model": "{MODEL}", "width": {WIDTH}, "reset": 1}}'
+
+
 def _state(
     namespace: str = "n", *, org_build: bool = True, scopes: tuple[str, ...] = ("private", "shared")
 ) -> list[dict[str, Any]]:
@@ -89,13 +94,12 @@ def _state(
     a build unit of its own (`MEMORY_INDEX.scopes`), naming the model and the width."""
     rows = [{"namespace": namespace, "slot": vi.METHOD, "value": vi.HNSW, "detail": "{}"}]
     if org_build:
-        detail = f'{{"model": "{MODEL}", "width": {WIDTH}, "reset": 1}}'
         rows += [
             {
                 "namespace": namespace,
                 "slot": vi.unit_slot(MEMORY_INDEX, vi.BUILD, scope),
                 "value": vi.READY,
-                "detail": detail,
+                "detail": _BUILT,
             }
             for scope in scopes
         ]
@@ -126,14 +130,19 @@ def _row(key: str = "k", **over: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def install(monkeypatch: pytest.MonkeyPatch):
-    def _install(ch: _CH, *, off: bool = False, key_leg: bool = False) -> _CH:
+    def _install(ch: _CH, *, off: bool = False, key_leg: bool = False, whole: bool = False) -> _CH:
         index_state.reset_cache()
         monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
         async def fleet() -> bool:
             return key_leg
 
+        async def whole_builds_live(spec: Any) -> bool:
+            assert spec is MEMORY_INDEX
+            return whole
+
         monkeypatch.setattr(repo, "key_leg", fleet)
+        monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
         monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0 if off else None)
 
         @asynccontextmanager
@@ -166,18 +175,51 @@ async def test_the_index_rows_go_in_before_the_documents(install: Any) -> None:
     assert {r["created_at"] for r in ch.rows("loom.memory_vectors")} == {CREATED}
 
 
-async def test_a_scope_gets_index_rows_by_its_own_build_alone(install: Any) -> None:
+@pytest.mark.parametrize("whole", [False, True], ids=["fleet-at-scopes", "whole-build-live"])
+async def test_a_scope_gets_index_rows_by_its_own_build_alone(
+    install: Any, monkeypatch: pytest.MonkeyPatch, whole: bool
+) -> None:
     """Each scope is a build unit of its own: a row of a scope whose own `build` row
     names no model and width takes no index row, whatever the namespace-wide `build`
     row a build of the release before wrote says, and the other scope's rows still
-    take theirs."""
-    state = _state(scopes=("private",))
+    take theirs. While a process of that release is live, the scope takes the
+    namespace-wide row's target instead, the graph that process serves for it."""
+    monkeypatch.setattr(refusals, "assert_shared_publication", lambda *a, **k: None)
+    state = _state(scopes=("shared",))
     state.append({**state[1], "slot": vi.BUILD})
-    ch = install(_CH(state))
-    rows = [_row("k1"), _row("k2", scope="shared", agent="_shared", user_id="-")]
-    await inserts.insert_embedding_rows(rows, ch=ch)  # type: ignore[arg-type]
+    ch = install(_CH(state), whole=whole)
+    await inserts.insert_embedding_rows([_row("k1")], ch=ch)
+    await insert_shared_embedding(_row("k2", agent="_shared", scope="shared", user_id="-"), ch=ch)
 
-    assert [r["memory_key"] for r in ch.rows("loom.memory_vectors")] == ["k1"]
+    keys = [r["memory_key"] for r in ch.rows("loom.memory_vectors")]
+    assert keys == (["k1", "k2"] if whole else ["k2"])
+
+
+async def test_a_whole_namespace_build_takes_rows_of_both_scopes_while_live(
+    install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace with the namespace-wide `method` and `build` rows alone, as a build
+    that fills namespaces whole writes them: while such a process is live, both
+    scopes' rows go into its graph, each with its key row once the fleet runs the key
+    leg; once none is, neither does, and its walk copies them."""
+    monkeypatch.setattr(refusals, "assert_shared_publication", lambda *a, **k: None)
+    state = _state(scopes=())
+    state.append({**state[0], "slot": vi.BUILD, "value": vi.READY, "detail": _BUILT})
+    shared = {**_keyed("k2"), "scope": "shared", "agent": "_shared", "user_id": "-"}
+
+    async def write(whole: bool) -> list[tuple[str, str, str]]:
+        ch = install(_CH(state), key_leg=True, whole=whole)
+        await inserts.insert_embedding_rows([_keyed("k1")], ch=ch)
+        await insert_shared_embedding(shared, ch=ch)
+        return [(r["scope"], r["memory_key"], r["leg"]) for r in ch.rows("loom.memory_vectors")]
+
+    assert await write(True) == [
+        ("private", "k1", "value"),
+        ("private", "k1", "key"),
+        ("shared", "k2", "value"),
+        ("shared", "k2", "key"),
+    ]
+    assert await write(False) == []
 
 
 def _keyed(key: str = "k", width: int = WIDTH) -> dict[str, Any]:

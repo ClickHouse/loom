@@ -1157,7 +1157,7 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the state of
-    each scope's build unit, the build's walk of both legs over one scope's rows, counts
+    each scope's build unit and of each namespace's whole build, the build's walk of both legs over one scope's rows, counts
     and checks, the fill of the staging table, its parts, the graphs' mutation and its
     state, the swap, the reads of a stored vector's candidates of each leg, the read that
     loads the graphs, a search's candidates and the rows a dry run prices a graph by."""
@@ -1171,13 +1171,18 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The org's state as a write read it: the namespace has an index, so it takes one.
     S._cache[(MEMORY_INDEX, ORG)] = (
         math.inf,
-        S._State([{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8),
+        S._State(
+            MEMORY_INDEX, [{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8
+        ),
     )
     await S.request_purge(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     await S.request_purge_within(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     S.forget(MEMORY_INDEX, ORG)
     await S.graph_bytes_held(MEMORY_INDEX, ORG, NS, "private", ch=ch)
     await S.build_states(MEMORY_INDEX, ch=ch)
+    # The whole builds of a process below the scopes' migration, which the budget reads
+    # while one may be live (`S.budget_states`).
+    await ch.query_all(S.sql(MEMORY_INDEX).whole_build_states)
     await S.build_state(MEMORY_INDEX, ORG, NS, "private", ch=ch)
     await S.org_build_states(MEMORY_INDEX, ORG, ch=ch)
     await S.read_fill_wait(MEMORY_INDEX, ORG, [NS], ch=ch)

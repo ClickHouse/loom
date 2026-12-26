@@ -4,12 +4,16 @@ reset is the newer of its own and the namespace's, and every statement of its bu
 reads, fills and drops that scope's partitions. The state statements run on
 clickhouse-local against the table as schemas/schema.sql has it.
 
-A defect these fail on: a scope that serves or copies by the namespace-wide `build` row,
-a scope with no row of its own that does not follow the namespace's, a reset of one scope
-that rebuilds the other, a fill wait or a graph sum that misses a scope's build, a build
-statement that reads or drops the other scope's partitions, a pass that turns a unit
-off or sweeps while a process that builds namespaces whole is live, and a purge request
-left unwritten for a namespace whose only `method` row is a scope's.
+A defect these fail on: a scope that serves or copies by the namespace-wide `build` row
+once no process that builds namespaces whole is live, or leaves that process's graph
+without a write's rows while one is, a scope with no row of its own that does not
+follow the namespace's, a reset of one scope that rebuilds the other, a fill wait or a
+graph sum that misses a scope's build, a budget that leaves out that process's graphs
+and builds while one is live or counts them once none is, a build statement that
+reads or drops the other scope's partitions, a pass that turns a unit off or sweeps
+while such a process is live, a set of `ivf` over a scope's graph in place, a scope's
+slot named apart from the methods' name of it, and a purge request left unwritten for a
+namespace whose only `method` row is a scope's.
 """
 
 from __future__ import annotations
@@ -21,9 +25,12 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.domain import IndexSpec
 from server.erasure.store import steps_index_vectors
 from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -68,6 +75,14 @@ def test_a_scope_reads_its_own_method_else_the_namespaces_and_its_own_build_alon
         ("e", SHARED): vi.HNSW,
     }
     assert vi.build_targets(rows, MEMORY_INDEX) == {("n", PRIVATE): ("m", 4)}
+    # While a process that builds namespaces whole is live, an `hnsw` scope with no
+    # build row of its own takes the namespace-wide one's where the namespace-wide method
+    # says `hnsw`: that process's graph of the scope.
+    assert vi.build_targets(rows, MEMORY_INDEX, whole=True) == {
+        ("n", PRIVATE): ("m", 4),
+        ("m", PRIVATE): ("m", 4),
+        ("m", SHARED): ("m", 4),
+    }
     assert vi.indexed_namespaces(rows, MEMORY_INDEX) == {"n", "m", "e"}
     # A spec with no scopes is one unit a namespace, under the bare slots.
     assert vi.unit_methods(rows) == {("n", ""): "exact", ("m", ""): vi.HNSW, ("e", ""): vi.HNSW}
@@ -138,7 +153,7 @@ def test_a_scopes_graph_and_fill_are_read_as_its_own(tmp_path: Path) -> None:
     ch.put("n", _slot(vi.BUILD, SHARED), vi.READY, json.dumps({vi.GRAPH_BYTES: 50}))
 
     def held(scope: str) -> tuple[int, int, int]:
-        (row,) = ch.run(S.graph_bytes_held, org="o", ns="n", scope=scope)
+        (row,) = ch.run(S.graph_bytes_held, org="o", ns="n", scope=scope, whole=False)
         return int(row["deployment"]), int(row["org_bytes"]), int(row["namespace_bytes"])
 
     assert held(PRIVATE) == (30, 30, 30)
@@ -288,7 +303,7 @@ async def test_no_unit_is_turned_off_or_swept_while_a_whole_namespace_build_is_l
         return [off]
 
     async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
-        assert migration == MEMORY_INDEX.migration
+        assert migration == MEMORY_INDEX.scopes_migration
         return 0, live
 
     async def turn_off(plane: Any, state: vi.IndexState) -> str:
@@ -320,17 +335,13 @@ async def test_no_unit_is_turned_off_or_swept_while_a_whole_namespace_build_is_l
 def test_a_scopes_build_keeps_the_graph_it_replaces_serving() -> None:
     """A scope's build row that keeps the graph it replaces serving is read so for that
     scope's searches; a scoped row of a class built by no unit is never parsed."""
-    from server.core.vectors.index import methods
-
     detail = json.dumps({vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 10}})
     rows = [
         _row("n", _slot(vi.METHOD, PRIVATE), vi.HNSW),
         _row("n", _slot(vi.BUILD, PRIVATE), vi.BUILDING, detail),
         _row("n", "build/code/repo", vi.BUILDING, detail),
     ]
-    read = index_state._State(
-        rows, frozenset({"n"}), 0, index_state.unit_slots(MEMORY_INDEX, vi.BUILD)
-    )
+    read = index_state._State(MEMORY_INDEX, rows, frozenset({"n"}), 0)
     assert read.values.serving_graphs == {("n", _slot(vi.BUILD, PRIVATE))}
     private = methods.method_from(read.values, "n", "memory", PRIVATE)
     assert (private.serving, private.phase, private.reason) == (vi.HNSW, "building", None)
@@ -346,7 +357,7 @@ async def test_a_purge_request_is_written_for_a_namespace_with_a_scopes_method_r
         _row("b", vi.METHOD, vi.HNSW),
         _row("c", _slot(vi.BUILD, SHARED), vi.OFF),
     ]
-    state = index_state._State(rows, vi.indexed_namespaces(rows, MEMORY_INDEX), 0)
+    state = index_state._State(MEMORY_INDEX, rows, vi.indexed_namespaces(rows, MEMORY_INDEX), 0)
 
     async def cached(spec: Any, org: str, *, fresh: bool = False) -> index_state._State:
         return state
@@ -354,3 +365,116 @@ async def test_a_purge_request_is_written_for_a_namespace_with_a_scopes_method_r
     monkeypatch.setattr(index_state, "_state", cached)
     purges = {ns: await index_state._has_method(MEMORY_INDEX, "o", ns) for ns in "abc"}
     assert purges == {"a": True, "b": True, "c": False}
+
+
+def test_a_scopes_slot_is_the_one_the_methods_name() -> None:
+    """A build unit's rows and the methods' rows of the same scope are one name, and the
+    build state's statement builds them from the same prefix."""
+    for kind in (vi.METHOD, vi.BUILD, vi.RESET):
+        for scope in MEMORY_INDEX.scopes:
+            assert _slot(kind, scope) == methods.slot(kind, "memory", scope)
+            assert f"concat('{vi.scope_prefix(kind, 'memory')}', scope)" in S.build_states
+        assert _slot(kind) == methods.slot(kind, "memory")
+
+
+def test_ivf_waits_for_a_scopes_own_graph_to_drop() -> None:
+    """A memory scope's partitions hold its graph while its own method, or with none the
+    namespace's, is not `ivf` and its own `build` row is not `off`: the namespace-wide
+    `build` row says nothing of them."""
+    values = {
+        ("n", _slot(vi.METHOD, PRIVATE)): "exact",
+        ("n", _slot(vi.BUILD, PRIVATE)): vi.READY,
+        ("n", vi.METHOD): vi.HNSW,
+        ("n", vi.BUILD): vi.OFF,
+        ("n", _slot(vi.BUILD, SHARED)): vi.OFF,
+    }
+
+    def in_place(scope: str) -> bool:
+        return methods._graph_in_place(values, "n", "memory", scope, MEMORY_INDEX)
+
+    assert (in_place(PRIVATE), in_place(SHARED)) == (True, False)
+    values["n", _slot(vi.BUILD, PRIVATE)] = vi.OFF
+    values["n", _slot(vi.BUILD, SHARED)] = vi.READY
+    assert (in_place(PRIVATE), in_place(SHARED)) == (False, True)
+    # The namespace-wide scope of documents reads the bare rows, as before.
+    assert methods._graph_in_place({("n", vi.METHOD): vi.HNSW}, "n", "documents", "", MEMORY_INDEX)
+
+
+@pytest.mark.parametrize(
+    ("fleet", "live"), [(True, False), (False, True), (None, False)], ids=["at", "below", "unread"]
+)
+async def test_a_whole_namespace_build_is_live_by_the_fleet_of_the_scopes_migration(
+    monkeypatch: pytest.MonkeyPatch, fleet: bool | None, live: bool
+) -> None:
+    """A fleet read below the migration from which scopes build apart holds a process
+    that builds namespaces whole; one at it, or one that cannot be read, holds none, so a
+    stale namespace-wide `build` row never counts for a fleet that left that build. A
+    spec whose scopes always built apart reads no fleet."""
+    instances._fleet.clear()
+    asked: list[int] = []
+
+    async def fleet_state(_ch: Any, migration: int) -> bool | None:
+        asked.append(migration)
+        return fleet
+
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    assert await index_state.whole_builds_live(MEMORY_INDEX) is live
+    assert asked == [MEMORY_INDEX.scopes_migration]
+    assert await index_state.whole_builds_live(replace(MEMORY_INDEX, scopes_migration=0)) is False
+    assert asked == [MEMORY_INDEX.scopes_migration]
+    instances._fleet.clear()
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["whole-live", "fleet-at-scopes"])
+async def test_the_budget_counts_a_whole_namespace_build_while_it_may_be_live(
+    monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    """The budget's states of the memory index are its units', and while a process that
+    builds namespaces whole is live, each namespace's whole build as a unit of scope
+    '' beside them: the graph that process loads and its build in flight."""
+    unit = {"org": "o", "namespace": "n", "scope": PRIVATE, "method": vi.HNSW}
+    whole = {"org": "o", "namespace": "n", "method": vi.HNSW, "build": vi.READY}
+    asked: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+            asked.append(sql)
+            return [whole] if sql == S.whole_build_states else [unit]
+
+    async def whole_builds_live(spec: IndexSpec) -> bool:
+        return live
+
+    monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
+    states = await index_state.budget_states(MEMORY_INDEX, ch=_CH())  # type: ignore[arg-type]
+    units = [(s.namespace, s.scope, s.build) for s in states]
+    if live:
+        assert units == [("n", PRIVATE, ""), ("n", "", vi.READY)]
+        assert asked == [S.build_states, S.whole_build_states]
+    else:
+        assert units == [("n", PRIVATE, "")]
+        assert asked == [S.build_states]
+
+
+@needs_clickhouse
+def test_the_graph_sums_count_a_whole_namespace_graph_only_while_asked(tmp_path: Path) -> None:
+    """The namespace-wide `build` row's graph, of a namespace whose namespace-wide method
+    is `hnsw`, counts as a unit of scope '' in the deployment's and the org's sums with
+    `whole` alone, never in a scope's own; the statement of the whole builds reads it as
+    one unit of scope ''."""
+    ch = _Local(tmp_path)
+    ch.put("n", vi.METHOD, vi.HNSW)
+    ch.put("n", vi.BUILD, vi.READY, json.dumps({vi.GRAPH_BYTES: 70}))
+    ch.put("n", _slot(vi.METHOD, PRIVATE), vi.HNSW)
+    ch.put("n", _slot(vi.BUILD, PRIVATE), vi.READY, DETAIL)
+
+    def held(whole: bool) -> tuple[int, int, int]:
+        (row,) = ch.run(S.graph_bytes_held, org="o", ns="n", scope=PRIVATE, whole=whole)
+        return int(row["deployment"]), int(row["org_bytes"]), int(row["namespace_bytes"])
+
+    assert held(False) == (30, 30, 30)
+    assert held(True) == (100, 100, 30)
+    whole = [vi.index_state(r) for r in ch.run(S.whole_build_states)]
+    assert [(s.namespace, s.scope, s.method, s.build) for s in whole] == [
+        ("n", "", vi.HNSW, vi.READY)
+    ]

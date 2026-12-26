@@ -38,10 +38,12 @@ from server.memory.domain.temporal_sql import served_statuses
 KEY_LEG_MIGRATION: Final = 450
 # The migration from which each scope of a namespace is a build unit of its own, with its
 # own `build` row and partitions (`IndexSpec.scopes`). A process below it builds the
-# namespace whole under the namespace's `build` row, which this build does not read, so it
+# namespace whole under the namespace's `build` row, which no scope's build reads, so it
 # is the index's migration and its staging gate: no scope's build begins, moves on, is
 # turned off or swept while one is live, and the first pass after it builds each scope's
-# graph from its own rows. A set of `hnsw` for one scope waits for it too.
+# graph from its own rows. A memory set that queues a graph waits for it too. While one
+# is live, a write also copies its rows into the graph that process serves, and the
+# budget counts that graph (`IndexSpec.scopes_migration`).
 # tests/unit/test_schema_baseline.py ties it to the file.
 SCOPE_BUILD_MIGRATION: Final = 454
 
@@ -54,6 +56,7 @@ MEMORY_INDEX: Final = IndexSpec(
     staging_migration=SCOPE_BUILD_MIGRATION,  # tests/unit/test_vector_staging_structure.py
     scopes=MEMORY_SCOPES,
     scope_class="memory",
+    scopes_migration=SCOPE_BUILD_MIGRATION,
 )
 
 # Every index of the deployment. Their graphs share ClickHouse's vector index cache, so

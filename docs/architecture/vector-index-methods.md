@@ -125,10 +125,12 @@ A build below migration 454 builds a namespace's graph whole, under the namespac
 and its staging gate (`SCOPE_BUILD_MIGRATION`): while a process below it is live, no
 scope's build begins or moves on, and no scope is turned off or swept, since a scope's
 build would take the older build's partitions for leftovers of its own and drop them; a
-set of `hnsw` on a memory scope waits for it too ([rolling upgrades rule
-906](rolling-upgrades.md#the-rules)). Once none is live, each scope whose method is
-`hnsw` builds its own graph from an empty partition, and its searches scan until that
-graph is ready.
+memory set that queues a graph waits for it too ([rolling upgrades rule
+906](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
+scope with no `build` row of its own into the graph the older build serves for it, by
+the namespace-wide `build` row, and the budget counts that graph and that build. Once
+none is live, each scope whose method is `hnsw` builds its own graph from an
+empty partition, and its searches scan until that graph is ready.
 
 The `chunks` scope is the namespace's memory chunks in `memory_chunks`. Its `configured`
 is the first of `hnsw`, `ivf`, `codes_first` and `exact` that either memory scope is
@@ -192,7 +194,7 @@ and writes nothing on a refusal:
 | 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                          |
 | 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read; for `ivf` also, the namespace's graph is still in place (below) |
 | 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                      |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows (a write only)                                                                                                                                                           |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one from which each scope builds apart (a write only)                                                                                                                                               |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it

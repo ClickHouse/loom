@@ -394,10 +394,12 @@ and `shared`, has a graph of its own, built under its own state rows
 `knowledge.vector_search_set`, `--class memory` and `--scope private` or `--scope
 shared`. While a process below the migration is live, this build builds, moves in,
 turns off and drops no memory graph, its searches scan every memory scope, and a memory
-`hnsw` set answers `rollout_incomplete`. Once none is live, every memory graph is built
-again per scope, and a scope's searches scan until its graph is ready. A namespace-wide
-memory `method` row written before stays the method of each scope with no row of its
-own; no set writes that row any more.
+set that queues a graph answers `rollout_incomplete`. Its writes still copy each
+memory's index row into the graph the previous build serves for the namespace, and its
+memory budget counts that graph and that build. Once none is live, every memory graph
+is built again per scope, and a scope's searches scan until its graph is ready. A
+namespace-wide memory `method` row written before stays the method of each scope with no
+row of its own; no set writes that row any more.
 
 While the previous build serves beside this one:
 
@@ -3473,8 +3475,8 @@ runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
 Before rolling back to a build below migration 454, which builds each namespace's memory
-graph whole under the namespace-wide `method` and `build` rows and reads no scope's own
-row, write a `reset` over every memory namespace once only the previous build serves.
+graph whole under the namespace-wide `method` and `build` rows and builds none for a
+scope's own row, write a `reset` over every memory namespace once only the previous build serves.
 That build then builds each graph again from an empty partition, and its searches scan
 until it is ready: this build built and dropped the partitions per scope, which the
 namespace-wide `build` row vouches for none of
@@ -3488,9 +3490,9 @@ FROM loom.memory_vector_state FINAL
 GROUP BY org, namespace
 ```
 
-The previous build ranks a memory scope by the namespace-wide `method` row alone, so it
-scans a namespace whose graphs were set only per scope. The scope rows stay, and this
-build reads them again after a roll forward.
+The previous build builds a graph by the namespace-wide `method` row alone, so it scans
+a scope whose own row alone names `hnsw`. The scope rows stay, and this build reads them
+again after a roll forward.
 
 Before rolling back to a build whose index builds drop a graph only for a `method` row
 that says `brute_force`, wait until the first query below answers no row. Each namespace

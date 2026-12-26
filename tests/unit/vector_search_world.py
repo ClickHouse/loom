@@ -112,7 +112,7 @@ class World:
         now = time.monotonic()
         index_state._cache[(DOCUMENT_INDEX, ORG)] = (
             math.inf,
-            index_state._State([], frozenset({NS}), WIDTH),
+            index_state._State(DOCUMENT_INDEX, [], frozenset({NS}), WIDTH),
         )
         index_state._fleet[DOCUMENT_INDEX] = (now, 10**12)
         index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(

@@ -55,7 +55,7 @@ import logging
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -96,6 +96,7 @@ from server.core.vectors.index.domain import (
     by_upgrade,
     index_state,
     keeps_old_graph,
+    scope_prefix,
     slot_value,
     unit_slot,
     writable_slot,
@@ -259,10 +260,15 @@ class StateSql(NamedTuple):
     build_states: str
     build_state: str
     org_build_states: str
+    # `build_states` of the build a process below `IndexSpec.scopes_migration` runs, which
+    # fills each namespace whole under the namespace-wide rows: one row of scope '' per
+    # namespace of the deployment (`budget_states`).
+    whole_build_states: str
     # The graph bytes the builds recorded for the indexes a search may load (of a
-    # namespace whose method is `hnsw`, ready, or ready once and catching up), summed
-    # over the deployment, over the org `{org}` and over its namespace `{ns}`: a caller
-    # that weighs the memory budget reads three sums and no namespace's row.
+    # build unit whose method is `hnsw`, ready, or ready once and catching up), summed
+    # over the deployment, over the org `{org}` and over its namespace `{ns}`, or that
+    # namespace's `{scope}` of a spec with scopes: a caller that weighs the memory budget
+    # reads three sums and no namespace's row.
     graph_bytes_held: str
     # A `build` row, in the layers of `write_layered_sql`.
     write_build: str
@@ -328,7 +334,10 @@ def build_state_sql(spec: IndexSpec) -> str:
             "GROUP BY org, namespace ORDER BY org, namespace"
         )
     scopes = ", ".join(f"'{scope}'" for scope in spec.scopes)
-    own = {kind: f"concat('{kind}/{spec.scope_class}/', scope)" for kind in (METHOD, RESET, BUILD)}
+    own = {
+        kind: f"concat('{scope_prefix(kind, spec.scope_class)}', scope)"
+        for kind in (METHOD, RESET, BUILD)
+    }
     kinds = ", ".join(f"slot = {own[kind]}, '{kind}'" for kind in own)
     shared = ", ".join(f"'{kind}'" for kind in (METHOD, RESET, PURGE, PURGE_DUE))
     return (
@@ -348,9 +357,18 @@ def build_state_sql(spec: IndexSpec) -> str:
     )
 
 
+def _whole_build_state_sql(spec: IndexSpec) -> str:
+    """`build_state_sql` of the build that fills the spec's namespaces whole under the
+    namespace-wide rows, one row of scope '' per namespace: a process below
+    `IndexSpec.scopes_migration` runs it. The spec's own for a spec with no scopes."""
+    return build_state_sql(replace(spec, scopes=()))
+
+
 def _graph_bytes_held_sql(spec: IndexSpec) -> str:
     """`StateSql.graph_bytes_held`. Of a spec with scopes, the units' rows of
-    `build_state_sql`, the unit's own sum under `namespace_bytes`."""
+    `build_state_sql`, the unit's own sum under `namespace_bytes`, and with `{whole}`
+    (`whole_builds_live`) each namespace's whole build as a unit of scope ''
+    (`_whole_build_state_sql`)."""
     t = spec.state_table
     sums = "SELECT sum(bytes) AS deployment, sumIf(bytes, org = {org:String}) AS org_bytes, "
     if not spec.scopes:
@@ -367,13 +385,17 @@ def _graph_bytes_held_sql(spec: IndexSpec) -> str:
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}'))"
         )
     keeps = _keeps_old_graph_sql("build", "build_detail")
+    units = build_state_sql(spec).replace("<where>", "")
+    whole = _whole_build_state_sql(spec).replace("<where>", " WHERE {whole:Bool}")
     return (
         sums + "sumIf(bytes, org = {org:String} AND namespace = {ns:String} AND scope = "
         "{scope:String}) AS namespace_bytes "
         f"FROM (SELECT org, namespace, scope, if({keeps}, "
         f"JSONExtractUInt(build_detail, '{GRAPH}', '{GRAPH_BYTES}'), "
         f"JSONExtractUInt(build_detail, '{GRAPH_BYTES}')) AS bytes "
-        f"FROM ({build_state_sql(spec).replace('<where>', '')}) "
+        f"FROM (SELECT org, namespace, scope, method, build, build_detail FROM ({units}) "
+        f"UNION ALL SELECT org, namespace, '' AS scope, method, build, build_detail "
+        f"FROM ({whole})) "
         f"WHERE method = '{HNSW}' AND (build = '{READY}' OR JSONHas(build_detail, '{READY_AT}') "
         f"OR {keeps}))"
     )
@@ -444,6 +466,7 @@ def sql(spec: IndexSpec) -> StateSql:
             "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
         ),
         org_build_states=build_state.replace("<where>", " WHERE org = {org:String}"),
+        whole_build_states=_whole_build_state_sql(spec).replace("<where>", ""),
         graph_bytes_held=_graph_bytes_held_sql(spec),
         write_build=write_layered_sql(t, BUILD),
         write_purge=(
@@ -575,6 +598,19 @@ async def build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[
     return [index_state(row) for row in rows]
 
 
+async def budget_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
+    """What the budget weighs of the spec's builds: `build_states`, and while a process
+    that builds the namespaces whole is live (`whole_builds_live`), that build of
+    each namespace, as a unit of scope '', so the graph it loads and its build in flight
+    count beside this build's units. Never a build's turns: no unit of scope '' is one
+    of a spec with scopes."""
+    states = await build_states(spec, ch=ch)
+    if await whole_builds_live(spec):
+        rows = await (ch or _default_client()).query_all(sql(spec).whole_build_states)
+        states += map(index_state, rows)
+    return states
+
+
 async def build_state(
     spec: IndexSpec, org: str, namespace: str, scope: str = "", *, ch: _CHClient | None = None
 ) -> IndexState:
@@ -607,10 +643,14 @@ async def graph_bytes_held(
     """The graph bytes the builds recorded for the spec's indexes that a search may
     load (of a build unit whose method is `hnsw`, ready, or ready once and catching up):
     of the deployment, whose graphs of every org share ClickHouse's index cache, of
-    `org`, and of its build unit `namespace`, or its `scope` of a spec with scopes."""
+    `org`, and of its build unit `namespace`, or its `scope` of a spec with scopes. While
+    a process that builds the namespaces whole is live (`whole_builds_live`), the
+    graph each namespace's whole build keeps counts too, as a unit of scope ''."""
     if in_postgres(spec):
         return await pg_state.graph_bytes_held(org, namespace)
-    params = {"org": org, "ns": namespace} | ({"scope": scope} if spec.scopes else {})
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if spec.scopes:
+        params |= {"scope": scope, "whole": await whole_builds_live(spec)}
     row = await (ch or _default_client()).query_one(sql(spec).graph_bytes_held, params) or {}
     return HeldBytes(
         int(row.get("deployment") or 0),
@@ -637,18 +677,14 @@ async def write_build(
     held row named in `keep`, with ClickHouse's clock under each key of `stamp`. A
     derived shadow keeps no index state (`_refuse_shadow`)."""
     _refuse_shadow(namespace)
-    slot = unit_slot(spec, BUILD, scope)
-    if in_postgres(spec) and scope:
-        await pg_state.write_slot(
-            org, namespace, slot, value, detail=detail, keep=keep, stamp=stamp, actor=actor
-        )
-        return
     if in_postgres(spec):
         await pg_state.write_build(
             org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
         )
         return
-    statement = sql(spec).write_build if not scope else _write_slot_sql(spec.state_table, slot)
+    statement = sql(spec).write_build
+    if scope:
+        statement = _write_slot_sql(spec.state_table, unit_slot(spec, BUILD, scope))
     await (ch or _default_client()).execute(
         statement,
         params={
@@ -892,18 +928,29 @@ class SlotValues(dict[tuple[str, str], str]):
 class _State:
     """What one read of an org's state holds."""
 
+    spec: IndexSpec
     rows: list[dict[str, Any]]
     indexed: frozenset[str]  # the namespaces with a build unit whose method is `hnsw`
     width: int  # the declared index's vector width; 0 with no such namespace or index
-    # The `build` rows of the spec's build units (`unit_slots`).
-    builds: tuple[str, ...] = (BUILD,)
 
     @functools.cached_property
     def values(self) -> SlotValues:
         """The value of each `(namespace, slot)` as this release reads it
         (`SlotValues`), built at the first lookup of this read: a caller on a request's
         path asks for its own namespaces and walks no row of the org."""
-        return SlotValues.of_rows(self.rows, self.builds)
+        return SlotValues.of_rows(self.rows, unit_slots(self.spec, BUILD))
+
+    @functools.cached_property
+    def targets(self) -> dict[tuple[str, str], tuple[str, int]]:
+        """The model and width each build unit takes index rows of (`build_targets`),
+        built at the first write of this read: none where no unit's method is `hnsw`."""
+        return build_targets(self.rows, self.spec) if self.indexed else {}
+
+    @functools.cached_property
+    def whole_targets(self) -> dict[tuple[str, str], tuple[str, int]]:
+        """`targets` while a process that builds namespaces whole is live: a unit with
+        none of its own takes the namespace-wide `build` row's (`build_targets`)."""
+        return build_targets(self.rows, self.spec, whole=True) if self.indexed else {}
 
     @functools.cached_property
     def by_namespace(self) -> dict[str, dict[str, str]]:
@@ -990,7 +1037,7 @@ async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
         rows = await read_state(spec, org)
     indexed = indexed_in(rows, spec)
     width = await declared_width(spec) if indexed else 0
-    state = _State(rows, indexed, width, unit_slots(spec, BUILD))
+    state = _State(spec, rows, indexed, width)
     if _forgets.get((spec, org)) == forgets:
         _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state
@@ -1065,14 +1112,34 @@ async def indexed_namespaces(spec: IndexSpec, org: str) -> frozenset[str]:
     return frozenset() if state is None else state.indexed
 
 
-async def index_targets(spec: IndexSpec, org: str) -> dict[tuple[str, str], tuple[str, int]]:
+async def index_targets(
+    spec: IndexSpec, org: str, *, whole: bool = False
+) -> dict[tuple[str, str], tuple[str, int]]:
     """The model and width each build unit of `org`, (namespace, scope), takes index rows
-    of, from its build row (`build_targets`); none when the state is unreadable or the
-    index is turned off for the deployment, and no statement at all in that last case."""
+    of, from its build row, and with `whole` (`whole_builds_live`) from the
+    namespace-wide one where it has none (`_State.targets`, `_State.whole_targets`),
+    worked out once for the read the cache keeps; none when the state is unreadable or
+    the index is turned off for the deployment, and no statement at all in that last
+    case."""
     if switched_off():
         return {}
     state = await _state(spec, org)
-    return {} if state is None else build_targets(state.rows, spec)
+    if state is None:
+        return {}
+    return state.whole_targets if whole else state.targets
+
+
+async def whole_builds_live(spec: IndexSpec) -> bool:
+    """Whether a process that builds the spec's namespaces whole, one below
+    `IndexSpec.scopes_migration`, is live, as the cached read of the fleet found it
+    (`instances.fleet_state_cached`): its graph then takes a write's rows
+    (`index_targets`) and counts in the budget (`budget_states`, `graph_bytes_held`).
+    False for a fleet that cannot be read, as for the key leg's gate: a stale
+    namespace-wide `build` row would otherwise count once that process is gone. False,
+    with no read, for a spec whose scopes always built apart."""
+    if not spec.scopes_migration:
+        return False
+    return await instances.fleet_state_cached(spec.scopes_migration) is False
 
 
 async def index_width(spec: IndexSpec, org: str) -> int:

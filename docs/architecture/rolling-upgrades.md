@@ -22099,16 +22099,25 @@ in ClickHouse as before.
      `loom.memory_vectors` under the scope's own `build/memory/<scope>` and
      `reset/memory/<scope>` rows, and its `knowledge.vector_search_set` takes the memory
      class with the scope `private` or `shared` and writes that scope's rows alone. N-1
-     builds a namespace whole under the namespace-wide `build` row, which N does not
-     read, and takes the memory class with the scope `''` alone. So 454 is the memory
+     builds a namespace whole under the namespace-wide `build` row, which no build of N
+     reads, and takes the memory class with the scope `''` alone. So 454 is the memory
      index's migration and its staging gate (`MEMORY_INDEX.migration`,
      `MEMORY_INDEX.staging_migration`): while a process below it is live, N begins and
      moves no memory build, turns no scope off and sweeps none, since a scope's build
      would read N-1's partitions as leftovers of its own and drop them, and N's searches
      read no memory graph; a set that queues a memory graph answers 503
-     `rollout_incomplete` until the same mark. Once N-1 is gone, each scope whose method
-     is `hnsw` builds its graph again from an empty partition, and the namespace-wide
-     `build` row stays unread. While both serve, N-1 answers a memory set that names
+     `rollout_incomplete` until the same mark. Meanwhile N reads the namespace-wide
+     `method` and `build` rows as N-1 does for two things alone
+     (`MEMORY_INDEX.scopes_migration`, `state.whole_builds_live`, which takes a fleet
+     it cannot read for one without N-1): a write copies each `hnsw` scope's rows that
+     have no `build` row of their own into the graph N-1 serves for that scope, by the
+     model and width of the namespace-wide `build` row, so N-1's searches propose keys
+     written through N; and the budget counts each namespace's whole build as a unit of
+     scope `''`, the graph N-1 loads and its build in flight beside N's units
+     (`state.budget_states`, `StateSql.graph_bytes_held`). Once N-1 is gone, each scope
+     whose method is `hnsw` builds its graph again from an empty partition, which drops
+     those copies, and the namespace-wide `build` row stays unread. While both serve,
+     N-1 answers a memory set that names
      `private` or `shared` with 422 `invalid_scope`, and N one that names no scope; a
      memory set N-1 serves writes the namespace-wide `method` row, which each scope with
      no row of its own follows on N, so it can turn such a scope's graph on or off there.
@@ -22117,13 +22126,15 @@ in ClickHouse as before.
      lists the memory scopes `private`, `shared` and `chunks`, which an N-1 client reads
      as any list of scopes. A rollback writes a `reset` over every memory namespace once
      N-1 serves alone, so N-1 builds each graph again whole and its searches scan until
-     then; N-1 reads no scope's own `method` row, so it scans a namespace whose graphs
-     were set only per scope, and N reads those rows again after a roll forward
+     then; N-1 builds a graph by the namespace-wide `method` row alone, so it scans a
+     scope whose own row alone names `hnsw`, and N reads those rows again after a roll
+     forward
      ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_memory_vector_writes.py` checks that the index's migration is
-     454's, `tests/unit/test_vector_staging_structure.py` that the staging gate is no
-     earlier, `tests/unit/test_memory_vector_scope_units.py` the hold and that each
-     statement of a scope's build reads that scope alone, and
+     454's and the copy into N-1's graph, `tests/unit/test_vector_staging_structure.py`
+     that the staging gate is no earlier, `tests/unit/test_memory_vector_scope_units.py`
+     the hold, the budget's count of N-1's builds and that each statement of a scope's
+     build reads that scope alone, and
      `tests/unit/test_schema_baseline.py` ties the constant to the file. The
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.

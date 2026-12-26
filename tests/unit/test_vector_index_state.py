@@ -467,13 +467,13 @@ async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
             detail=detail,
         )
     read = await index_state.read_state(DOCUMENT_INDEX, "o", ch=KeptCH(tmp_path))
-    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert index_state._State(DOCUMENT_INDEX, read, frozenset(), 0).vectors == want
 
     db = FakePg().install(monkeypatch)
     for org, ns, slot, value, detail in rows:
         db.put(org, ns, slot, value, json.loads(detail))
     read = await index_state.read_state(DOCUMENT_INDEX, "o")
-    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert index_state._State(DOCUMENT_INDEX, read, frozenset(), 0).vectors == want
     assert db.statements() == [pg_state.STATE]
 
 
@@ -950,7 +950,7 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     narrow = [{k: r[k] for k in ("namespace", "slot", "value")} for r in full]
 
     async def answers(rows: list[dict[str, Any]]) -> Any:
-        state = index_state._State(rows, vi.indexed_namespaces(rows), 0)
+        state = index_state._State(DOCUMENT_INDEX, rows, vi.indexed_namespaces(rows), 0)
 
         async def cached(spec: Any, org: str, *, fresh: bool = False) -> index_state._State:
             return state
@@ -969,23 +969,29 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
 
 def test_only_the_memory_index_reads_the_build_targets() -> None:
     """`build_targets` reads each build row's detail, which Postgres's read of an org's
-    state leaves out: only `index_targets` calls it on the org's rows, and only for the
-    memory index, whose state stays in ClickHouse. A document caller would find no
-    target, so no document write would get an index row."""
+    state leaves out: only the cached read's targets call it on the org's rows, which
+    only `index_targets` hands out, and only for the memory index, whose state stays in
+    ClickHouse. A document caller would find no target, so no document write would get
+    an index row."""
     call = re.compile(r"(?<![\w.])(?:\w+\.)*(index_targets|build_targets)\((\w*)")
-    calls = {
+    calls = sorted(
         (path, m.group(1), m.group(2))
         for path, text in _sources().items()
         for line in text.splitlines()
         if not line.lstrip().startswith(("async def ", "def "))
         for m in call.finditer(line)
-    }
-    assert calls == {
-        ("server/core/vectors/index/state.py", "build_targets", "state"),
+    )
+    assert calls == [
+        ("server/core/vectors/index/state.py", "build_targets", "self"),
+        ("server/core/vectors/index/state.py", "build_targets", "self"),
         ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
-    }
-    index_targets = (ROOT / STORE).read_text().split("async def index_targets(")[1]
-    assert "build_targets(state.rows, spec)" in index_targets.split("\nasync def ")[0]
+    ]
+    text = (ROOT / STORE).read_text()
+    for prop in ("targets", "whole_targets"):
+        body = text.split(f"    def {prop}(self)")[1].split("\n    @")[0]
+        assert "build_targets(self.rows, self.spec" in body, prop
+    index_targets = text.split("async def index_targets(")[1].split("\nasync def ")[0]
+    assert "state.whole_targets if whole else state.targets" in index_targets
 
 
 def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:

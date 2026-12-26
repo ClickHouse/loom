@@ -98,6 +98,12 @@ class IndexSpec:
     # rows (`unit_slot`), and the class those rows name; () for one build per namespace.
     scopes: tuple[str, ...] = ()
     scope_class: str = ""
+    # The migration from which the scopes build apart. A process below it builds each
+    # namespace whole under the namespace-wide rows, which no build unit reads: while one
+    # is live, a write also copies its rows into that build's graph (`build_targets`) and
+    # the budget counts that graph and that build (`state.budget_states`). 0: the scopes
+    # always built apart.
+    scopes_migration: int = 0
 
     @property
     def index_name(self) -> str:
@@ -127,10 +133,17 @@ SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE)
 _WRITABLE_SLOT: Final = re.compile(r"[a-z_]+(/[a-z_]+(/[A-Za-z0-9_.:-]{0,160})?)?")
 
 
+def scope_prefix(kind: str, cls: str) -> str:
+    """What the slot name of a scope of (kind, class) begins with, the scope following
+    it: `<kind>/<class>/`. Every name of a scope's row is built from it: `unit_slot`,
+    `methods.slot` and the build state's statement."""
+    return f"{kind}/{cls}/"
+
+
 def unit_slot(spec: IndexSpec, kind: str, scope: str) -> str:
     """The `kind` row (`METHOD`, `BUILD` or `RESET`) of a build unit: the bare slot of a
     namespace's build, `<kind>/<class>/<scope>` of a scope's (`methods.slot`)."""
-    return f"{kind}/{spec.scope_class}/{scope}" if scope else kind
+    return scope_prefix(kind, spec.scope_class) + scope if scope else kind
 
 
 def writable_slot(slot: str) -> str:
@@ -849,33 +862,51 @@ def indexed_namespaces(
     return frozenset(ns for (ns, _), method in unit_methods(rows, spec).items() if method == HNSW)
 
 
+def _named_target(raw: Any) -> tuple[str, int] | None:
+    """The model and width a `build` row's detail, `raw`, names; None for no row, or a
+    detail that names no model or no width."""
+    if raw is None:
+        return None
+    try:
+        detail = json.loads(raw or "{}")
+    except ValueError:
+        return None
+    if not isinstance(detail, dict):
+        return None
+    model, width = detail.get("model"), detail.get("width")
+    if isinstance(model, str) and model and type(width) is int and width > 0:
+        return model, width
+    return None
+
+
 def build_targets(
-    rows: Sequence[Mapping[str, Any]], spec: IndexSpec
+    rows: Sequence[Mapping[str, Any]], spec: IndexSpec, *, whole: bool = False
 ) -> dict[tuple[str, str], tuple[str, int]]:
     """The model and width a write copies into each build unit's index, by (namespace,
     scope), from an org's state rows: the units whose method is `hnsw`
-    (`unit_methods`) and whose `build` row names a model and a width. A unit with no
-    such build row yet takes no index row: the build's walk copies what was written
-    before it."""
+    (`unit_methods`) and whose `build` row names a model and a width. With `whole`, while
+    a process that builds namespaces whole is live (`IndexSpec.scopes_migration`), such
+    a unit with none of its own takes the one the namespace-wide `build` row names where
+    the namespace-wide `method` row says `hnsw`: the graph that process fills and
+    serves for each scope. A unit with no such build row yet takes no index row: the
+    build's walk copies what was written before it."""
     details = {
         (str(r.get("namespace")), str(r.get("slot"))): r.get("detail")
         for r in rows
         if str(r.get("slot")).startswith(BUILD)
     }
+    wide: dict[str, tuple[str, int]] = {}
+    if whole:
+        for (ns, _), method in unit_methods(rows).items():
+            if method == HNSW and (target := _named_target(details.get((ns, BUILD)))):
+                wide[ns] = target
     targets: dict[tuple[str, str], tuple[str, int]] = {}
     for (ns, scope), method in unit_methods(rows, spec).items():
-        raw = details.get((ns, unit_slot(spec, BUILD, scope)))
-        if method != HNSW or raw is None:
+        if method != HNSW:
             continue
-        try:
-            detail = json.loads(raw or "{}")
-        except ValueError:
-            continue
-        if not isinstance(detail, dict):
-            continue
-        model, width = detail.get("model"), detail.get("width")
-        if isinstance(model, str) and model and type(width) is int and width > 0:
-            targets[(ns, scope)] = (model, width)
+        own = _named_target(details.get((ns, unit_slot(spec, BUILD, scope))))
+        if target := own or wide.get(ns):
+            targets[(ns, scope)] = target
     return targets
 
 

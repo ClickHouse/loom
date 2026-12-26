@@ -461,9 +461,10 @@ class Plane:
     def store_of(self, scope: str) -> IndexStore:
         """The store a build unit's statements go to: its scope's, or the plane's for a
         namespace's build."""
-        store = self.store if not scope else None
-        if scope and self.scoped is not None:
-            store = self.scoped(scope)
+        if not scope:
+            store = self.store
+        else:
+            store = self.scoped(scope) if self.scoped is not None else None
         if store is None:
             raise ValueError(f"{self.spec.index_name} has no build unit of scope {scope!r}")
         return store
@@ -625,12 +626,13 @@ async def read_pass(
 
 
 async def _other_states(plane: Plane) -> dict[IndexSpec, list[IndexState]]:
-    """The build states of the deployment's other indexes."""
+    """The build states of the deployment's other indexes, as the budget weighs them
+    (`state.budget_states`)."""
     others: dict[IndexSpec, list[IndexState]] = {}
     for other in plane.indexes:
         if other != plane.spec:
             with own_write_reads():
-                others[other] = await index_state.build_states(other)
+                others[other] = await index_state.budget_states(other)
     return others
 
 
@@ -1995,14 +1997,15 @@ async def run_once(plane: Plane) -> dict[str, int]:
 
 
 async def _whole_builds_live(plane: Plane, env: Pass | None) -> bool:
-    """Whether a process below the migration of a plane that builds its scopes apart
-    (`IndexSpec.scopes`) is live, from the pass's read when it made one; False for a
-    plane that builds each namespace whole, which reads nothing."""
-    if not plane.spec.scopes:
+    """Whether a process that builds each namespace whole, one below the plane's
+    `IndexSpec.scopes_migration`, is live: from the pass's read of the index's
+    migration, which is no earlier, when it made one; False for a plane whose scopes
+    always built apart, which reads nothing."""
+    if not plane.spec.scopes_migration:
         return False
     if env is not None:
         return env.below_live
-    _age_ms, live = await instances.read_below(get_client(), plane.spec.migration)
+    _age_ms, live = await instances.read_below(get_client(), plane.spec.scopes_migration)
     return live
 
 

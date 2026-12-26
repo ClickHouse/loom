@@ -326,9 +326,9 @@ index or clusters are built only for a namespace whose row stores `hnsw` or `ivf
 whose `hnsw` or `ivf` comes from the default alone is ranked by the class's scan. A
 memory search ranks a scope with no memory `method` row by the memory default, and so
 does a write's conflict check candidate read: `exact` keeps the fact statement off the
-codes, and `hnsw` is ranked by the scan, since a graph is built only for a namespace whose
-memory `method` row says `hnsw`
-([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+codes, and `hnsw` is ranked by the scan, since a graph is built only for a memory scope
+whose own `method` row, or with none the namespace-wide one, says `hnsw`
+([memory scopes](../architecture/vector-index-methods.md#memory-scopes)).
 No search reads the other defaults. A default is changed
 by a platform administrator (`/v1/admin/settings.set`; an org admin is refused with a
 sentence that names it a platform setting), and a method this release does not serve for

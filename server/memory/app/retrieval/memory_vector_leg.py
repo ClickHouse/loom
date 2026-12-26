@@ -45,7 +45,8 @@ passed, and a dead version until the audit. Such a page is no fault of the graph
 the next search reads the graph again; only a failed read is skipped for a while.
 
 A scope whose `hnsw` is the class default, with no `method` row, is ranked by its scan
-with no reason: a build begins only for a namespace whose `method` row says `hnsw`.
+with no reason: a build begins only for a scope whose own `method` row, or with none the
+namespace-wide one, says `hnsw`.
 A scan is named as the statement reads it: `codes_first` while the fact statement
 reads the codes first (`patch_parts.fact_codes_first`), else `exact`. A search at a past
 record time runs its own statement (`past_time_search.vector_leg`), which reads no

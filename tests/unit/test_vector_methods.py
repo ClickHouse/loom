@@ -241,7 +241,10 @@ async def test_a_build_the_release_before_failed_for_the_cache_reads_as_held(
     elif reason:
         build["detail"] = json.dumps({"reason": reason})
     read = state._State(
-        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build], frozenset({NS}), 0
+        DOCUMENT_INDEX,
+        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build],
+        frozenset({NS}),
+        0,
     )
 
     async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
@@ -271,7 +274,7 @@ def test_a_build_that_keeps_its_graph_serving_serves_hnsw(store: str, value: str
         scanning["detail"] = json.dumps({**detail, vi.SERVING: vi.BRUTE_FORCE})
     method = {"slot": vi.METHOD, "value": vi.HNSW}
     rows = [{"namespace": NS, **method}, {"namespace": "other", **method}, serving, scanning]
-    read = state._State(rows, frozenset({NS, "other"}), 0)
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS, "other"}), 0)
     assert read.values.serving_graphs == {(NS, vi.BUILD)}
 
     found = methods.method_from(read.values, NS, "documents")
@@ -300,7 +303,7 @@ def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
     loads = json.loads
     monkeypatch.setattr(vi.json, "loads", lambda text: parsed.append(text) or loads(text))
 
-    read = state._State(rows, frozenset({NS}), 0)
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS}), 0)
 
     assert read.values.serving_graphs == frozenset() and parsed == []
 
@@ -322,7 +325,7 @@ def test_a_method_row_the_upgrade_wrote_reads_source_upgrade(store: str) -> None
         kept["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
         admin["detail"] = "{}"
         build["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
-    read = state._State([kept, admin, build], frozenset({NS, "other"}), 0)
+    read = state._State(DOCUMENT_INDEX, [kept, admin, build], frozenset({NS, "other"}), 0)
     assert read.values.by_upgrade == {(NS, vi.METHOD)}
 
     found = methods.method_from(read.values, NS, "documents")

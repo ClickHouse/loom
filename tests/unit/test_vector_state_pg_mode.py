@@ -320,11 +320,16 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     ch.on(memory.graph_bytes_held, [held])
     build = budget.BuildRequest(ORG, "a", "documents", rows=1_000, dim=4)
     need = budget.graph_model_bytes([1_000], 4)
+
+    async def whole_builds_live(spec: vi.IndexSpec) -> bool:
+        return False
+
+    monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 107)
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
     assert db.sent == [(pg_state.GRAPH_BYTES_HELD, (ORG, "a"))]
     # The memory index's sums name no scope of the asking documents namespace.
-    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a", "scope": ""}]
+    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a", "scope": "", "whole": False}]
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
     refused = await budget.refusal(build, specs=INDEX_SPECS)
     assert refused == "vector_index_memory_budget_bytes"

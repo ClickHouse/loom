@@ -181,13 +181,7 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
         return f"{kind}/{cls}"
     if not scope and cls in _BARE:
         return kind
-    return scope_prefix(kind, cls) + scope
-
-
-def scope_prefix(kind: SlotKind, cls: VectorClass) -> str:
-    """What the slot name of a scope of (kind, class) begins with, the scope following
-    it: `<kind>/<class>/`."""
-    return f"{kind}/{cls}/"
+    return vi.scope_prefix(kind, cls) + scope
 
 
 # The namespace-wide rows of a document namespace's `ivf` method: the centroid
@@ -281,8 +275,8 @@ class MethodState:
     def graph_skip(self) -> str | None:
         """Why a search names the scan for a scope whose method is `hnsw` and whose graph
         does not serve: `building`; None when no graph is planned for it, its `hnsw` the
-        class default, since a build begins only for a namespace whose `method` row says
-        `hnsw`."""
+        class default, since a build begins only for a scope whose own `method` row, or
+        with none the namespace-wide one, says `hnsw`."""
         return None if self.source == "default" else vi.SKIP_BUILDING
 
 
@@ -439,7 +433,7 @@ async def scopes_of(
     `/`, and the scope, which may hold one, is the rest."""
     found: dict[VectorClass, set[str]] = {cls: set() for cls in classes}
     whole = {slot(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
-    prefixes = {scope_prefix(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
+    prefixes = {vi.scope_prefix(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
     for name, value in ((await state.namespace_slots(spec, org, ns)) or {}).items():
         if not value:
             continue
@@ -530,17 +524,26 @@ async def plan(
         current,
         stored,
         value,
-        _graph_in_place(values, ns, cls, scope),
+        _graph_in_place(values, ns, cls, scope, spec),
         built,
     )
 
 
 def _graph_in_place(
-    values: Mapping[tuple[str, str], str], ns: str, cls: VectorClass, scope: str
+    values: Mapping[tuple[str, str], str],
+    ns: str,
+    cls: VectorClass,
+    scope: str,
+    spec: vi.IndexSpec,
 ) -> bool:
-    """Whether the scope's partitions of its class's graph table may hold a graph's rows:
-    those of a namespace-wide scope that keeps the bare slots, which the in-place index
-    build fills and drops (`vi.graph_in_place`). No other scope serves a graph."""
+    """Whether the scope's partitions of its class's graph table may hold a graph's rows
+    (`vi.graph_in_place`), by the rows the index build that fills and drops them reads:
+    a namespace-wide scope's bare slots, or a build unit's of a spec with scopes
+    (`IndexSpec.scopes`: its own `method` row, else the namespace's, and its own `build`
+    row). No other scope serves a graph."""
+    if cls == spec.scope_class and scope in spec.scopes:
+        method = values.get((ns, slot("method", cls, scope))) or values.get((ns, vi.METHOD))
+        return vi.graph_in_place(method, values.get((ns, slot("build", cls, scope))))
     if slot("method", cls, scope) != vi.METHOD:
         return False
     return vi.graph_in_place(values.get((ns, vi.METHOD)), values.get((ns, vi.BUILD)))
@@ -552,7 +555,7 @@ async def graph_in_place(
     """`Switch.graph_in_place` from the state `method_for` reads; None while it cannot
     be read."""
     values = await state.slot_values(spec, org)
-    return None if values is None else _graph_in_place(values, ns, cls, scope)
+    return None if values is None else _graph_in_place(values, ns, cls, scope, spec)
 
 
 async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> bool:
