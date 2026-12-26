@@ -1025,6 +1025,57 @@ async def test_a_page_names_a_dropped_taken_up_namespace_only_to_its_reader(
     assert (dropped in later.degraded) is reads
 
 
+@pytest.mark.parametrize("scope", ["all_mine", "taken_up"])
+async def test_a_page_whose_readers_fan_out_is_unread_names_the_addressed_namespace_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """A page a reply budget cut from a typed search, read while the reader's fan-out cannot
+    be read: an `all_mine` search whose `type_check` names `ops`, which the type is not one
+    of, and a `taken_up` search whose read of `billing` did not answer. Fails when the page
+    names any namespace but the addressed one in `type_check`, or restores the note that
+    names `billing`, instead of narrowing to the addressed namespace and saying so."""
+    from server.auth.fanout import Fanout
+    from server.memory.app import search_pages
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=(HOME, "ops"), cap=32)
+
+    async def unread(org: str, *_: object) -> Fanout:
+        raise RuntimeError("the directory did not answer")
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", fanout)
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.ch)
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    world.trees["ops"] = type_tree.build([TypeEntry("ticket", "accepted")])
+    _billing_taken_up(world, monkeypatch)
+    world.ch.fail["set:billing"] = RuntimeError("the read did not answer")
+    first = await _search(entity_type="account", namespace_scope=scope)
+    dropped = "memory.search: taken_up_namespace_dropped (billing)"
+    assert first.type_check is not None
+    if scope == "all_mine":
+        assert first.type_check.skipped == ["ops"]
+    else:
+        assert dropped in degradations.current()
+    asked = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        agent="a",
+        query="q",
+        auto_touch=False,
+        entity_type="account",
+        namespace_scope=scope,
+    )
+    park = search_pages.memory_search_parker(first, None, asked)
+    parked = await park([first.results[1].model_dump()], 1)
+    assert parked is not None
+    monkeypatch.setattr("server.auth.fanout.resolve_fanout", unread)
+    later = await _search(page=parked.arguments["page"])
+    assert _keys(later) == ["globex-contract"]
+    assert later.type_check == TypeCheck(ranked_only=[HOME], skipped=[], partial=False)
+    assert dropped not in later.degraded
+    assert [n for n in later.degraded if n.startswith("memory.search: page_narrowed")]
+
+
 async def _with_private_notes(world: _World, monkeypatch: pytest.MonkeyPatch, **more: Any) -> Any:
     """A search whose caller keeps private notes about the namespace in `~ada`."""
     from server.memory.app import private_notes
@@ -1270,3 +1321,74 @@ async def test_a_search_query_page_answers_the_passs_check_less_the_callers_home
         assert memory["type_check"] == checked
         assert (out._team_part or out).memory["type_check"] == checked
         assert memory["cut"].next.arguments["entity_type"] == "account"
+
+
+async def test_a_page_a_reply_cut_parks_from_either_op_answers_the_passs_check(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A typed `all_mine` search whose fan-out holds `ops`, which the type is not one of,
+    and whose rows were checked on their ranked hits alone, cut by a reply budget after its
+    first hit: a `search.query` answer, whose cut parks its rows as refs, and a
+    `memory.search` answer. Fails when the `search.query` page leaves out the check of the
+    memory search's own pass, names `ops` once its reader no longer reads it, or answers
+    another check than the `memory.search` page."""
+    from server.auth.fanout import Fanout
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app import search_pages
+    from server.memory.app.loom_search import handler as search_query
+    from server.memory.app.loom_search import parked
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=(HOME, "ops"), cap=32)
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", fanout)
+    monkeypatch.setattr(parked, "get_client", lambda: world.ch)
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.ch)
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    world.trees["ops"] = type_tree.build([TypeEntry("ticket", "accepted")])
+    readers = ((("ops",), ["ops"]), ((), []))
+    query = "what did we agree with the customer"
+    asked = SearchInput(
+        org="o",
+        namespace=HOME,
+        query=query,
+        sections=["memory"],
+        entity_type="account",
+        namespace_scope="all_mine",
+        # No lead holds a row back.
+        explain=True,
+    )
+    _reader_reads(monkeypatch, "ops")
+    first = await search_query.handle_search(asked)
+    rows = first.memory["results"]
+    assert [h["memory_key"] for h in rows] == ["acme-renewal", "globex-contract"]
+    call = await parked.parker("search.query")(first, None, asked)(rows[1:], 1)
+    assert call is not None
+    refs_checks = []
+    for reads, _ in readers:
+        _reader_reads(monkeypatch, *reads)
+        page = await search_query.handle_search(SearchInput.model_validate(call.arguments))
+        assert [h["memory_key"] for h in page.memory["results"]] == ["globex-contract"]
+        refs_checks.append(page.memory.get("type_check"))
+    # One fake blob store: the `memory.search` answer is cut once the refs are read.
+    _reader_reads(monkeypatch, "ops")
+    answer = await _search(entity_type="account", namespace_scope="all_mine")
+    assert _keys(answer) == ["acme-renewal", "globex-contract"]
+    memory_asked = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        agent="a",
+        query=query,
+        auto_touch=False,
+        entity_type="account",
+        namespace_scope="all_mine",
+    )
+    park = search_pages.memory_search_parker(answer, None, memory_asked)
+    cut = await park([answer.results[1].model_dump()], 1)
+    assert cut is not None
+    for (reads, skipped), refs_check in zip(readers, refs_checks, strict=True):
+        _reader_reads(monkeypatch, *reads)
+        later = await _search(page=cut.arguments["page"])
+        assert _keys(later) == ["globex-contract"]
+        checked = TypeCheck(ranked_only=[HOME], skipped=skipped)
+        assert later.type_check == checked and refs_check == checked.model_dump()
