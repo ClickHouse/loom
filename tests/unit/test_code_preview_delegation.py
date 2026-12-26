@@ -241,3 +241,136 @@ async def test_preview_respects_protected_rankings(page, monkeypatch, protected)
     if protected == "votes":
         assert result.route == "hybrid+history"
     assert [u.unit_id for u in result.units] == ["sender", "public", "queue"]
+
+
+_QUEUE_QUESTION = "A job arrives while all workers are busy. Where is it put on the queue?"
+_TWO_PLACES = (
+    "Trace a queued job through the scheduler. "
+    "Where does it enter the queue, and where is it dispatched?"
+)
+
+
+@pytest.fixture
+def queue_page(page):
+    units, run = page
+    units[:] = [
+        CodeUnit(
+            unit_id=path,
+            path=f"src/{path}",
+            start_line=rank,
+            end_line=rank + 2,
+            via="both",
+            score=1 / rank,
+            kind="function",
+        )
+        for rank, path in enumerate(
+            ("enqueue_test.go", "dispatch_test.go", "queue_test.go", "enqueue.go", "queue.go"),
+            start=1,
+        )
+    ]
+    return units, run
+
+
+@pytest.mark.parametrize("other", [True, False])
+async def test_preview_makes_room_for_functions_when_every_file_is_a_test(queue_page, other):
+    units, run = queue_page
+    if other:
+        units[3].kind = "other"
+    result = await run(query=_QUEUE_QUESTION)
+    kept = (0, 1, 4) if other else (0, 3, 4)
+    assert [u.unit_id for u in result.units] == [units[i].unit_id for i in kept]
+    assert [u.score for u in result.units] == [units[i].score for i in kept]
+    assert [u.pointer for u in result.units] == [units[i].pointer for i in kept]
+    assert "preview_delegates" not in result.retrieval_work
+
+
+async def test_preview_keeps_two_source_files_for_two_location_questions(queue_page):
+    units, run = queue_page
+    units[0].path = "src/queue.ts"
+    units[1].path = "src/__tests__/jobs.js"
+    units[2].path = "src/jobs.spec.ts"
+    units[3].path = "src/dispatch.ts"
+    result = await run(query=_TWO_PLACES)
+    assert [u.path for u in result.units] == [units[i].path for i in (0, 1, 3)]
+    single = await run(query=_QUEUE_QUESTION)
+    assert [u.path for u in single.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"query": "Where is queue behavior tested?"},
+        {"query": "Where are the queue specs?"},
+        {"query": "Where is queue behavior documented?"},
+        {"query": "Where is queue_test.go?"},
+        {"query": "Where does TestQueue put a job?"},
+        {"query": "queued jobs"},
+        {"query": "Where is the job queued?\nSteps to reproduce the issue follow."},
+        {"query": "Where is the job queued? Where is it sent? Where is it received?"},
+        {"query": "Where is the queue or where is the stack?"},
+        {"report": "The setup uses a test queue."},
+        {"path_prefix": "src/"},
+        {"top_k": 3},
+        {"legs": "lexical"},
+        {"kind_prior": "structural"},
+        {"connectivity": "support"},
+        {"focus_paths": ["src/"]},
+        {"bodies": "paths"},
+    ],
+)
+async def test_preview_keeps_rank_for_other_requests(queue_page, args):
+    units, run = queue_page
+    result = await run(**{"query": _QUEUE_QUESTION, **args})
+    assert [u.path for u in result.units[:3]] == [u.path for u in units[:3]]
+
+
+async def test_preview_needs_distinct_scoped_functions_in_the_page_and_budget(queue_page):
+    units, run = queue_page
+    units[3].path = "private/queue.go"
+    units[4].via = "vector"
+    original = [u.path for u in units[:3]]
+    result = await run(query=_QUEUE_QUESTION)
+    assert [u.path for u in result.units] == original
+    units[3].path = units[4].path = "src/" + "x" * 200 + ".go"
+    units[4].via = "both"
+    same = await run(query=_QUEUE_QUESTION, token_budget=result.tokens_returned)
+    assert [u.path for u in same.units] == original
+    assert same.tokens_returned == result.tokens_returned
+    distinct = await run(query=_QUEUE_QUESTION)
+    assert [u.unit_id for u in distinct.units] == [units[i].unit_id for i in (0, 1, 3)]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "vendor/job.go",
+        "generated/job.go",
+        "examples/job.go",
+        "queue.pb.go",
+        "queue.pyi",
+        "queue.d.ts",
+        "queue.d.mts",
+        "queue.md",
+        "jobs.spec.ts",
+        "jobs/__mocks__/run.ts",
+    ],
+)
+async def test_preview_only_considers_source_functions_in_the_next_two_files(queue_page, path):
+    units, run = queue_page
+    units[3].path = f"src/{path}"
+    units[4].kind = "file_header"
+    units.append(
+        units[3].model_copy(update={"unit_id": "last", "path": "src/send.go", "score": 0.1})
+    )
+    result = await run(query=_QUEUE_QUESTION, top_k=6)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+async def test_preview_keeps_the_first_replacement_when_only_one_fits(queue_page):
+    units, run = queue_page
+    budget = (await run(query=_QUEUE_QUESTION, top_k=3)).tokens_returned
+    first = await run(query=_QUEUE_QUESTION, top_k=4)
+    units[4].path = "src/" + "x" * 150 + ".go"
+    result = await run(query=_QUEUE_QUESTION, token_budget=budget)
+    assert [u.path for u in result.units] == [units[i].path for i in (0, 1, 3)]
+    assert result.tokens_returned == first.tokens_returned <= budget
