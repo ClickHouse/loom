@@ -173,6 +173,9 @@ type AssistantAskInput = wire.AssistantAskInput
 // AssistantAskOutput is the response from assistant.ask.
 type AssistantAskOutput = wire.AssistantAskOutput
 
+// AssistantChart is a model used by Loom operations.
+type AssistantChart = wire.AssistantChart
+
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation = wire.AssistantCitation
 
@@ -454,6 +457,9 @@ type ChangedFile = wire.ChangedFile
 
 // CharRange is a model used by Loom operations.
 type CharRange = wire.CharRange
+
+// ChartDropped is a model used by Loom operations.
+type ChartDropped = wire.ChartDropped
 
 // CheckFlagOut is a model used by Loom operations.
 type CheckFlagOut = wire.CheckFlagOut

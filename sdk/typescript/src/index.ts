@@ -13,6 +13,7 @@ export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
   AssistantAnswer,
+  AssistantChart,
   AssistantChat,
   AssistantCitation,
   AssistantCitationDocSet,
@@ -24,6 +25,7 @@ export type {
   AssistantSupport,
   AssistantTurn,
   AssistantUsage,
+  ChartDropped,
 } from "./assistant.js";
 export type { Postable } from "./audience.js";
 export {

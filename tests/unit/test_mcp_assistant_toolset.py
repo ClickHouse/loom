@@ -17,6 +17,7 @@ from typing import Any, get_args
 import pytest
 
 import server.transport.mcp as mcp
+from server.assistant.app.charts import CHART_TOOL
 from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -64,6 +65,14 @@ def test_the_listing_is_exactly_the_roster(monkeypatch: pytest.MonkeyPatch) -> N
     expected = {OPERATIONS_BY_NAME[n].mcp_tool_name for n in MCP_ASSISTANT_OPS}
     assert _listed("assistant") == expected
     assert "loom_op" not in expected and "loom_search" in expected
+
+
+@pytest.mark.parametrize("toolset", sorted(MCP_TOOLSETS))
+def test_no_listing_names_the_answer_s_chart_tool(toolset: str) -> None:
+    """The chart tool is the assistant's own, which it runs itself: no registry op, so an
+    MCP client can never call it."""
+    assert CHART_TOOL not in _listed(toolset)
+    assert CHART_TOOL not in {op.mcp_tool_name for op in OPERATIONS_BY_NAME.values()}
 
 
 def test_loom_search_lists_its_registry_schema_less_what_the_connection_sets() -> None:

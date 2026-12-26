@@ -205,6 +205,7 @@ _assistant_turn_key_unchecked: Any = None
 _assistant_duplicate_turns: Any = None
 _assistant_wrap_ups: Any = None
 _assistant_recoverable: Any = None
+_assistant_charts_dropped: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -2028,7 +2029,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
-    global _assistant_wrap_ups, _assistant_recoverable
+    global _assistant_wrap_ups, _assistant_recoverable, _assistant_charts_dropped
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2093,6 +2094,17 @@ def _init_assistant_instruments(meter: Any) -> None:
         name="loom.assistant.recoverable",
         description=(
             "Native assistant tool calls refused as the model can correct, by the refusal's code"
+        ),
+        unit="1",
+    )
+    # Charts answers declared and left out, by why: a rise of one names the limit or the
+    # receipt rule answers keep running into.
+    _assistant_charts_dropped = meter.create_counter(
+        name="loom.assistant.charts_dropped",
+        description=(
+            "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
+            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
+            " or rows_cut)"
         ),
         unit="1",
     )
@@ -2256,6 +2268,18 @@ def record_assistant_recoverable(code: str) -> None:
     try:
         _assistant_recoverable.add(1, attributes={"code": code})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_chart_dropped(reason: str) -> None:
+    """One tick of `loom.assistant.charts_dropped`; `reason` is a chart's `DropReason`,
+    which bounds the label. Never raises."""
+    if _assistant_charts_dropped is None:
+        return
+    try:
+        _assistant_charts_dropped.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — a metric must not fail an answer
         pass
 
 

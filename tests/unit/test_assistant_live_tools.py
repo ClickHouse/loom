@@ -876,6 +876,8 @@ def test_a_chat_answer_sends_its_live_citation_as_json(
     played = ScriptedModel([Turn(calls=[(LIVE, _calls(1))]), f"T-1 [live:{DIGEST[:12]}]."])
     monkeypatch.setattr(tools.Tools, "_request", request)
     monkeypatch.setattr(models, "model_for", lambda *_: played)
+    # Room for the closing turn, which the price model reserves whole before it is sent.
+    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 1.0)
     world.live_sources, world.live_spec = [_source()], _spec()
     http, _rows = client
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "stream": streamed})
