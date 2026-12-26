@@ -309,15 +309,40 @@ async def test_a_link_to_a_relation_listing_a_decision_inverse_reads_under_its_o
 # --- what the reader may read -----------------------------------------------------------
 
 
-async def test_a_decisions_lineage_link_is_not_served_and_counts_nowhere(
+async def test_a_decisions_lineage_link_is_served_as_a_decision_titled_with_its_outcome(
     world: LinkWorld,
 ) -> None:
+    """Fails when a source's `decided_in` link to a decision the reader reads is left out,
+    or its end is not a decision node titled with the outcome."""
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md", relation="fixes")
+    decision = decision_address("pub", "db-choice")
+    world.decisions[decision] = ("pub", "Use the column store")
+    world.link(decision, SEED, decision, relation="decided_in", asserter=LINEAGE_ASSERTER)
+
+    for authority in ("all", "strong"):
+        graph = await world.get(SEED, authority=authority)
+        assert targets(graph) == sorted(["docs/a.md", decision])
+        node = next(n for n in graph["nodes"] if n["address"] == decision)
+        assert (node["kind"], node["title"]) == ("decision", "Use the column store")
+    assert targets(await world.get(SEED, relations=["decided_in"])) == [decision]
+
+
+async def test_a_lineage_link_to_a_decision_the_reader_cannot_read_counts_nowhere(
+    world: LinkWorld,
+) -> None:
+    """Fails when a link to a decision that holds nothing, or one stored in a namespace the
+    reader does not read, is served or counted in a degree."""
     world.doc("docs/a.md")
     world.link(SEED, SEED, "docs/a.md", relation="fixes")
     before = await world.get(SEED, authority="all")
-    decision = decision_address("pub", "db-choice")
-    world.link(decision, SEED, decision, relation="decided_in", asserter=LINEAGE_ASSERTER)
-    world.link(decision, decision_address("pub", "db-choice", "v2"), decision_address(
+    absent = decision_address("pub", "db-choice")
+    hidden = decision_address("restricted", "db-choice")
+    world.decisions[hidden] = ("restricted", "Use the column store")
+    world.link(absent, SEED, absent, relation="decided_in", asserter=LINEAGE_ASSERTER)
+    world.link(hidden, SEED, hidden, ns="restricted", relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
+    world.link(absent, decision_address("pub", "db-choice", "v2"), decision_address(
         "pub", "db-choice", "v1"), relation="supersedes", asserter=LINEAGE_ASSERTER)  # fmt: skip
 
     for authority in ("all", "strong"):

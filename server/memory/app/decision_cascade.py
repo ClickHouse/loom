@@ -2,7 +2,8 @@
 holding mined decisions, the backfill gives each standing extractor row that has no edge
 of its own one, so a row an older build wrote, or one written while its edge failed, is
 read through its lineage like any other; then the cascade retires, deletes or keeps the
-decisions whose document left every read, and brings back those whose document is back.
+decisions whose document left every read, and brings back those whose document is back;
+a decision its act changed sends its lineage link set (`decision_lineage_links.assert_set`).
 
 A pass visits the namespaces that hold edges and those a discovery read found holding
 extractor rows, in key order from the cursor the worker supervisor stores, so a pass cut
@@ -41,13 +42,14 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
-from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.removals import PRIVACY_CAUSES, Removal
 from server.knowledge.domain.sources import json_object
 from server.memory.app import (
     decision_backfill,
     decision_causes,
     decision_gates,
     decision_lineage,
+    decision_lineage_links,
     decision_purge,
     decision_review,
 )
@@ -98,6 +100,9 @@ NAMESPACE_LEASE_TTL_S: Final = 120  # not a setting: the lease one namespace's p
 SEEN_MAX: Final = 20000  # not a setting: the process memory bound of _SEEN
 CASCADE_BATCH: Final = 500  # not a setting: the keys one cascade batch reads and decides
 ROTATE_EVERY_S: Final = 300  # not a setting: the pass interval; re-seeds the page order
+# The verdicts whose act changes which sources a decision's lineage keeps, or whether it
+# is served, and so its lineage links.
+RELINKED: Final = frozenset({"retire", "keep", "revive", "release", "drop"})
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
 PUBLIC: Final = frozenset(
     {
@@ -684,11 +689,29 @@ async def _decide_batch(
             deletes.append((row, verdict))
         elif not await act(batch, row.memory_key, verdict):
             res.leave([row])
+        elif verdict.action in RELINKED:
+            await _relink(batch, row.memory_key, verdict)
     if not deletes:
         return
     # What is mined goes with a source its owner took away, whoever stands behind it.
     with protection.exempt("source_purge"):
         await _delete_batch(batch, deletes, now, res)
+
+
+async def _relink(batch: Batch, memory_key: str, verdict: Verdict) -> None:
+    """The key's lineage link set once its act changed what its lineage keeps: without a
+    retired source and, when a privacy removal reached one of its sources, with
+    `erase`, so no link row names the removed item. A set not sent (a busy lease, a
+    failure) waits for the key's next lineage event."""
+    edges = batch.edges[memory_key]
+    causes = {verdict.cause, *(e.cause for e in edges)}
+    causes.update(batch.cause_of(memory_key, e) for e in edges)
+    try:
+        await decision_lineage_links.assert_set(
+            batch.org, batch.namespace, memory_key, erase=not causes.isdisjoint(PRIVACY_CAUSES)
+        )
+    except Exception as e:  # noqa: BLE001 — one key's links must not stop the batch
+        log.warning("decision_cascade: lineage links of %s not sent: %s", memory_key, e)
 
 
 async def _delete_batch(

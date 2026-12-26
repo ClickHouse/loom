@@ -9,7 +9,9 @@ its rows are gone); then, inside the rule-256 fence a forget takes
 heads and the record jobs' copies, each step waiting out the sends it scrubbed), under
 Postgres the wait for the namespace's content sends in flight, and then every other
 ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads
-too, and only for the keys with nothing left are the lineage edges written `deleted`. A key
+too, and only for the keys with nothing left, once each one's lineage links are deleted
+(`decision_lineage_links.erase_purged`, which also sends the set of each decision that links to
+it without that link), are the lineage edges written `deleted`. A key
 whose rows are still readable (a running mutation, a fence that was busy, a delivery that
 landed during the deletes) keeps its edges and is answered unconfirmed, for the caller's
 next call, as is the group while a content send of its namespace may still land. No content
@@ -48,7 +50,7 @@ from server.core import (
 from server.core.ch import decision_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.erasure.app import entity_names
-from server.memory.app import graph_write_marks, webhooks
+from server.memory.app import decision_lineage_links, graph_write_marks, webhooks
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -167,6 +169,9 @@ async def purge_decisions(
                     due_by=due_by,
                     saga=saga,
                 )
+                if not ready:
+                    continue
+                ready = await decision_lineage_links.erase_purged(org, namespace, ready)
                 if not ready:
                     continue
                 clean = [(namespace, *store.EXTRACTOR, k) for k in ready]

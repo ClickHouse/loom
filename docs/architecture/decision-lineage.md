@@ -1333,6 +1333,64 @@ leaves the decision, its versions and the document's edge as they are: the docum
 states the decision, so the retire step neither drops its edge nor deletes the decision,
 and the next mining places the change.
 
+## Lineage links
+
+A mined decision's lineage is also a set of links in `loom.item_links`
+([decision addresses and lineage links](links.md#decision-addresses-and-lineage-links)),
+owned by the decision's address, `decision:<namespace>/<key>`, asserted by
+`lineage:decision`, and carrying the decision row's identity tuple, the actor of its last
+write and `source_class` `derived` (`server/memory/domain/decision_lineage_links.py`,
+`server/memory/app/decision_lineage_links.py`):
+
+- `decided_in` from each source lineage keeps: an edge `live` or `kept`, not folded, not
+  marked by a privacy removal, and supporting a held version;
+- `supersedes` from each held version to the version said before it, in said-time order
+  (ingest time for a version that stores no said time), so a history version mined after
+  a later one still takes its place in the chain;
+- `restates` or `revises` from the decision to a decision of another link scope that it
+  states again or changes.
+
+Each lineage event sends the decision's whole set, read again under its review lease:
+the link writer writes what is new and tombstones what the set leaves out. The extractor
+sends it, once every write and the retire step of its run are done, for each decision the
+run wrote, revised, restated, placed a version onto, found unchanged or dropped a source
+or row of; so does the cascade after it retires, keeps, revives, releases or drops a
+decision. A set that finds the lease busy, or fails, waits for the decision's next
+lineage event, which sends the whole set again. A decision that is no longer served
+(deleted, tombstoned or marked wrong) sends an empty set. When a privacy removal reached
+one of the decision's sources, the cascade sends the set with `erase`, which deletes every
+row of a link it leaves out, so no link row names the removed item. The decision purge
+deletes every link row of each purged decision before it marks the decision's edges
+`deleted`, keeping a key whose delete failed for its next call, and sends the set of
+each decision whose `restates` or `revises` link names a purged one without that link.
+Links are written once every live server keeps one record per mined decision
+(`decision_gates.versions_ready`) and runs the link writers (`links_open`).
+
+**Link scopes.** A decision of another link scope, a namespace of the collection's
+default answer set ([the default set](answer-sets.md#the-default-set)), is
+never placed onto. A candidate the extractor writes as a new decision is compared, in one
+more placement call, with the extractor's namespace-scope decisions of those namespaces
+closest by meaning to it (at most five in all, a decision a person marked wrong left
+out). On a `same` or `changes` verdict the candidate stays its own decision, with its own
+source alone, and the one of the two said later (the candidate on a tie) owns a
+`restates` or `revises` link to the other (`decision_lineage_write.scope_match`). The
+search in the other namespace keeps none of the candidate's words in its trace, and the
+link is sent with the owner's whole set once the candidate is written. Each link counts
+one `loom.decision.lineage` with outcome `linked`.
+
+**Who reads them.** A links read (`knowledge.get` with `links`) serves a decision end
+only where the reader reads the decision: in a namespace of the reader's own whose rows
+the label scope leaves none out of, for a token not bounded to one user, and while the
+extractor's decision holds an active record; a version end also needs that version held
+(`server/memory/app/decision_ends.py`). The decision is a live node of kind `decision`,
+titled with the outcome of the version it names (at most 120 characters), and the owner
+of its lineage links, so a link is served only to a reader of the decision and of both
+its ends. A reader of one of two scopes that state the same decision sees its own
+decision alone, and neither the other's quote nor the link between them. A decision
+whose rows live in a mirror resolves nothing, so a link that names one is left out with
+no count. When the decisions cannot be read, their links are dropped and `degraded`
+names `knowledge: decisions_unread`.
+
 ## Storage and rolling upgrades
 
 The table is in ClickHouse under both memory authorities. The extractor's edge writes and

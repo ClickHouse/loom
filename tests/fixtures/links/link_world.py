@@ -16,7 +16,7 @@ long as it is in `admitted`, so a proof checked after it leaves fails.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -31,7 +31,7 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import item_links_read, link_audits
 from server.knowledge.app.item_links_read import Downgraded, StrongOnly
 from server.knowledge.app.source_access import Admitted
-from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.addresses import canonical, key, parse_decision_address
 from server.knowledge.domain.item_links import (
     DIRECTION_CODE,
     EPOCH,
@@ -42,6 +42,7 @@ from server.knowledge.domain.item_links import (
     RowPosition,
 )
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app.decision_ends import DecisionEnd
 
 ORG = "acme"
 AT = datetime(2026, 12, 1, 12, 0)
@@ -137,6 +138,8 @@ class LinkWorld:
     live: dict[str, Any] = field(default_factory=dict)
     # the addresses of each `entity_read.live_calls` call
     live_reads: list[list[str]] = field(default_factory=list)
+    # decision address -> the namespace that stores it and its title; any other names none
+    decisions: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -379,8 +382,20 @@ class LinkWorld:
             self.live_reads.append(list(addresses))
             return {a: self.live[a] for a in addresses if a in self.live and a in self.records}
 
+        async def resolve_decisions(
+            org: str, namespaces: Collection[str], addresses: Iterable[str]
+        ) -> dict[str, DecisionEnd | None]:
+            return {
+                a: DecisionEnd(*self.decisions[a], "derived")
+                if a in self.decisions and self.decisions[a][0] in namespaces
+                else None
+                for a in addresses
+                if parse_decision_address(a) is not None
+            }
+
         monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
         monkeypatch.setattr(read.entity_read, "live_calls", live_calls)
+        monkeypatch.setattr(read.decision_ends, "resolve", resolve_decisions)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)

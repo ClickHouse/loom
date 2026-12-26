@@ -1,7 +1,7 @@
 """In-process steps of the decision version tests: the fleet gates opened, a design
 document of one section whose outcome each test words, written with an item time, the
-key's decision records and memory row as ClickHouse holds them, and a model that finds
-chosen stored decisions no longer stated.
+key's decision records, memory row and lineage links as ClickHouse holds them, and a
+model that finds chosen stored decisions no longer stated.
 
 The fake model mines one decision from the section, named by its heading path
 (`Storage > Retries`), and the placement call reads a recorded decision `same` when its
@@ -190,6 +190,32 @@ async def as_of(
     rows = (await record_app.handle_memory_record_query(query)).rows
     (row,) = [r for r in rows if r.memory_key == memory_key]
     return row
+
+
+async def links_of(org: str, namespace: str, key: str) -> dict[str, list[tuple[str, str]]]:
+    """relation -> (from, to) of each live lineage link the decision owns, sorted."""
+    from server.core.ch import get_client
+    from server.knowledge.domain.addresses import decision_address
+    from server.knowledge.domain.item_links import LINEAGE_ASSERTER
+
+    rows = await get_client().query_all(
+        "SELECT relation, from_address, to_address FROM loom.item_links FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri = {owner:String}"
+        " AND asserter = {asserter:String} AND removed = 0"
+        " ORDER BY relation, from_address, to_address",
+        {
+            "org": org,
+            "ns": namespace,
+            "owner": decision_address(namespace, key),
+            "asserter": LINEAGE_ASSERTER,
+        },
+    )
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in rows:
+        out.setdefault(str(r["relation"]), []).append(
+            (str(r["from_address"]), str(r["to_address"]))
+        )
+    return out
 
 
 class Model:

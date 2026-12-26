@@ -450,6 +450,44 @@ async def owned_end_rows(
     return rows
 
 
+# The owners of one asserter's live links of the given relations that end at an address,
+# in every namespace: the key prefix (org, end_key, relation, direction) bounds the read.
+_HOLDERS_AT: Final = (
+    "SELECT DISTINCT namespace, owner_uri "
+    f"FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key = {key:UInt64} "
+    "AND relation IN {relations:Array(String)} AND direction = 'in' "
+    "AND asserter = {asserter:String} AND removed = 0 "
+    "ORDER BY namespace, owner_uri LIMIT {limit:UInt32}"
+)
+
+
+async def holders_at(
+    org: str,
+    address: str,
+    *,
+    relations: Sequence[str],
+    asserter: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """The (namespace, owner) of each item whose live link of `relations`, asserted by
+    `asserter`, ends at `address`, in any namespace and whatever its labels, `limit` at
+    most, on every replica's writes: the owners a write of `address`'s removal rewrites."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            _HOLDERS_AT,
+            params={
+                "org": org,
+                "key": key(org, address),
+                "relations": list(relations),
+                "asserter": asserter,
+                "limit": limit,
+            },
+        )
+    return [(str(r["namespace"]), str(r["owner_uri"])) for r in rows]
+
+
 ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
 # The live aliases of entity addresses under the given alias keys, in the given namespaces
 # only: the `(org, alias_key, namespace)` prefix of the table's key, so a row of another

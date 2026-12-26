@@ -165,6 +165,7 @@ from server.knowledge.app import (
     copy_freshness,
     findings,
     item_check,
+    item_links_read,
     item_links_write,
     recording_summaries,
     restore_reconcile,
@@ -255,6 +256,7 @@ from server.memory.app import (
     curation,
     decision_cascade_acts,
     decision_current,
+    decision_ends,
     decision_lineage_write,
     decision_people_read,
     decision_purge,
@@ -3154,6 +3156,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "finding record write": _finding_record_written,
     "finding confirmation": _finding_confirmation,
     "decision lineage erase": _lineage_erase,
+    # A link to a decision or a version is served only while the decision stands, and a
+    # purge sends the set of each decision whose link names the purged one.
+    "decision link ends": lambda c: decision_ends.resolve(
+        "acme",
+        ["team"],
+        [decision_address("team", _DECISION[4]), decision_address("team", _DECISION[4], "r1")],
+    ),
+    "decision lineage holders": lambda c: item_links_read.lineage_holders(
+        "acme", decision_address("team", _DECISION[4])
+    ),
     # The sources retired in the last day are those the governance pass may retract.
     "sources retired since": lambda c: source_store.retired_since(
         datetime(2026, 1, 1, tzinfo=UTC),

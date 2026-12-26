@@ -1,0 +1,101 @@
+"""A mined decision's lineage as links (docs/architecture/decision-lineage.md, Lineage
+links): the whole set the decision owns, built from what its lineage holds. `decided_in`
+runs from each source item lineage keeps to the decision, `supersedes` from each version
+to the version said before it, and `restates` or `revises` from the decision to an
+earlier-said decision of another scope. Pure: no I/O."""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass
+from typing import Final, Literal
+
+from server.knowledge.domain.addresses import canonical, decision_address, parse_decision_address
+from server.knowledge.domain.item_links import LineageLink
+from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.memory.domain.decision_versions import VersionStamp, oldest_first, supports
+from server.memory.domain.lineage import SUPPORTING_STATES, LineageEdge
+
+ScopeRelation = Literal["restates", "revises"]
+SCOPE_RELATIONS: Final[tuple[ScopeRelation, ...]] = ("restates", "revises")
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class ScopeLink:
+    """A link from a decision to an earlier-said decision of another scope, the one it
+    states again (`restates`) or changes (`revises`)."""
+
+    relation: ScopeRelation
+    to_address: str
+
+
+def source_address(edge: LineageEdge) -> str | None:
+    """The canonical address of the item `edge` cites, which its `decided_in` link runs
+    from; None for an edge that keeps no address or cites one no link can start from."""
+    if not edge.source_uri or parse_decision_address(edge.source_uri) is not None:
+        return None
+    try:
+        return canonical(edge.source_uri)
+    except ValueError:
+        return None
+
+
+def keeps(edge: LineageEdge, versions: Collection[str], *, active_id: str | None) -> bool:
+    """Whether lineage keeps `edge` as a source of the decision: live or kept, not folded
+    past the lineage cap, not marked by a privacy removal, and supporting one of the held
+    `versions` (a proposal's edge supports none until it is accepted)."""
+    return (
+        edge.state in SUPPORTING_STATES
+        and edge.stance != "folded"
+        and edge.cause not in PRIVACY_CAUSES
+        and any(supports(edge, v, active_id=active_id) for v in versions)
+    )
+
+
+def merged(
+    stored: Iterable[ScopeLink], add: Iterable[ScopeLink] = (), drop: Collection[str] = ()
+) -> list[ScopeLink]:
+    """The scope links a decision keeps: those it holds, with `add` replacing a held link
+    to the same decision, less those to a decision of `drop`; one per decision."""
+    by_end = {link.to_address: link for link in (*stored, *add)}
+    return sorted(link for end, link in by_end.items() if end not in drop)
+
+
+def link_set(
+    namespace: str,
+    memory_key: str,
+    *,
+    edges: Sequence[LineageEdge],
+    versions: Sequence[VersionStamp],
+    active_id: str | None,
+    scope: Iterable[ScopeLink] = (),
+) -> list[LineageLink]:
+    """The whole lineage link set of the decision `memory_key` of `namespace`: a
+    `decided_in` from each source `edges` lineage keeps (`keeps`), a `supersedes` from
+    each held version to the one said before it (`versions` in said-time order, never
+    write order), and each `scope` link."""
+    owner = decision_address(namespace, memory_key)
+    held = [v.record_id for v in versions]
+    sources = {
+        address
+        for e in edges
+        if keeps(e, held, active_id=active_id) and (address := source_address(e)) is not None
+    }
+    said = [decision_address(namespace, memory_key, v.record_id) for v in oldest_first(versions)]
+    return [
+        *(LineageLink("decided_in", source, owner) for source in sorted(sources)),
+        *(LineageLink("supersedes", later, earlier) for earlier, later in itertools.pairwise(said)),
+        *(LineageLink(link.relation, owner, link.to_address) for link in scope),
+    ]
+
+
+__all__ = [
+    "SCOPE_RELATIONS",
+    "ScopeLink",
+    "ScopeRelation",
+    "keeps",
+    "link_set",
+    "merged",
+    "source_address",
+]
