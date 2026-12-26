@@ -1853,25 +1853,31 @@ below are what a cell answers once a move writes them.
   `idempotency_fences` for its length (`cell_triggers.create_statement`), so no cell pays
   its per-row read of `loom.tenancy` outside a move, and `loom doctor` names an altered
   function.
-- **ClickHouse mutations.** A mutation of an org's rows goes through `ch.mutate_org`. Off a
-  cell it is the plain statement. On a cell each attempt is refused unless the process's
-  last read lists every org it touches `held` or `draining` and the cell gate is open; a
-  statement that names no org is refused while any org is `moving`, `sealed` or `incoming`
-  (a `moved` org's rows here are residue that no reader is served). Each attempt runs under
+- **ClickHouse mutations.** `ch.mutate_org` sends a mutation of an org's rows. Off a cell it
+  is the plain statement. On a cell each attempt is refused unless the process's last read
+  lists every org it touches `held` or `draining` and the cell gate is open; a statement
+  that names no org is refused while any org is `moving`, `sealed` or `incoming` (a `moved`
+  org's rows here are residue that no reader is served). Each attempt runs under
   `ch.write_limit_s()`, as its client deadline, `max_execution_time` and
   `lock_acquire_timeout`, and is sent with `mutations_sync` and `lightweight_deletes_sync`
   at 0, so it ends once ClickHouse has registered the mutation. An attempt counts in flight
   for its orgs from its check until it answers, or for that bound more once it fails without
   an answer; a refused attempt was never sent and does not count. A process acknowledges no
   change that fenced an org a counted call may still mutate, so an acknowledgement at or
-  past that change means none is in flight. A mutation that asked to be waited for carries a
-  tag in its `WHERE`, and is then waited for outside the count until every replica lists its
-  `system.mutations` entry done, under its statement class's bound (503 once a replica
-  reports it failing, 504 past the bound). A lightweight `UPDATE ... SET` writes its patch
-  parts within its attempt, so the write limit bounds all of it: the retention restamp
-  worker splits a statement that times out by namespace on a cell (by halves elsewhere), so
-  each part fits the limit. A test lists every module that sends a mutation through
-  `execute` itself, each with why.
+  past that change means none is in flight. A mutation that asked to be waited for, as
+  ClickHouse reads it (an `ALTER TABLE` with `mutations_sync` above 0, a `DELETE FROM` with
+  `lightweight_deletes_sync` above 0 or unset), carries a tag in its `WHERE`, and is then
+  waited for outside the count until every replica lists each `system.mutations` entry under
+  the tag done (a resent attempt registers a second), under its statement class's bound: 503
+  once a replica reports one failing or once none is listed 15 s after the wait began
+  (killed), 504 past the bound. Inside a removal's quorum scope a replica that does not
+  answer is left out and every active replica is enough, as for a synchronous one. A
+  lightweight `UPDATE ... SET` writes its patch parts within its attempt, so the write limit
+  bounds all of it: the retention restamp worker splits a statement that times out by
+  namespace on a cell (by halves elsewhere), so each part fits the limit. A test reads the
+  statement each module passes to `execute` (a literal, a constant, a local or loop
+  variable, or a tuple one of the module's functions returns) and lists every module that
+  sends a mutation that way, each with why.
 - **Reader rows.** Each `loom.cell_readers` row carries `window_s`, its writer's own
   `org_registry.fence_window()` plus `ch.write_limit_s()`, so a move judges a row that has
   not acknowledged by the settings of the process that wrote it.
@@ -1888,7 +1894,11 @@ below are what a cell answers once a move writes them.
 
 The ClickHouse migration `444_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
 build that reads these states: a step of a move that writes one waits until every live
-process of both cells reports that version or later.
+process of both cells reports that version or later. It waits as well for the build that
+sends every mutation of an org's rows through `ch.mutate_org`
+(`org_move.MUTATIONS_MIGRATION`), since neither the mutation check nor the in-flight count
+sees a mutation a process sends itself. Modules of this build still send some, so no build
+reaches that marker yet and no move starts.
 
 ## The org directory
 

@@ -17,7 +17,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from server.auth import tenancy
-from server.core import ch, governance_journal, instances, org_move, org_registry, pg
+from server.core import (
+    ch,
+    governance_journal,
+    instances,
+    org_move,
+    org_registry,
+    pg,
+    replicas,
+)
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -29,6 +37,7 @@ from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, REPO_ROOT
 from server.core.schema import journal, migrate
 from server.router import routing
 from server.settings import settings
+from tests.unit import clickhouse_local
 
 _ROOT = Path(REPO_ROOT)
 
@@ -63,23 +72,27 @@ def test_a_counted_call_lingers_only_when_it_raises(monkeypatch: pytest.MonkeyPa
     assert org_move.in_flight() == frozenset()
 
 
+_DONE = {"done": 1, "done_where_active": 1}
+
+
 class _Client:
     """A ClickHouse client whose `execute` sends `attempts` attempts, checking each as the
-    client's retry ladder does, and records what each attempt saw; `query_one` answers
-    a waited mutation's reads with `polls` in turn, then with `then` (done)."""
+    client's retry ladder does, and records what each attempt saw; `query_all` answers
+    a waited mutation's reads with `polls` in turn, then with `then` (one entry, done)."""
 
     def __init__(
         self,
         attempts: int = 1,
-        polls: tuple[dict[str, Any], ...] = (),
-        then: dict[str, Any] | None = None,
+        polls: tuple[list[dict[str, Any]], ...] = (),
+        then: list[dict[str, Any]] | None = None,
     ) -> None:
         self.attempts = attempts
-        self.then = then or {"done": 1}
+        self.then = [_DONE] if then is None else then
         self.calls: list[tuple[str, Any, Any]] = []
         self.seen: list[tuple[frozenset[str], float]] = []
         self.polls = list(polls)
         self.reads: list[tuple[dict[str, Any], frozenset[str]]] = []
+        self.queries: list[str] = []
 
     async def execute(
         self, sql: str, params: Any = None, *, settings: Any = None, form_params: bool = False
@@ -91,8 +104,11 @@ class _Client:
         return 0
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
-        if "system.databases" in sql:
-            return {}  # the cluster read: the connected server alone
+        assert "system.databases" in sql
+        return {}  # the cluster read: the connected server alone
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.queries.append(sql)
         self.reads.append((params, org_move.in_flight()))
         return self.polls.pop(0) if self.polls else self.then
 
@@ -132,7 +148,8 @@ async def test_on_a_cell_each_attempt_is_checked_and_counted(
     on_a_cell: list[frozenset[str]],
 ) -> None:
     client = _Client(attempts=2)
-    await ch.mutate_org(["x"], "DELETE FROM loom.code_answers WHERE org = 'x'", client=client)  # type: ignore[arg-type]
+    sql = "DELETE FROM loom.code_answers WHERE org = 'x'"
+    await ch.mutate_org(["x"], sql, settings={"lightweight_deletes_sync": 0}, client=client)  # type: ignore[arg-type]
     assert on_a_cell == [frozenset({"x"})] * 2  # the retry is checked again
     assert client.seen == [(frozenset({"x"}), 60.0)] * 2
     assert client.calls[0][2] == {
@@ -143,8 +160,36 @@ async def test_on_a_cell_each_attempt_is_checked_and_counted(
     }
     assert client.reads == []  # asked for no wait: nothing is waited for
     assert org_move.in_flight() == frozenset()
-    await ch.mutate_org(None, "DELETE FROM loom.code_answers WHERE 1", client=client)  # type: ignore[arg-type]
-    assert on_a_cell[-1] == {org_move.ANY_ORG}
+    await ch.mutate_org(None, "ALTER TABLE loom.code_answers DELETE WHERE 1", client=client)  # type: ignore[arg-type]
+    assert on_a_cell[-1] == {org_move.ANY_ORG} and client.reads == []
+
+
+@pytest.mark.parametrize(
+    ("sql", "asked", "table"),
+    [
+        ("ALTER TABLE loom.a UPDATE b = 1 WHERE 1 SETTINGS mutations_sync = 2", None, "loom.a"),
+        ("ALTER TABLE loom.a DELETE WHERE 1", {"mutations_sync": 1}, "loom.a"),
+        ("ALTER TABLE loom.a DELETE WHERE 1", None, ""),
+        # An `ALTER` waits by `mutations_sync` alone.
+        ("ALTER TABLE loom.a DELETE WHERE 1", {"lightweight_deletes_sync": 2}, ""),
+        # A `DELETE FROM` waits by `lightweight_deletes_sync`, 2 when unset.
+        ("DELETE FROM loom.a WHERE 1", None, "loom.a"),
+        ("DELETE FROM loom.a WHERE 1", {"mutations_sync": 0}, "loom.a"),
+        ("DELETE FROM loom.a WHERE 1", {"lightweight_deletes_sync": 0}, ""),
+        # Its own SETTINGS win over the sent ones.
+        ("DELETE FROM loom.a WHERE 1 SETTINGS lightweight_deletes_sync = 0", None, ""),
+        (
+            "DELETE FROM loom.a WHERE 1 SETTINGS lightweight_deletes_sync = 0",
+            {"lightweight_deletes_sync": 2},
+            "",
+        ),
+        ("UPDATE loom.a SET b = 1 WHERE 1", None, ""),
+    ],
+)
+def test_a_mutation_is_waited_for_as_clickhouse_reads_its_sync_setting(
+    sql: str, asked: dict[str, Any] | None, table: str
+) -> None:
+    assert ch._waited_table(sql, asked) == table
 
 
 @pytest.mark.asyncio
@@ -157,9 +202,10 @@ async def test_a_waited_mutation_is_registered_under_the_write_limit_then_waited
     waits = (
         ("ALTER TABLE loom.memory UPDATE a = 1 WHERE 1 SETTINGS mutations_sync = 2", None),
         ("DELETE FROM loom.sources WHERE 1", {"lightweight_deletes_sync": 2}),
+        ("DELETE FROM loom.sources WHERE 1", None),
     )
     for sql, asked in waits:
-        client = _Client(polls=({"done": 0},))
+        client = _Client(polls=([{"done": 0}],))
         await ch.mutate_org(["x"], sql, settings=asked, client=client)  # type: ignore[arg-type]
         ((statement, params, sent),) = client.calls
         tag = params[ch._TAG_PARAM]
@@ -181,16 +227,16 @@ async def test_a_waited_mutation_keeps_its_class_bound_and_reports_a_failure(
 ) -> None:
     monkeypatch.setattr(ch, "_MUTATION_POLL_S", 0)
     sql = "ALTER TABLE loom.memory DELETE WHERE 1 SETTINGS mutations_sync = 2"
-    failing = _Client(polls=({"done": 0, "failure": "Code: 241"},))
+    failing = _Client(polls=([_DONE, {"done": 0, "failure": "Code: 241"}],))
     with pytest.raises(BackendUnavailableError, match="Code: 241"):
         await ch.mutate_org(["x"], sql, client=failing)  # type: ignore[arg-type]
     monkeypatch.setattr(settings, "ch_timeout_ddl_s", 0.05)
-    late = _Client(then={"done": 0})
+    late = _Client(then=[{"done": 0}])
     with pytest.raises(BackendTimeoutError):
         await ch.mutate_org(["x"], sql, client=late)  # type: ignore[arg-type]
     # A class with no bound (0) waits as long as the mutation runs.
     monkeypatch.setattr(settings, "ch_timeout_ddl_s", 0)
-    slow = _Client(polls=({"done": 0},) * 5)
+    slow = _Client(polls=([{"done": 0}],) * 5)
     await ch.mutate_org(["x"], sql, client=slow)  # type: ignore[arg-type]
     assert len(slow.reads) == 6 and slow.calls[0][2]["max_execution_time"] == 60.0
     await ch.mutate_org(
@@ -199,6 +245,63 @@ async def test_a_waited_mutation_keeps_its_class_bound_and_reports_a_failure(
         client=slow,  # type: ignore[arg-type]
     )
     assert len(slow.reads) == 6  # asked for no wait
+
+
+@pytest.mark.asyncio
+async def test_a_resent_mutation_is_waited_for_on_each_entry_and_a_killed_one_fails(
+    on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resent attempt registers a second entry under the tag: done once both are. A
+    mutation not listed yet is waited for, and one no longer listed once a new one shows
+    (`replicas.FIRST_SEEN_S`) was killed."""
+    monkeypatch.setattr(ch, "_MUTATION_POLL_S", 0)
+    sql = "ALTER TABLE loom.memory DELETE WHERE 1 SETTINGS mutations_sync = 2"
+    resent = _Client(polls=([], [_DONE, {"done": 0}]), then=[_DONE, _DONE])
+    await ch.mutate_org(["x"], sql, client=resent)  # type: ignore[arg-type]
+    assert len(resent.reads) == 3 and "GROUP BY mutation_id" in resent.queries[0]
+    monkeypatch.setattr(replicas, "FIRST_SEEN_S", 0)
+    killed = _Client(then=[])
+    with pytest.raises(BackendUnavailableError, match="no longer listed"):
+        await ch.mutate_org(["x"], sql, client=killed)  # type: ignore[arg-type]
+    assert len(killed.reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_removal_is_done_on_every_active_replica(
+    on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside `quorum_writes()`, as a removal with a replica down: the read leaves out a
+    replica that does not answer, and every active replica's entry done is enough."""
+    monkeypatch.setattr(ch, "_MUTATION_POLL_S", 0)
+
+    async def _cluster(_: Any) -> str:
+        return "loom"
+
+    monkeypatch.setattr(replicas, "cluster", _cluster)
+    sql = "DELETE FROM loom.sources WHERE 1"
+    active_only = {"done": 0, "done_where_active": 1}
+    with ch.quorum_writes():
+        removal = _Client(then=[active_only])
+        await ch.mutate_org(["x"], sql, client=removal)  # type: ignore[arg-type]
+    assert len(removal.reads) == 1
+    assert removal.queries[0].endswith("SETTINGS skip_unavailable_shards = 1")
+    other = _Client(polls=([active_only],))
+    await ch.mutate_org(["x"], sql, client=other)  # type: ignore[arg-type]
+    assert len(other.reads) == 2  # outside the scope every server must list it done
+    assert other.queries[0].endswith("SETTINGS skip_unavailable_shards = 0")
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_wait_reads_one_row_per_entry_the_tag_names() -> None:
+    """Two sends of one tagged mutation list two entries, each read as its own row."""
+    tag = "loom-mutation:abc"
+    sent = ch._tagged("ALTER TABLE loom.t DELETE WHERE org = 'x' SETTINGS mutations_sync = 0")
+    sent = sent.replace(f"{{{ch._TAG_PARAM}:String}}", f"'{tag}'")
+    setup = ["CREATE TABLE loom.t (org String) ENGINE = MergeTree ORDER BY org", sent, sent]
+    query, params = replicas.read("", ch._MUTATION_DONE, {"db": "loom", "t": "t", "tag": tag})
+    rows = clickhouse_local.run(setup, query, params)
+    assert [(r["done"], r["done_where_active"], r["failure"]) for r in rows] == [(1, 1, "")] * 2
+    assert clickhouse_local.run(setup, query, {**params, "tag": "loom-mutation:other"}) == []
 
 
 @pytest.mark.asyncio
@@ -247,9 +350,10 @@ _CLEARED = (
     "one delete of every row of a table no path reads under the Postgres authority, which"
     " every cell runs"
 )
+_COORD = "a cell's own budget rows, which a move never copies"
 _INVENTORY = (
-    "mutations of org rows that move onto `mutate_org` with the copy engine's table"
-    " inventory, which classes each table a move fences"
+    "mutations of org rows not yet sent through `mutate_org`: no move starts until a build"
+    " sends them through it (`org_move.MUTATIONS_MIGRATION`)"
 )
 _RAW_MUTATIONS = {
     "server/auth/claims.py": _NO_ORG,
@@ -260,9 +364,11 @@ _RAW_MUTATIONS = {
     "server/code/store/coverage_watches.py": _CLEARED,
     "server/core/audit_keys.py": _NO_ORG,
     "server/core/control_state.py": _NO_ORG,
+    "server/core/governance_replay.py": _POSTGRES,
     "server/core/instances.py": _NO_ORG,
     "server/core/leases.py": _NO_ORG,
     "server/core/org_registry.py": _POSTGRES,
+    "server/core/upstream_budget.py": _COORD,
     "server/erasure/store/mutations.py": _ERASURE,
     "server/erasure/store/steps_lineage.py": _ERASURE,
     "server/erasure/store/steps_living_documents.py": _ERASURE,
@@ -275,6 +381,7 @@ _RAW_MUTATIONS = {
     "server/code/store/index/answers.py": _INVENTORY,
     "server/code/store/index/base.py": _INVENTORY,
     "server/code/store/index/paths_staging.py": _INVENTORY,
+    "server/code/store/index/prefix_twin.py": _INVENTORY,
     "server/core/authority_copy.py": _INVENTORY,
     "server/core/tombstone_purge.py": _INVENTORY,
     "server/identity/store/ontology_refs.py": _INVENTORY,
@@ -284,6 +391,7 @@ _RAW_MUTATIONS = {
     "server/knowledge/store/blobs.py": _INVENTORY,
     "server/knowledge/store/catalog.py": _INVENTORY,
     "server/knowledge/store/chunk_terms.py": _INVENTORY,
+    "server/knowledge/store/chunk_vector_clear.py": _INVENTORY,
     "server/knowledge/store/conversation_batches.py": _INVENTORY,
     "server/knowledge/store/discussion_turns.py": _INVENTORY,
     "server/knowledge/store/document_drafts.py": _INVENTORY,
@@ -323,6 +431,7 @@ _RAW_MUTATIONS = {
     "server/memory/store/learnings.py": _INVENTORY,
     "server/memory/store/lifecycle.py": _INVENTORY,
     "server/memory/store/read_receipts.py": _INVENTORY,
+    "server/memory/store/record_rewrites.py": _INVENTORY,
     "server/memory/store/refusals.py": _INVENTORY,
     "server/memory/store/term_freq.py": _INVENTORY,
     "server/tasks/store/inbox_notices.py": _INVENTORY,
@@ -338,49 +447,115 @@ _MUTATION = re.compile(
 _PG_PLACEHOLDER = re.compile(r"\$\d")
 
 
-def _leading_text(node: ast.expr, named: dict[str, ast.expr]) -> str:
-    """The literal text a statement argument starts with, its formatted parts left out,
-    reading a module-level constant (`named`) by its name."""
+# The string methods whose result starts as the string they are called on does.
+_STR_METHODS = frozenset({"format", "replace", "strip", "lstrip", "rstrip"})
+_Bound = dict[str, list[ast.expr]]
+_Returns = dict[str, list[list[ast.expr]]]
+_Def = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _any_of(node: ast.expr) -> ast.expr:
+    """A node read as any element of `node`."""
+    return ast.Subscript(value=node, slice=ast.Constant(0), ctx=ast.Load())
+
+
+def _bind(bound: _Bound, target: ast.expr, value: ast.expr, returns: _Returns) -> None:
+    """Bind `target` to `value`: each name of a tuple target to its element of a tuple
+    value, or of each tuple the module's function it calls returns (`returns`)."""
+    if isinstance(target, ast.Name):
+        bound.setdefault(target.id, []).append(value)
+    elif isinstance(target, ast.Tuple):
+        tuples: list[list[ast.expr]] = []
+        if isinstance(value, ast.Tuple):
+            tuples = [value.elts]
+        elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            tuples = returns.get(value.func.id, [])
+        for elts in tuples:
+            for t, v in zip(target.elts, elts, strict=False):
+                _bind(bound, t, v, returns)
+
+
+def _bindings(nodes: list[ast.stmt], returns: _Returns) -> _Bound:
+    """Each value a name is bound to in `nodes`, by an assignment or as a `for` loop's
+    target, which is any element of what the loop walks."""
+    bound: _Bound = {}
+    for node in (n for top in nodes for n in ast.walk(top)):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                _bind(bound, target, node.value, returns)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            _bind(bound, node.target, node.value, returns)
+        elif isinstance(node, ast.For | ast.AsyncFor):
+            _bind(bound, node.target, _any_of(node.iter), returns)
+    return bound
+
+
+def _elements(node: ast.expr, scope: list[_Bound], seen: frozenset[str]) -> list[ast.expr]:
+    """The elements of a tuple, list or set, or a dict's values, read through names."""
+    if isinstance(node, ast.Tuple | ast.List | ast.Set):
+        return list(node.elts)
+    if isinstance(node, ast.Dict):
+        return [v for v in node.values if v is not None]
+    if isinstance(node, ast.Name) and node.id not in seen:
+        values = next((b[node.id] for b in scope if node.id in b), [])
+        return [e for v in values for e in _elements(v, scope, seen | {node.id})]
+    return []
+
+
+def _texts(node: ast.expr, scope: list[_Bound], seen: frozenset[str] = frozenset()) -> list[str]:
+    """The literal texts a statement argument may start with, its formatted parts left out:
+    a name read as each value it is bound to in its function, else in the module (`scope`),
+    and a subscript as any element of what it reads."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
+        return [node.value]
     if isinstance(node, ast.JoinedStr):
-        return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _leading_text(node.left, named)
-    if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "format":
-        return _leading_text(node.func.value, named)  # type: ignore[attr-defined]
-    if isinstance(node, ast.Name) and node.id in named:
-        return _leading_text(named[node.id], named)
-    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-        table = named.get(node.value.id)
-        texts = (
-            [_leading_text(v, named) for v in table.values] if isinstance(table, ast.Dict) else []
-        )
-        return next((t for t in texts if _MUTATION.match(t)), "")
-    return ""
+        return ["".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Mod):
+        return _texts(node.left, scope, seen)
+    if isinstance(node, ast.IfExp):
+        return _texts(node.body, scope, seen) + _texts(node.orelse, scope, seen)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        return _texts(node.func.value, scope, seen) if node.func.attr in _STR_METHODS else []
+    if isinstance(node, ast.Name) and node.id not in seen:
+        values = next((b[node.id] for b in scope if node.id in b), [])
+        return [t for v in values for t in _texts(v, scope, seen | {node.id})]
+    if isinstance(node, ast.Subscript):
+        return [t for e in _elements(node.value, scope, seen) for t in _texts(e, scope, seen)]
+    return []
 
 
 def _raw_mutations(path: Path) -> list[int]:
     """The lines of `path` that pass a ClickHouse mutation to `execute` itself."""
     tree = ast.parse(path.read_text())
-    named: dict[str, ast.expr] = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target, value = node.targets[0], node.value
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            target, value = node.target, node.value
-        else:
-            continue
-        if isinstance(target, ast.Name):
-            named[target.id] = value
+    defs = [n for n in tree.body if isinstance(n, _Def)]
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+    methods = [m for c in classes for m in c.body if isinstance(m, _Def)]
+    rest = [n for n in tree.body if not isinstance(n, _Def | ast.ClassDef)]
+    module = _bindings(rest, {})
+    # Each tuple a function of the module returns, each element as the texts it may be in
+    # the function.
+    returns: _Returns = {}
+    for f in defs:
+        scope = [_bindings([f], {}), module]
+        tuples = [n.value for n in ast.walk(f) if isinstance(n, ast.Return)]
+        returns[f.name] = [
+            [
+                _any_of(ast.List([ast.Constant(t) for t in _texts(e, scope)], ast.Load()))
+                for e in r.elts
+            ]
+            for r in tuples
+            if isinstance(r, ast.Tuple)
+        ]
+    units = [(f, [_bindings([f], returns), module]) for f in [*defs, *methods]]
     lines = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or getattr(node.func, "attr", "") != "execute":
-            continue
-        args = [*node.args, *(k.value for k in node.keywords if k.arg == "sql")]
-        text = _leading_text(args[0], named) if args else ""
-        if _MUTATION.match(text) and not _PG_PLACEHOLDER.search(text):
-            lines.append(node.lineno)
+    for unit, scope in [*units, *((n, [module]) for n in rest)]:
+        for node in ast.walk(unit):
+            if not isinstance(node, ast.Call) or getattr(node.func, "attr", "") != "execute":
+                continue
+            args = [*node.args, *(k.value for k in node.keywords if k.arg == "sql")]
+            texts = _texts(args[0], scope) if args else []
+            if any(_MUTATION.match(t) and not _PG_PLACEHOLDER.search(t) for t in texts):
+                lines.append(node.lineno)
     return lines
 
 
@@ -396,11 +571,29 @@ def test_every_mutation_goes_through_mutate_org_or_says_why_not() -> None:
     assert sorted(set(_RAW_MUTATIONS) - set(raw)) == []  # a listed module that no longer does
 
 
-def test_the_mutation_scan_reads_literals_constants_and_tables(tmp_path: Path) -> None:
+def test_no_move_starts_while_a_module_sends_its_own_mutations_of_org_rows() -> None:
+    """A move waits for `MUTATIONS_MIGRATION` beside the reader marker: unset while the
+    census leaves a module's mutations of org rows outside `mutate_org`, and a marker file
+    above the reader marker once none is left."""
+    left = sorted(m for m, why in _RAW_MUTATIONS.items() if why == _INVENTORY)
+    marker = org_move.MUTATIONS_MIGRATION
+    if left:
+        assert marker is None, left
+    else:
+        assert marker is not None and marker > org_move.READER_MIGRATION
+        assert len(list(MIGRATIONS_DIR.glob(f"{marker}_*.sql"))) == 1
+
+
+def test_the_mutation_scan_reads_literals_names_loops_and_tuples(tmp_path: Path) -> None:
     module = tmp_path / "planted.py"
     module.write_text(
         "_SQL = 'ALTER TABLE loom.a DELETE WHERE 1'\n"
         "_BY = {'b': f'DELETE FROM loom.b WHERE {_SQL}'}\n"
+        "_ALL = ('SELECT 1', 'DELETE FROM loom.e WHERE 1')\n"
+        "def pair(t):\n"
+        "    read = 'SELECT 2'\n"
+        "    delete = f'DELETE FROM {t} WHERE 1'\n"
+        "    return read, delete\n"
         "async def f(ch, t):\n"
         "    await ch.execute(f'DELETE FROM {t} WHERE org = 1')\n"
         "    await ch.execute(_SQL)\n"
@@ -408,8 +601,19 @@ def test_the_mutation_scan_reads_literals_constants_and_tables(tmp_path: Path) -
         "    await ch.execute('DELETE FROM loom.c WHERE org = $1')\n"
         "    await ch.execute('SELECT 1')\n"
         "    await ch.mutate_org(['o'], 'DELETE FROM loom.d WHERE 1')\n"
+        "    for sql in _ALL:\n"
+        "        await ch.execute(sql, {})\n"
+        "    read, delete = pair(t)\n"
+        "    await ch.execute(read)\n"
+        "    await ch.execute(delete)\n"
+        "    await ch.execute(_SQL.replace('a', t))\n"
+        "    sql = 'SELECT 3'\n"
+        "class Repo:\n"
+        "    async def g(self):\n"
+        "        sql = 'UPDATE loom.f SET a = 1 WHERE 1'\n"
+        "        await self.ch.execute(sql=sql)\n"
     )
-    assert _raw_mutations(module) == [4, 5, 6]
+    assert sorted(_raw_mutations(module)) == [9, 10, 11, 16, 19, 20, 25]
 
 
 def test_call_classes() -> None:
@@ -664,7 +868,7 @@ def _statements(path: Path) -> list[str]:
     if path.suffix == ".sql":
         return text.split(";")
     return [
-        _leading_text(node, {})
+        "".join(_texts(node, []))
         for node in ast.walk(ast.parse(text))
         if isinstance(node, (ast.Constant, ast.JoinedStr))
     ]

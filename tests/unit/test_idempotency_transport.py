@@ -642,8 +642,8 @@ def test_a_revocation_in_an_org_a_move_fences_keeps_no_record(
     reads: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The store's fence refuses an idempotency row filed under a `moving` org: a
-    revocation, which the fence lets write there, runs without one, and a write still
-    claims its key."""
+    revocation, which the fence lets write there, runs without one, whichever org the
+    caller's token is of, and a write still claims its key."""
     from server.auth import tenancy
     from server.core import org_registry
 
@@ -653,14 +653,25 @@ def test_a_revocation_in_an_org_a_move_fences_keeps_no_record(
         "listing",
         lambda org: SimpleNamespace(state=states[org]) if org in states else None,
     )
+    platform_admin = AuthInfo(
+        subject="ops",
+        org="platform",
+        namespaces=("n",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
 
-    async def _go(call: str, target: gates.Target = TARGET) -> gates.Replay:
+    async def _go(
+        call: str, target: gates.Target = TARGET, auth: AuthInfo | None = None
+    ) -> gates.Replay:
         tenancy.serving(call)
         return await gates.idempotency_check(
-            _op(idempotent=False), None, target, "k", _In(), transport="http"
+            _op(idempotent=False), auth, target, "k", _In(), transport="http"
         )
 
     assert asyncio.run(_go("narrows")) == gates.Replay() and reads == []
+    # Filed under the org the call acts in, not the token's.
+    assert asyncio.run(_go("narrows", auth=platform_admin)) == gates.Replay() and reads == []
     assert asyncio.run(_go("write")).scope is not None and len(reads) == 1
     draining = gates.Target(org="other", namespace="n", named_namespace="n", register_namespace="n")
     assert asyncio.run(_go("narrows", draining)).scope is not None and len(reads) == 2

@@ -1474,8 +1474,9 @@ async def idempotency_check(
     nothing for a read-only op (its retry just reads again), one with `replays=False`
     (its answer must not outlive what it names), a dry run of one with
     `dry_run_replays=False` (it answers a read under the caller's access now), or a
-    revocation in an org a move fences (`tenancy.unrecorded`), so none costs a lookup or
-    an in-progress claim. Otherwise the key scoped to the verified caller,
+    revocation whose row would be filed under an org a move fences
+    (`tenancy.unrecorded`), so none costs a lookup or an in-progress claim. Otherwise the
+    key scoped to the verified caller,
     the end user its token is pinned to and the parties its call runs through
     (`acting_parties`) included (an anonymous call to the target's org), and
     the op, the validated input's hash — `unset` names fields the transport filled for the
@@ -1519,7 +1520,8 @@ async def idempotency_check(
         return Replay()
 
     keyed_org = auth.org if auth is not None else (target.org or "")
-    if tenancy.unrecorded(keyed_org):
+    filed_under = target.org or keyed_org
+    if tenancy.unrecorded(filed_under):
         return Replay()
     scope = idempotency.scope(
         client_key,
@@ -1528,7 +1530,7 @@ async def idempotency_check(
         operation=op.name,
         pinned_user=pinned_user(auth),
         acting_parties=acting_parties(auth),
-        filed_under=target.org or keyed_org,
+        filed_under=filed_under,
     )
     bound = reach.current()
     note = private_notes.addressed()

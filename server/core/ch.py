@@ -37,6 +37,7 @@ from server.core import (
     diagnostics,
     leg_work,
     remote_ch,
+    replicas,
     request_work,
     scan_slots,
     write_deadline,
@@ -69,6 +70,7 @@ from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
 from server.core.errors import (
+    BackendTimeoutError,
     BackendUnavailableError,
     OrgMovingError,
     OverloadedError,
@@ -1976,8 +1978,6 @@ class CHClient:
                     if not cm.expired():
                         raise
                     _POOL_TIMEOUTS_TOTAL += 1
-                    from server.core.errors import BackendTimeoutError
-
                     log.warning(
                         "ch %s: %s statement ran past its %.0f s deadline; slot released, "
                         "not retried",
@@ -3106,8 +3106,8 @@ def _org_token(settings: dict[str, Any] | None, org: str) -> dict[str, Any] | No
 
 
 class _Executes(Protocol):
-    """What `mutate_org` sends a mutation through: a client's `execute`, and `query_one` for
-    the wait of a mutation that asks to be waited for."""
+    """What `mutate_org` sends a mutation through: a client's `execute`, and `query_one` and
+    `query_all` for the wait of a mutation that asks to be waited for."""
 
     async def execute(
         self,
@@ -3121,6 +3121,10 @@ class _Executes(Protocol):
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = ...
     ) -> dict[str, Any] | None: ...
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = ...
+    ) -> list[dict[str, Any]]: ...
 
 
 def mutations_bounded() -> bool:
@@ -3153,9 +3157,10 @@ async def mutate_org(
     them waits for it. Every attempt runs under `write_limit_s()`, the bound a move's window
     counts, as its client deadline, `max_execution_time` and `lock_acquire_timeout`, and
     asks ClickHouse for no wait (`mutations_sync` and `lightweight_deletes_sync` 0), so it
-    ends once the mutation is registered. A mutation that asked to be waited for is then
-    waited for outside the count, until every replica lists it done, under its statement
-    class's bound (`_wait_until_done`)."""
+    ends once the mutation is registered. A mutation that asked to be waited for, as
+    ClickHouse reads `mutations_sync` and `lightweight_deletes_sync` (`_waited_table`), is
+    then waited for outside the count, until every replica lists it done, under its
+    statement class's bound (`_wait_until_done`)."""
     from server.core import org_move, org_registry
 
     ch: _Executes = client or get_client()
@@ -3170,7 +3175,7 @@ async def mutate_org(
     held = org_registry.holds()
     if not held:
         await org_registry.check_mutation_read(named)
-    waits = _waits_for_mutation(sql, settings)
+    waited = _waited_table(sql, settings)
     wait_s = class_timeout_s(statement_class(sql))  # the caller's bound, read before the scope
     limit = write_limit_s()
     sent = {
@@ -3180,7 +3185,7 @@ async def mutate_org(
         "max_execution_time": limit,
         "lock_acquire_timeout": limit,
     }
-    tag = f"loom-mutation:{uuid.uuid4().hex}" if waits else ""
+    tag = f"loom-mutation:{uuid.uuid4().hex}" if waited else ""
     statement = _SYNC_SETTING.sub(r"\1 = 0", sql)
     if tag:
         statement = _tagged(statement)
@@ -3195,7 +3200,7 @@ async def mutate_org(
         with statement_timeout(limit), checked_attempts(check):
             written = await ch.execute(statement, params=params, settings=sent, **options)
     if tag:
-        await _wait_until_done(ch, sql, tag, wait_s)
+        await _wait_until_done(ch, waited, tag, wait_s)
     return written
 
 
@@ -3204,31 +3209,44 @@ _SYNC_SETTING = re.compile(r"\b(mutations_sync|lightweight_deletes_sync)(\s*=\s*
 # The statement leads that register a mutation ClickHouse can be asked to wait for: a
 # lightweight `UPDATE ... SET` writes its patch parts within the statement.
 _MUTATION_LEAD = re.compile(
-    LEADING_COMMENTS + r"(?:ALTER\s+TABLE|DELETE\s+FROM)\s+([^\s(]+)", re.IGNORECASE
+    LEADING_COMMENTS + r"(?:ALTER\s+TABLE|(?P<lightweight>DELETE)\s+FROM)\s+(?P<table>[^\s(]+)",
+    re.IGNORECASE,
 )
 # The parameter naming a waited mutation in its WHERE, so system.mutations shows which
-# entry is its own: `({p} = {p})` holds for every row and reaches `command` as a literal.
+# entries are its own: `({p} = {p})` holds for every row and reaches `command` as a literal.
 _TAG_PARAM = "loom_mutation_tag"
 # The statement's own SETTINGS clause: the last, with no parenthesis after it.
 _OWN_SETTINGS = re.compile(r"\bSETTINGS\b(?=[^()]*$)", re.IGNORECASE)
 _MUTATION_POLL_S = 0.5  # not a setting: how often a waited mutation's entries are read
+# One row per mutation the tag names: a resent attempt registers a second. `done` once
+# every server lists it done; `done_where_active` once as many list it done as the table
+# has active replicas (every server for a table that is not replicated), as a removal
+# waits inside `quorum_writes()`.
 _MUTATION_DONE = """
+WITH (SELECT max(active_replicas) FROM system.replicas
+      WHERE database = {{db:String}} AND table = {{t:String}}) AS active
 SELECT count() = {servers} AND min(is_done) = 1 AS done,
+       countIf(is_done = 1) >= if(active > 0, active, {servers}) AS done_where_active,
        anyIf(latest_fail_reason, latest_fail_reason != '') AS failure
 FROM {mutations}
 WHERE database = {{db:String}} AND table = {{t:String}} AND position(command, {{tag:String}}) > 0
+GROUP BY mutation_id
 """
 
 
-def _waits_for_mutation(sql: str, settings: dict[str, Any] | None) -> bool:
-    """Whether a mutation asks to be waited for until it has run (`mutations_sync`,
-    `lightweight_deletes_sync` above 0, in `settings` or its own `SETTINGS`)."""
-    if not _MUTATION_LEAD.match(sql):
-        return False
-    named = settings or {}
-    if any(int(named.get(k) or 0) for k in ("mutations_sync", "lightweight_deletes_sync")):
-        return True
-    return any(int(m.group(3)) for m in _SYNC_SETTING.finditer(sql))
+def _waited_table(sql: str, settings: dict[str, Any] | None) -> str:
+    """The table of a mutation that asks to be waited for until it has run, '' for none:
+    an `ALTER TABLE` with `mutations_sync` above 0, or a `DELETE FROM` with
+    `lightweight_deletes_sync` above 0 or unset (ClickHouse's default is 2), in `settings`
+    or in its own `SETTINGS`, which wins."""
+    m = _MUTATION_LEAD.match(sql)
+    if m is None:
+        return ""
+    lightweight = m.group("lightweight") is not None
+    name = "lightweight_deletes_sync" if lightweight else "mutations_sync"
+    own = [int(s.group(3)) for s in _SYNC_SETTING.finditer(sql) if s.group(1) == name]
+    asked = own[-1] if own else int((settings or {}).get(name, 2 if lightweight else 0) or 0)
+    return m.group("table") if asked else ""
 
 
 def _tagged(sql: str) -> str:
@@ -3240,32 +3258,40 @@ def _tagged(sql: str) -> str:
     return sql + tautology
 
 
-async def _wait_until_done(ch: _Executes, sql: str, tag: str, bound_s: float) -> None:
-    """Wait until every replica lists the mutation `sql` registered under `tag` done, for
-    `bound_s` (0: no bound), as ClickHouse waits for one sent with `mutations_sync = 2`:
-    504 past the bound, and 503 once a replica reports it failing."""
-    from server.core import replicas
-
-    m = _MUTATION_LEAD.match(sql)
-    assert m is not None  # `_waits_for_mutation` read the lead
-    table = m.group(1)
+async def _wait_until_done(ch: _Executes, table: str, tag: str, bound_s: float) -> None:
+    """Wait until every replica lists each mutation of `table` registered under `tag` done,
+    for `bound_s` (0: no bound), as ClickHouse waits for one sent with `mutations_sync = 2`:
+    504 past the bound, and 503 once a replica reports one failing, or once none is listed
+    `replicas.FIRST_SEEN_S` after the wait began (killed). Inside `quorum_writes()` a
+    replica that does not answer is left out and every active replica is enough, as a
+    removal's UNFINISHED from an inactive replica answers as done
+    (`_applied_by_active_replicas`)."""
+    quorum = quorum_writes_var.get()
     db, name = split_table(table)
     query, params = replicas.read(
-        await replicas.cluster(ch), _MUTATION_DONE, {"db": db, "t": name, "tag": tag}
+        await replicas.cluster(ch),
+        _MUTATION_DONE,
+        {"db": db, "t": name, "tag": tag},
+        skip_unavailable=quorum,
     )
-    deadline = time.monotonic() + bound_s if bound_s > 0 else math.inf
+    done = "done_where_active" if quorum else "done"
+    began = time.monotonic()
+    deadline = began + bound_s if bound_s > 0 else math.inf
     while True:
-        row = await ch.query_one(query, params) or {}
-        if row.get("done"):
+        rows = await ch.query_all(query, params)
+        if rows and all(r[done] for r in rows):
             return
-        if row.get("failure"):
+        if failure := next((r["failure"] for r in rows if r.get("failure")), ""):
             raise BackendUnavailableError(
-                f"a mutation of {table} failed on a replica: {row['failure']}",
+                f"a mutation of {table} failed on a replica: {failure}", operation="mutate_org"
+            )
+        now = time.monotonic()
+        if not rows and now - began >= replicas.FIRST_SEEN_S:
+            raise BackendUnavailableError(
+                f"a mutation of {table} is no longer listed: it was killed",
                 operation="mutate_org",
             )
-        if time.monotonic() >= deadline:
-            from server.core.errors import BackendTimeoutError
-
+        if now >= deadline:
             raise BackendTimeoutError(
                 f"a mutation of {table} was not done on every replica within {bound_s:g} s",
                 statement_class="ddl",
