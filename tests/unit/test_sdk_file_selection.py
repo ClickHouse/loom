@@ -678,3 +678,17 @@ async def test_distinct_named_owners_can_settle_two_location_questions() -> None
     result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == ("pkg/frames.py", "pkg/utils.py")
     assert tool_files(query, "code-lib", preview) == (None, result.shortlist)
+
+
+@pytest.mark.parametrize("name", ["Query.where", "Query::where"])
+async def test_a_member_named_where_is_not_a_second_request(name: str) -> None:
+    match = ("pkg/filters.py", "pkg.filters::Query::where", "    def where(self, condition):")
+    other = ("pkg/formatting.py", "pkg.formatting::display", "def display(data):")
+    for preview, expected in (
+        (_python_preview(match), ("pkg/filters.py",)),
+        (_python_preview(match, other), ()),
+    ):
+        result = await CodeClient(_agent(preview)).file_selection(
+            f"Where is {name} defined?", namespace="code-lib"
+        )
+        assert result.shortlist == expected

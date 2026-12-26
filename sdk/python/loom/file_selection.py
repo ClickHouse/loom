@@ -283,7 +283,9 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
 
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """Separate location questions need separate evidence. One topic can hide another."""
-    for count, _ in enumerate(re.finditer(r"\bwhere\b", query, re.IGNORECASE), start=1):
+    # A call like Query.where() is a name within the question.
+    questions = re.finditer(r"(?<!\.)(?<!::)\bwhere\b(?!\(|(?:\.|::)\w)", query, re.IGNORECASE)
+    for count, _ in enumerate(questions, start=1):
         if count > len(paths):
             return ()
     return paths
