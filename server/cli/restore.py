@@ -1407,11 +1407,9 @@ def _print_past_horizon(past: Sequence[Uncovered]) -> None:
 
 
 async def _documents_ahead(after: datetime, ch: Any, steps: list[StepTime], *, apply: bool) -> None:
-    """After a Postgres restore, the document heads ClickHouse holds a newer row of, moved
-    onto ClickHouse's newest row of their source, or dropped where ClickHouse no longer
-    holds a row of their source and the head owes no delivery (`documents_ahead`); a head it
-    leaves is in neither count. The dry run counts those an applied run moves, without the
-    heads of purged documents."""
+    """After a Postgres restore, the document heads ClickHouse holds a newer row of, settled
+    as `documents_ahead` says. An applied run prints how many it moved and how many it
+    dropped; the dry run prints how many it would move."""
     from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
 

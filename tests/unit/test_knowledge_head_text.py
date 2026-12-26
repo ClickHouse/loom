@@ -620,9 +620,9 @@ def test_a_deleted_head_past_the_horizon_is_held_and_a_live_one_follows_or_is_dr
 def test_past_the_horizon_the_heads_are_settled_a_page_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when every head of a namespace past the horizon goes to one hold or one
-    follow: over more heads than a page, each page of deleted heads is held, and each page
-    of live ones followed, on its own."""
+    """Fails when every head of a namespace past the horizon goes to one hold or one follow,
+    or when the live heads are followed a key page at a time: deleted heads are held a page
+    at a time, and live ones, which a follow reads whole, a smaller page."""
     from server.knowledge.app import restore_reconcile
 
     held: list[list[str]] = []
@@ -640,13 +640,14 @@ def test_past_the_horizon_the_heads_are_settled_a_page_at_a_time(
 
     monkeypatch.setattr(pg_documents, "hold_tombstones", hold_tombstones)
     monkeypatch.setattr(documents, "follow_newest", follow_newest)
-    gone = [f"kb://gone{i}.md" for i in range(3)]
+    monkeypatch.setattr(restore_reconcile, "FOLLOW_PAGE", 2)
+    gone = [f"kb://gone{i}.md" for i in range(4)]
     live = [f"kb://live{i}.md" for i in range(5)]
     past = [_uncovered(u, True) for u in gone] + [_uncovered(u, False) for u in live]
-    settled = asyncio.run(restore_reconcile.settle_past_horizon(past, None, page=2))
-    assert held == [gone[:2], gone[2:]]
+    settled = asyncio.run(restore_reconcile.settle_past_horizon(past, None, page=3))
+    assert held == [gone[:3], gone[3:]]
     assert followed == [live[:2], live[2:4], live[4:]]
-    assert settled == restore_reconcile.Settled(held=3, followed=5, dropped=0)
+    assert settled == restore_reconcile.Settled(held=4, followed=5, dropped=0)
 
 
 def test_a_held_tombstone_blanks_every_text_column_and_keeps_the_heads_metadata() -> None:
@@ -706,14 +707,18 @@ def test_after_a_postgres_restore_a_head_behind_clickhouse_follows_it(
     assert statement.params == {"since": 1_799_539_200_000_000_000}
 
 
-def _ahead(
-    monkeypatch: pytest.MonkeyPatch, uris: list[str], dropped: set[str]
-) -> tuple[RecordingCH, list[list[str]], list[list[str]], list[list[Any]]]:
-    """ClickHouse holds a row of each of `uris` newer than its head, and has lost the rows
-    of `dropped` by the time a head follows it; no document is purged. Returns the fake
-    ClickHouse, then the heads, follow and purged-head calls, each as the list it read."""
+@pytest.mark.parametrize("apply", [False, True])
+def test_after_a_postgres_restore_the_heads_are_read_a_page_of_sources_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """Fails when every source a namespace changed past the point goes to one heads read or
+    one follow, or when the applied run leaves a head it dropped out of its counts: each
+    page of sources is read, and in the dry run checked for purged documents, on its own,
+    and the heads behind are followed a smaller page at a time. ClickHouse has lost the row
+    of one source by the time its head follows it."""
     from server.knowledge.app import restore_reconcile
 
+    uris = [f"kb://{i}.md" for i in range(5)]
     asked: list[list[str]] = []
     followed: list[list[str]] = []
     purged: list[list[Any]] = []
@@ -726,7 +731,7 @@ def _ahead(
         org: str, namespace: str, read: dict[str, int], c: Any
     ) -> tuple[set[str], set[str]]:
         followed.append(sorted(read))
-        return set(read) - dropped, set(read) & dropped
+        return set(read) - {uris[1]}, set(read) & {uris[1]}
 
     async def purged_heads(c: Any, keys: list[Any]) -> set[Any]:
         purged.append(keys)
@@ -735,42 +740,16 @@ def _ahead(
     monkeypatch.setattr(pg_documents, "heads", heads)
     monkeypatch.setattr(documents, "follow_newest", follow_newest)
     monkeypatch.setattr(restore_reconcile, "purged_heads", purged_heads)
+    monkeypatch.setattr(restore_reconcile, "FOLLOW_PAGE", 2)
     rows = [{"org": "o", "namespace": "n", "source_uri": u, "v": 9} for u in uris]
     ch = RecordingCH().on("FROM loom.documents WHERE version >=", rows)
-    return ch, asked, followed, purged
-
-
-@pytest.mark.parametrize("apply", [False, True])
-def test_after_a_postgres_restore_the_heads_are_read_a_page_of_sources_at_a_time(
-    monkeypatch: pytest.MonkeyPatch, apply: bool
-) -> None:
-    """Fails when every source a namespace changed past the point goes to one heads read:
-    over more sources than a page, each page is read, and followed or, in the dry run,
-    checked for purged documents, on its own."""
-    from server.knowledge.app import restore_reconcile
-
-    uris = [f"kb://{i}.md" for i in range(5)]
-    ch, asked, followed, purged = _ahead(monkeypatch, uris, set())
     after = datetime(2027, 1, 10, tzinfo=UTC)
-    found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=apply, page=2))
-    pages = [uris[:2], uris[2:4], uris[4:]]
+    found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=apply, page=3))
+    pages = [uris[:3], uris[3:]]
     assert asked == pages
-    assert followed == (pages if apply else [])
+    assert followed == ([uris[:2], uris[2:3], uris[3:]] if apply else [])
     assert purged == ([] if apply else [[("o", "n", u) for u in page] for page in pages])
-    assert found == restore_reconcile.Ahead(followed=5, dropped=0)
-
-
-def test_after_a_postgres_restore_a_head_whose_row_clickhouse_lost_is_counted_as_dropped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the applied run leaves out of its counts a head it dropped: an erasure
-    deleted ClickHouse's row of its source between the scan and the whole read."""
-    from server.knowledge.app import restore_reconcile
-
-    ch = _ahead(monkeypatch, ["kb://gone.md", "kb://kept.md"], {"kb://gone.md"})[0]
-    after = datetime(2027, 1, 10, tzinfo=UTC)
-    found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=True))
-    assert found == restore_reconcile.Ahead(followed=1, dropped=1)
+    assert found == restore_reconcile.Ahead(followed=4 if apply else 5, dropped=int(apply))
 
 
 def test_a_delivery_keeps_the_text_its_head_leaves_out() -> None:
