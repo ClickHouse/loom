@@ -22391,6 +22391,16 @@ in ClickHouse as before.
      both builds until N writes the key's value again. A rollback needs no step.
      `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
      check N; the mixed-version gate does not check this rule.
+920. **A label or adjudication with a pointer to an item whose document is gone answers
+     409 `item_changed`** (no migration, nothing stored, no wire field added or removed):
+     nothing is gated. N names each such item in `items`, as it names a drifted one. N-1
+     answers a pointer to a gone plain document 422 `invalid_labels`, its span outside
+     the item, and accepts one to a gone meeting or chat by its pinned turn map, so the
+     label it stores can leave that gold out of every figure while the item stays gone. A
+     client that points to another item of the set that states the decision is answered
+     the same by both builds. A rollback needs no step.
+     `tests/unit/test_decision_strata_label.py` checks N; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
