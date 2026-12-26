@@ -23,7 +23,7 @@ from server.live.domain.sqltext import PARAMS_MAX
 # The migration that adds the actor index the user erasure's proven-query step reads:
 # records are written only once every live replica runs it, since an earlier build's
 # erasure would leave them (tests/unit/test_proven_query_migration.py ties it to the file).
-PROVEN_QUERY_MIGRATION: Final = 448
+PROVEN_QUERY_MIGRATION: Final = 450
 KEY_PREFIX: Final = "proven_query:"
 SOURCE_TAG: Final = "live-source:"
 TABLE_TAG: Final = "live-table:"
