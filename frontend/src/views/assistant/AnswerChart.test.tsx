@@ -182,6 +182,15 @@ describe("each mark", () => {
     }
   });
 
+  it("labels every month start of a year in the expanded panel", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 856 } as DOMRect);
+    const months = Array.from({ length: 12 }, (_, i) => ({ x: `2026-${String(i + 1).padStart(2, "0")}-01`, y: i }));
+    draw(specOf("line", months, { xType: "temporal" }));
+    expect(tickTexts("x")).toEqual(
+      ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map((m) => `${m} 2026`),
+    );
+  });
+
   it("steps a line over years by whole years, written as years", () => {
     const years = [2020, 2021, 2022, 2023].map((x, i) => ({ x, y: i + 1 }));
     draw(specOf("line", years, { xType: "quantitative", x: "year" }));
@@ -257,7 +266,7 @@ describe("each mark", () => {
     ).toEqual(["eu: 3 (75%)", "us: 0 (0%)", "apac: 1 (25%)"]);
   });
 
-  it("draws a category on several rows as one slice of their sum, in one colour and listed once", () => {
+  it("draws a slice per row of a repeated category, all in its paint, and lists the category once", () => {
     draw(
       specOf(
         "arc",
@@ -273,14 +282,16 @@ describe("each mark", () => {
     );
     const slices = [...marks('[data-mark="slice"]')];
     expect(slices.map((s) => [s.getAttribute("data-x"), s.getAttribute("data-y")])).toEqual([
-      ["eu", "4"],
+      ["eu", "3"],
       ["us", "1"],
+      ["eu", "1"],
     ]);
     const items = within(screen.getByRole("list", { name: "region" })).getAllByRole("listitem");
     expect(items.map((li) => li.textContent)).toEqual(["eu: 4 (80%)", "us: 1 (20%)", "apac: no value"]);
     const fills = slices.map((s) => s.getAttribute("fill"));
-    expect(new Set(fills).size).toBe(2);
-    expect(items.slice(0, 2).map((li) => li.querySelector("rect")?.getAttribute("fill"))).toEqual(fills);
+    expect(fills[0]).toBe(fills[2]);
+    expect(fills[0]).not.toBe(fills[1]);
+    expect(items.slice(0, 2).map((li) => li.querySelector("rect")?.getAttribute("fill"))).toEqual(fills.slice(0, 2));
   });
 
   it("lists a pie's small values to their significant digits", () => {

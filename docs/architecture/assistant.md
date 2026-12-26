@@ -869,12 +869,13 @@ transform, another schema, more than 10,000 values, or a `y` that is no number) 
 "This chart could not be shown." and draws nothing, and a value is only ever drawn as
 text, a list or an object (an array, map or tuple column's value) as its JSON text.
 Categories keep the result's order, every line runs from left to right, and a pie starts
-at 12 o'clock with one slice per category, a category on several rows taking their sum. A
-time axis is labelled in UTC: by month or by day, or by the time of day when the times fall
-inside days, with the day as well when they span more than one. An x label shows only
-where it clears the last one shown, however the values bunch, and one at an end of the
-axis moves inside the drawing. The chart is drawn in CSS pixels at the panel's width, so
-its labels keep the dashboard's type size. One series takes the accent; several take the dashboard's chart colours, and from
+at 12 o'clock with one slice per row, the slices of one category in its colour and the
+category listed once with its total and share. A time axis is labelled in UTC: by month or
+by day, or by the time of day when the times fall inside days, with the day as well when
+they span more than one. An x label shows only where it clears the last one shown, however
+the values bunch, and one at the right end of the axis moves inside the drawing. The chart
+is drawn in CSS pixels at the panel's width, so its labels keep the dashboard's type size.
+One series takes the accent; several take the dashboard's chart colours, and from
 the fourth series a line's or point's markers change shape, and from the eighth a bar or
 slice is drawn pale inside an outline, so colour is never the only cue. A chart is named
 for a screen reader as "Bar chart of escalations by month, by region, 6 points.", and

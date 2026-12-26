@@ -312,10 +312,11 @@ interface XAxis {
 
 /** The labels to show of those at the ascending x positions `at` on a plot `plotW` wide,
  *  the i-th written by `write(i)` and about `chars(i)` characters long. Walking from the
- *  left, a label shows when it starts 8 px past the end of the last one shown and lies at
- *  least 1/(MAX_X_LABELS - 1) of the span past it: no two overlap however the positions
- *  bunch, and at most MAX_X_LABELS show. A label that would cross the drawing's edge moves
- *  inside it. Only the labels shown are written. */
+ *  left, a label shows when it starts 8 px past the end of the last one shown, so no two
+ *  overlap however the positions bunch. Past MAX_X_LABELS positions, it must also lie
+ *  1/(MAX_X_LABELS - 1) of the span past the last one shown, so at most MAX_X_LABELS show.
+ *  A label that would cross the drawing's right edge moves inside it; the left margin
+ *  already holds the widest. Given `chars`, only the labels shown are written. */
 function placeLabels(
   at: readonly number[],
   plotW: number,
@@ -324,16 +325,18 @@ function placeLabels(
 ): Label[] {
   const right = LEFT + plotW + RIGHT;
   // Rounded as positions are drawn, so labels a step apart are not lost to float error.
-  const step = round((at[at.length - 1] - at[0]) / (MAX_X_LABELS - 1));
+  const step = at.length > MAX_X_LABELS ? round((at[at.length - 1] - at[0]) / (MAX_X_LABELS - 1)) : 0;
   const labels: Label[] = [];
   let last = Number.NEGATIVE_INFINITY;
   let end = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < at.length; i++) {
     const half = (Math.min(chars(i), LABEL_CHARS) * CHAR_W) / 2;
-    const x = Math.min(Math.max(at[i], half), right - half);
-    if (x - half < end + 8 || round(x - last) < step) continue;
+    const x = Math.min(at[i], right - half);
+    // The step is measured between the labels' own positions, so moving one in from the
+    // edge cannot drop it.
+    if (x - half < end + 8 || round(at[i] - last) < step) continue;
     labels.push({ at: x, text: write(i) });
-    last = x;
+    last = at[i];
     end = x + half;
   }
   return labels;
@@ -673,40 +676,53 @@ function slicePath(cx: number, cy: number, r: number, from: number, to: number):
   return `M${cx},${cy}L${edge(from)}A${r},${r} 0 ${to - from > 0.5 ? 1 : 0} 1 ${edge(to)}Z`;
 }
 
-/** A pie's slices, one per category in first-seen order. The server bounds an arc's
- *  categories, not its rows, so a category on several rows is one slice of their sum, of no
- *  value when none of them has one. */
-function pieSlices(rows: readonly ChartRow[]): ChartRow[] {
-  const slices = new Map<string, ChartRow>();
-  for (const r of rows) {
-    const key = JSON.stringify(r.x);
-    const slice = slices.get(key);
-    if (!slice) slices.set(key, { ...r });
-    else if (r.y !== null) {
-      slice.y = (slice.y ?? 0) + r.y;
-      slice.yText = String(slice.y);
-    }
-  }
-  return [...slices.values()];
+/** A pie's categories in first-seen order, each with the sum of its rows' values (null when
+ *  none of them has one), each row's category and the rows' total. */
+interface PieModel {
+  categories: { name: string; value: number | null }[];
+  /** Each row's index in `categories`. */
+  of: number[];
+  total: number;
 }
 
-const pieTotal = (slices: ChartRow[]) => slices.reduce((n, r) => n + (r.y ?? 0), 0);
+/** The pie of `rows`. The server's series bound counts an arc's distinct categories, so its
+ *  rows can repeat one: each row stays its own slice, painted as its category, and the
+ *  legend lists the category once. */
+function pieOf(rows: readonly ChartRow[]): PieModel {
+  const index = new Map<string, number>();
+  const categories: PieModel["categories"] = [];
+  let total = 0;
+  const of = rows.map((r) => {
+    const key = JSON.stringify(r.x);
+    let k = index.get(key);
+    if (k === undefined) {
+      k = categories.push({ name: text(r.x), value: null }) - 1;
+      index.set(key, k);
+    }
+    if (r.y !== null) {
+      categories[k].value = (categories[k].value ?? 0) + r.y;
+      total += r.y;
+    }
+    return k;
+  });
+  return { categories, of, total };
+}
 
-/** A pie of the categories in data order, centred; a slice of no value or 0 is listed, not
- *  drawn. */
-const Pie = memo(function Pie({ model, label, width }: PlotProps) {
-  const slices = pieSlices(model.rows);
-  const total = pieTotal(slices);
+const categoryPaint = (k: number) => areaPaint(k, seriesColor(k));
+
+/** A pie of the rows in data order, centred, each slice in its category's paint; a slice of
+ *  no value or 0 is listed, not drawn. */
+const Pie = memo(function Pie({ model, pie, label, width }: PlotProps & { pie: PieModel }) {
   const cx = width / 2;
   const cy = H / 2;
   const r = Math.min(cx, cy) - 8;
   let turned = 0;
   return (
     <Frame label={label} width={width}>
-      {slices.map((row, i) => {
-        if (!row.y || total <= 0) return null;
+      {model.rows.map((row, i) => {
+        if (!row.y || pie.total <= 0) return null;
         const from = turned;
-        turned += row.y / total;
+        turned += row.y / pie.total;
         return (
           <path
             key={i}
@@ -714,7 +730,7 @@ const Pie = memo(function Pie({ model, label, width }: PlotProps) {
             {...rowData(row)}
             d={slicePath(cx, cy, r, from, turned)}
             stroke="var(--color-surface)"
-            {...areaPaint(i, seriesColor(i))}
+            {...categoryPaint(pie.of[i])}
           />
         );
       })}
@@ -723,18 +739,16 @@ const Pie = memo(function Pie({ model, label, width }: PlotProps) {
 });
 
 /** The series of bars, lines or points, or a pie's categories with each value and share. */
-function Legend({ model }: { model: ChartModel }) {
+function Legend({ model, pie }: { model: ChartModel; pie: PieModel | null }) {
   const list = "flex flex-wrap gap-x-3 gap-y-1 text-xs";
   const item = "inline-flex items-center gap-1";
-  if (model.mark === "arc") {
-    const slices = pieSlices(model.rows);
-    const total = pieTotal(slices);
+  if (pie) {
     return (
       <ul aria-label={model.xTitle} className={list}>
-        {slices.map((r, i) => (
-          <li key={i} className={item}>
-            <AreaSwatch paint={areaPaint(i, seriesColor(i))} />
-            {`${text(r.x)}: ${r.y === null ? "no value" : `${valueLabel(r.y)} (${percent.format(total > 0 ? r.y / total : 0)})`}`}
+        {pie.categories.map(({ name, value }, k) => (
+          <li key={k} className={item}>
+            <AreaSwatch paint={categoryPaint(k)} />
+            {`${name}: ${value === null ? "no value" : `${valueLabel(value)} (${percent.format(pie.total > 0 ? value / pie.total : 0)})`}`}
           </li>
         ))}
       </ul>
@@ -801,18 +815,22 @@ function DataTable({ model }: { model: ChartModel }) {
  *  identity while later answers stream, so an open table is not drawn again per token. */
 export const AnswerChart = memo(function AnswerChart({ chart }: { chart: Chart }) {
   const model = useMemo(() => chartModel(chart.spec), [chart.spec]);
+  const pie = useMemo(() => (model?.mark === "arc" ? pieOf(model.rows) : null), [model]);
   const [table, setTable] = useState(false);
   const [figure, setFigure] = useState<HTMLElement | null>(null);
   const width = useWidth(figure);
   const tableId = useId();
   if (!model) return <p className="mt-2 text-xs text-text-muted">This chart could not be shown.</p>;
   const label = chartLabel(model, chart.points);
-  const Plot = model.mark === "arc" ? Pie : XYPlot;
   return (
     <figure ref={setFigure} className="mt-3 space-y-1">
       <figcaption className="text-sm text-text">{model.title}</figcaption>
-      <Plot model={model} label={label} width={width} />
-      <Legend model={model} />
+      {pie ? (
+        <Pie model={model} pie={pie} label={label} width={width} />
+      ) : (
+        <XYPlot model={model} label={label} width={width} />
+      )}
+      <Legend model={model} pie={pie} />
       {/* Named with its chart's title: an answer holds several charts, a transcript many. */}
       <Button
         type="empty"
