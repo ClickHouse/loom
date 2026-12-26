@@ -84,6 +84,7 @@ def test_http_mcp_and_the_sdk_answer_one_graph(chain: LinkOrg) -> None:
     # MCP answers the lean shape, which leaves out an edge's empty attributes and validity.
     lean = lean_results.mcp_op_result("knowledge.get", answer, arguments, None, toolset="context")
     assert _sorted(mcp) == _sorted(lean["graph"])
+    assert hops(mcp) == hops(http)
     assert _sorted(sdk) == _sorted(http)
     assert hops(http) == {ISSUE: 0, FIX: 1, BACKPORTS[0]: 2, BACKPORTS[1]: 2}
 

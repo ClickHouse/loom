@@ -179,7 +179,7 @@ async def audit_due(org: str, namespace: str) -> None:
     )
 
 
-# How long the test waits for the deletes of a rewrite's moved rows, which no turn waits
+# How long the test waits for the deletes of a rewrite's moved rows, which no turn sleeps
 # on, to apply.
 REWRITES_APPLIED_S = 120.0
 

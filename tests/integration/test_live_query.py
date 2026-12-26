@@ -283,8 +283,10 @@ async def test_a_source_error_answers_fixed_words(
         f"{table} as of the last check."
     )
     assert out["request_id"]
-    # Beside the card's table, the answer names nothing of the target.
-    text = json.dumps(out).replace(table, "")
+    # The card and its sentence, checked above, name the table; nothing else of the answer
+    # names the target.
+    dropped["rewrite"].update(card="", text="")
+    text = json.dumps(out)
     for secret in (user["login"], "DB::Exception", host(), live_targets.database):
         assert secret not in text
 
@@ -482,8 +484,8 @@ async def test_hanging_legs_leave_loom_reads_answering(
     # for one on the event loop too.
     stalling.want = 20
     calls = [{"op": "analytics/events/event", "params": {"id": i}} for i in range(40)]
-    # A leg's statement stops two seconds before the request's cut: the legs have six
-    # seconds to open the source's client and reach the target.
+    # A leg's statement stops two seconds before the request's cut: the legs have under
+    # six seconds to open the source's client and reach the target.
     asked = asyncio.ensure_future(
         post(served, viewer, "live.query", {"org": org, "calls": calls, "deadline_ms": 8000})
     )

@@ -218,7 +218,7 @@ def _written(base: str, org: str, ns: str) -> None:
     """`ns` exists, holding one memory."""
     writer = _token(org, [ns], role="writer", flags=None, subject="sa:bot-flags-writer")
     body = {"org": org, "namespace": ns, "agent": "itest", "memory_key": "fact/1"}
-    # `labels: []`: the writer's bot declares content from outside Loom.
+    # `labels: []`: the writer, a bot, declares content from outside Loom.
     r = _post(base, writer, "memory.set", {**body, "value": _FACT, "labels": []})
     assert r.status_code == 200, r.text[:300]
 
@@ -281,7 +281,7 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
     assert _claim(token) == bot_flags.to_claim(bot_flags.from_row(bot_flags.to_row(flags)))
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     at = {"org": org, "namespace": ns}
-    # `labels: []`: the writer's bot declares content from outside Loom.
+    # `labels: []`: the writer, a bot, declares content from outside Loom.
     fact = {**at, "agent": "itest", "memory_key": "fact/1", "value": _FACT, "labels": []}
     assert _post(base, writer, "memory.set", fact).status_code == 200
     refused: list[str] = []

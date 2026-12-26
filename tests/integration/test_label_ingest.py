@@ -10,7 +10,9 @@ source's namespace with no label and audits the implicit declaration, and so doe
 entry of its batch, under the batch's one audit row. A table source whose card says
 `derived` refuses an item that declares nothing and goes on with its turn: an item that
 declares `labels: []` is stored, and one whose label names a namespace is refused, since
-a copy is kept in its home alone; in a batch that refusal ends the batch at its entry."""
+a copy is kept in its home alone; in a batch that refusal ends the batch at its entry.
+The cases through a running server skip when its auth is off: a write there has no
+writer, so no label is computed for it."""
 
 from __future__ import annotations
 

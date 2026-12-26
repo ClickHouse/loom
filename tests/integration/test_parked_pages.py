@@ -67,8 +67,8 @@ async def _page(http: httpx.AsyncClient, op: str, arguments: dict[str, Any]) -> 
 
 async def _documents(http: httpx.AsyncClient, org: str, ns: str, n: int) -> list[str]:
     """`n` documents that a lexical search for QUERY ranks in the order written: each holds
-    the query's words fewer times than the one before. `labels: []`: a bot's token declares
-    content from outside Loom."""
+    the query's words fewer times than the one before. `labels: []`: the content is from
+    outside Loom, which a bot's token has to declare."""
     uris = []
     for i in range(n):
         uri = f"doc://ledgers/{i:02d}"

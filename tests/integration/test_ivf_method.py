@@ -174,7 +174,12 @@ async def test_an_ivf_namespace_below_the_threshold_reads_its_whole_copy(
         assert served is not None
         # Documents that share only a place or a subject with the query tie, and of the
         # rows tied at the fifth place each read keeps its own: this one the first by
-        # key, the scan those ClickHouse returns first.
+        # key, the scan those ClickHouse returns first. Every row the scan ranks nearer
+        # than that place is served.
+        reference = _ranked(exact)
+        floor = min(reference.values())
+        nearer = {key for key, similarity in reference.items() if similarity > floor + 1e-4}
+        assert nearer <= _rows(served), query
         assert _found(served, exact) == 5 and len(_rows(served)) == 5, query
 
 
