@@ -1043,8 +1043,8 @@ says; then:
    runs every Postgres step the restored ledger row does not record.
 8. After a ClickHouse restore, once the deployment runs, send `erasure.request` again, with
    the same scope, for each erasure the reconcile listed under "erasures abandoned since,
-   requested before the days the recovery worker resumes": neither the recovery worker nor
-   `loom erasure-re-verify --resume` reads a request that old.
+   requested before the days the recovery worker resumes": a day after the reconcile neither
+   the recovery worker nor `loom erasure-re-verify --resume` reads a request that old.
 
 Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
 returns the holds of every org to the backup's time: a hold placed since is absent, one
@@ -1253,27 +1253,28 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   one, and its Postgres ledger row reads open again. One requested before those days
   is printed under "erasures abandoned since, requested before the days the recovery
   worker resumes", to request again once the deployment runs (`erasure.request` with
-  the same scope): neither the recovery worker nor `loom erasure-re-verify --resume`
-  reads a request that old. The resumed saga runs as any
-  does, its census included, which counts what the user wrote in its scope since; so
-  does one that completed after the point while its Postgres ledger row missed the
+  the same scope): a day after the reconcile neither the recovery worker nor
+  `loom erasure-re-verify --resume` reads a request that old. The resumed saga runs as
+  any does, its census included, which counts what the user wrote in its scope since;
+  so does one that completed after the point while its Postgres ledger row missed the
   completion, an edge the recovery pass closes at its first pass ten minutes after the
-  request, or after the completion if that is later. An abandoned one is never run
-  by the reconcile's erasure steps: `loom erasure-re-verify` owns it, except one
-  abandoned since the point of a ClickHouse restore, which the recovery worker runs
-  or the operator requests again, as above. A governance
-  journal the reconcile replays (after a Postgres restore, one held in a bucket) makes
-  again the `erasure.request` record of one requested since its replay start
+  request, or after the completion if that is later. An abandoned one is never run by
+  the reconcile's erasure steps: `loom erasure-re-verify` owns it, except one abandoned
+  since the point of a ClickHouse restore, which the recovery worker runs or the
+  operator requests again, as above. A governance journal the reconcile replays (after
+  a Postgres restore, one held in a bucket) makes again the `erasure.request` record of
+  one requested since its replay start
   ([replaying the governance journal](#replaying-the-governance-journal)), but for one
-  the reconcile itself requeues or prints for a new request, whose record it skips. After a
-  Postgres restore the reconcile lists each one abandoned since the point, and its run
-  again (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step the
-  restored ledger row does not record. A session erasure runs again after a ClickHouse
-  restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step, its thread and message head steps and its two run reads steps
-  (`pg_cell_jobs.delete`, `pg_threads.delete`, `pg_conversation_states.delete`,
-  `pg_run_reads.delete`, `pg_run_read_items.delete`) alone; `loom erasure-re-verify`
-  counts a failed one by its session, and `--resume` runs it again;
+  the reconcile itself requeues or prints for a new request, whose record it skips.
+  After a Postgres restore the reconcile lists each one abandoned since the point, and
+  its run again (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step
+  the restored ledger row does not record. A session erasure runs again after a
+  ClickHouse restore, which holds the session's turns, and after a Postgres restore
+  runs its extraction jobs step, its thread and message head steps and its two run
+  reads steps (`pg_cell_jobs.delete`, `pg_threads.delete`,
+  `pg_conversation_states.delete`, `pg_run_reads.delete`, `pg_run_read_items.delete`)
+  alone; `loom erasure-re-verify` counts a failed one by its session, and `--resume`
+  runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head

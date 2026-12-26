@@ -80,10 +80,10 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   erasure-re-verify` owns it, but for one abandoned since the point of a ClickHouse
   restore: one requested within the days the recovery worker resumes is requeued with
   the open ones, and an older one is named by the reconcile for a new request
-  (`abandoned_since`), since neither the worker nor that command reads a request that
-  old. After a Postgres restore the reconcile lists those abandoned since the point
-  (`abandoned_since`), and a run again reads the steps the ledger row records and runs
-  the Postgres steps it does not (`saga._run_steps`).
+  (`abandoned_since`), since a day later neither the worker nor that command reads a
+  request that old. After a Postgres restore the reconcile lists those abandoned since
+  the point (`abandoned_since`), and a run again reads the steps the ledger row records
+  and runs the Postgres steps it does not (`saga._run_steps`).
 - On a deployment with no Postgres authority the governance journal is the other store
   (`entry_from_journal`): an erasure whose completion record (`erasure.receipt`) the
   journal holds runs again under the receipt's requester and times, and one with none is

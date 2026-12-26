@@ -5764,7 +5764,7 @@ def test_a_requeue_keeps_the_postgres_steps_the_authority_records(
         assert ck["steps_completed"] == ["pg_knowledge.delete", "pg_memory.delete"]
 
 
-def test_the_open_erasures_of_the_postgres_ledger_include_those_abandoned_since_the_point(
+def test_the_open_erasures_of_the_postgres_ledger_include_those_abandoned_since_the_point_that_the_worker_resumes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The open erasures of a ClickHouse restored to `point` are those with no terminal
