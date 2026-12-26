@@ -406,8 +406,8 @@ PATCH_REFUSED_FROM = (26, 12)
 
 async def restamp_patches(ch: Any) -> frozenset[str]:
     """The tables a restamp may write a patch part to: `lightweight_tables`, and none once
-    a replica that answers runs a release that refuses a lightweight UPDATE of a stamp
-    (`PATCH_REFUSED_FROM`). Any of them may run the statement."""
+    this server or a replica that answers runs a release that refuses a lightweight UPDATE
+    of a stamp (`PATCH_REFUSED_FROM`). Any of them may run the statement."""
     from server.core.schema import preflight
 
     newest = preflight.version_key(await preflight.newest_replica_version(ch))

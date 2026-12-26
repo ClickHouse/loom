@@ -345,6 +345,8 @@ class _Async:
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if sql == preflight.replicas_sql("version()", reachable=True):
             return [{"version": version} for version in self.versions]
+        if sql == preflight.replicas_sql("version()", cluster=""):
+            return [{"version": self.versions[0]}]  # this server, read beside a cluster
         assert sql == bc.CARRIERS_SQL and params == {"db": "loom"}
         self.catalog_reads += 1
         return [{"name": name} for name in self.carriers]
@@ -409,28 +411,32 @@ async def test_a_replica_that_does_not_answer_does_not_stop_the_restamps_path_re
     assert preflight.replicas_sql("version()").endswith("SETTINGS skip_unavailable_shards = 0")
 
 
-async def test_a_cluster_whose_replicas_all_fail_to_answer_reads_this_servers_release(
+async def test_the_release_read_of_a_restamp_takes_this_server_beside_the_listed_replicas(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the release read of a restamp has no row to take the newest of: a
-    cluster that does not list this server answers nothing once every replica it lists
-    is down, and this server still runs the statement."""
+    """Fails when the release read of a restamp leaves this server out. A cluster need not
+    list it, and it sends the statement: a patch then goes to a release that refuses it at
+    every pass, and the read has no row to take the newest of once every listed replica is
+    down."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "ch_cluster", "prod")
 
-    class NoneAnswers(_Async):
+    class Listed(_Async):
+        """`versions[0]` is this server's; the cluster lists the others."""
+
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             if sql == preflight.replicas_sql("version()", reachable=True):
-                return []
-            if sql == preflight.replicas_sql("version()", cluster=""):
-                return [{"version()": self.versions[0]}]
+                return [{"version()": version} for version in self.versions[1:]]
             return await super().query_all(sql, params)
 
-    assert await retention_state.restamp_patches(NoneAnswers("1", ["memory"])) == {"loom.memory"}
-    # A release that refuses a patch of a stamp is read from this server too.
-    refuses = NoneAnswers("1", ["memory"], versions=("26.12.7.8",))
-    assert await retention_state.restamp_patches(refuses) == frozenset()
+    patches, takes, refuses = retention_state.restamp_patches, "26.11.18.10", "26.12.7.8"
+    # No listed replica answers.
+    assert await patches(Listed("1", ["memory"], (takes,))) == {"loom.memory"}
+    assert await patches(Listed("1", ["memory"], (refuses,))) == frozenset()
+    # One that takes a patch answers.
+    assert await patches(Listed("1", ["memory"], (takes, takes))) == {"loom.memory"}
+    assert await patches(Listed("1", ["memory"], (refuses, takes))) == frozenset()
 
 
 def test_the_doctor_names_a_table_that_kept_its_layout(monkeypatch: pytest.MonkeyPatch) -> None:

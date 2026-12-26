@@ -361,12 +361,12 @@ async def oldest_replica_version(ch: _CHClient) -> str:
 
 
 async def newest_replica_version(ch: _CHClient) -> str:
-    """The newest version among the server's replicas that answer (`replica_rows`): any
-    of them may run a statement, so one a release refuses is refused once one of them runs
-    that release. A replica that does not answer runs none, and does not stop the read;
-    where none of the cluster's answers, this server, which runs the statement, does."""
+    """The newest version among this server and its replicas that answer (`replica_rows`):
+    any of them may run a statement, so one a release refuses is refused once one of them
+    runs that release. A replica that does not answer runs none, and does not stop the
+    read; this server sends the statement whether or not the cluster lists it."""
     rows = await replica_rows(ch, "version()", reachable=True)
-    rows = rows or await ch.query_all(replicas_sql("version()", cluster=""))
+    rows = rows + await ch.query_all(replicas_sql("version()", cluster=""))
     return max((str(value) for row in rows for value in row.values()), key=version_key)
 
 
