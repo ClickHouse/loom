@@ -74,15 +74,21 @@ result = await tools.execute(
 )
 ```
 
-The tool searches for `message dispatch` with reranking and model legs off.
+The tool searches the full question for a two-word topic. For a single name,
+it searches the name alone. Both searches turn off reranking and model legs.
 It asks for eight ranked hits and returns up to three files with up to three
 verified opening lines each. A file without verified source keeps its location.
 Check the revision hint before reading a larger range.
 
 The optional `candidate_result_indexes` lists zero-based positions in
 `data.results` that the [shortlist](#select-implementation-files-in-a-python-host)
-suggests checking first. Other files may matter. The tool preserves the ranking,
-warnings and trace. It omits the suggestions when the full reply and indexes
+suggests checking first. Other files may matter. A fresh, low-risk preview can
+show a sole shortlisted implementation ahead of tests or a verified Python
+module declaration ahead of a method or property with a similar name. When no result names a symbol
+and every opening is blank, the one file found by both text and vector search
+can lead vector-only hits.
+The other files keep their order. Scores, warnings and trace stay intact.
+The tool omits the suggestions when the full reply and indexes
 would exceed the character limit. Longer requests and questions about behavior
 use ordinary search.
 

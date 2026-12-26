@@ -67,6 +67,7 @@ class SearchMixin(CodeRepoBase):
         path_prefix: str = "",
         pool: int = 200,
         scope: SearchScope | None = None,
+        locations_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Lexical leg over app-tokenized lexemes: the idf-weighted sum of the query tokens
         a chunk's lexemes hold whole. tf is 0 or 1 (the writer stores each token once), so a
@@ -112,12 +113,13 @@ class SearchMixin(CodeRepoBase):
         )
         token_params = {f"tok{i}": tok for i, tok in enumerate(tokens)}
         idf_params = {f"idf{i}": idf for i, idf in enumerate(idfs)}
+        payload = "symbol_ids" if locations_only else "content, symbol_ids, context_description"
         where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
         scope_sql, scope_params = _scope_sql(scope)
         return await self._ch.query_all(
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line,
-                   content, symbol_ids, context_description,
+                   {payload},
                    {score} AS lex_score
             FROM loom.code_chunks FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -492,6 +494,7 @@ class SearchMixin(CodeRepoBase):
         path_prefix: str = "",
         pool: int = 200,
         scope: SearchScope | None = None,
+        locations_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Brute-force cosine leg in the exact shape CH's vector rewrite
         needs (bare distance, single ASC sort, no GROUP BY) so a coded
@@ -505,6 +508,7 @@ class SearchMixin(CodeRepoBase):
         from server.core.vectors.code_tables import code_vector_table
         from server.core.vectors.search_settings import vector_search_settings
 
+        payload = "symbol_ids" if locations_only else "content, symbol_ids, context_description"
         where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
         # The pattern / path predicates sit in the plain WHERE (PREWHERE is
         # banned here); the scan then reads
@@ -517,7 +521,7 @@ class SearchMixin(CodeRepoBase):
         rows = await self._ch.query_all(
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line,
-                   content, symbol_ids, context_description,
+                   {payload},
                    cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
             FROM {table} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}

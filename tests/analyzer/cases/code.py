@@ -58,6 +58,19 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS, "other"], MODEL, tokens, path_prefix=prefix, scope=scope
     )
     await repo.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope)
+    await repo.vector_search_chunks(
+        ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope, locations_only=True
+    )
+    await repo.lexical_search_chunks(
+        ORG,
+        NS,
+        MODEL,
+        tokens,
+        [1.0] * len(tokens),
+        path_prefix=prefix,
+        scope=scope,
+        locations_only=True,
+    )
     await repo.vector_shortlist_ids(
         ORG, NS, MODEL, SMALL_VEC, n=500, path_prefix=prefix, scope=scope
     )
