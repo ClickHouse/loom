@@ -59,7 +59,8 @@ func (r *appliedRow) UnmarshalJSON(raw []byte) error {
 }
 
 // TestNotAppliedVectors holds the check to the vectors every Loom SDK reads: the missing
-// fields, and the Error built from them.
+// fields, and the Error built from them. A vector with a null row also goes through
+// notApplied on the answer's bytes, as a call does.
 func TestNotAppliedVectors(t *testing.T) {
 	raw, err := os.ReadFile("../testdata/not_applied_vectors.json")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -97,6 +98,22 @@ func TestNotAppliedVectors(t *testing.T) {
 			answer, ok := readAnswer(vector.Answer)
 			if !ok {
 				t.Fatalf("answer %s is not a JSON object", vector.Answer)
+			}
+			// A null row is also checked as a call checks it: on the answer's bytes, through
+			// the scan that decides whether to decode them.
+			if vector.Applied == nil {
+				payload, err := json.Marshal(vector.Payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := notApplied(vector.Op, 200, payload, vector.Answer, header, "")
+				if vector.Raises == nil {
+					if got != nil {
+						t.Fatalf("notApplied = %v, want nil", got)
+					}
+				} else if got == nil || !reflect.DeepEqual(got.Fields(), vector.Raises.Fields) || got.Stored() != vector.Raises.Stored {
+					t.Fatalf("notApplied = %v, want %v with stored %v", got, vector.Raises.Fields, vector.Raises.Stored)
+				}
 			}
 			fields := missingFields(sentFields(applied, vector.Payload, audienceSent(header)), answer)
 			if vector.Raises == nil {

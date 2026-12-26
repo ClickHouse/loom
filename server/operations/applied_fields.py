@@ -635,8 +635,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
 UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.catalog": {
         "lint": (
-            "named for a caller who is no admin of a namespace it read, or who reads for an "
-            "audience: the answer then holds no card_lint"
+            "named for the caller's role, which its request does not show: a caller who is "
+            "no admin of a namespace it read, or who reads for an audience, gets no card_lint"
         ),
     },
     "memory.set": {

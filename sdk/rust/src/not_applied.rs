@@ -259,8 +259,9 @@ mod vectors {
     }
 
     /// Every vector gives the outcome every Loom SDK gives it: the fields, whether the
-    /// write stood, and the message. The file is read at run time from the repository,
-    /// and a missing or empty file fails.
+    /// write stood, and the message; a vector with a null row also goes through
+    /// `not_applied` on the answer's bytes, as a call does. The file is read at run time
+    /// from the repository, and a missing or empty file fails.
     #[test]
     fn the_shared_vectors_give_each_outcome() {
         let path = concat!(
@@ -293,6 +294,20 @@ mod vectors {
             let audience_header = vector.headers.iter().any(|(name, value)| {
                 name.eq_ignore_ascii_case("x-loom-audience") && !value.trim().is_empty()
             });
+            // A null row is also checked as a call checks it: on the answer's bytes,
+            // through the scan that decides whether to decode them.
+            if vector.applied.is_none() {
+                let bytes = serde_json::to_vec(&vector.answer).expect("an answer");
+                let got = not_applied(&vector.op, &vector.payload, &bytes, audience_header);
+                match (&vector.raises, got) {
+                    (None, got) => assert!(got.is_none(), "{}: {got:?}", vector.name),
+                    (Some(raises), Some(Error::NotApplied { fields, stored, .. })) => {
+                        assert_eq!(fields, raises.fields, "{}", vector.name);
+                        assert_eq!(stored, raises.stored, "{}", vector.name);
+                    }
+                    (Some(_), got) => panic!("{}: {got:?}", vector.name),
+                }
+            }
             let answer = Shown::deserialize(&vector.answer).expect("an answer object");
             let missing: Vec<String> =
                 missing_fields(&checked, &vector.payload, &answer, audience_header)
