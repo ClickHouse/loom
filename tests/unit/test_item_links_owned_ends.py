@@ -163,11 +163,18 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
         *,
         ns: str = NS,
         version: int = 1,
-        label: tuple[int, tuple[str, ...]] = (0, ()),
+        label_set_id: int = 0,
+        reach_removed: tuple[str, ...] = (),
         **kw: Any,
     ) -> Any:
         item = ItemRef(
-            ORG, ns, _issue(n), 1, "widgets", label_set_id=label[0], reach_removed=label[1]
+            ORG,
+            ns,
+            _issue(n),
+            1,
+            "widgets",
+            label_set_id=label_set_id,
+            reach_removed=reach_removed,
         )
         return link_row(item, a, WRITER, asserted_at=AT, version=version, **kw)
 
@@ -192,7 +199,7 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
             ),
             row(6, lead),
             # an owner whose head carries a label set and a removal: the writer reads it too
-            row(8, _member(8), label=(9, ("eng#1:legal",))),
+            row(8, _member(8), label_set_id=9, reach_removed=("eng#1:legal",)),
         ],
     )
 

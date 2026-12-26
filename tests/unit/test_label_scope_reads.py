@@ -853,18 +853,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.item_links:holds_items",
             "server.knowledge.store.item_links:mark_source_pending",
+            "server.knowledge.store.item_links:owned_end_rows",
             "server.knowledge.store.item_links:pending_items",
             "server.knowledge.store.item_links:retract_source_rows",
             "server.knowledge.store.item_links:unstamped_since",
         ),
         _SOURCE,
-    ),
-    "server.knowledge.store.item_links:owned_end_rows": (
-        "a writer's read-back of the live links its own asserter class holds at an end "
-        "(`item_links_read.owned_ends`), every row whatever its labels, since it rewrites "
-        "or retracts them: its one caller, a github source's board step, runs in the sync "
-        "turn, which serves no caller, and keeps no row of it; the board state's counts "
-        "come from the listing"
     ),
     **dict.fromkeys(
         (

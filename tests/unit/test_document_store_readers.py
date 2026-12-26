@@ -453,6 +453,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_profile._texts": ("inner", "knowledge.app.source_profile.preview"),
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
+    # a github source's board step, in a sync worker's turn: each member link and tombstone
+    # copies its owner head's revision and label columns, and a withheld copy is still
+    # stored; a links read serves none of its links (`item_links_read.visible`)
+    "knowledge.app.github_boards._heads": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
     # the title of the one item `_admitted_item` admitted, which applied the bound
     "knowledge.app.held_items._confirm_required": (
