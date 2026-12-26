@@ -959,7 +959,7 @@ class Postgres:
     ) -> dict[tuple[str, ...], dict[str, Any]]:
         """The live head the test caller can read under either name of the key."""
         return {
-            k[2:]: {**head, "memory_id": self._row()["id"]}
+            k[2:]: {**head, "memory_id": self._row()["id"], "org": org, "memory_key": k[-1]}
             for k, head in self.heads.items()
             if k[0] == org
             and k[2:] in ids

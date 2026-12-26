@@ -263,10 +263,9 @@ async def _note_memories(
 ) -> None:
     """Note each memory target's rows that the caller's label scope admits, of those its
     head is judged by (`_judged`), for the request's audit rows that name its key
-    (`audit_label.note_admitted`), from its label rows (`held`, `_label_rows`):
-    `live_revisions` reads no label column, and a target it serves no row for, which reads
-    `missing`, is judged by a tombstone that carries a label too. A target the scope
-    hides has no such row."""
+    (`audit_label.note_admitted`), from its label rows (`held`, `_label_rows`).
+    This includes a deleted key's tombstone. The head read notes the exact version
+    it served as well, in case publication overtook this snapshot."""
     judged = [row for t in targets for row in _judged(held, org, namespace, t)]
     await audit_label.note_admitted(org, namespace, *judged)
 
@@ -284,6 +283,7 @@ async def _heads_once(
         memory_ids=[],
         identities=[(agent, "-", "-", key) for agent, key in targets],
         hash_max_bytes=rules.REVIEWED_VALUE_MAX_BYTES,
+        noted=held is not None,
     )
     by_target = {(str(r["agent"]), str(r["memory_key"])): r for r in rows}
     unread = [t for t in targets if t not in by_target]

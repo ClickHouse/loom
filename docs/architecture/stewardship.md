@@ -112,7 +112,13 @@ Under Postgres the read waits for publication in the namespace and each derived
 shadow the caller can read. A summary drawn from a second namespace can be assigned
 and confirmed by people who have the required role and can read its sources.
 `live_revisions` checks the id, version and redaction state against the live head
-that a read by key would serve. When ClickHouse still trails after a second read,
+that a read by key would serve. A write that stopped before retiring the other
+copy can leave two live rows. The Postgres check reads both candidates before it
+chooses. On ClickHouse the read selects one row per key in the order used by the
+keyed read. A review or assignment also records the selected row’s label for its
+audit entry, even when that row arrived after the first label check.
+
+When ClickHouse still trails after a second read,
 the queue asks the caller to retry. A deleted target still reads `missing` to
 people who can see its label.
 

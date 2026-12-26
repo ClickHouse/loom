@@ -197,6 +197,27 @@ async def test_under_postgres_the_label_rows_of_a_head_read_again_are_read_again
     assert [i.state for i in (await _list()).items] == ["missing"]
 
 
+@pytest.mark.parametrize("form", ["shadow", "removal"])
+async def test_an_assignment_notes_the_label_on_a_head_published_during_the_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """A new memory can become visible after the audit read found no row."""
+    _reads(label=True)
+    postgres = Postgres(monkeypatch)
+    (_, head) = postgres.heads.popitem()
+    read = pg_memory.label_heads_by_identity_keys
+
+    async def publish_after_read(keys: Any, **kwargs: Any) -> Any:
+        found = await read(keys, **kwargs)
+        copied = {**head, **LABEL[form]}
+        postgres.heads[(ORG, copied["namespace"], "-", "-", "-", SLA[0])] = copied
+        return found
+
+    monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", publish_after_read)
+    target: Target = ("memory", *SLA)
+    assert await _assigned(target, steward=ANA, review_every_days=90) == [LABEL[form]]
+
+
 async def test_under_postgres_an_assign_of_a_memory_moved_to_the_shadow_carries_its_label(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

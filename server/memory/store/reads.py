@@ -3384,6 +3384,17 @@ RowKey = tuple[str, str, str, str]
 RevisionKey = tuple[str, str, str, str, int]
 
 
+_REVISION_LABELS = ("namespace", "input_namespaces", "label_set_id", "reach_removed")
+
+
+def _revision_order(label: LabelScope) -> str:
+    """After an interrupted write both names of a key can hold a live row.
+    Select one as a read by key would, before limiting the whole batch."""
+    if len(label_scope.read_names(label)) < 2:
+        return ""
+    return f"ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1 BY agent, user_id, session_id, memory_key"
+
+
 async def live_revisions(
     org: str,
     namespace: str,
@@ -3393,6 +3404,7 @@ async def live_revisions(
     identities: Sequence[RowKey],
     hash_max_bytes: int,
     ch: _CHClient | None = None,
+    noted: bool = False,
 ) -> list[dict[str, Any]]:
     """The live heads of the rows named by `memory_ids` or by full identity
     (agent, user_id, session_id, memory_key), with the identifiers a citation needs
@@ -3404,13 +3416,17 @@ async def live_revisions(
     memory.list leaves it out. `hash_withheld` says which rule left a hash out: 'high',
     'size', or '' for a row that is hashed. Under Postgres a citation must match
     the live head a read by key selects within both scopes, including a row in a
-    readable shadow. Its id, version and redaction state must still agree."""
+    readable shadow. Its id, version and redaction state must still agree.
+    With `noted`, note the served head's label for an audit that names this key."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
-    # Each id and identity names one row.
-    params: dict[str, Any] = {"org": org, "cap": len(memory_ids) + len(identities)}
     label = await label_scope.scope(org, [namespace])
+    # Under Postgres the authority picks the winner after this read.
+    # Allow a candidate under each readable name until then.
+    copies = len(label_scope.read_names(label)) if pg.enabled() else 1
+    params: dict[str, Any] = {"org": org, "cap": (len(memory_ids) + len(identities)) * copies}
+    labels = ", " + ", ".join(_REVISION_LABELS) if noted and not pg.enabled() else ""
     in_label = label_scope.namespaces_sql(label, params)
     # A branch is sent only for a list that names a row. Beside an `IN` over an empty
     # list, a server that does not fold it away cannot prune the other branch by the
@@ -3431,11 +3447,12 @@ async def live_revisions(
         f"""
         SELECT memory_key, toString(memory_id) AS id, version, sensitivity, value_len,
                redacted_at IS NOT NULL AS redacted,
-               agent, user_id, session_id, memory_type, source_class, updated_at, status
+               agent, user_id, session_id, memory_type, source_class, updated_at, status{labels}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL
           AND ({" OR ".join(named)})
           {scope_and(scope, params)}
+        {"" if pg.enabled() else _revision_order(label)}
         LIMIT {{cap:UInt32}}
         """,
         params=params,
@@ -3443,7 +3460,7 @@ async def live_revisions(
     heads = None
     if pg.enabled() and rows:
         heads = await pg_memory.served_key_heads(
-            org, [_row_key(r) for r in rows], label=label, scope=scope
+            org, list(dict.fromkeys(_row_key(r) for r in rows)), label=label, scope=scope
         )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
     # 0 cites no hash; otherwise every row but a high one or one over the bound.
@@ -3453,6 +3470,13 @@ async def live_revisions(
     hashes = await _served_hashes(org, namespace, hashable, hash_max_bytes, ch, heads)
     for r in rows:
         r["memory_id"] = r.pop("id")
+        if noted:
+            if heads is not None:
+                audit_label.note(heads[_row_key(r)])
+            else:
+                audit_label.note({**r, "org": org})
+                for column in _REVISION_LABELS:
+                    del r[column]
         del r["sensitivity"], r["value_len"], r["redacted"]
         r["content_sha256"] = hashes.get(_revision_key(r), "")
     return rows
@@ -3513,7 +3537,8 @@ async def _served_hashes(
         }
     keys = [_row_key(r) for r in revisions]
     params: dict[str, Any] = {"org": org, "keys": keys, "cap": len(keys), "max": max_bytes}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    in_label = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value
@@ -3522,6 +3547,7 @@ async def _served_hashes(
           AND (agent, user_id, session_id, memory_key)
               IN {{keys:Array(Tuple(String, String, String, String))}}
           AND value_len <= {{max:UInt32}}
+        {_revision_order(label)}
         LIMIT {{cap:UInt32}}
         """,
         params=params,

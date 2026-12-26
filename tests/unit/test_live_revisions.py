@@ -83,13 +83,21 @@ async def test_both_lists_empty_runs_no_statement() -> None:
 
 
 def _memory(
-    mid: str, namespace: str, user: str, key: str, version: int = 1, tombstoned: bool = False
+    mid: str,
+    namespace: str,
+    user: str,
+    key: str,
+    version: int = 1,
+    tombstoned: bool = False,
+    *,
+    label: int = 0,
+    value: str = "v",
 ) -> str:
     gone = "'2026-01-02 00:00:00'" if tombstoned else "NULL"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, version, tombstoned_at, created_at, updated_at) VALUES "
-        f"('o', '{namespace}', 'a', '{user}', 's', '{key}', '{mid}', 'v', {version}, {gone}, "
+        "memory_id, value, version, tombstoned_at, label_set_id, created_at, updated_at) VALUES "
+        f"('o', '{namespace}', 'a', '{user}', 's', '{key}', '{mid}', '{value}', {version}, {gone}, {label}, "
         "'2026-01-01 00:00:00', '2026-01-01 00:00:00')"
     )
 
@@ -165,6 +173,76 @@ async def test_each_shape_returns_the_rows_of_the_joined_form(
             ch=memory,  # type: ignore[arg-type]
         )
         assert _revisions(rows, "memory_id") == _revisions(joined, "id") == expected
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("by_id", [True, False])
+async def test_a_key_with_two_live_copies_cites_the_served_one(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    by_id: bool,
+) -> None:
+    """An interruption before supersession can leave two heads for one key."""
+    from server.core import label_scope, pg, request_work
+    from server.memory.store import pg_memory
+
+    db = KeptCH(tmp_path_factory.mktemp("two-live-copies"), ddl("memory"))
+    db.create(
+        _memory(A1, "n", "u1", "k1", version=1),
+        _memory(A2, "n", "u1", "k2", version=4),
+        _memory(A1, "n~derived", "u1", "k1", version=3, label=7, value="shared"),
+        _memory(A2, "n~derived", "u1", "k2", version=2, label=7, value="old"),
+    )
+    keys: list[RowKey] = [("a", "u1", "s", "k1"), _K2]
+    scope = label_scope.LabelScope(targets=("n",), shadows={"n~derived": (7,)})
+
+    async def labels(org: str, targets: list[str]) -> label_scope.LabelScope:
+        assert (org, targets) == ("o", ["n"])
+        return scope
+
+    async def heads(org: str, ids: list[RowKey], **kw: Any) -> dict[RowKey, Any]:
+        assert kw == {"label": scope, "scope": OWN_U1}
+        return {
+            keys[0]: {
+                "org": org,
+                "namespace": "n~derived",
+                "memory_key": "k1",
+                "memory_id": A1,
+                "version": 3,
+                "value": "shared",
+                "label_set_id": 7,
+            },
+            keys[1]: {"memory_id": A2, "version": 4, "value": "v"},
+        }
+
+    monkeypatch.setattr(label_scope, "scope", labels)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_memory, "served_key_heads", heads)
+    with request_work.bind(request_work.RequestWork()):
+        rows = await live_revisions(
+            "o",
+            "n",
+            scope=OWN_U1,
+            memory_ids=[A1, A2] if by_id else [],
+            identities=[] if by_id else keys,
+            hash_max_bytes=100,
+            ch=db,  # type: ignore[arg-type]
+            noted=True,
+        )
+        labels_read = request_work.row_labels()
+        assert labels_read and labels_read[("o", "n", "k1")][0]["label_set_id"] == 7
+        assert ("o", "n", "k2") not in labels_read
+    assert all(
+        {"namespace", "label_set_id", "input_namespaces", "reach_removed"}.isdisjoint(row)
+        for row in rows
+    )
+    assert _revisions(rows, "memory_id") == [(A1, 3), (A2, 4)]
+    assert {str(r["memory_id"]): r["content_sha256"] for r in rows} == {
+        A1: served_content_sha256("shared"),
+        A2: served_content_sha256("v"),
+    }
 
 
 def _shared(
