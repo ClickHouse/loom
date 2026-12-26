@@ -6809,7 +6809,7 @@ class _Revoked:
 
         async def _queue(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
             self.queued.append((src.name, cause, learned_at, self.held))
-            self.entries[src.source_id] = SimpleNamespace(learned_at=learned_at)
+            self.entries[src.source_id] = SimpleNamespace(learned_at=learned_at, state="pending")
             return True
 
         async def _fleet_at_cached(migration: int) -> bool:
@@ -6855,6 +6855,21 @@ def test_a_rolling_source_s_refused_token_queues_its_purge_once_it_reads_revoked
     r.refusing = True
     assert r.turn_at(40)["revoked_since"] == (T0 + timedelta(minutes=40)).isoformat()
     assert len(r.queued) == 1
+
+
+def test_a_refused_token_queues_its_purge_again_once_the_leg_cancelled_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revocation whose entry a removal took over, and the leg cancelled once
+    the removal failed, is never purged while the token is still refused."""
+    r = _Revoked(world, monkeypatch)
+    r.turn_at(0)
+    r.turn_at(10)
+    assert len(r.queued) == 1
+    (src,) = world.sources
+    r.entries[src.source_id].state = "cancelled"
+    assert r.turn_at(20)["status"] == "credential_revoked"
+    assert r.queued[1:] == [("decks", "credential_revoked", T0, True)]
 
 
 def test_a_listing_refusal_or_an_attested_source_queues_no_purge(

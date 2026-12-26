@@ -84,6 +84,14 @@ def _attest(reference: str = REFERENCE, **options: Any) -> KnowledgeSourceUpdate
     return _update(terms_attestation={"reference": reference}, **options)
 
 
+def _mined(reference: str) -> KnowledgeSourceUpdateInput:
+    """An attestation of `reference` sent with mining turned on."""
+    options = {"terms_attestation": {"reference": reference}}
+    return KnowledgeSourceUpdateInput(
+        org=ORG, namespace=NS, name=NAME, kind_options=options, mine_decisions=True
+    )
+
+
 def _run(call: Any, auth: AuthInfo = ORG_ADMIN) -> Any:
     with acting_as(auth):
         return asyncio.run(call)
@@ -236,6 +244,21 @@ def test_a_withdrawal_that_leaves_a_window_past_the_limit_is_refused(
     _run(app.handle_knowledge_source_update(_attest("", rolling_days=30)))
     assert rolling.rolling_of(_stored(fake)) == Rolling(30, True)
     assert "terms_attestation" not in _stored(fake).kind_options
+
+
+def test_mining_is_judged_on_the_options_the_update_leaves(
+    fake: _Store, fleet: dict[str, Any], no_grant_reads: None
+) -> None:
+    """Fails when turning mining on beside the attestation that lifts the window is
+    refused as for a rolling source, or when one beside a withdrawal is let through."""
+    _added(fake)
+    _run(app.handle_knowledge_source_update(_mined(REFERENCE)))
+    assert _stored(fake).mine_decisions is True
+    assert rolling.rolling_of(_stored(fake)) is None
+    attested = _stored(fake)
+    detail = _refusal(app.handle_knowledge_source_update(_mined("")))
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mine_decisions")
+    assert _stored(fake) == attested
 
 
 def test_an_attestation_waits_for_every_replica_and_writes_nothing(

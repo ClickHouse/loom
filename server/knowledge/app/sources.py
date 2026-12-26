@@ -4373,7 +4373,7 @@ async def _update(
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED), and of a
         # native source as a change of its own (`paused_alone`).
         return await _set_paused(src, input, input.paused)
-    _require_mined(src, input.mine_decisions, input.kind_options)
+    _require_mined(src, input.mine_decisions)
     _require_native(src)
     if input.repo is not None and not domain.served(src):
         raise BadConfigError(_MIRRORED_REPO)
@@ -4400,6 +4400,10 @@ async def _update(
     sent = _update_sent(src, input.kind_options)
     config = await _config_change(src, input.config) if input.config is not None else None
     options = _update_options(src, sent)
+    if input.mine_decisions and rolling.window_of(src.kind, options) is not None:
+        # On the options the update leaves: a terms attestation sent beside it can lift
+        # the window.
+        raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
     if sent:
         await _require_kind_options_settable(src, sent, options)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
@@ -5390,19 +5394,11 @@ def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: Mapping[st
     return False
 
 
-def _require_mined(
-    src: KnowledgeSource,
-    mine_decisions: bool | None,
-    kind_options: KnowledgeSourceKindOptions | None,
-) -> None:
-    """Refuse turning mining on for a source this build never mines (`domain.mines`),
-    a rolling source among them, judged with the `kind_options` the call sends."""
-    if not mine_decisions:
-        return
-    if domain.served(src):
-        merged = {**src.kind_options, **sent_options(kind_options)}
-        if rolling.rolling_of(dataclasses.replace(src, kind_options=merged)) is not None:
-            raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
+def _require_mined(src: KnowledgeSource, mine_decisions: bool | None) -> None:
+    """Refuse turning mining on for a source this build never mines (`domain.mines`): one
+    not shown to every reader of its namespace. A rolling one is refused on the kind
+    options the update leaves it with, once they are parsed (`_update`)."""
+    if not mine_decisions or domain.served(src):
         return
     if domain.is_assigned(src):
         raise BadConfigError("A source filled by a document worker is never mined.")
@@ -5782,10 +5778,11 @@ async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
     is removed, the bound counting from the removal at `at`; True when queued. Called
     under the sources lease before the row is retired, so the mode the purge is decided by
     is read while the source is active, and a crash leaves no removed rolling source
-    without its entry. Nothing for an inactive row, a source that is not rolling, or
-    until every live process finishes such an entry without reading the removed source's
-    mode again (TERMS_ATTESTATION_MIGRATION): the rolling sweep removes the copies of a
-    source removed before that at their expiry age."""
+    without its entry; the leg cancels the entry of a removal that failed before it
+    retired the row, which it finds still active. Nothing for an inactive row, a source
+    that is not rolling, or until every live process finishes such an entry without
+    reading the removed source's mode again (TERMS_ATTESTATION_MIGRATION): the rolling
+    sweep removes the copies of a source removed before that at their expiry age."""
     if not src.active or rolling.rolling_of(src) is None:
         return False
     if not await machines.fleet_at(ch.get_client(), domain.TERMS_ATTESTATION_MIGRATION):

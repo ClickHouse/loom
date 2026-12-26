@@ -9598,6 +9598,7 @@ def test_a_purge_receipt_is_listed_only_to_readers_of_its_namespaces_audit(
         cause="credential_revoked",
         learned_at=learned,
         due_by=learned + timedelta(hours=1),
+        removal_cause="credential_revoked",
         state="done",
         removed=12,
         purged=12,

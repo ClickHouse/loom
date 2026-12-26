@@ -18,6 +18,7 @@ order, a page at a time, takes each page's entries by `due_by`, and starts no en
 share or once a purged table has an unfinished mutation. An entry whose source read its
 upstream again since (a worker's turn ended without an error) is `cancelled`: its copies
 are its own again. A newer registry row is no such evidence, as a pause writes one too.
+So is a removal's entry whose row is still active: the removal failed after queuing it.
 Otherwise the leg reads the source's mode again, but for a removed source's entry, whose
 mode was read while its row was active: a source no longer rolling ends `not_rolling` and
 keeps the restorable retirement it already has, and one whose mode or legal holds cannot be
@@ -482,7 +483,8 @@ async def _rolling(entry: Revocation, src: KnowledgeSource | None) -> bool | Non
     queued. Without its row, only copies found by the source's own id are walked: a
     name's tag also marks a later registration's copies. A removed source's entry was
     queued only for a rolling source, under its removal's lease while its row was
-    active: the retired row's mode is not read again."""
+    active: the retired row's mode is not read again (`_cancelled_by` ends one whose row
+    is still active)."""
     if src is not None:
         return True if entry.cause == SOURCE_REMOVED else await is_rolling(src)
     return entry.mode_read and _keyed_by_id(entry)
@@ -498,22 +500,32 @@ def _registered(entry: Revocation, src: KnowledgeSource | None) -> datetime:
     return as_aware_utc(src.created_at) or UNIX_EPOCH
 
 
+async def _cancelled_by(entry: Revocation, src: KnowledgeSource | None) -> str:
+    """What cancels the entry, whose copies are then the source's own again; '' when it
+    stands. A removal's entry whose row is still active: the removal failed after it
+    queued the entry, as under the sources lease, which the removal holds until it retires
+    the row, none is still running. Any other once the source read its upstream again
+    after Loom learned of the revocation (`_read_again_at`)."""
+    if entry.cause == SOURCE_REMOVED:
+        return "not removed" if src is not None and src.active else ""
+    again = await _read_again_at(src)
+    return "read again" if again is not None and again > entry.learned_at else ""
+
+
 async def _judged(
     entry: Revocation, tally: Tally
 ) -> tuple[Revocation, KnowledgeSource | None] | None:
     """The entry, read again (`_with_newer_row`), and its source's row when its copies are
-    to be walked; None for an entry cancelled, no longer rolling or whose mode is unread.
-    Under the sources lease, so a revocation queued meanwhile is not overwritten by the
-    decision. Cancelled only once the source read its upstream again after Loom learned
-    of the revocation (`_read_again_at`): its copies are its own again."""
+    to be walked; None for an entry cancelled (`_cancelled_by`), no longer rolling or whose
+    mode is unread. Under the sources lease, so a revocation queued meanwhile is not
+    overwritten by the decision."""
     async with _lease(entry):
         entry = await _with_newer_row(entry)
         src = await _source_row(entry)
-        again = await _read_again_at(src)
-        if again is not None and again > entry.learned_at:
+        if why := await _cancelled_by(entry, src):
             await queue_store.write(dataclasses.replace(entry, state="cancelled"))
             tally.cancelled += 1
-            _logged("cancelled, read again", entry)
+            _logged(f"cancelled, {why}", entry)
             return None
         rolling = await _rolling(entry, src)
         if rolling is False:

@@ -33,7 +33,8 @@ LISTED: Final = 100  # not a setting: the pending entries of one namespace a sou
 # `not_rolling`: the copies keep their restorable retirement and no purge ran, as the
 # source was no longer rolling, or its mode was never read before its row went.
 # `cancelled`: the source read its upstream again after the revocation (a worker's turn
-# ended without an error) before its copies were walked, so the copies are its own again.
+# ended without an error) before its copies were walked, or the removal that queued the
+# entry failed before it retired the source, so the copies are its own again.
 State = Literal["pending", "done", "not_rolling", "cancelled"]
 # What told Loom of the revocation: a connected account stopped (a disconnect, a refused
 # refresh) or a shared credential's token refused on turns far enough apart, a worker
@@ -73,8 +74,8 @@ class Revocation:
     # those records is keyed on: set when the entry is written new (`removal_cause_of`)
     # and kept after. A removal that turns a pending revocation into its own keeps the
     # revocation's, which the records its walk wrote name, and so does a new entry that
-    # takes over a done one's deferrals.
-    removal_cause: str = REVOKED_CAUSE
+    # takes over a done one's deferrals. No default: each entry built states it.
+    removal_cause: str
     # Whether the mode read `rolling` when the entry was queued; False: it was unread then.
     mode_read: bool = True
     # The registry row's version the entry was last queued from: a revocation from a
@@ -147,7 +148,8 @@ class PendingPage(NamedTuple):
 
 def _parsed(row: dict[str, Any]) -> Revocation | None:
     """The entry a row holds; None for one this build cannot read, such as one missing a
-    field this build writes."""
+    field this build writes, but for `removal_cause`: an entry an earlier build wrote names
+    none and reads its cause's."""
     try:
         d = json.loads(row["detail"])
         learned, due = parse_iso_aware(d["learned_at"]), parse_iso_aware(d["due_by"])

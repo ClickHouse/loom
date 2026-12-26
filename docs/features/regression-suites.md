@@ -147,10 +147,11 @@ A pin is refused with 422 and the case and the field named, before anything is s
 | `pin_not_current`       | The pin asks for a revision that is neither the current one nor the one the case stores. |
 | `pin_rolling`           | The pin names a rolling Drive source's document, whose terms bound how long it is kept.  |
 
-The `pin_rolling` refusal names the source and its days. A pin kept from the revision the
-publish edits is not read again: one taken before its source began rolling holds a digest
-and no copy, and drifts when the text changes. A suite's covered addresses
-(`source_uris`) are no pins, and may cover a rolling source's documents
+The `pin_rolling` refusal names the source and its days. A document of a source whose terms
+attestation keeps no window is pinned, one copied while the source rolled included. A pin
+kept from the revision the publish edits is not read again: one taken before its source
+began rolling holds a digest and no copy, and drifts when the text changes. A suite's
+covered addresses (`source_uris`) are no pins, and may cover a rolling source's documents
 ([rolling Drive sources](knowledge.md#rolling-drive-sources)).
 
 ## Maintain a suite from a file

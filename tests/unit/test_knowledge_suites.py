@@ -1748,9 +1748,10 @@ def test_a_pin_of_a_rolling_document_is_refused(stored: _Suites, items: _Items) 
     with pytest.raises(ValidationError, match="at most 14 days") as again:
         _publish(0, [_case(pins=[legacy])])
     assert again.value.extra["reason"] == "pin_rolling"
-    # A copy of an attested source that keeps no window is pinned.
+    # A copy of an attested source that keeps no window is pinned, the one stamped while
+    # the source rolled too.
     items.sources["decks"] = _drive("decks", terms_attestation=_ATTESTED)
-    assert _publish(0, [_case(pins=[legacy])]).written
+    assert _publish(0, [_case(pins=[legacy, pin])]).written
     assert stored.rows
 
 

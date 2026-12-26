@@ -45,6 +45,7 @@ def _entry(source_id: str = "s-1", **changed: Any) -> Revocation:
         "cause": "credential_revoked",
         "learned_at": LEARNED,
         "due_by": LEARNED + timedelta(hours=1),
+        "removal_cause": "credential_revoked",
     }
     return Revocation(**(fields | changed))
 

@@ -2189,26 +2189,27 @@ async def rolling_revocation(
     `credential_revoked` once a second refused turn is `source_revocation.rolling_after`
     past the first; every copy is then queued for its purge under the sources lease,
     learned at the first refusal, once per run of the clock (an entry already pending
-    keeps its earlier time). A token, or a refusal of a source no longer rolling, clears
-    the clock (`source_revocation.note_turn`), so a source that rolls again starts a new
-    one. A refusal runs the clock only once every live process reads such a source as
-    rolling by its window (TERMS_ATTESTATION_MIGRATION): an earlier build's leg reads its
-    card and would end the entry `not_rolling`, and an earlier build shows a running clock
-    as a chat source's deletion date. Nothing for a turn whose token step got no answer,
-    which keeps the clock as it is."""
+    keeps its earlier time), and again over an entry the leg cancelled: a removal that
+    failed after it took this run's entry over leaves one. A token, or a refusal of a
+    source no longer rolling, clears the clock (`source_revocation.note_turn`), so a
+    source that rolls again starts a new one. A refusal runs the clock only once every
+    live process reads such a source as rolling by its window (TERMS_ATTESTATION_MIGRATION):
+    an earlier build's leg reads its card and would end the entry `not_rolling`, and an
+    earlier build shows a running clock as a chat source's deletion date. Nothing for a
+    turn whose token step got no answer, which keeps the clock as it is."""
     if not turn.token_answer:
         return
     # In-body: each of them imports this module.
     from server.knowledge.app import revocation_purge, source_revocation
 
-    refused = turn.token_answer == "refused" and rolling.rolling_of(src) is not None
-    if refused and not await machines.fleet_at_cached(TERMS_ATTESTATION_MIGRATION):
+    clock_runs = turn.token_answer == "refused" and rolling.rolling_of(src) is not None
+    if clock_runs and not await machines.fleet_at_cached(TERMS_ATTESTATION_MIGRATION):
         return
     now = utc_now()
-    code = source_revocation.TOKEN_REFUSED if refused else None
+    code = source_revocation.TOKEN_REFUSED if clock_runs else None
     keys = source_revocation.note_turn(detail, refused_code=code, now=now)
     turn.kind_state.update(keys)
-    if not refused:
+    if not clock_runs:
         return
     after = source_revocation.rolling_after(int(settings.rolling_revocation_purge_s))
     status = source_revocation.status_of(keys, now, after=after)
@@ -2219,8 +2220,13 @@ async def rolling_revocation(
     async with source_ops.sources_lease(src.org, src.namespace):
         found = await revocation_queue.of_sources(src.org, src.namespace, [src.source_id])
         queued = found.get(src.source_id)
-        # An entry this run of the clock queued, done or not, is not queued again.
-        if queued is None or queued.learned_at < since.replace(microsecond=0):
+        # An entry this run of the clock queued, done or not, is not queued again, unless
+        # the leg cancelled it: a removal that failed after taking the entry over.
+        if (
+            queued is None
+            or queued.state == "cancelled"
+            or queued.learned_at < since.replace(microsecond=0)
+        ):
             await revocation_purge.queue(src, cause="credential_revoked", learned_at=since)
 
 

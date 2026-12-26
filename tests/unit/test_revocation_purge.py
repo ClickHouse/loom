@@ -1538,6 +1538,24 @@ async def test_a_removal_turns_a_pending_revocation_into_its_own(world: World) -
     assert (receipt["cause"], receipt["mechanism"]) == ("credential_revoked", "revocation")
 
 
+@pytest.mark.parametrize("pending", [False, True], ids=["new", "over-a-revocation"])
+async def test_a_removal_that_failed_after_queuing_purges_nothing(
+    world: World, pending: bool
+) -> None:
+    """Fails when the entry of a removal that raised after queuing it, which leaves the
+    source active, walks the copies of a source that was never removed or files a receipt
+    naming its removal."""
+    if pending:
+        await _queued(world, "drive/a")
+    else:
+        world.copies = {NS: ["drive/a"]}
+    assert await rp.queue(_src(), cause="source_removed", learned_at=LEARNED)
+    world.mode_reads = 0
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert (tally.cancelled, world.entry().state, world.mode_reads) == (1, "cancelled", 0)
+    assert (world.removed_calls, world.receipts()) == ([], [])
+
+
 async def test_a_removal_over_a_cut_walk_counts_what_the_walk_wrote(world: World) -> None:
     """Fails when a removal that takes over a revocation whose walk a pass cut leaves the
     records that walk wrote outside the entry: the receipt undercounts the copies removed

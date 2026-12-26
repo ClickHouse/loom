@@ -1646,7 +1646,8 @@ minutes, or a quarter of `LOOM_ROLLING_REVOCATION_PURGE_S` when that is less
 (`source_revocation.rolling_after`), so one refused exchange queues nothing and the purge
 still ends within the bound of the first refusal; then it ends `credential_revoked` and
 queues the entry, learned at the first refusal, once per run of the clock: an entry that
-run already queued, done or not, is not queued again. A mirrored source keeps its clock in
+run already queued, done or not, is not queued again unless the leg cancelled it (a failed
+removal took it over, below). A mirrored source keeps its clock in
 the namespace's sync state, since a refused turn knows no mirror. Removing a rolling source
 queues its entry before the row is retired, learned at the removal: its terms keep no copy
 once it is removed, and the answer's `copies` reads `purging`. A namespace source's copies
@@ -1658,7 +1659,9 @@ a reason and a requester that the terms' purge does not need, so the dashboard's
 dialog sends none. A removal turns a pending entry's cause to `source_removed`, keeping
 its time, its bound, its walk and the cause its records name, the revocation's, which its
 receipt names too. The leg never reads a removed source's mode again: it was read under
-the removal's lease while the row was active. The removal's entry and the refused token's
+the removal's lease while the row was active. A removal that fails after it queues the
+entry leaves the row active, and the leg, under the same lease, ends that entry
+`cancelled` with no copy walked and no receipt. The removal's entry and the refused token's
 clock wait for every live process to run the build that reads a source as rolling by its
 window and finishes such an entry ([rolling upgrades](rolling-upgrades.md), rule 886);
 until then a removal retires the source as before, the rolling sweep removes its copies at

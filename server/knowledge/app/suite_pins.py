@@ -143,7 +143,9 @@ def _metadata(row: Mapping[str, Any]) -> dict[str, Any]:
 async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve]) -> None:
     """Refuse the first pin this publish resolves, in case and pin order, that names a
     document of a rolling source, whose terms keep its derived copies a bounded number of
-    days (`pin_rolling`): a pin holds no copy, but a suite exists to keep checking it. Run
+    days (`pin_rolling`), as its registered source of the copy's kind says when there is
+    one: a copy stamped while its source rolled keeps the stamp after an attestation
+    lifts the bound. A pin holds no copy, but a suite exists to keep checking it. Run
     after every pin resolved, so the refusal names only a document the namespace holds;
     a pin kept as stored is not read again. One batched read of the documents' labels,
     no text, and one registry read of each distinct source a copy that may be rolling
@@ -163,7 +165,15 @@ async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve])
         if found is None or not rolling.may_be_rolling(found):
             continue
         name = str(found.get("source_name") or "")
-        window = rolling.document_rolling(found, held.get(name))
+        src = held.get(name)
+        if (
+            src is not None
+            and src.kind == found.get("source_kind")
+            and rolling.rolling_of(src) is None
+        ):
+            # Attested with no window: its terms bound no copy, whatever the copy's stamp.
+            continue
+        window = rolling.document_rolling(found, src)
         if window is not None:
             raise ValidationError(
                 f"case {case_id!r}: `pins[{index}].key` names a document of the rolling "
