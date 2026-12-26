@@ -17,6 +17,7 @@ from server.core.quotes import (
     QUOTE_MIN_CHARS,
     fold,
     quote_forms,
+    quote_held,
     quote_in,
     unescaped,
 )
@@ -97,6 +98,15 @@ def test_a_quote_has_its_written_and_its_json_decoded_forms_each_kept_when_it_fi
     assert quote_forms("Saved under the new table") == {"saved under the new table"}
     # Decoded, the four escapes are four letters: only the written form fits.
     assert quote_forms(r"\u0041" * 4) == {r"\u0041" * 4}
+
+
+def test_a_quote_is_held_by_a_folded_text_that_holds_either_of_its_forms() -> None:
+    text = fold("Saved under\nC:\\new tables, every night.")
+    assert quote_held(quote_forms(r"saved under C:\new tables"), text)
+    assert quote_held(quote_forms(r"Saved under\nC:\\new tables"), text)
+    assert not quote_held(quote_forms("saved under the old tables"), text)
+    # A quote outside the folded length bounds has no form, so no text holds it.
+    assert not quote_held(quote_forms("saved under"), text)
 
 
 @pytest.mark.parametrize(

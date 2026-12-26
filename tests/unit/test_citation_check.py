@@ -33,6 +33,7 @@ from server.knowledge.api.models_citations import (
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.app import citations as app
+from server.knowledge.app.draft_citations import DRAFT_SHAPE
 from server.knowledge.domain import citations as matcher
 from server.knowledge.domain.citations import (
     CITATION_STATES,
@@ -1377,8 +1378,9 @@ async def test_a_call_past_the_usual_one_is_priced_as_its_shape(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The usual call names one namespace and compares at most one document's bound of
-    text. More of either is the `bulk` shape, which has a budget of its own."""
-    assert set(OP_SHAPE_BUDGETS_P99_MS[OP]) == {app.BULK_SHAPE}
+    text. More of either is the `bulk` shape, which has a budget of its own, as a draft's
+    `draft` shape has."""
+    assert set(OP_SHAPE_BUDGETS_P99_MS[OP]) == {app.BULK_SHAPE, DRAFT_SHAPE}
     docs.put("doc")
     docs.put("half", text_bytes=app.MAX_DOCUMENT_BYTES // 2)
     docs.put("other-half", text_bytes=app.MAX_DOCUMENT_BYTES // 2 + 1)

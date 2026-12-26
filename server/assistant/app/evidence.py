@@ -324,7 +324,7 @@ def match(
         key = (live, id(node))
         if key not in texts:
             texts[key] = quotes.fold(text_of(node))
-        if any(form in texts[key] for form in wanted):
+        if quotes.quote_held(wanted, texts[key]):
             return Match(None, receipt, node)
     return Match("quote_not_found")
 
