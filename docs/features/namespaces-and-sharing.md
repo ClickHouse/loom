@@ -388,7 +388,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `grants.approve`                                                     | admin              | Approve or reject a pending request, optionally with a different role.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `grants.pending_for_me`                                              | viewer             | The newest pending requests the caller's token can decide, org-wide: those in the namespaces its subject administers and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`), each only where the gate admits the token as the namespace's admin, as `grants.approve` does.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin: a delegated token only where its creator holds an admin grant in the org), and never a namespace with a [default label](../architecture/labels.md#default-label) the caller cannot read. Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. A namespace with a default label the caller cannot read answers as one that does not exist, to a member too, and one whose label the server could not check, since a grant could not be read, a retryable 403. When the server sends mail, a new request that lands pending emails the namespace's admins, on a restricted one saying that only a token whose own role there is admin decides it. On a namespace with no admin, a request waits on the org's admins and on a flat admin token whose claim covers it; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`).                               |
+| `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. A namespace with a default label the caller cannot read answers as one that does not exist, to a member too, and one whose label the server could not check, since a grant could not be read, a retryable 403. When the server sends mail, a new request that lands pending emails the namespace's admins, on a restricted one saying that only a token whose own role there is admin decides it. On a namespace with no admin, a request waits on the org's admins and on a flat admin token whose claim covers it, and on a restricted one on the org's admins alone.                                                          |
 | `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, but for one with a [default label](../architecture/labels.md#default-label) the caller cannot read, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there. A token scoped per namespace (`ns_roles`) or delegated gets `token_role` on every active row too, since its own role can be below the grant `role` names. `token_role` is null when the token holds none there, or when the roles could not be read, and `degraded` then names `token_roles_unread`; `token_roles_read` is true when they were read. Over MCP, which leaves null fields out, a row where the token holds none says `token_role: "none"`. `completes_registration` lists, apart from the rows, the namespaces whose registration the caller may complete as the owner a first write named ([registering a namespace](#registering-a-namespace)); it is empty when who else holds a grant could not be read, and `degraded` then names `owners_unread`. |
 | `namespace.list`                                                     | org admin          | Every namespace in the org but the collections, the restricted namespaces and the namespaces with a [default label](../architecture/labels.md#default-label) the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -426,11 +426,11 @@ server for these rows, and the confirm names each place you read that holds them
 4 rows in Team notes were written from Handbook; after this only people who can still read
 Handbook see them." A document counts as one row with its chunks. A place where some of
 these rows were not counted yet reads "At least 4 rows", or "Some rows" before any count.
-A place you cannot read is not named. When the
-count fails, the confirm says the rows could not be counted, and the revoke can still go
-ahead. A server a release behind has no such count, and the confirm says it cannot count
-them yet. **Remove** on a public grant asks the same, titled "Stop making Handbook
-readable outside the org?", and its **Stop sharing** revokes the grant.
+A place you cannot read is not named. When the count fails, the confirm says the rows
+could not be counted, and the revoke can still go ahead. A server a release behind has no
+such count, and the confirm says it cannot count them yet. **Remove** on a public grant
+asks the same, titled "Stop making Handbook readable outside the org?", and its **Stop
+sharing** revokes the grant.
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so
@@ -475,8 +475,9 @@ grant opens that collection alone, never a collection under it, and only to read
 
 An admin of the collection who is also an org admin grants it, on a shared collection that
 is not restricted, as `viewer`. An admin of the collection who is not an org admin is
-refused with 403 `reason: "public_grant_admin"`, and anyone who does not administer the
-collection is answered as for a collection that does not exist. A restricted collection is
+refused with 403 `reason: "public_grant_admin"`, and anyone who is not an admin of the
+collection is answered as for a collection that does not exist, an org admin with no admin
+grant there too: it grants itself admin there first. A restricted collection is
 refused with 422 `reason: "public_grant_restricted"`, any role but `viewer` with 422
 `reason: "public_grant_role"`, and a grant that lists `field_classes` with 422
 `reason: "public_grant_field_classes"`: the public reads no field class unmasked. Until
@@ -1494,7 +1495,10 @@ the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
-for review ([below](#corrections-in-the-worklist)). The `link_suggestion` kind is the
+for review ([below](#corrections-in-the-worklist)), and the `labelled_output` kind the
+runs whose labelled rows, or whose Declared complete writes into a target that asks for
+review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)). The
+`link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
 ([below](#link-suggestions-in-the-worklist)). The `change_request` kind is the memories
@@ -1507,9 +1511,9 @@ misleading memories, changed evidence, changed upstreams, entity suggestions, st
 sections, possibly stale terms, reports, stale verifications, reviews, meeting and chat
 decisions, proposals, link suggestions, change requests, duplicates, learnings, drafted
 answers, skill drafts, document drafts, suite drafts, extractor audits, channels waiting for
-their notice, channels a propose item offered, questions, corrections, then memories that
-name something of a replaced decision, so what is served wrong comes first, then what waits
-unserved, then what may only need a look. The
+their notice, channels a propose item offered, questions, corrections, labelled outputs,
+then memories that name something of a replaced decision, so what is served wrong comes
+first, then what waits unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1566,9 +1570,10 @@ waited for ClickHouse to catch up
 [shares a read only with calls that waited too](../architecture/storage-authority.md)).
 A call that asks while that read runs is answered by the read after it, together with
 every other call that asked meanwhile under the same label scope, whoever made it. A call
-for another audience, or by a caller whose label scope differs, runs a read of its own;
-in a namespace with no labels every caller shares one, so forty such calls at once, from
-one member of the namespace or from forty, cost two reads of each kind.
+whose label scope differs, as another audience's or another caller's can where labels
+apply, runs a read of its own; in a namespace with no labels every caller under one read
+scope shares one, so forty such calls at once, from one member of the namespace or from
+forty, cost two reads of each kind.
 The `upstream_changed`, `link_suggestion`, `change_request`, `learning`,
 `misleading_memory`, `question`, `correction` and `names_replaced` kinds are the
 exception: their answers depend on the caller, so each one's read is shared only by the
@@ -2277,6 +2282,28 @@ A correction leaves the kind when its plan is accepted whole
 signed-in admin who did not prepare the plan), when its opener or an admin rejects the
 plan or cancels a correction that stopped, or when its host writes to it again.
 
+#### Labelled outputs in the worklist
+
+The `labelled_output` kind lists what waits for the caller's review among the rows agents
+derived from other namespaces ([labels](../architecture/labels.md#labelled-outputs)). On a
+namespace whose declassify role the caller holds, an entry is one run's live rows, under
+one label naming that namespace, in the derived shadow of a target that sets
+`declassify_review` (`target_kind: labelled_rows`). On such a target, for its admins and
+the holders of its declassify role, an entry is one run's Declared complete writes since
+the run was last marked reviewed (`target_kind: declared_complete`). `target_key` is the
+target, `ref` and `label` the run (empty for writes outside a run), `agent` `-`,
+`revision` null and `waiting_since` the oldest such row's write. An entry carries no
+title, count or label. The kind is listed to a viewer (`listing_role: viewer`), with a
+total of 0 for a caller who reviews nothing there; a token narrowed below the namespace,
+and a bot's token, review nothing.
+
+A run's rows leave the kind once they are declassified (`settle_op:
+governance.declassify`), and its Declared complete writes once a `reviewed` confirm marks
+the run reviewed. The `label_upkeep` worker reports how many entries wait in every org
+and how long the oldest has waited (`loom.governance.labelled_awaiting_review`,
+`..._oldest_s`; the alert is
+[LoomLabelledReviewBacklog](../operations/alerts.md#loomlabelledreviewbacklog)).
+
 An admin settles a conflict or a proposal; an agent of a workload trust also settles the
 conflicts of its own namespace
 ([resolving conflicts](memory/conflicts-and-refusal.md#resolving-conflicts)). The
@@ -2327,6 +2354,7 @@ loom worklist --namespace <ns> --kind link_suggestion      # the pending link an
 loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
+loom call namespace.worklist namespace=<ns> kinds:='["labelled_output"]'  # the labelled outputs waiting for your review
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,

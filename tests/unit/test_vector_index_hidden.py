@@ -63,6 +63,7 @@ async def test_a_write_of_only_hidden_chunks_inserts_no_index_row(ch: _CH) -> No
     [
         "COPY_REVISION",
         "FILL_VERSIONS",
+        "FILL_VERSIONS_UNEXPIRED",
         "MISSING",
         "FILL",
         "MISSING_STAGING",

@@ -29,6 +29,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
+from loom.audience import asker_note
+
 from loom_chat_app import logs
 from loom_chat_app.adapters.base import (
     TOO_MANY_PEOPLE,
@@ -186,30 +188,24 @@ def echo_ok(answer: AnswerResult, res: Resolution, loom: LoomConfig) -> bool:
     return set(read) <= {loom.namespace, *loom.namespaces}
 
 
-def withheld_note_due(answer: AnswerResult, res: Resolution) -> bool:
-    """Whether Loom left out something the asker may read and the audience may not: its
-    coverage counts items withheld for the audience or a label, or a source it skipped
-    or partly searched for the audience, as Loom marks a source fed by a namespace the
-    audience cut. The coverage counts only what the asker may read, so an asker with
-    nothing more never gets the note; and a direct conversation has no other reader."""
-    if res.rule == "direct":
-        return False
-    coverage = answer.coverage or {}
-    withheld = coverage.get("withheld")
-    counts = withheld if isinstance(withheld, Mapping) else {}
-    if any(_as_count(counts.get(reason)) > 0 for reason in ("audience", "label")):
+def covers(answer_audience: str | None, post_audience: str | None) -> bool:
+    """Whether an answer read for `answer_audience` may be posted where `post_audience`
+    reads (None for either: the asker alone). An answer read for `public` may go
+    anywhere, one read for `everyone` into a group's conversation, and any other only
+    where its own audience reads: two groups say nothing of each other."""
+    if answer_audience in (post_audience, "public"):
         return True
-    legs = coverage.get("legs")
-    return any(
-        isinstance(leg, Mapping)
-        and leg.get("reason") == "audience"
-        and leg.get("state") in ("partial", "skipped")
-        for leg in (legs if isinstance(legs, list) else ())
-    )
+    return answer_audience == "everyone" and is_group(post_audience or "")
 
 
-def _as_count(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+def withheld_note_due(answer: AnswerResult, res: Resolution) -> bool:
+    """Whether Loom left out something the asker may read and the audience may not, as
+    the SDK reads a reply's coverage (`loom.audience.asker_note`): items withheld for
+    the audience or a label, or a source skipped or partly searched for the audience, as
+    Loom marks a source fed by a namespace the audience cut. The coverage counts only
+    what the asker may read, so an asker with nothing more never gets the note; and a
+    direct conversation has no other reader."""
+    return res.rule != "direct" and asker_note({"coverage": answer.coverage}) is not None
 
 
 def readers(members: Iterable[Person]) -> list[Person]:
@@ -264,14 +260,21 @@ class Directory:
             await asyncio.shield(self._read())
         return list(self._people.values())
 
-    async def members(self, ref: ConversationRef, *, fresh: bool = False) -> list[Person]:
-        """The conversation's members, as kept or, when `fresh`, as the platform answers
-        now; `PlatformError` when a lookup fails, `DIRECTORY_UNREAD` when more than
-        `LOOKUPS_WITHOUT_DIRECTORY` of them would be looked up alone."""
+    async def member_ids(self, ref: ConversationRef, *, fresh: bool = False) -> tuple[str, ...]:
+        """The platform user ids of the conversation's members, as kept or, when `fresh`,
+        as the platform answers now; `PlatformError` when the lookup fails, which is not
+        kept."""
         ids = None if fresh else self._members.get(ref)
         if ids is None:
             ids = tuple(await self._adapter.members(ref))
             self._members.put(ref, ids)
+        return ids
+
+    async def members(self, ref: ConversationRef, *, fresh: bool = False) -> list[Person]:
+        """The conversation's members, as kept or, when `fresh`, as the platform answers
+        now; `PlatformError` when a lookup fails, `DIRECTORY_UNREAD` when more than
+        `LOOKUPS_WITHOUT_DIRECTORY` of them would be looked up alone."""
+        ids = await self.member_ids(ref, fresh=fresh)
         self.refresh()
         found: dict[str, Person] = {}
         missing = self._serve(ids, found)
@@ -389,26 +392,37 @@ class MembershipCheck:
             cfg.membership_cache_s, _CACHE_MAX, clock=clock
         )
 
-    async def check(self, ref: ConversationRef, group: str, *, request_id: str) -> MemberResult:
+    async def check(
+        self,
+        ref: ConversationRef,
+        group: str,
+        *,
+        request_id: str,
+        kind: ConversationKind | None = None,
+    ) -> MemberResult:
         """`ok`; `became_public` for a conversation now public; `guest_member` when a
         guest of the workspace is a member, whose answer goes to the asker alone whatever
         Loom says; `unmapped_member` when a person has no verified email; `outside_member`
         when Loom finds one outside the group or names none; `platform_failed` when the
         platform did not answer or listed no reader (`NO_READERS`), and `lookup_failed`
         when Loom did not. The members a check reads are kept as `Directory.members`
-        keeps them."""
-        if (kept := self._results.get((ref, group))) is not None:
+        keeps them. `kind`: the conversation's kind as the platform answered it just now;
+        the check is then made now whatever is kept, kept in its place, and reads the
+        conversation no more."""
+        if kind is None and (kept := self._results.get((ref, group))) is not None:
             return kept
         try:
-            result = await self._check(ref, group, request_id)
+            result = await self._check(ref, group, request_id, kind)
         except (PlatformError, LoomFailure) as e:
             logs.warning("membership_check_failed", error=e.code, request_id=request_id)
             return _PLATFORM_FAILED if isinstance(e, PlatformError) else _LOOKUP_FAILED
         self._results.put((ref, group), result)
         return result
 
-    async def _check(self, ref: ConversationRef, group: str, request_id: str) -> MemberResult:
-        if (await self._adapter.conversation(ref)).kind == "public":
+    async def _check(
+        self, ref: ConversationRef, group: str, request_id: str, kind: ConversationKind | None
+    ) -> MemberResult:
+        if (kind or (await self._adapter.conversation(ref)).kind) == "public":
             return MemberResult(False, "became_public")
         people = readers(await self._directory.members(ref, fresh=True))
         if not people:

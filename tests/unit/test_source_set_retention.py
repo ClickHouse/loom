@@ -670,6 +670,29 @@ def test_a_window_save_over_a_row_that_stopped_decoding_under_the_lease_writes_n
     assert (stored["retention_scope"], stored["backfill_days"]) == ("every", None)
 
 
+def test_a_window_alone_over_a_row_that_does_not_decode_writes_nothing(world: World) -> None:
+    """Fails when a save that sends only the window to a source whose controls row does
+    not decode writes the defaults beside it: they would clear the retention, scope and
+    secret policy the row holds. A save that sends the retention too rewrites the row."""
+    _assigned(world)
+    unreadable = store.controls_row(
+        world.src, source_controls.defaults("mcp", SID), "", actor="x", version=1
+    )
+    world.controls.append(unreadable | {"retention_scope": "every"})
+    writes = world.writes()
+    for body in (
+        {"backfill_days": 30},
+        {"backfill_all": True},
+        {"backfill_days": 30, "dry_run": True},
+    ):
+        with pytest.raises(PreconditionFailedError) as e:
+            call(**body)
+        assert e.value.extra["reason"] == "retention_unreadable"
+    assert world.writes() == writes
+    out = call(retention_days=0, backfill_days=30)
+    assert out.changed and out.backfill_days == 30 and not out.retention_unreadable
+
+
 def test_a_window_needs_a_source_assigned_to_a_worker(world: World) -> None:
     """Fails when a source that applies no window takes one, an assigned source takes the
     discussions scope, a mirrored one takes retention, or both window fields go."""

@@ -57,6 +57,54 @@ LIMIT 1
 """
 
 
+# The list's runs: one row per run of a home namespace that holds a label or a judge row,
+# newest first, with the label it counts by `domain.feedback.effective_label`'s precedence
+# (not retracted; a person's, then automation's, then the judge's; the latest within
+# each). Filters on a label read that label, so a run a person marked `correct` is never
+# listed under `wrong` because automation said so. A close copies its label's `ts`, so
+# the version breaks the tie. Every row of a run carries its answer's `answered_at`, so
+# grouping on it keeps one row per run and lets the cursor compare stored columns.
+_PERSON: Final = "kind = 'label' AND labeler_kind = 'person' AND label != 'retracted'"
+_AUTOMATION: Final = "kind = 'label' AND labeler_kind = 'automation' AND label != 'retracted'"
+_JUDGE: Final = "kind = 'judge' AND label != 'retracted'"
+_PAGE_SELECT: Final = f"""
+SELECT answered_at, run_id,
+       countIf({_PERSON}) AS persons,
+       argMaxIf(label, (ts, version), {_PERSON}) AS person_label,
+       countIf({_AUTOMATION}) AS autos,
+       argMaxIf(label, (ts, version), {_AUTOMATION}) AS auto_label,
+       countIf({_JUDGE}) AS judges,
+       argMaxIf(label, (ts, version), {_JUDGE}) AS judge_label,
+       multiIf(persons > 0, person_label, autos > 0, auto_label,
+               judges > 0, judge_label, '') AS effective,
+       multiIf(persons > 0, 'person', autos > 0, 'automation',
+               judges > 0, 'judge', '') AS effective_kind
+FROM {TABLE} FINAL
+WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind IN ('label', 'judge')
+  AND answered_at >= {{since:DateTime64(3)}} AND answered_at < {{until:DateTime64(3)}}
+  AND {LIVE_ROWS_SQL}"""
+# The optional pieces of the page, each a whole clause; every value is a parameter.
+_ONE_RUN: Final = " AND run_id = {run_id:String}"
+_AFTER: Final = " AND (answered_at, run_id) < ({after_at:DateTime64(3)}, {after_run:String})"
+_LABELS: Final = " AND has({labels:Array(String)}, effective)"
+_LABELER_KIND: Final = " AND effective_kind = {labeler_kind:String}"
+_PAGE_ORDER: Final = """
+ORDER BY answered_at DESC, run_id DESC
+LIMIT {limit:UInt32}"""
+
+# Every row of a page's runs: the answer row (its namespaces read and citations) and each
+# label and judge row. The note is selected only for a list that asked for notes, so a
+# list without them never returns one; `has_note` says whether there is one.
+_RUN_ROWS_SELECT: Final = """
+SELECT run_id, kind, labeler, labeler_kind, label, ts, version, fingerprint, closed_at,
+       namespaces_read, citations, note != '' AS has_note"""
+_RUN_ROWS_FROM: Final = f"""
+FROM {TABLE} FINAL
+WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id IN {{runs:Array(String)}}
+  AND answered_at >= {{oldest:DateTime64(3)}} AND answered_at <= {{newest:DateTime64(3)}}
+  AND {LIVE_ROWS_SQL}"""
+
+
 def answer_row(
     answer: FinishedAnswer,
     *,
@@ -155,3 +203,80 @@ async def answer_by_run(org: str, run_id: str, *, retention: int) -> dict[str, A
             settings=dict(FINAL_SETTINGS),
         )
     return rows[0] if rows else None
+
+
+async def page_runs(
+    org: str,
+    namespace: str,
+    *,
+    since: datetime,
+    until: datetime,
+    labels: Sequence[str],
+    labeler_kind: str,
+    run_id: str,
+    after: tuple[datetime, str] | None,
+    limit: int,
+    retention: int,
+) -> list[dict[str, Any]]:
+    """At most `limit` runs of `namespace` answered in [since, until) that hold a label
+    or a judge row and pass the filters, newest first, from just past `after` (the
+    `answered_at` and run id of the last run read): each with its `answered_at`,
+    `run_id`, `effective` label and `effective_kind`. `labels` keeps the runs whose
+    effective label is one of them, `labeler_kind` the runs whose effective label is of
+    that kind, `run_id` the one run; empty keeps all."""
+    where, having = "", ""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "since": since,
+        "until": until,
+        "retention": retention,
+        "limit": limit,
+    }
+    if run_id:
+        where += _ONE_RUN
+        params["run_id"] = run_id
+    if after is not None:
+        where += _AFTER
+        params |= {"after_at": after[0], "after_run": after[1]}
+    if labels:
+        having += _LABELS
+        params["labels"] = list(labels)
+    if labeler_kind:
+        having += _LABELER_KIND
+        params["labeler_kind"] = labeler_kind
+    sql = (
+        f"{_PAGE_SELECT}{where}\nGROUP BY answered_at, run_id\n"
+        f"HAVING effective != ''{having}{_PAGE_ORDER}"
+    )
+    return await ch.get_client().query_all(sql, params=params, settings=dict(FINAL_SETTINGS))
+
+
+async def rows_of_runs(
+    org: str,
+    namespace: str,
+    run_ids: Sequence[str],
+    *,
+    oldest: datetime,
+    newest: datetime,
+    include_notes: bool,
+    retention: int,
+) -> list[dict[str, Any]]:
+    """Every row of `run_ids` in `namespace`, answered within [oldest, newest] (a page's
+    bounds, so the read touches only the parts in range); with `include_notes`, each
+    row's `note` too."""
+    if not run_ids:
+        return []
+    select = _RUN_ROWS_SELECT + (", note" if include_notes else "")
+    return await ch.get_client().query_all(
+        select + _RUN_ROWS_FROM,
+        params={
+            "org": org,
+            "ns": namespace,
+            "runs": list(run_ids),
+            "oldest": oldest,
+            "newest": newest,
+            "retention": retention,
+        },
+        settings=dict(FINAL_SETTINGS),
+    )

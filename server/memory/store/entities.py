@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 
 from server.core import label_scope, naming, org_registry
 from server.core.hashing import hash_text
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.repair_walk import KeySlice
@@ -430,12 +430,14 @@ async def row_entities(
     scope: ReadFilters,
 ) -> RowEntities:
     """The entities of each live row of `keys` in the namespaces that `scope` reaches, by
-    writer, in one keyed statement, so a narrowed token never reads another user's row,
-    and only of the rows the request's label condition admits."""
+    writer, so a narrowed token never reads another user's row, and only of the rows the
+    request's label condition admits. One keyed statement per form field's worth of keys,
+    up to four at once (`query_all_sliced`): a search's pool of long keys passes one field."""
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     scoped = scope_and(scope, params)
     names = await label_scope.where(params, org=org, targets=namespaces)
-    rows = await ch.query_all(
+    rows = await query_all_sliced(
+        ch,
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, any(entities) AS entities
         FROM loom.memory_embeddings FINAL
@@ -444,6 +446,8 @@ async def row_entities(
         GROUP BY namespace, agent, user_id, session_id, memory_key
         """,
         params,
+        "keys",
+        concurrency=4,
     )
     found: RowEntities = {}
     for r in rows:

@@ -703,9 +703,10 @@ python scripts/codegen/docs_reference.py
 
 | Command | Summary | Arguments and flags |
 | --- | --- | --- |
-| `loom compliance` | Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access. |  |
+| `loom compliance` | Export an org's evidence pack and verify a pack offline; remove namespaces from the labels of a target's labelled rows, or mark a run's Declared complete writes reviewed, after a dry run (loom… |  |
 | `loom compliance export` | write the org's evidence pack for a window to a file | `--from`, `--to`, `--sections`, `--read-rows`, `--out`, `--check`, `--json`, `--org`, `--server`, `--profile` |
 | `loom compliance verify` | check a pack offline: its signature, manifest and every file | `<PACK>`, `--trusted-key` |
+| `loom compliance declassify` | remove namespaces from the labels of a target's selected rows | `--namespace`, `--item`, `--run`, `--filter`, `--drop`, `--reviewed`, `--reason`, `--dry-run`, `--confirm`, `--json`, `--org`, `--server`, `--profile` |
 | `loom compliance verify-chain` | Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or… | `--from`, `--to`, `--all`, `--json`, `--journal` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
@@ -811,7 +812,7 @@ python scripts/codegen/docs_reference.py
 | `loom erasure list` | recent erasures, newest first | `--email`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure suppressions` | the words speaker erasures keep out of later syncs (namespace admins) |  |
 | `loom erasure suppressions list` | the namespace's entries, newest first | `--namespace`, `--email`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure suppressions remove` | let later syncs write this person's turns again | `<ID>`, `--namespace`, `--confirm`, `--org`, `--server`, `--profile` |
+| `loom erasure suppressions remove` | let this person's turns back into later syncs, or with --address one document | `<ID>`, `--namespace`, `--address`, `--confirm`, `--org`, `--server`, `--profile` |
 | `loom sources` | Read and change one source's retention and exclusion rules, previewed and confirmed, turn a Zoom source's recording links on or off, and print the catalogue's cards with their lint findings… |  |
 | `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending`, `--follow-store`, `--no-follow-store`, `--check-store`, `--backfill-days`, `--backfill-all` |
 | `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
@@ -896,6 +897,8 @@ python scripts/codegen/docs_reference.py
 | `loom lookup def` | print where NAME is defined | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom lookup callers` | print the call sites of NAME | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom lookup outline` | print the file's declarations | `<PATH>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom lookup paths` | print up to five ranked file paths | `<QUESTION>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom lookup preview` | show verified lines or locations in up to three files | `<QUESTION>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`). |  |
 | `loom suites list` | the suites, one line each | `--namespace`, `--org`, `--server`, `--profile`, `--json` |
 | `loom suites show` | one suite: what it covers, its cases and its waiting drafts | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `--revision`, `--out`, `--json` |
@@ -1215,7 +1218,7 @@ python scripts/codegen/docs_reference.py
 | `loom evaluate memory` | Team memory: two agents share, change and protect one decision, in a throwaway namespace removed at the end. | `--server`, `--token`, `--profile`, `--org`, `--part-two`, `--keep`, `--json` |
 | `loom init` | Create an identity on a Loom server. | `--agent`, `--server-url`, `--org`, `--purpose`, `--ttl-days`, `--token-path`, `--config-path`, `--no-files`, `--json` |
 | `loom ingest-transcript` | Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--thread-id`, `--file`, `--discover`, `--project`, `--client`, `--extract`, `--undo`, `--newest`, `--retention-days`, `--list`, `--title`, `--since`, `--until`, `--select`, `--apply`, `--dry-run` |
-| `loom memory-search` | Print one line per memory.search hit, with filter flags; --json-agent emits a `{command, results}` JSON envelope for agent pipelines. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--query`, `--top-k`, `--search-mode`, `--namespace-scope`, `--reviewed-only`, `--since`, `--until`, `--tag`, `--type`, `--explain`, `--json`, `--json-agent` |
+| `loom memory-search` | Print one line per memory.search hit, with filter flags; --json-agent emits a `{command, results}` JSON envelope for agent pipelines. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--query`, `--top-k`, `--search-mode`, `--namespace-scope`, `--reviewed-only`, `--since`, `--until`, `--entity-type`, `--tag`, `--type`, `--explain`, `--json`, `--json-agent` |
 | `loom set-host` | Designate the Loom host(s) for this deployment. | `<emails>`, `--env-file`, `--append`, `--dry-run` |
 
 <!-- prettier-ignore-end -->

@@ -17,16 +17,31 @@ from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
 from tests.unit.schema_ddl import ddl, tables
 from tests.unit.sql_strings import Literal, literals
 
+# An ALTER UPDATE, DELETE or DROP PARTITION of `<database>.<table>`, read in each code
+# string with its concatenated parts joined (`sql_strings.literals`). The database is
+# `loom` or a replacement field (a command's configured database, `{quoted(database)}`);
+# the table is a name, or the replacement field that names it, as written.
 _MUTATION_RE = re.compile(
-    r"ALTER\s+TABLE\s+loom\.(?P<table>[A-Za-z_]+)\s+"
-    r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b",
-    re.MULTILINE,
+    r"ALTER\s+TABLE\s+(?:loom|\{[^{}]+\})\.(?P<table>[A-Za-z_]+|\{[^{}]+\})\s+"
+    r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b"
 )
+
+
+def mutations(path: Path, text: str) -> Counter[tuple[str, str, str]]:
+    """(path, table, operation) of each ALTER mutation string in the module
+    (`_MUTATION_RE`), docstrings and comments left out."""
+    if "ALTER" not in text:
+        return Counter()  # every match spells the word out
+    return Counter(
+        (path.as_posix(), match["table"], match["operation"])
+        for literal in literals(ast.parse(text))
+        for match in _MUTATION_RE.finditer(literal.text)
+    )
+
 
 # Every statically visible ALTER UPDATE/DELETE/DROP PARTITION in server/*.py must be
 # listed here and explained in docs/architecture/clickhouse.md ("Deletes and
-# mutations"). This count-based guard keeps
-# the inventory honest without trying to parse Python string concatenation.
+# mutations"). This count-based guard keeps the inventory honest.
 _EXPECTED_MUTATIONS = Counter(
     {
         # The clear pass empties the chunk vectors the coded copy holds, one partition a
@@ -200,6 +215,29 @@ _EXPECTED_MUTATIONS = Counter(
         # Not a mutation: the governance journal drainer drops a day of the outbox once the
         # journal holds each of its rows, metadata only.
         ("server/core/store/governance_outbox.py", "governance_outbox", "DROP PARTITION"): 1,
+        # Not a mutation: `loom deployment move`, on the target in the database its store is
+        # configured with, drops of a table it copies the partitions the source no longer
+        # holds, one whose every source row a lightweight delete masked, and those a table
+        # copied whole under another layout lacks. Metadata only. Each is the move's own
+        # copy: the move refuses a target that holds another deployment, and a resume one
+        # whose processes beat.
+        ("server/cli/move_ch.py", "{quoted(table.name)}", "DROP PARTITION"): 3,
+        # `loom instance absorb`'s deletes of its own copy, in the database its store is
+        # configured with, of a table it copies: the absorbed orgs' rows an earlier pass
+        # attached to a unit it copies again, and every row of an org the source no longer
+        # holds, waited for (`mutations_sync = 2`), only before the Postgres copy commits.
+        # Each org held no row here when it joined the absorb's record
+        # (docs/architecture/clickhouse.md, "An absorb's deletes of its own copy").
+        ("server/cli/consolidate_ch.py", "{move_ch.quoted(table)}", "DELETE"): 1,
+        # facts.expire_by_adapter: the triples one adapter wrote in the namespace below the
+        # confidence the caller names, and their memory links, each sent only when its
+        # count found such rows, under the removal's governance journal entry.
+        ("server/memory/app/facts.py", "entity_triples", "DELETE"): 1,
+        ("server/memory/app/facts.py", "entity_triple_memories", "DELETE"): 1,
+        # A refused write's hit count on the pattern that refused it, journaled
+        # (`governed_write`) and not waited for (`mutations_sync=0`): at most once per
+        # pattern every 30 seconds, the rest coalesced.
+        ("server/memory/app/blacklist_guard.py", "blacklist", "UPDATE"): 1,
     }
 )
 
@@ -296,15 +334,27 @@ def test_the_update_scan_tells_the_two_stores_apart() -> None:
 def test_clickhouse_mutation_inventory_is_classified() -> None:
     """New server-side CH mutations must be consciously classified."""
 
-    root = Path("server")
     observed: Counter[tuple[str, str, str]] = Counter()
-    for path in root.rglob("*.py"):
-        rel = path.as_posix()
-        text = path.read_text()
-        for match in _MUTATION_RE.finditer(text):
-            observed[(rel, match.group("table"), match.group("operation"))] += 1
-
+    for path in Path("server").rglob("*.py"):
+        observed += mutations(path, path.read_text())
     assert observed == _EXPECTED_MUTATIONS
+
+
+def test_the_mutation_scan_reads_a_split_statement_and_a_configured_database() -> None:
+    """Fails when an ALTER mutation goes unseen because its string is split over lines or
+    names its database through a replacement field, or when a docstring is counted."""
+    split = 'ch.execute(\n    "ALTER TABLE loom.t "\n    "DELETE WHERE org = {org:String}"\n)'
+    configured = (
+        'c.command(f"ALTER TABLE {quoted(db)}.{quoted(name)} "\n'
+        '    "DROP PARTITION ID {p:String}")\n'
+        'c.command(f"ALTER TABLE {move_ch.quoted(db)}.moves DELETE WHERE 1")'
+    )
+    documented = 'def f():\n    """Sends ALTER TABLE loom.t DELETE WHERE 1."""\n'
+    assert mutations(Path("a.py"), split) == Counter({("a.py", "t", "DELETE"): 1})
+    assert mutations(Path("b.py"), configured) == Counter(
+        {("b.py", "{quoted(name)}", "DROP PARTITION"): 1, ("b.py", "moves", "DELETE"): 1}
+    )
+    assert not mutations(Path("c.py"), documented)
 
 
 _LIGHTWEIGHT_DELETE_RE = re.compile(r"\bDELETE\s+FROM\b\s*")
@@ -1448,16 +1498,15 @@ def test_governance_adds_no_in_place_path() -> None:
     )
     assert {p.as_posix() for p in paths} >= set(GOVERNANCE_PATHS[1:])
     updates: Counter[tuple[str, str]] = Counter()
-    mutations: Counter[tuple[str, str, str]] = Counter()
+    altered: Counter[tuple[str, str, str]] = Counter()
     for path in paths:
         text = path.read_text()
         updates += lightweight_updates(path, text)
-        for match in _MUTATION_RE.finditer(text):
-            mutations[(path.as_posix(), match["table"], match["operation"])] += 1
+        altered += mutations(path, text)
     assert updates == Counter(
         {("server/erasure/store/retention_restamp.py", "lightweight_update"): 1}
     )
-    assert mutations == Counter(
+    assert altered == Counter(
         {
             **dict.fromkeys(
                 (

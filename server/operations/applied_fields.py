@@ -105,8 +105,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # the first precedents again.
     "decision.precedents": {"namespaces": "", "page": ""},
     # A server a release behind writes the decision without its depends_on edges, and
-    # supersedes none of the decisions `supersedes` names.
-    "decision.record": {"depends_on": "", "supersedes": ""},
+    # supersedes none of the decisions `supersedes` names. It stores no owner or due date
+    # and checks no evidence; a server that applies them answers the stored fields in
+    # `people`.
+    "decision.record": {
+        "depends_on": "",
+        "due": "people",
+        "evidence": "",
+        "owner": "people",
+        "supersedes": "",
+    },
     # A server a release behind signs a link for the person alone, which binds no token to
     # an audience, and answers no `audiences`.
     "delegation.consent_link": {"audiences": "audiences"},
@@ -450,16 +458,25 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind answers no `embedding_models`, which a miss, an unchanged
-    # poll and a chunk key leave out too: `ignored_args` alone tells.
-    "memory.get": {"include_embedding_models": ""},
+    # poll and a chunk key leave out too, nor `entity_types`, which a miss leaves out too:
+    # `ignored_args` alone tells.
+    "memory.get": {"include_embedding_models": "", "with_entity_types": ""},
+    # As memory.get's.
+    "memory.get_by_id": {"with_entity_types": ""},
     # A server a release behind writes each entry with no end, so reads keep serving it,
     # and answers no `valid_to_written`; it drops the entries' label fields without naming
     # them, stores the entries unlabelled and answers no `labels_applied`.
     "memory.import": {**_ENTRY_LABEL_FIELDS, "entries[].valid_to": "valid_to_written"},
-    # A server a release behind answers every hit, whatever its date, any one of `tags`
-    # enough and no tag left out, and names the date window and the tag fields in
-    # `ignored_args`.
-    "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
+    # A server a release behind answers every hit, whatever its date or the types of its
+    # entities, any one of `tags` enough and no tag left out, and names the date window,
+    # the entity type and the tag fields in `ignored_args`.
+    "memory.search": {
+        "entity_type": "",
+        "exclude_tags": "",
+        "since": "",
+        "tags_every": "",
+        "until": "",
+    },
     # The tag fields, as for memory.search: a server a release behind scores candidates
     # carrying any one of `tags` and leaves no tag out.
     "memory.search_trace": {"exclude_tags": "", "tags_every": ""},
@@ -470,16 +487,32 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # open idea as decided and a private note in the team's namespace, and names the fields
     # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
     # writes answers `label_checked` (true, or false with the reason); one a release behind
-    # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
-    # takes memory.set's fields.
-    "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    # names the label fields in `ignored_args` and stores the write unlabelled. It stores
+    # no entity type and names `entity_types` there too, as memory.update and
+    # memory.update_by_id do. memory.pin takes memory.set's fields.
+    "memory.pin": {
+        **_LABEL_FIELDS,
+        "entity_types": "",
+        "only_for": "",
+        "private": "",
+        "stage": "",
+    },
     # A server a release behind writes the record unconditionally, whatever the key's
     # active record is; `ignored_args` alone tells.
     "memory.record.write": {"if_record_version": ""},
-    "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
-    # A release behind drops the entries' label fields without naming them, stores the
-    # entries unlabelled and answers no `labels_applied`.
-    "memory.bulk_set": _ENTRY_LABEL_FIELDS,
+    "memory.set": {
+        **_LABEL_FIELDS,
+        "entity_types": "",
+        "only_for": "",
+        "private": "",
+        "stage": "",
+    },
+    "memory.update": {"entity_types": ""},
+    "memory.update_by_id": {"entity_types": ""},
+    # A release behind drops the entries' label fields and entity types without naming
+    # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
+    # no `types_resolved`.
+    "memory.bulk_set": {**_ENTRY_LABEL_FIELDS, "entries[].entity_types": "types_resolved"},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -497,9 +530,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind opens the run without linking it to the run it continues,
     # and names `parent_run` in `ignored_args`; one that links it echoes it.
     "run.begin": {"parent_run": "parent_run"},
-    # A window and the tag fields, as for memory.search; `include_turns` as for
-    # knowledge.search. A server a release behind gives the live sources its own deadline
-    # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
+    # A window, the entity type and the tag fields, as for memory.search; `include_turns`
+    # as for knowledge.search. A server a release behind gives the live sources its own
+    # deadline and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
     # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude`,
     # `collapse_documents` and the unchecked `prefer` and `rewrite` as for knowledge.search.
@@ -514,6 +547,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "contains": "",
         "contains_whole": "",
         "date": "",
+        "entity_type": "",
         "exclude": "",
         "exclude_tags": "",
         "expand": "",

@@ -101,6 +101,15 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # Charts one answer may declare over its query results; 0 offers no chart tool, and a
+    # declaration past the limit is left out as too_many_charts.
+    assistant_charts_per_answer: Annotated[int, LIVE] = Field(default=2, ge=0, le=8)
+    # Rows one chart may plot: a result with more is refused as too_many_points, which
+    # bounds the answer's payload and the client's drawing.
+    assistant_chart_max_points: Annotated[int, LIVE] = Field(default=1000, ge=10, le=10000)
+    # Series one chart may draw (distinct color values, or an arc's slices); more is refused
+    # as too_many_series.
+    assistant_chart_max_series: Annotated[int, LIVE] = Field(default=5, ge=1, le=20)
     # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes;
     # false sends no marker, and no answer waits on another.
     assistant_prompt_cache: Annotated[bool, LIVE] = True
@@ -1103,6 +1112,9 @@ class AuthSettings(BaseModel):
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
     # it every row that carries a removal is hidden from every reader (fails closed).
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
+    # Most rows one governance.declassify call may select; a larger selection is refused
+    # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.
+    declassify_rows_max: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
     # Days a run's record of the namespaces it read is kept: a run begun within it may be
     # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
     # their expiry from the write, so a change applies to rows written after it.
@@ -1187,9 +1199,13 @@ class ClickHouseSettings(BaseModel):
     # (`sli_minute`), outside the schema so a reader can be granted it alone. A schema
     # outside `loom` names its own: two schemas never share one.
     ch_telemetry_database: Annotated[str, Field(pattern=_DATABASE_NAME)] = "loom_telemetry"
-    # The cluster `clusterAllReplicas` reads to find a stopped Loom process's
-    # queries on every node (`default` on ClickHouse Cloud). A server without
-    # it answers for itself; '' reads only the connected server.
+    # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
+    # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
+    # document vector index's graphs before a search reads them. A server without it
+    # answers for itself; '' reads only the connected server. A ClickHouse of more than
+    # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name
+    # the server does not know the gate checks only the server each read reaches, and a
+    # cluster with a replica that does not answer leaves every graph cold.
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
@@ -3091,6 +3107,9 @@ class ErasureSettings(BaseModel):
     # People one namespace keeps out at most (erasures refused at it, writes stopped past it);
     # each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000.
     erasure_keep_out_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=50_000)
+    # Seconds the words-kept-out list gives its count of documents kept out whole, all its
+    # statements together (at most the read timeout); past it the page answers without it.
+    erasure_held_out_read_s: Annotated[float, LIVE] = Field(default=5.0, gt=0, allow_inf_nan=False)
     # Namespaces with meetings or chats an org-wide person preview accepts, counted over the
     # requester's view; more are refused 422 preview_org_too_large.
     erasure_preview_org_max_namespaces: Annotated[int, LIVE] = Field(
@@ -3399,6 +3418,15 @@ class KnowledgeSettings(BaseModel):
         default=50_000, ge=1_000, le=5_000_000
     )
 
+    # Embed the recent user and assistant turns that hold no vector row: an append whose
+    # vector, built after its answer, never landed. false leaves them without one.
+    conversation_embed_repair_enabled: bool = True
+    # Seconds between the conversation embedding repair walk's passes.
+    conversation_embed_repair_interval_seconds: int = 60
+    # How far back the repair walk reaches, in seconds: a turn stored longer ago when the
+    # walk reaches it is left without a vector.
+    conversation_embed_repair_window_seconds: int = Field(default=86_400, ge=600)
+
     # LLM-title untitled threads in namespaces with conversation_logging_enabled
     # (the Record conversations switch on the dashboard's Conversations page is the
     # off-switch).
@@ -3602,6 +3630,9 @@ class KnowledgeSettings(BaseModel):
     # for at most this many. A search whose page needs more is ranked by the scan, and
     # reads no `ivf` namespace's clusters and no namespace's coded copy either.
     vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
+    # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is
+    # answered by the scan, and that namespace scans for 30 seconds in this process.
+    vector_index_read_timeout_ms: Annotated[int, LIVE] = Field(default=1000, ge=100, le=5000)
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -3735,11 +3766,8 @@ class KnowledgeSettings(BaseModel):
     # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with
     # 413 before any of it is stored. A replica holds about five times this in memory at once.
     knowledge_upload_max_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
-    # Largest original a source worker uploads under its turn's claim (POST
-    # /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with
-    # 413, and a put naming a larger file answers `too_large` before any upload. A replica
-    # holds about five times this in memory while a worker uploads one or a put reads a
-    # transcript original back, apart from the plain uploads: lower it on a small pod.
+    # Largest original a source worker uploads under its turn's claim, in bytes (larger: 413, or
+    # `too_large` to its put); a replica holds five times this while it takes one.
     knowledge_source_worker_max_original_bytes: Annotated[int, LIVE] = Field(
         default=256 * 1024 * 1024, ge=1024 * 1024, le=2 * 1024 * 1024 * 1024
     )
@@ -4124,9 +4152,10 @@ class KnowledgeSettings(BaseModel):
     # The share of the copies of a source assigned to a worker subject that one full turn may
     # retire because its listing no longer names them. A turn that finds more absent retires none
     # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the
-    # share of a recording source's copies that its store deletions may remove while it follows
-    # the store: past it, none is removed until following is turned off. A source of fewer than
-    # 20 copies is not held; 1 never holds.
+    # share of a recording source's copies its open store deletions may be while it follows the
+    # store: past it, each governance pass removes none until one finds them within it, and
+    # turning following off cancels them. A source of fewer than 20 copies is not held; 1 never
+    # holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
     # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
@@ -8728,9 +8757,9 @@ class StorageSettings(BaseModel):
     # thread's title, metadata and run_id are deleted too, once unchanged for this long
     # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
-    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf`) are kept; 0 =
-    # forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold
-    # keeps.
+    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and
+    # `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in
+    # use: a table TTL deletes rows a hold keeps.
     retention_chunks_days: int = 0
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
     # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
@@ -9646,6 +9675,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One agent answer: a model turn per tool call (measured p95 10.7 s, at most 15 s
     # over the deployed qualification).
     "assistant.ask": 30000,
+    # Two reads of one namespace's labels in the window and a cached gate check per
+    # namespace the page names.
+    "assistant.feedback.list": 1000,
     # A keyed read of the answer row, the labeler's checks and one insert.
     "assistant.feedback.submit": 400,
     "audit.list": 200,
@@ -10038,6 +10070,19 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "facts.related": 60,
     # One frontier query per hop, up to max_hops.
     "facts.traverse": 200,
+    # A p99 target, not measured: a selection of at most declassify_rows_max rows, one
+    # decision statement per table; a confirm then rewrites each row in turn: a head read
+    # under both names and a fenced insert, then a supersede and a queue write for a row
+    # that moves, or the embedding and chunk relabels for one that stays; a document as
+    # knowledge.move moves one. 100 documents that move, one at a time, take about this
+    # long by knowledge.move's measurement.
+    "governance.declassify": 30000,
+    # A page of at most 200 rows over the rewritten tables, with at most two audit reads for
+    # their cited items, the second only for rows a later version wrote, and two title
+    # reads. A page and the target counts each read the whole target: on one of 1,000,000
+    # memory rows and 200,000 documents, half in its shadow, each took about 0.2 s. The
+    # audit reads are not measured.
+    "governance.labelled_list": 800,
     "grants.accept_invite": 150,
     "grants.approve": 80,
     "grants.cancel_invite": 80,
@@ -11464,8 +11509,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
     # a page at another time reads no link. "private": the caller's own private notes were
     # listed beside the page, cut at 300 ms (`private_notes.READ_S`); priced as the page and
-    # its link read, which the private read runs beside. Not measured.
-    "memory.list": {"past_time": 1500, "code_links": 400, "private": 400},
+    # its link read, which the private read runs beside. Not measured. "restore_marks": a
+    # `deleted_only` page that read the caller's role and the refusal policy for the
+    # `restore_refused` marks of its deleted rows, two reads cut at 200 ms together
+    # (`restore_marks.PROBE_WITHIN_S`) that run after the link read; priced as the page,
+    # its link read and those reads, which the private read runs beside. Under Postgres a
+    # cut read's connection is given back within the pool's release bound, past that
+    # price. Not measured.
+    "memory.list": {"past_time": 1500, "code_links": 400, "private": 400, "restore_marks": 600},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
     # "citations": a page whose proposals cite documents, which adds one quote check of at
@@ -11636,6 +11687,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     # loom decisions extract: the support check's verdict on each claim of one window and
     # on each stored decision.
     "decision_support": 8000,
+    # decision.record: the evidence check's quote for each of at most three people fields,
+    # as JSON.
+    "decision_evidence": 600,
     # the entity extractor: one memory's entities.
     "entity_extract": 160,
     # memory.search HyDE: the hypothetical answer embedded in place of the query.

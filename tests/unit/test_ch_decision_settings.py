@@ -64,9 +64,10 @@ from server.auth import (
 from server.auth.alias_rows import AliasClaim
 
 # Imported before the unit suite's stand-ins replace the module's function for every gate
-# check and its read of an org's removal entries for every test (`_no_label_state`).
+# check and its reads of an org's removal entries and label sets for every test
+# (`_no_label_state`).
 from server.auth.namespace_labels import _load as load_label_settings
-from server.auth.namespace_labels import _load_removals
+from server.auth.namespace_labels import _load_any_set, _load_removals
 from server.auth.reader_identity import ReaderIdentity
 from server.cli import authority_switch, doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
@@ -74,7 +75,7 @@ from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.code.store.index import code_repo_audience
+from server.code.store.index import CodeRepo, code_repo_audience
 from server.core import (
     absorbs_here,
     backup_points,
@@ -169,6 +170,7 @@ from server.knowledge.app import (
     source_access,
     source_locate,
     source_search,
+    source_worker_turns,
     vector_ivf_maintenance,
 )
 from server.knowledge.app import document_removals as removals_app
@@ -251,6 +253,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    declassify,
     derived_erasure,
     entity_person_erasure,
     labels,
@@ -264,12 +267,14 @@ from server.memory.store import (
     decision_sources,
     entity_records,
     history,
+    label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
     label_sets,
     review_gate,
 )
 from server.memory.store import decision_purge as decision_purge_store
+from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
 from server.tracker.app import github_feed as tracker_feed
@@ -2535,6 +2540,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
     # The removal entries that decide which labelled rows a read hides.
     "label removals": lambda c: _load_removals("acme"),
+    # Whether the org holds a label set: a keyed call's refusal row keeps its arguments
+    # where it holds none and no removal entry.
+    "label sets held": lambda c: _load_any_set("acme"),
     "restricted namespaces of an org": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_set("acme")
     ),
@@ -2833,6 +2841,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb://acme/notes.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a put's document is held, which decides whether the first-run window keeps
+    # it out.
+    "copy a put's window reads": lambda c: source_worker_turns.holds_copy(
+        _ASSIGNED, "docs", "kb://acme/notes.md", "page-1"
+    ),
     "source revalidation page": lambda c: source_store.revalidation_page(
         "acme",
         "docs",
@@ -3123,6 +3136,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),
+    "fuzzy symbol vote": lambda c: CodeRepo().symbols_fuzzy(
+        "acme", "code-app", "quota", vote_only=True
+    ),
     # The oldest replay start of a restorable backup decides which journal keys go.
     "journal keys a backup still needs": lambda c: backup_points.oldest_replay_start(
         730,
@@ -3317,6 +3333,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The heads a write revises pick the version it keeps the label of.
+    "label heads of revised keys": lambda c: label_heads_by_identity_keys(
+        [("acme", "team", "a", "-", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",
         "team",
@@ -3406,6 +3427,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("docs~derived", 7)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a document linked into a mirror a search read up to its bound is hidden.
+    "links into a mirror a search cut": lambda c: derived_rows.links_into(
+        "acme",
+        [("docs", "wiki://acme/notes")],
+        ["acl-0123456789abcdef01234567"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a purge retired a set, which decides the id a write stores its items under.
     "label item set retired": lambda c: label_item_sets.retired("acme", 7),
     # The sets a whole purge of a document retires, which no reader reads again.
@@ -3432,7 +3460,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
-    "public grant dry run": lambda c: public_previews.recorded(
+    "public grant confirm's dry run record": lambda c: public_previews.recorded(
         "acme",
         "col-launch",
         "a" * 64,
@@ -3459,6 +3487,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+    # A declassification's confirm widens exactly the rows its selection reads, and a
+    # reviewed confirm settles the writes these read.
+    "declassify selection": lambda c: declassify_store.select(
+        "acme",
+        "team",
+        declassify_store.Selector(run="r1"),
+        entries=["legal#0"],
+        removals=["legal#0:public"],
+        cap=11,
+    ),
+    "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
 }
 
 

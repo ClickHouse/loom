@@ -125,7 +125,7 @@ from typing import Any, Final, Literal, NamedTuple
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
 from server.core import leases, naming, request_work, source_context
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
     ChecksRequiredError,
@@ -1128,11 +1128,12 @@ def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttentio
 async def _item_floor(src: KnowledgeSource) -> str:
     """The earliest item time a new copy of `src` is stored at, as the turn answers it
     (`Controls.upload_floor`); '' for a source that takes no retention or none of it.
-    ControlsUnreadable when the controls cannot be read."""
+    ControlsUnreadable when the controls, or an acting change row, cannot be read, as the
+    served gate and the source's listed state judge them (`controls_for_turn`)."""
     if not domain.retention_governed(src):
         return ""
     now = utc_now()
-    controls = await source_controls.controls_of(src)
+    controls = await source_controls.controls_for_turn(src)
     return iso_utc_ms(controls.upload_floor(window_anchor(src.created_at, now), now))
 
 
@@ -2901,22 +2902,27 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
     return (await turn_controls(turn)).policy
 
 
-async def kept_by_controls(turn: Turn, date: str, *, held: bool) -> bool:
+async def kept_by_controls(
+    turn: Turn, date: str, *, holds_copy: Callable[[], Awaitable[bool]]
+) -> bool:
     """Whether the source's retention or first-run window keeps out an upload whose stored
     source date is `date` ('' for none): its item time is past retention, or before the
-    window with no copy stored (`held` false). An upload with no item time, or one of a
-    source that takes no retention (a mirrored one, whatever controls row it kept from
-    before an access switch), is never kept out. PreconditionFailedError
-    `retention_unreadable` when the controls cannot be read (`turn_controls`)."""
+    window with no copy stored (`holds_copy` answers false). `holds_copy` is awaited only
+    for an upload before the window and within retention, so a put inside the window
+    reads no copy here. An upload with no item time, or one of a source that takes no
+    retention (a mirrored one, whatever controls row it kept from before an access
+    switch), is never kept out. PreconditionFailedError `retention_unreadable` when the
+    controls cannot be read (`turn_controls`)."""
     if not domain.retention_governed(turn.src):
         return False
     controls = (await turn_controls(turn)).controls
     if (at := lineage.item_time_of({DATE_KEY: date})) is None:
         return False
     now = utc_now()
-    return controls.keeps_out(
-        at, held=held, anchor=window_anchor(turn.src.created_at, now), now=now
-    )
+    if controls.past_retention(at, now):
+        return True
+    anchor = window_anchor(turn.src.created_at, now)
+    return controls.before_window(at, anchor) and not await holds_copy()
 
 
 def turn_profiles(turn: Turn) -> source_profile.ProfileMemo:
@@ -3337,7 +3343,6 @@ async def _store_upload(
     nothing."""
     src = turn.src
     uri = copy_uri(src, input.document_id)
-    has_copy = await holds_copy(src, home, uri, input.moved_from)
     # No status of its own for any, decided in put_batch's order: a worker that does not
     # know one fails its turn on it. The exclusion list and the keep-out entries name a
     # document by its address in the namespace; a copy past retention is left to the
@@ -3345,7 +3350,11 @@ async def _store_upload(
     address = assigned_uri(src.source_id, input.document_id)
     if (
         await excluded(turn, address)
-        or await kept_by_controls(turn, upload.date, held=has_copy)
+        or await kept_by_controls(
+            turn,
+            upload.date,
+            holds_copy=functools.partial(holds_copy, src, home, uri, input.moved_from),
+        )
         or (kept := await keep_out(turn, address, uri, upload.title, text)).held
     ):
         await admitted(turn, uri)
@@ -3462,15 +3471,15 @@ async def write_copy(
     bytes. A new copy past the source's cap is `over_cap` (`CopyRoom`).
 
     A put's copy about to be written is labelled from its declaration (`upload_label`),
-    and a media job's with the label its put computed (`w.label`), its label's removal
-    entries stored first, so a copy answered `unchanged` or `over_cap` reads no run
-    record; one whose write is then refused (`over_budget`, a required suite) has read
-    them. A stored copy counts its declaration (`labels.count_stored`; a mirror's
-    count is private work, which the mirror's scope drops) and leaves one audit row with
-    its label's fields, the implicit declaration's included, and its address only by its
-    hash. A required suite's refusal is recorded in the turn's record, then raised;
-    ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent for its
-    endpoint) go on.
+    and a media job's with the label its put computed (`w.label`), so a copy answered
+    `unchanged` or `over_cap` reads no run record. Its label's removal entries are stored
+    once the write is judged and prepared (`before_store`), so one whose write is then
+    refused (`over_budget`, a required suite) leaves none. A stored copy counts its
+    declaration (`labels.count_stored`; a mirror's count is private work, which the
+    mirror's scope drops) and leaves one audit row with its label's fields, the implicit
+    declaration's included, and its address only by its hash. A required suite's refusal
+    is recorded in the turn's record, then raised; ModelCallDeferred and
+    ModelEndpointInsecure (an embedding call not sent for its endpoint) go on.
 
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the
@@ -3517,7 +3526,10 @@ async def write_copy(
     label = w.label
     if not isinstance(label, LabelSet):
         label = await upload_label(src.org, copy.home, label)
-    await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
+
+    async def record() -> None:
+        await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
+
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=copy.home,
@@ -3541,6 +3553,7 @@ async def write_copy(
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route=WORKER_PUT,
                 embed_path="worker_put",
+                before_store=record,
                 screened=stored,
                 hidden=hidden,
                 turn_map=turn_map,
@@ -3586,8 +3599,9 @@ async def holds_copy(src: KnowledgeSource, home: str, uri: str, moved_from: str)
     """Whether the source holds the put's document at `home`, as its retention decides
     (`kept_by_controls`): a document at `uri`, or a document that moved while the source's
     own copy at the listed id `moved_from` is, which the commit retires once this one is
-    stored."""
-    with sequential_reads():  # a replica behind a person's write would say free
+    stored. Decision statements, as the batch's read of its copies (`store.documents_at`)."""
+    # Sequential: a replica behind a person's write would say free.
+    with sequential_reads(), decision_reads():
         held = await store.document_at(src.org, home, uri)
         return held is not None or await _owns_copy(src, home, moved_from)
 

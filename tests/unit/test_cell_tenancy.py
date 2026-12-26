@@ -2245,7 +2245,7 @@ _FLAGS_PENDING = BotFlagsPending(frozenset({"read_only"}))
             "KeyringUnavailable",
         ),
         (
-            AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+            AuthUnavailable("provisioning cannot be checked yet"),
             "5",
             None,
             "AuthUnavailable",

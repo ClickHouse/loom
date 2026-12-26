@@ -5,17 +5,23 @@ from __future__ import annotations
 from server.assistant.api.models import (
     AssistantAskInput,
     AssistantAskOutput,
+    AssistantFeedbackListInput,
+    AssistantFeedbackListOutput,
     AssistantFeedbackSubmitInput,
     AssistantFeedbackSubmitOutput,
 )
 from server.assistant.app.ask import handle_assistant_ask
-from server.assistant.app.feedback import handle_assistant_feedback_submit
+from server.assistant.app.feedback import (
+    handle_assistant_feedback_list,
+    handle_assistant_feedback_submit,
+)
 from server.assistant.app.outcomes import with_outcome
 from server.operations.base import Operation, Role
 
 assistant_ask = Operation(
     name="assistant.ask",
-    maturity="experimental",
+    maturity="stable",
+    contract=1,
     input_model=AssistantAskInput,
     output_model=AssistantAskOutput,
     handler=handle_assistant_ask,
@@ -32,7 +38,8 @@ assistant_ask = Operation(
 
 assistant_feedback_submit = Operation(
     name="assistant.feedback.submit",
-    maturity="experimental",
+    maturity="stable",
+    contract=1,
     input_model=AssistantFeedbackSubmitInput,
     output_model=AssistantFeedbackSubmitOutput,
     handler=handle_assistant_feedback_submit,
@@ -47,4 +54,19 @@ assistant_feedback_submit = Operation(
     writes=True,
 )
 
-OPERATIONS: list[Operation] = [assistant_ask, assistant_feedback_submit]
+assistant_feedback_list = Operation(
+    name="assistant.feedback.list",
+    maturity="experimental",
+    input_model=AssistantFeedbackListInput,
+    output_model=AssistantFeedbackListOutput,
+    handler=handle_assistant_feedback_list,
+    idempotent=True,
+    # An admin of the answers' home namespace; each note and cited item is then decided
+    # by what the caller reads.
+    required_role=Role.ADMIN,
+    audit=False,
+    # A read under the caller's access now: the idempotency cache never keeps it.
+    replays=False,
+)
+
+OPERATIONS: list[Operation] = [assistant_ask, assistant_feedback_submit, assistant_feedback_list]

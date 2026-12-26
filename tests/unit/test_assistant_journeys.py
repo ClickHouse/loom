@@ -27,6 +27,7 @@ from starlette.testclient import TestClient
 import server.auth.revocation as rev
 from server.assistant.app import outcomes as app_outcomes
 from server.assistant.app import routes, tools
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import outcomes
 from server.auth import authz, consent, reach
 from server.auth import routes as auth_routes
@@ -35,7 +36,7 @@ from server.llm import agent as models
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, unlabelled
 from tests.unit.delegation_tokens import BOT, delegation_token
 from tests.unit.test_assistant_answer_set_app import fleet as fleet  # the fixture
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -219,8 +220,8 @@ def _recorded(op: str, name: str) -> dict[str, Any]:
     return dict(body["answer"])
 
 
-def _agent(token: str, transport: httpx.AsyncBaseTransport) -> Agent:
-    agent = Agent(org=ORG, namespace=PUBLIC_DOCS, agent="journey", api_key=token)
+def _agent(token: str, transport: httpx.AsyncBaseTransport, namespace: str = PUBLIC_DOCS) -> Agent:
+    agent = Agent(org=ORG, namespace=namespace, agent="journey", api_key=token)
     agent.transport._client = httpx.AsyncClient(
         base_url="http://loom.test",
         headers={"Authorization": f"Bearer {token}"},
@@ -301,13 +302,15 @@ def test_a_public_answer_bot_cites_only_the_public_collection(
     monkeypatch.setattr(reach, "_namespaces", public_reads)
     searched: list[dict[str, Any]] = []
 
+    # Each read answers as one read for the public does: echoing it.
     async def request(_self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name != "loom_knowledge_search":
-            return {"results": []}
+            return {"results": [], "audience": "public"}
         searched.append(args)
-        return {"results": [{**hit, "namespace": PUBLIC_DOCS} for hit in (REFUNDS, SHIPPING)]}
+        hits = [{**hit, "namespace": PUBLIC_DOCS} for hit in (REFUNDS, SHIPPING)]
+        return {"results": hits, "audience": "public"}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: ScriptedModel([ANSWER]))
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
 
@@ -349,3 +352,129 @@ def test_a_public_answer_bot_cites_only_the_public_collection(
     assert FINANCE not in repr(answer)
     (row,) = rows
     assert (row["turn"].bot, row["turn"].audience) == ("public-answers", "public")
+
+
+QUERY = OPERATIONS_BY_NAME["insights.query"].mcp_tool_name
+BY_MONTH = (
+    "SELECT tag, toStartOfMonth(dated_at) AS month, count() AS n FROM documents "
+    "ARRAY JOIN tags AS tag WHERE tag IN ('billing', 'login') GROUP BY tag, month "
+    "ORDER BY month, tag"
+)
+BY_QUARTER = (
+    "SELECT 'timeout' AS symptom, toStartOfQuarter(dated_at) AS quarter, count() AS n "
+    "FROM docs_timeout GROUP BY quarter UNION ALL SELECT 'crash', toStartOfQuarter(dated_at), "
+    "count() FROM docs_crash GROUP BY 2 UNION ALL SELECT 'slow', toStartOfQuarter(dated_at), "
+    "count() FROM docs_slow GROUP BY 2 ORDER BY quarter, symptom"
+)
+SYMPTOMS = {name: {"query": name} for name in ("crash", "slow", "timeout")}
+FILTERED = "SELECT count() AS n FROM docs_billing"
+RECORDED_QUERIES = {
+    BY_MONTH: "insights_query_by_month",
+    BY_QUARTER: "insights_query_doc_sets",
+    FILTERED: "insights_query_filter_only",
+}
+
+
+def _query_answer(args: dict[str, Any]) -> dict[str, Any]:
+    return _recorded("insights.query", RECORDED_QUERIES[args["sql"]])
+
+
+def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An analyst reads the catalog, counts documents by tag and month and, over named
+    document sets, by symptom and quarter, then asks for a chart of each: every chart plots
+    its result's rows as they came, and the one over a cut set says its counts are lower
+    bounds."""
+    stream: list[bytes] = []
+
+    def loom(request: httpx.Request) -> httpx.Response:
+        if request.url.path == ROUTE:
+            headers = {"content-type": "text/event-stream"}
+            return httpx.Response(200, content=stream[-1], headers=headers)
+        if request.url.path == "/v1/insights.catalog":
+            return httpx.Response(200, json=_recorded("insights.catalog", "insights_catalog"))
+        assert request.url.path == "/v1/insights.query", request.url.path
+        return httpx.Response(200, json=_query_answer(json.loads(request.content)))
+
+    transport = httpx.MockTransport(loom)
+
+    async def explore() -> tuple[dict[str, Any], ...]:
+        agent = _agent("analyst-token", transport, NS)
+        try:
+            catalog = await agent.call("insights.catalog", {})
+            by_month = await agent.call("insights.query", {"sql": BY_MONTH})
+            by_quarter = await agent.call(
+                "insights.query", {"sql": BY_QUARTER, "doc_sets": SYMPTOMS}
+            )
+            billing = {"billing": {"tags": ["billing"]}}
+            filtered = await agent.call("insights.query", {"sql": FILTERED, "doc_sets": billing})
+            return catalog, by_month, by_quarter, filtered
+        finally:
+            await agent.close()
+
+    catalog, by_month, by_quarter, filtered = asyncio.run(explore())
+    # The columns the statements name are the catalog's.
+    (table,) = catalog["tables"]
+    assert table["name"] == "documents"
+    assert {"tags", "dated_at"} <= {c["name"] for c in table["columns"]}
+    kept_rows, kept_digest = by_month["rows"], by_month["sql_digest"]
+    cut = [s["name"] for s in by_quarter["doc_sets"] if s["truncated"]]
+    assert cut == ["timeout"] and by_quarter["coverage"]["complete"] is False
+    (set_read,) = filtered["doc_sets"]
+    assert filtered["rows"] == [[set_read["documents"]]]
+
+    # The answer queries again and declares a bar chart over each result.
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    text = (
+        f"Counts by month and by quarter.\n\n```sql\n{BY_MONTH}\n```\n\n```sql\n{BY_QUARTER}\n```"
+    )
+    month_chart = {"receipt": kept_digest, "mark": "bar", "x": "month", "y": "n"}
+    quarter_chart = {"receipt": by_quarter["sql_digest"], "mark": "bar", "x": "quarter", "y": "n"}
+    played = ScriptedModel(
+        [
+            Turn(
+                calls=[
+                    (QUERY, {"sql": BY_MONTH}),
+                    (QUERY, {"sql": BY_QUARTER, "doc_sets": SYMPTOMS}),
+                ]
+            ),
+            Turn(
+                calls=[
+                    (CHART_TOOL, {**month_chart, "color": "tag", "title": "Documents by tag"}),
+                    (CHART_TOOL, {**quarter_chart, "color": "symptom", "title": "Symptoms"}),
+                ]
+            ),
+            text,
+        ]
+    )
+
+    def tools_answer(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return _query_answer(args) if name == QUERY else {"results": []}
+
+    _, events = run_answer(
+        monkeypatch,
+        "How many documents per tag each month, and per symptom each quarter?",
+        agent_model=played,
+        tools_answer=tools_answer,
+    )
+    stream.append(_sse(events))
+
+    async def ask() -> AssistantAnswer:
+        agent = _agent("analyst-token", transport, NS)
+        try:
+            return await agent.assistant.ask("Chart them.")
+        finally:
+            await agent.close()
+
+    answer = asyncio.run(ask())
+    assert answer.charts_dropped == ()
+    month, quarter = answer.charts
+    # The by-month chart plots the rows the analyst read, one point per row, in order.
+    assert (month.receipt, month.points, month.lower_bound) == (kept_digest, len(kept_rows), False)
+    assert month.title == "Documents by tag"
+    plotted = [[v["color"], v["x"], v["y"]] for v in month.spec["data"]["values"]]
+    assert plotted == kept_rows
+    # The chart over the cut set says its counts are at least those shown.
+    assert quarter.receipt == by_quarter["sql_digest"] and quarter.lower_bound is True
+    assert quarter.title == "Symptoms (lower bound)" == quarter.spec["title"]

@@ -769,12 +769,16 @@ CREATE TABLE IF NOT EXISTS loom.chunk_vectors
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `embedding` Array(BFloat16) CODEC(NONE),
+    `created_at` DateTime DEFAULT now(),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
 )
 ENGINE = MergeTree
 PARTITION BY (org, namespace, embedding_model)
 ORDER BY (org, namespace, embedding_model, source_uri, chunk_idx, doc_version)
-SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
 
 -- loom.chunk_vectors_staging
 CREATE TABLE IF NOT EXISTS loom.chunk_vectors_staging
@@ -789,12 +793,16 @@ CREATE TABLE IF NOT EXISTS loom.chunk_vectors_staging
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `embedding` Array(BFloat16) CODEC(NONE),
+    `created_at` DateTime DEFAULT now(),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
 )
 ENGINE = MergeTree
 PARTITION BY (org, namespace, embedding_model)
 ORDER BY (org, namespace, embedding_model, source_uri, chunk_idx, doc_version)
-SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, ttl_only_drop_parts = 1;
 
 -- loom.chunks
 CREATE TABLE IF NOT EXISTS loom.chunks
@@ -3589,6 +3597,7 @@ CREATE TABLE IF NOT EXISTS loom.entity_type_rows
     `agent` LowCardinality(String),
     `session_id` String,
     `memory_key` String,
+    `typed_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree
@@ -3819,7 +3828,8 @@ CREATE TABLE IF NOT EXISTS loom.idempotency
     `served_namespaces` Array(String),
     `served_items` Array(Tuple(
         String,
-        String))
+        String)),
+    `touched_labelled` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY idempotency_key
@@ -6278,7 +6288,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_vectors
 ENGINE = MergeTree
 PARTITION BY (org, namespace, embedding_model, scope)
 ORDER BY (org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)
-SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
 
 -- loom.memory_vectors_staging
 CREATE TABLE IF NOT EXISTS loom.memory_vectors_staging
@@ -6302,7 +6312,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_vectors_staging
 ENGINE = MergeTree
 PARTITION BY (org, namespace, embedding_model, scope)
 ORDER BY (org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)
-SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, ttl_only_drop_parts = 1;
 
 -- loom.memory_versions
 CREATE TABLE IF NOT EXISTS loom.memory_versions

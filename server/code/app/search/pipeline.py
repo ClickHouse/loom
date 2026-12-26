@@ -6,10 +6,12 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.api.models_search import CodeDeliveredRange
+from server.code.app.read import PreviewReader
 from server.code.app.search import delivery
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
+from server.code.app.search.preview_delegation import preview_terms
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
@@ -55,14 +57,12 @@ async def search(
     ns: str,
     *,
     query: str,
-    # the text `query` opens, for the definition leg, a long report's prose and the cause
-    # sentence; "" = the query
+    # The source report for the definition leg, prose and cause. Defaults to the query.
     report: str = "",
     top_k: int = 5,
     token_budget: int = 0,
     path_prefix: str = "",
-    # the caller's seen-set: dropped from the fused list after fusion and
-    # before diversification (pushing NOT IN into the legs saves nothing)
+    # Drop seen units between fusion and diversification.
     exclude_unit_ids: list[str] | None = None,
     user_recent_dirs: list[str] | None = None,
     focus_paths: list[str] | None = None,
@@ -71,8 +71,7 @@ async def search(
     embedder: Any = None,
     abstain_threshold: float = 0.30,
     noise_floor: float = 0.22,
-    # the cosine of a confident hit for this embedder; with `abstain_threshold`, the
-    # scale `retrieval_confidence` reads the vector leg's best cosine on
+    # The upper end of the embedder's cosine scale for retrieval confidence.
     confident_similarity: float = 0.62,
     extra_terms: list[str] | None = None,
     bodies: str = "auto",
@@ -94,18 +93,16 @@ async def search(
     risk_prefetch: Any = None,
     # The request's budget, started by the handler; else one from `deadline_ms`
     budget: code_deadline.Budget | None = None,
+    preview_reader: PreviewReader | None = None,
 ) -> CodeSearchResult:
-    # The label the legs read: the embedder's model name, or a request override so a
-    # bench can read a twin label written beside the live one under the same (org,
-    # namespace) — a disjoint ORDER BY range, so neither arm reads the other's granules.
+    # A model override selects its own ORDER BY range within the namespace.
     model = embedding_model or _model_name(embedder)
     result = CodeSearchResult(
+        preview_reader=preview_reader,
         path_prefix=path_prefix,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
-    # A request-named second vector model. Its embedder is resolved here (allow-listed
-    # by the deployment) and used by the vector leg only; every other read keeps the
-    # served model's label.
+    # Only the vector leg can use a second model from the deployment's allowlist.
     vec_embedder, shortlist_n, default_vm = _resolve_vector_arm(
         vector_model,
         vector_shortlist,
@@ -221,6 +218,13 @@ async def search(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
             ),
         )
+        if (
+            bodies == "preview"
+            and sort_by == "score"
+            and not min_fan_in
+            and not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+        ):
+            result.preview_terms = preview_terms(st, asked, report)
         section_tokens = await _serve_page(
             repo,
             org,
@@ -233,8 +237,7 @@ async def search(
             track_path=track_path,
             embedder=embedder,
         )
-        # after the page: the sentence is of the picks the reply carries, and only for a
-        # word the window kept
+        # Explain only the picks the page kept.
         await _cause_stage(as_sent, ranked, st)
     _explain_score(
         st,

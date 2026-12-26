@@ -16,7 +16,7 @@ from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.pack_rule import PackRule
-from server.memory.domain.search_types import RowKey
+from server.memory.domain.search_types import SKIP_INDEX_NAMES, RowKey, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
     MODEL,
@@ -180,12 +180,26 @@ def _leg_input(c: dict[str, Any]) -> Any:
     )
 
 
+# The entity names an `entity_type` search binds on a leg (`SearchQuery.entity_names`): a
+# few, bound with `hasAny`, or more than `SKIP_INDEX_NAMES`, bound with `arrayExists`
+# (the anchor pool alone: the term is built the same way on every leg, and the label
+# forms that multiply the other legs' cases would pass the cap).
+_ETYPE = {
+    "few": TypeNames(("acme", "globex")),
+    "many": TypeNames(tuple(f"entity-{i:03d}" for i in range(SKIP_INDEX_NAMES + 1))),
+}
+
+
+def _etype(c: dict[str, Any]) -> TypeNames | None:
+    return _ETYPE.get(c.get("entity_type") or "")
+
+
 async def _anchor_pool(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The entity / temporal anchor pool, with the tag and agent filters."""
+    """The entity / temporal anchor pool, with the tag, agent and entity type filters."""
     from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 
     params: dict[str, Any] = {"org": ORG, "limit": 30, "qv": VEC, "model": MODEL}
-    where = _anchor_pool_where(_leg_input(c), params, label_for([NS]))
+    where = _anchor_pool_where(_leg_input(c), params, label_for([NS]), _etype(c))
     preds = []
     if c["entities"]:
         params["ents"] = ["nate"]
@@ -206,11 +220,11 @@ async def _anchor_pool(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _digest_descent(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The digest descent's per-session read, with the tag filter."""
+    """The digest descent's per-session read, with the tag and entity type filters."""
     from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
 
     params: dict[str, Any] = {"org": ORG, "sid": "s1", "k": 5, "qv": VEC, "model": MODEL}
-    where = _digest_descent_where(_leg_input(c), params, label_for([NS]))
+    where = _digest_descent_where(_leg_input(c), params, label_for([NS]), _etype(c))
     await ch.query_all(digest_descent_sql(" AND ".join(where)), params)
 
 
@@ -239,7 +253,7 @@ _KEY_PARAMS = {
 
 async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.search.sql import key_match_component_sql, key_match_sql
-    from server.memory.domain.search_sql import hard_tag_where
+    from server.memory.domain.search_sql import entity_type_where, hard_tag_where
 
     params: dict[str, Any] = dict(_KEY_PARAMS)
     label = label_for([NS])
@@ -248,6 +262,8 @@ async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     if c["run_id"]:
         where += " AND e.run_id = {run_id:String}"
     for term in hard_tag_where(_leg_input(c), params):
+        where += f" AND {term}"
+    for term in entity_type_where(_etype(c), params):
         where += f" AND {term}"
     fn = key_match_component_sql if c["component"] else key_match_sql
     await ch.query_all(fn(where, label_scope.key_sql(label, params)), params)
@@ -1601,7 +1617,12 @@ def cases() -> list[Case]:
             "key_match",
             HS,
             _key_match,
-            {"component": (False, True), "run_id": (False, True), "tags": (False, True, "every")},
+            {
+                "component": (False, True),
+                "run_id": (False, True),
+                "tags": (False, True, "every"),
+                "entity_type": (False, "few"),
+            },
         ),
         Case("key_match_precheck", HS, _key_match_precheck),
         Case(
@@ -1638,10 +1659,26 @@ def cases() -> list[Case]:
             },
         ),
         Case(
+            "anchor_pool.entity_type",
+            HS,
+            _anchor_pool,
+            {
+                "entities": (True, False),
+                "dates": (False, True),
+                "agent": (False, True),
+                "entity_type": ("few", "many"),
+            },
+        ),
+        Case(
             "digest_descent",
             HS,
             _digest_descent,
-            {"agent": (False, True), "run_id": (False, True), "tags": (False, True, "every")},
+            {
+                "agent": (False, True),
+                "run_id": (False, True),
+                "tags": (False, True, "every"),
+                "entity_type": (False, "few"),
+            },
         ),
         Case(
             "graph_legs",

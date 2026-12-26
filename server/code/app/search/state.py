@@ -8,6 +8,7 @@ from dataclasses import field as dc_field
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.read import PreviewReader
 from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit
@@ -80,6 +81,9 @@ class CodeSearchResult:
     delivery_head: str = ""
     # A preview must still satisfy the request prefix, even for an exact spelling.
     path_prefix: str = ""
+    # Whole words eligible to identify an implementation owner in a prose preview.
+    preview_terms: frozenset[str] = frozenset()
+    preview_reader: PreviewReader | None = None
     # The ranked definition's file revision, keyed by unit id and physical extent.
     preview_revisions: dict[tuple[str, str], str] = dc_field(default_factory=dict)
 

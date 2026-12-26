@@ -25,6 +25,7 @@ import pytest
 
 from server.cli import instance_export
 from server.core import pg, pg_code_repos
+from server.core.hashing import sha256_text
 from server.erasure.store import exports
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.domain import turn_liveness, turn_saves
@@ -98,7 +99,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             user_id="u",
             embedding_model="e",
             role="user",
-            content="hi",
+            content_sha256=sha256_text("hi"),
             ch=ch,
         ),
         {},
@@ -268,10 +269,10 @@ DIGESTS = {
     "conversation_turn_numbers": "2942b795c1220ddb",
     "conversation_window": "0a138769e5d9e0f5",
     "count_thread_msgs": "3070c2c43af3aeaa",
-    "embedding_state": "a29fd399524e7e52",
+    "embedding_state": "55f099608d88cae8",
     "export_conversations": "1f1c94baecd46c6d",
     "export_conversations.user": "416f2c089f786ace",
-    "instance_export._left_behind": "3f9b9f741555c571",
+    "instance_export._left_behind": "9a484b0aea061649",
     "list_saved_messages": "c0c0fa7a3ae9613c",
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",
@@ -714,6 +715,9 @@ ALLOWED = {
     "server/knowledge/api/models_conversations.py": "wire models",
     "server/memory/api/models_context.py": "wire models",
     "server/memory/app/context_pack.py": "the request's user, read through session search",
+    "server/memory/store/declassify.py": (
+        "names loom.conversations among the tables it never rewrites, and reads none of it"
+    ),
     "server/settings/catalog.py": "setting comments",
     "server/transport/lean_results.py": "wire fields",
     "server/transport/mcp_tools.py": "wire fields",

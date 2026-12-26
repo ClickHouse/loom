@@ -13,7 +13,7 @@ name is the spec's, never a request's.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Final, NamedTuple
 
 from server.core.ch import statement_timeout
@@ -101,6 +101,20 @@ class BuildReads(NamedTuple):
     fill: str
     partition_ids: str
     sample_one: str
+
+
+class WalkReads(NamedTuple):
+    """A store's `BuildReads` of the index table and its staging table, by whether the
+    table is the staging table, and the same for a namespace whose rows expire, whose
+    read of lacked rows and fill leave out the rows past their expiry."""
+
+    plain: Mapping[bool, BuildReads]
+    expiring: Mapping[bool, BuildReads]
+
+    def of(self, staged: bool, days: int = 0) -> BuildReads:
+        """The statements on the staging table with `staged`, else the index table, in a
+        namespace whose rows expire `days` after their `created_at` (0: never)."""
+        return (self.expiring if days else self.plain)[staged]
 
 
 def checked_ids(table: str, ids: Iterable[str]) -> list[str]:

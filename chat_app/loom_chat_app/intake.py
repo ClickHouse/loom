@@ -5,7 +5,9 @@ a direct conversation that adds a mention of the app within `ui.edit_window_s` o
 message; its turn is the message's own, so a message that already has a turn gets no
 second one. A bot's post starts one only when `identity.automations` lists the bot, as
 an `automation` turn. A Stop, a click on the Stop button or the platform's stop of a
-session, goes to its handler once acked.
+session, goes to its handler once acked, and so do a click on another of the app's
+buttons, a sent dialog, and a person opening the app's Home or starting a conversation
+in the agent view (`home`): none is a turn.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from datetime import UTC, datetime
 from typing import Final, cast
 
 from loom_chat_app import logs, metrics
-from loom_chat_app.adapters.base import Adapter, PlatformEvent
+from loom_chat_app.adapters.base import HOME_EVENTS, Adapter, PlatformEvent
 from loom_chat_app.config import EDIT_WINDOW_S
 from loom_chat_app.store.base import EventKind, NewTurn, Store, StoreUnavailable, turn_id
 
@@ -26,6 +28,8 @@ class IntakeEnded(Exception):
 
 
 OnStop = Callable[[PlatformEvent], None]
+OnHome = Callable[[PlatformEvent], None]
+OnAction = Callable[[PlatformEvent], None]
 
 # The subtypes of a message that asks, in the neutral names an adapter maps its
 # platform's to: a plain message, one with a file, and a thread reply also sent to the
@@ -62,14 +66,22 @@ async def take(
     automations: Collection[str] = (),
     edit_window_s: float = EDIT_WINDOW_S,
     on_stop: OnStop | None = None,
+    on_home: OnHome | None = None,
+    on_action: OnAction | None = None,
 ) -> None:
     """Store the event's turn, then ack it. A store failure raises before the ack, so the
     platform redelivers the event, and the turn id absorbs the redelivery. A Stop is
-    acked, then handed to `on_stop`."""
+    acked, then handed to `on_stop`; another click or a sent dialog to `on_action`; a
+    Home open or a new conversation to `on_home`."""
     if skipped(e, automations, edit_window_s=edit_window_s):
         await adapter.ack(e)
-        if on_stop is not None and (e.kind == "stop" or (e.kind, e.action) == ("action", "stop")):
+        stop = e.kind == "stop" or (e.kind, e.action) == ("action", "stop")
+        if stop and on_stop is not None:
             on_stop(e)
+        elif on_home is not None and e.kind in HOME_EVENTS:
+            on_home(e)
+        elif not stop and e.kind in ("action", "dialog_submit") and on_action is not None:
+            on_action(e)
         return
     if e.platform != adapter.name:
         # Every row carries the adapter's name, which `chat-app forget` deletes by: a row
@@ -105,6 +117,8 @@ async def run(
     automations: Collection[str] = (),
     edit_window_s: float = EDIT_WINDOW_S,
     on_stop: OnStop | None = None,
+    on_home: OnHome | None = None,
+    on_action: OnAction | None = None,
 ) -> None:
     """Take each event until cancelled; an event the store could not take is not acked.
     Raises `IntakeEnded` when the adapter's events end."""
@@ -118,6 +132,8 @@ async def run(
                 automations=automations,
                 edit_window_s=edit_window_s,
                 on_stop=on_stop,
+                on_home=on_home,
+                on_action=on_action,
             )
         except StoreUnavailable as error:
             logs.warning("event_not_stored", error=str(error))

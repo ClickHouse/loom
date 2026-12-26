@@ -531,6 +531,43 @@ def test_an_original_past_retention_is_unchanged_before_its_upload(
     assert ops._put(claim, _original(modified_at=_at(20))).status == "upload_required"
 
 
+def test_an_original_before_the_window_is_unchanged_unless_the_source_holds_its_copy(
+    world: ops._World,
+    library: ops._Library,
+    files: _Files,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an original's put skips the source's first-run window a text put
+    answers, or keeps out one whose copy the source holds: its bytes would be asked for
+    and stored before the window, or a stored copy would never be written again. Fails too
+    when a put inside the window reads whether a copy is held."""
+    src = _assigned(world)
+    claim = ops._claim().claim
+    controls["now"] = Controls(src.source_id, backfill_days=10)
+    uri = assigned_uri(src.source_id, "page-1")
+    read: list[str] = []
+    holds_copy = turns.holds_copy
+
+    async def counted(src: domain.KnowledgeSource, home: str, at: str, moved_from: str) -> bool:
+        read.append(at)
+        return await holds_copy(src, home, at, moved_from)
+
+    monkeypatch.setattr(turns, "holds_copy", counted)
+    files.upload(PDF)
+    sent: tuple[dict[str, Any], ...] = ({}, {"upload_id": UPLOAD_ID})
+    for fields in sent:
+        out = ops._put(claim, _original(modified_at=_at(100), **fields))
+        assert (out.status, out.source_uri) == ("unchanged", uri)
+    assert (library.writes, files.extracted, read) == (0, [], [uri, uri])
+    read.clear()
+    assert ops._put(claim, _original(modified_at=_at(9))).status == "upload_required"
+    assert read == []
+    library.seed(src.source_id, "page-1")
+    assert ops._put(claim, _original(modified_at=_at(100))).status == "upload_required"
+    assert read == [uri]
+
+
 @pytest.mark.parametrize("case", ["no_extractor", "too_large"])
 def test_an_original_this_deployment_cannot_read_needs_no_upload(
     world: ops._World,

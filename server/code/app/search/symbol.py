@@ -413,16 +413,14 @@ async def _fuzzy_symbol_vote(
     repo: Any, org: str, ns: str, query: str, work: dict[str, Any]
 ) -> bool:
     """The fuzzy-symbol leg: votes in route agreement only, never ranks. It needs the
-    query alone, so it runs beside the other legs rather than after the slowest one (its
-    positionCaseInsensitive scan of code_symbols reads ~111 MiB, 77-170 ms). A failed
-    vote is no vote, never a failed search."""
+    query alone, so it runs beside the other legs. A failed vote is no vote."""
     bare = query.strip().split()[-1] if query.strip() else ""
     if not (bare and len(bare) >= 4 and _IDENTIFIER_RE.match(bare)):
         return False
     work["symbol_queries"] += 1
     with code_span("search.symbol_leg", route="fuzzy_vote") as sp:
         try:
-            hit = bool(await repo.symbols_fuzzy(org, ns, bare, limit=1))
+            hit = bool(await repo.symbols_fuzzy(org, ns, bare, vote_only=True))
         except Exception as e:  # noqa: BLE001 — a vote, never a gate
             degradations.partial("code_index", "symbol_vote_dropped", e)
             logger.warning("code.search fuzzy-symbol vote failed: %s", e)

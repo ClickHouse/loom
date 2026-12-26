@@ -61,9 +61,13 @@ settings:
   # names its own: two schemas never share one. [restart]
   # ch_telemetry_database: "loom_telemetry"
 
-  # The cluster `clusterAllReplicas` reads to find a stopped Loom process's queries on
-  # every node (`default` on ClickHouse Cloud). A server without it answers for itself;
-  # '' reads only the connected server. [restart]
+  # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
+  # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
+  # document vector index's graphs before a search reads them. A server without it
+  # answers for itself; '' reads only the connected server. A ClickHouse of more than
+  # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the
+  # server does not know the gate checks only the server each read reaches, and a
+  # cluster with a replica that does not answer leaves every graph cold. [restart]
   # ch_cluster: "default"
 
   # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
@@ -1427,6 +1431,10 @@ settings:
   # [live]
   # label_removals_max: 10000
 
+  # Most rows one governance.declassify call may select; a larger selection is refused
+  # 422 SCOPE_TOO_LARGE and is narrowed by run or time range. [live]
+  # declassify_rows_max: 100
+
   # Days a run's record of the namespaces it read is kept: a run begun within it may be
   # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
   # their expiry from the write, so a change applies to rows written after it. [live]
@@ -1502,6 +1510,18 @@ settings:
   # estimate; real unpriced models are refused before a send. Zero refuses calls.
   # [restart]
   # assistant_answer_ceiling_usd: 0.1
+
+  # Charts one answer may declare over its query results; 0 offers no chart tool, and a
+  # declaration past the limit is left out as too_many_charts. [live]
+  # assistant_charts_per_answer: 2
+
+  # Rows one chart may plot: a result with more is refused as too_many_points, which
+  # bounds the answer's payload and the client's drawing. [live]
+  # assistant_chart_max_points: 1000
+
+  # Series one chart may draw (distinct color values, or an arc's slices); more is
+  # refused as too_many_series. [live]
+  # assistant_chart_max_series: 5
 
   # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock
   # routes; false sends no marker, and no answer waits on another. [live]
@@ -3512,6 +3532,11 @@ settings:
   # 50,000. [live]
   # erasure_keep_out_max_entries: 10000
 
+  # Seconds the words-kept-out list gives its count of documents kept out whole, all its
+  # statements together (at most the read timeout); past it the page answers without it.
+  # [live]
+  # erasure_held_out_read_s: 5.0
+
   # Namespaces with meetings or chats an org-wide person preview accepts, counted over
   # the requester's view; more are refused 422 preview_org_too_large. [live]
   # erasure_preview_org_max_namespaces: 100000
@@ -3787,6 +3812,18 @@ settings:
   # `lexical_truncated`. [live]
   # conversation_search_max_candidates: 50000
 
+  # Embed the recent user and assistant turns that hold no vector row: an append whose
+  # vector, built after its answer, never landed. false leaves them without one.
+  # [restart]
+  # conversation_embed_repair_enabled: true
+
+  # Seconds between the conversation embedding repair walk's passes. [restart]
+  # conversation_embed_repair_interval_seconds: 60
+
+  # How far back the repair walk reaches, in seconds: a turn stored longer ago when the
+  # walk reaches it is left without a vector. [restart]
+  # conversation_embed_repair_window_seconds: 86400
+
   # LLM-title untitled threads in namespaces with conversation_logging_enabled (the
   # Record conversations switch on the dashboard's Conversations page is the
   # off-switch). Skipped with the fake LLM. [restart]
@@ -4018,6 +4055,11 @@ settings:
   # reads no `ivf` namespace's clusters and no namespace's coded copy either. [live]
   # vector_index_candidate_ceiling: 1000
 
+  # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read
+  # is answered by the scan, and that namespace scans for 30 seconds in this process.
+  # [live]
+  # vector_index_read_timeout_ms: 1000
+
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
   # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every
@@ -4196,12 +4238,9 @@ settings:
   # at once. [live]
   # knowledge_upload_max_bytes: 67108864
 
-  # Largest original a source worker uploads under its turn's claim (POST
-  # /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused
-  # with 413, and a put naming a larger file answers `too_large` before any upload. A
-  # replica holds about five times this in memory while a worker uploads one or a put
-  # reads a transcript original back, apart from the plain uploads: lower it on a small
-  # pod. [live]
+  # Largest original a source worker uploads under its turn's claim, in bytes (larger:
+  # 413, or `too_large` to its put); a replica holds five times this while it takes one.
+  # [live]
   # knowledge_source_worker_max_original_bytes: 268435456
 
   # Seconds an upload stays ingestible; the originals sweep keeps its bytes until then,
@@ -4687,9 +4726,10 @@ settings:
   # The share of the copies of a source assigned to a worker subject that one full turn
   # may retire because its listing no longer names them. A turn that finds more absent
   # retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts
-  # the loss. Also the share of a recording source's copies that its store deletions may
-  # remove while it follows the store: past it, none is removed until following is
-  # turned off. A source of fewer than 20 copies is not held; 1 never holds. [live]
+  # the loss. Also the share of a recording source's copies its open store deletions may
+  # be while it follows the store: past it, each governance pass removes none until one
+  # finds them within it, and turning following off cancels them. A source of fewer than
+  # 20 copies is not held; 1 never holds. [live]
   # knowledge_source_absent_share_max: 0.1
 
   # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
@@ -7982,9 +8022,9 @@ settings:
   # with no turn of the thread left; ClickHouse-only keeps them. [restart]
   # retention_conversations_days: 0
 
-  # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf`) are kept; 0 =
-  # forever. Leave it unset while legal holds are in use: a table TTL deletes rows a
-  # hold keeps. [restart]
+  # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and
+  # `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in
+  # use: a table TTL deletes rows a hold keeps. [restart]
   # retention_chunks_days: 0
 
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.

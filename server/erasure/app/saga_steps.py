@@ -801,8 +801,7 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
         hashes = await _verified_person_hashes(org, user_id)
     if not hashes:
         return []
-    await entity_key.ensure()
-    return keyed_hash.contact_keys(hashes)
+    return await scope_entity_keys(hashes)
 
 
 async def _verified_person_hashes(org: str, user_id: str) -> list[str]:

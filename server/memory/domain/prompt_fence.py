@@ -150,10 +150,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "span",
     "locator",
     "tags",
-    # a memory's entity names, the ones it shares with another memory and those of the
-    # memory a related read starts from, the files a file read matched it by, the files it
-    # names and the tags a person's decision of it keeps
+    # a memory's entity names, with their types (`entity_types`, keyed by name), the ones
+    # it shares with another memory and those of the memory a related read starts from,
+    # the files a file read matched it by, the files it names and the tags a person's
+    # decision of it keeps
     "entities",
+    "entity_types",
     "shared_entities",
     "source_entities",
     "matched_files",
@@ -269,9 +271,12 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
-# frontmatter properties, a memory's value, and a demonstration answer's vote by label.
-# Not a locator's keys (`line_start`, `authors`), which Loom names.
-UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value", "votes"})
+# frontmatter properties, a memory's value and its entity types by entity name, and a
+# demonstration answer's vote by label. Not a locator's keys (`line_start`, `authors`),
+# which Loom names.
+UNTRUSTED_KEYED_FIELDS: Final = frozenset(
+    {"metadata", "properties", "value", "entity_types", "votes"}
+)
 # The fields fenced exactly as written, their links kept: a repository path, a file a
 # memory matched or names, an uploaded file's name, a fresh read's permalink, a
 # memory's source and provenance pointer, and that pointer as a clean-up row serves it
@@ -299,7 +304,15 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # (`SpeakerQuotingDecision`, `SpeakerNamingDecision`) serve less of it, under entries of
 # their own.
 _DECISION_TEXT: Final = frozenset(
-    {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome", "decision_maker"}
+    {
+        "scenario",
+        "reasoning",
+        "outcome",
+        "alternatives",
+        "realized_outcome",
+        "decision_maker",
+        "owner",
+    }
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
@@ -351,6 +364,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
         {
             "scenario",
             "outcome",
+            # and the people a review queue's row names (`QueueRow`)
+            "decision_maker",
+            "owner",
             "excerpt",
             "group",
             "source_ref",
@@ -389,8 +405,18 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "lost": frozenset({"name"}),
     # an answer built from many records, which names the strictest class of them
     # (`MemoryAskOutput`, `MemoryBriefOutput`): its answer, the notes of its consistency and
-    # premise checks and the entity names it followed, held by no key
-    "": frozenset({"answer", "consistency_note", "premise_note", "entity_followed"}),
+    # premise checks and the entity names it followed, held by no key; and a copied
+    # decision's maker and owner a read of its row serves (`DecisionPeopleOptional`)
+    "": frozenset(
+        {
+            "answer",
+            "consistency_note",
+            "premise_note",
+            "entity_followed",
+            "decision_maker",
+            "owner",
+        }
+    ),
     # a merge's summary, written by a model over its members' text
     # (`MemoryConsolidateResult`)
     "consolidated": frozenset({"canonical_value"}),

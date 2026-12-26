@@ -14,18 +14,25 @@ server/memory/app/review_queue.py for decision.review_queue.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic_core import PydanticCustomError
 
 from server.core.content_tag import CONTENT
+from server.core.input_bounds import ClosedModel
 from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
-from server.memory.api.models_trust import Confirmation, DecisionTrustOut, QuoteOut
+from server.memory.api.models_trust import (
+    Confirmation,
+    DecisionPeopleOut,
+    DecisionTrustOut,
+    QuoteOut,
+)
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
@@ -34,6 +41,31 @@ from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
+
+
+class EvidenceRef(ClosedModel):
+    """A stored meeting or chat turn that states who decided, who carries the decision out
+    or when it is due, named by its document and its turn or its time in the recording."""
+
+    # The namespace holding the document, one you can read; `@me` for your personal
+    # collection; '' is the decision's.
+    namespace: str = Field(default="", max_length=200)
+    # The document, as knowledge.get names it.
+    source_uri: str = Field(min_length=1, max_length=2048)
+    # The turn (1-based, as a decision's quote names it); the turns either side are read
+    # with it. Send this or `offset_ms`.
+    turn: int | None = Field(default=None, ge=1)
+    # Milliseconds into the recording; the turns said within 30 seconds of it are read.
+    # Send this or `turn`.
+    offset_ms: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _one_place(self) -> EvidenceRef:
+        if (self.turn is None) == (self.offset_ms is None):
+            raise PydanticCustomError(
+                "evidence_ref_invalid", "an evidence reference names `turn` or `offset_ms`"
+            )
+        return self
 
 
 class DecisionRecordInput(PerItemInput, AudienceInput):
@@ -69,8 +101,23 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     # "Decided ...", and its row is tagged `decision:proposed`; recording it again as
     # "decided", or recording its outcome with decision.outcome, drops both.
     stage: Stage = "decided"
-    # Who decided, a person or an agent; "" records the calling `agent`.
+    # Who decided, a person or an agent; "" records the calling `agent`. An email of
+    # someone with a Loom account, or a person's address, links the person; other text is
+    # kept as a name and is not linked. The server sets how it is known
+    # (`people.decision_maker_basis`): a decision maker left out or equal to the caller is
+    # `self`.
     decision_maker: str = Field(default="", max_length=200)
+    # Who carries the decision out; "" records none. An email of someone with a Loom
+    # account, or a person's address, links the person; other text is kept as a name and
+    # is not linked.
+    owner: str = Field(default="", max_length=200)
+    # The date the owner committed to; null records none.
+    due: date | None = None
+    # Stored meeting or chat turns that state the decision maker, the owner or the due
+    # date, at most 10: the only way a field is stored as `stated`. Each field is checked
+    # against the turns you can read; one they do not state is stored as `asserted`. A
+    # person signed in to their own session needs none: their fields are `reviewed`.
+    evidence: list[EvidenceRef] = Field(default_factory=list, max_length=10)
     # What prompted the decision; never flagged. Each key becomes a `caused` edge
     # (memory.link) with this call as its evidence. Direction: cause → this decision.
     caused_by: list[str] = Field(default_factory=list, max_length=20)
@@ -176,8 +223,18 @@ class DecisionRecordOutput(AudienceEcho):
     # How many you can read of the first 1000 documents resting on those decisions, in
     # (namespace, source_uri) order.
     resting_documents_total: int = 0
-    # Request fields not applied: `answered_via` when it was not stored as sent.
+    # The people fields as stored, each with the basis the server set and each person's
+    # address for you; a field not stored is left out, and `unlinked` names the persons
+    # stored as a name alone. A basis sent in the request is never stored and is named in
+    # `ignored_args`.
+    people: DecisionPeopleOut = Field(default_factory=DecisionPeopleOut)
+    # Request fields not applied: `answered_via` when it was not stored as sent, and
+    # `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets.
     ignored_args: list[str] = Field(default_factory=list)
+    # Reads that failed and what they left out, as "<plane>: <effect>" notes:
+    # `decision_evidence: unread` when the evidence could not be read or checked, so no
+    # field was stored as `stated`.
+    degraded: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
     next: str = ""
 
@@ -203,8 +260,6 @@ class DecisionRow(DecisionTrustOut):
     outcome: Annotated[str, CONTENT] = ""
     alternatives: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float | None = None
-    # Who decided, as the decision's writer named them: free text.
-    decision_maker: Annotated[str, CONTENT] = ""
     run_id: str = ""
     realized_outcome: Annotated[str, CONTENT] = ""
     success: bool | None = None
@@ -444,11 +499,11 @@ class QueueRow(DecisionTrustOut):
     # `imported` or `external` for a decision copied from outside Loom, `imported` too for
     # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
     source_class: str = ""
-    # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
-    # are '', its check_flags and more_quotes are empty, its quote keeps who said it, when
-    # and its link with text '' and no turns or spans, and the reviews naming the hash are
-    # refused with reason `sensitive`: its read by id (memory.get_by_id, audited) serves
-    # them.
+    # '' | low | medium | high. A high decision's content_sha256, outcome, scenario and
+    # decision_maker are '', its other people fields are left out, its check_flags and
+    # more_quotes are empty, its quote keeps who said it, when and its link with text ''
+    # and no turns or spans, and the reviews naming the hash are refused with reason
+    # `sensitive`: its read by id (memory.get_by_id, audited) serves them.
     sensitivity: str = ""
     # The hash of the text read, which a review naming the hash sends back; '' for a
     # decision whose sensitivity is high.
