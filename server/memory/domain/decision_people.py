@@ -202,14 +202,22 @@ def sourced_fields(people: People) -> tuple[str, ...]:
     return tuple(f for f in PEOPLE_FIELDS if bases[f] in SOURCE_BASES)
 
 
+def _refs(people: People, fields: Collection[str]) -> list[PersonRef]:
+    """The person refs `people` holds in the people fields `fields`."""
+    named = (("decision_maker", people.decision_maker), ("owner", people.owner))
+    return [ref for name, ref in named if name in fields and ref is not None]
+
+
 def field_keys(people: People, fields: Collection[str]) -> list[str]:
     """The person keys of the people fields `fields` of `people`, each once."""
-    refs = [
-        ref
-        for name, ref in (("decision_maker", people.decision_maker), ("owner", people.owner))
-        if name in fields and ref is not None
-    ]
-    return list(dict.fromkeys(k for ref in refs for k in ref.keys))
+    return list(dict.fromkeys(k for ref in _refs(people, fields) for k in ref.keys))
+
+
+def keyless(people: People, fields: Collection[str]) -> bool:
+    """Whether one of the people fields `fields` of `people` holds a value no person key
+    names: a due date, or a person or group stored without keys."""
+    due = "due" in fields and people.due is not None
+    return due or any(not ref.keys for ref in _refs(people, fields))
 
 
 def without_fields(record: Mapping[str, Any], fields: Collection[str]) -> dict[str, Any]:

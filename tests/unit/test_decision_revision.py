@@ -403,6 +403,7 @@ def _purge_plan(**kw: Any) -> VersionPlan:
         "terms": False,
         "steps": steps,
         "current": "v1",
+        "active": "v2",
         "move_row": True,
         "scrub": (7,),
         "untagged": (),
@@ -415,8 +416,8 @@ def _purge_plan(**kw: Any) -> VersionPlan:
 
 
 def _purge_steps(monkeypatch: pytest.MonkeyPatch, reads: _Reads) -> list[tuple[Any, ...]]:
-    """The writes `purge_versions` makes after the settle, each with how many ordinal
-    reads came before it."""
+    """The writes `purge_versions` makes, each with how many ordinal reads came before
+    it."""
     from server.memory.app import decision_purge
 
     steps: list[tuple[Any, ...]] = []
@@ -435,7 +436,7 @@ def _purge_steps(monkeypatch: pytest.MonkeyPatch, reads: _Reads) -> list[tuple[A
         return None
 
     monkeypatch.setattr(decision_purge, "purge_kind_records", purge)
-    monkeypatch.setattr(decision_purge, "redact_versions", redact)
+    monkeypatch.setattr(decision_purge, "redact_decision_versions", redact)
     monkeypatch.setattr(decision_purge.store, "delete_proposals", proposals)
     monkeypatch.setattr(decision_purge.namespace_write_marks, "bump", bump)
     return steps
@@ -452,11 +453,14 @@ async def test_a_version_purge_reads_its_floor_inside_the_scope_before_the_purge
     reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=4)
     steps = _purge_steps(monkeypatch, reads)
     key = ("ns", *ME, KEY)
-    assert await decision_purge.purge_versions("o", key, _purge_plan()) == "v1"
+    assert await decision_purge.settle_versions("o", key, _purge_plan()) == "v1"
     assert reads.ordinal_scopes == [True]
     (changes,) = reads.restamps
     assert (changes["v1"].status, changes["v1"].record_json["revision"]) == ("active", 5)
     assert changes["v2"].status == "superseded"
+    # The row moves to v1 before anything is deleted.
+    assert reads.moves == ["v1"] and steps == []
+    await decision_purge.purge_versions("o", key, _purge_plan())
     # The row's versions go before their records, and every write after the ordinal read.
     assert steps == [("redact", [7], 1), ("records", ["v2"], 1), ("proposals", ["p1"], 1)]
     ((_event, subject),) = reads.audits
@@ -476,7 +480,7 @@ async def test_a_version_purge_that_finds_the_row_s_head_left_purges_no_record(
     async def head_left(org: str, key: Any, versions: Any, **kw: Any) -> int:
         return 1
 
-    monkeypatch.setattr(decision_purge, "redact_versions", head_left)
+    monkeypatch.setattr(decision_purge, "redact_decision_versions", head_left)
     with pytest.raises(PreconditionFailedError):
         await decision_purge.purge_versions("o", ("ns", *ME, KEY), _purge_plan())
     assert steps == []
@@ -543,7 +547,7 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
         untagged=("pk-dana",),
         proposals=(),
     )
-    assert await decision_purge.purge_versions("o", ("ns", *ME, KEY), plan) == "v2"
+    assert await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan) == "v2"
     (scrubbed, scrub_kw), (marked, mark_kw) = restamps
     assert list(scrubbed) == ["v1"] and scrub_kw == {"scrub": True, "conflict_keys": ["pk-dana"]}
     v1 = scrubbed["v1"]
@@ -551,9 +555,9 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
     assert all(v1.record_json[k] is None for k in ("owner", "owner_ref", "owner_basis"))
     assert list(marked) == ["v0"] and mark_kw == {"scrub": False, "conflict_keys": None}
     assert marked["v0"].record_json == {**json.loads(held[0].record_json), "source_gone": True}
-    # The owner's tags leave the extractor's row alone, and no record is purged.
+    # The owner's tags leave the extractor's row alone, and nothing is deleted.
     assert cleared == [(["pk-dana"], True)]
-    assert steps == [("redact", [], 1), ("proposals", [], 1)]
+    assert steps == []
 
 
 async def test_an_emptied_due_date_takes_every_conflict_row_naming_its_record(
@@ -577,11 +581,39 @@ async def test_an_emptied_due_date_takes_every_conflict_row_naming_its_record(
         scrub=(),
         proposals=(),
     )
-    await decision_purge.purge_versions("o", ("ns", *ME, KEY), plan)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
     ((changes, kw),) = restamps
     assert kw == {"scrub": True, "conflict_keys": None}
     assert all(changes["v1"].record_json[k] is None for k in ("due", "due_basis", "due_text"))
     assert "source_gone" not in changes["v1"].record_json
+
+
+async def test_an_emptied_owner_named_without_keys_takes_every_conflict_row_naming_its_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a kept version that loses an owner its removed author named, with no
+    person key, keeps a conflict row holding that name: no person key reaches it."""
+    from server.memory.app import decision_purge
+
+    named = People(owner=PersonRef("Ana"), owner_basis="stated")
+    held = [_with(_held("v1", 1, to=2), named), _held("v2", 2, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    _purge_steps(monkeypatch, reads)
+    restamps = _kept_restamps(monkeypatch)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v1", "keep_source_gone", True, ("owner",), frozen="pinned"),
+            VersionStep("v2", "keep", True),
+        ),
+        current="v2",
+        move_row=False,
+        scrub=(),
+        proposals=(),
+    )
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    ((changes, kw),) = restamps
+    assert kw == {"scrub": True, "conflict_keys": None}
+    assert all(changes["v1"].record_json[k] is None for k in ("owner", "owner_ref", "owner_basis"))
 
 
 async def test_a_version_whose_source_is_back_loses_its_source_gone_mark(

@@ -3,10 +3,12 @@
 lease, the version reader, the review records, the purge and the edge store: which keys
 are judged so, a removal that leaves a version applies the plan under the decision's lease
 with its edges written last and the links sent with `erase`, one that leaves none, or
-whose version left the row cannot state, hands the whole key to the delete, a version a
-standing review names stays, the writes wait while the mutation tables are behind and run
-past the protection rule, and a busy lease or a head moved since the read leaves the
-key."""
+whose version left the row cannot state, hands the whole key to the delete, a lock read
+before any write holds the row, a version a standing review names stays, the purge waits
+while the mutation tables are behind while the row still moves off what goes, the writes
+run past the protection rule, a busy lease or a head moved since the read leaves the key,
+an edge the whole decision's release turns live unmarks its versions under the lease, and
+before the version gate the whole decision is judged as before."""
 
 from __future__ import annotations
 
@@ -162,12 +164,15 @@ class _World:
         async def writer_versions(org: str, ns: str, writers: Any, **kw: Any) -> Any:
             return {w: [Version(1, "sha-v1"), Version(2, "sha-v2")] for w in writers}
 
-        async def purge_versions(org: str, key: Any, plan: Any) -> str:
-            self.calls.append(("purge_versions", (plan.purged, plan.current)))
+        async def settle_versions(org: str, key: Any, plan: Any) -> str:
+            self.calls.append(("settle_versions", (plan.purged, plan.current)))
             self.calls.append(("exempt", protection.exempt_now()))
             if self.refusal is not None:
                 raise self.refusal
             return str(plan.current)
+
+        async def purge_versions(org: str, key: Any, plan: Any) -> None:
+            self.calls.append(("purge_versions", plan.purged))
 
         async def unmark(org: str, ns: str, key: str, edges: Any) -> bool:
             self.calls.append(("unmark", [e.source_uri for e in edges]))
@@ -175,6 +180,7 @@ class _World:
 
         async def set_edge_state(edges: Any, **kw: Any) -> int:
             self.calls.append(("set_edge_state", [e.source_uri for e in edges]))
+            self.calls.append(("edge_write", ([e.source_uri for e in edges], kw)))
             return len(edges)
 
         async def drop_edges(org: str, edges: Any, **kw: Any) -> None:
@@ -191,6 +197,7 @@ class _World:
         monkeypatch.setattr(acts.decision_reviews, "records_of", records_of)
         monkeypatch.setattr(acts.records, "writer_versions", writer_versions)
         monkeypatch.setattr(acts.decision_current, "unmark_source_gone", unmark)
+        monkeypatch.setattr(acts.decision_purge, "settle_versions", settle_versions)
         monkeypatch.setattr(acts.decision_purge, "purge_versions", purge_versions)
         monkeypatch.setattr(acts.store, "set_edge_state", set_edge_state)
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
@@ -229,13 +236,15 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
     assert verdict == Verdict("none")
     assert [call for call, _ in world.calls] == [
         "lease",
-        "purge_versions",
+        "settle_versions",
         "exempt",
+        "purge_versions",
         "drop_edges",
         "links",
     ]
     assert world.named("lease") == [0]
-    assert world.named("purge_versions") == [(("v2",), "v1")]
+    assert world.named("settle_versions") == [(("v2",), "v1")]
+    assert world.named("purge_versions") == [("v2",)]
     ((dropped, kw),) = world.named("drop_edges")
     assert dropped == ["m.md"] and kw == {"wait": True, "removed": True}
     assert world.named("links") == [True]
@@ -255,7 +264,7 @@ async def test_a_version_a_person_stood_behind_keeps_its_removed_edge_emptied(
     world = _World(monkeypatch, head, VERSIONS)
     batch = _batch(head, EDGES, gone={"m.md": "retention"})
     assert await acts.act_versions(batch, KEY, Verdict("keep"), "pinned", T0) == Verdict("none")
-    assert world.named("purge_versions") == [((), "v2")]
+    assert world.named("settle_versions") == [((), "v2")]
     assert world.named("set_edge_state") == [["m.md"]]
     assert world.named("drop_edges") == []
 
@@ -287,7 +296,7 @@ async def test_a_busy_lease_or_a_head_moved_since_the_read_leaves_the_key(
     world.head = head
     world.stored = [EDGES[0], _edge("m.md", "changes", ("v2",), version=4)]
     assert await acts.act_versions(batch, KEY, Verdict("delete"), "", T0) is None
-    assert world.named("purge_versions") == [] and batch.subjects == []
+    assert world.named("settle_versions") == [] and batch.subjects == []
 
 
 async def test_a_terms_removal_purges_a_pinned_version_past_the_protection_rule(
@@ -326,24 +335,64 @@ async def test_a_terms_removal_purges_a_pinned_version_past_the_protection_rule(
     await dc._decide_batch(batch, [row], {KEY: "worker:knowledge-source-sync"}, set(), res)
     # The terms ignore the pin: the pinned v2 goes, and the derived rows before it.
     assert world.named("purge_derived") == [[KEY]]
-    assert world.named("purge_versions") == [(("v2",), "v1")]
+    assert world.named("settle_versions") == [(("v2",), "v1")]
+    assert world.named("purge_versions") == [("v2",)]
     assert world.named("exempt") == [True]
     assert res.left == 0 and batch.counts["versions_purged"] == 1
     assert not protection.exempt_now()
 
 
-async def test_a_plan_waits_while_the_mutation_tables_are_behind(
+async def test_a_plan_s_purge_waits_while_the_mutation_tables_are_behind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a removal's plan sends its deletes while the mutation tables are behind,
-    which the whole decision's purge defers."""
+    """Fails when a removal's plan sends its purge while the mutation tables are behind,
+    which the whole decision's purge defers, or when it leaves the row serving the version
+    to purge, or an edge quoting the removed document, until they catch up: the whole
+    decision's delete takes its row out of every read at once."""
     head = _head()
     world = _World(monkeypatch, head, VERSIONS)
-    batch = _batch(head, EDGES, gone={"m.md": "retention"})
+    quoted = _edge("m.md", "changes", ("v2",), speaker="Ana", speaker_keys=("pk-ana",))
+    world.stored = [EDGES[0], quoted]
+    batch = _batch(head, [EDGES[0], quoted], gone={"m.md": "retention"})
     verdict = Verdict("delete", "retention")
     assert await acts.act_versions(batch, KEY, verdict, "", T0, behind=True) is None
+    # The row moves to v1, and m.md's edge loses its words and waits for its drop.
+    assert world.named("settle_versions") == [(("v2",), "v1")]
     assert world.named("purge_versions") == [] and world.named("drop_edges") == []
-    assert batch.counts == Counter(purge_deferred=1)
+    ((written, kw),) = world.named("edge_write")
+    assert written == ["m.md"]
+    assert (kw["state"], kw["cause"], kw["scrub_text"]) == ("live", "retention", True)
+    assert batch.counts == Counter(purge_deferred=1) and batch.subjects == []
+    assert world.named("links") == []
+
+    # A plan that purges nothing has no purge to wait for: a retire runs whole.
+    world = _World(monkeypatch, head, VERSIONS)
+    batch = _batch(head, EDGES, gone={"m.md": "deleted"})
+    verdict = Verdict("retire", "deleted")
+    assert await acts.act_versions(batch, KEY, verdict, "", T0, behind=True) == Verdict("none")
+    assert world.named("purge_versions") == [()]
+    assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
+    assert batch.counts == Counter(versions_retired=1)
+
+
+async def test_a_lock_read_before_any_write_holds_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a plan whose row would move off a version a `read_only` lock holds
+    settles the records before the row's move is refused, leaving the records and the row
+    stating different versions for as long as the lock holds: a privacy removal goes to
+    the whole delete, another waits, and a `no_delete` lock lets the row move."""
+    until = datetime(2099, 1, 1)
+    for mode, cause, left in (
+        ("read_only", "retention", Verdict("delete", "retention")),
+        ("read_only", "deleted", None),
+        ("no_delete", "retention", Verdict("none")),
+    ):
+        head = _head(lock_mode=mode, lock_until=until)
+        world = _World(monkeypatch, head, VERSIONS)
+        batch = _batch(head, EDGES, gone={"m.md": cause})
+        assert await acts.act_versions(batch, KEY, Verdict("delete", cause), "", T0) == left
+        assert len(world.named("settle_versions")) == (left == Verdict("none"))
 
 
 @pytest.mark.parametrize(
@@ -382,7 +431,7 @@ async def test_a_version_a_standing_review_names_stays_without_its_source(
     world.reviews = [_confirm("sha-v1")]
     batch = _batch(head, EDGES, gone={"a.md": "retention"})
     assert await acts.act_versions(batch, KEY, Verdict("keep"), "", T0) == Verdict("none")
-    assert world.named("purge_versions") == [((), "v2")]
+    assert world.named("settle_versions") == [((), "v2")]
     assert world.named("set_edge_state") == [["a.md"]]
 
     world = _World(monkeypatch, head, VERSIONS)
@@ -392,7 +441,7 @@ async def test_a_version_a_standing_review_names_stays_without_its_source(
     world.reviews = [_confirm("sha-v1"), withdraw]
     batch = _batch(head, EDGES, gone={"a.md": "retention"})
     assert await acts.act_versions(batch, KEY, Verdict("keep"), "", T0) == Verdict("none")
-    assert world.named("purge_versions") == [(("v1",), "v2")]
+    assert world.named("settle_versions") == [(("v1",), "v2")]
 
 
 async def test_an_edge_turned_live_unmarks_the_versions_it_supports(
@@ -411,3 +460,66 @@ async def test_an_edge_turned_live_unmarks_the_versions_it_supports(
         "unmark",
         "set_edge_state",
     ]
+
+
+async def test_an_edge_the_whole_decision_releases_unmarks_its_versions_under_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the whole decision's release turns a `kept` edge live and takes the
+    `source_gone` mark off the version it supports without the decision's review lease,
+    which every other writer of its records holds: a placement swapping the active record
+    meanwhile would be written over. A busy lease leaves the key."""
+    head = _head()
+    world = _World(monkeypatch, head, VERSIONS)
+    kept = _edge("a.md", "states", ("v1",), state="kept", kept_by="pinned", cause="deleted")
+    batch = _batch(head, [kept, EDGES[1]], gone={})
+    assert await acts.act(batch, KEY, Verdict("release"))
+    assert [call for call, _ in world.calls if call in ("lease", "unmark", "set_edge_state")] == [
+        "lease",
+        "unmark",
+        "set_edge_state",
+    ]
+    assert world.named("lease") == [0] and world.named("unmark") == [["a.md"]]
+
+    world = _World(monkeypatch, head, VERSIONS)
+    world.busy = True
+    assert not await acts.act(batch, KEY, Verdict("release"))
+    assert world.named("unmark") == [] and world.named("set_edge_state") == []
+
+
+async def test_before_the_version_gate_the_whole_decision_is_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a served decision whose own edge a privacy removal marked, with another
+    document left, is judged version by version while some live server still keeps a
+    decision whole: the whole delete runs, and no plan."""
+    head = _head(
+        pinned=False,
+        pinned_by="",
+        verified_by="",
+        verified_sha256="",
+        content_sha256="sha-v2",
+        value="Decided.",
+        tags=["decision"],
+    )
+    world = _World(monkeypatch, head, VERSIONS)
+    deletes: list[Any] = []
+
+    async def closed() -> bool:
+        return False
+
+    async def delete_batch(batch: Any, rows: Any, now: Any, res: Any) -> None:
+        deletes.extend((row.memory_key, verdict) for row, verdict in rows)
+
+    monkeypatch.setattr(dc.decision_gates, "versions_ready", closed)
+    monkeypatch.setattr(dc, "_delete_batch", delete_batch)
+    marked = [EDGES[0], _edge("m.md", "changes", ("v2",), cause="retention")]
+    world.stored = marked
+    batch = _batch(head, marked, gone={"m.md": "retention"})
+    assert acts.by_version(batch, KEY)
+    row = dc.Candidate(memory_key=KEY, memory_id=MID, edges=(), fresh=False)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: "worker:knowledge-source-sync"}, set(), res)
+    assert deletes == [(KEY, Verdict("delete", "retention"))]
+    assert world.named("lease") == [] and world.named("settle_versions") == []
+    assert world.named("purge_versions") == []

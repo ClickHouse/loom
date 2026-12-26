@@ -688,10 +688,11 @@ async def _decide_batch(
     """Decide each key and act; the deletes run their phase 1 together, then their purge
     unless the mutation tables are behind. Once every live server keeps one record per
     mined decision, a served decision some of whose documents a removal took is judged
-    version by version first (`act_versions`), its writes waiting too while the mutation
-    tables are behind, and the whole decision's verdict runs only when no version stays.
-    The keys whose act changed what their lineage keeps send their lineage link sets
-    together once every act is done (`_relink`)."""
+    version by version first (`act_versions`): its row moves off what goes at once, as a
+    delete's phase 1 takes the row out of every read, and its purge waits too while the
+    mutation tables are behind. The whole decision's verdict runs only when no version
+    stays. The keys whose act changed what their lineage keeps send their lineage link
+    sets together once every act is done (`_relink`)."""
     now = utc_now()
     deletes = []
     relink: list[str] = []

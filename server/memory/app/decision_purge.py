@@ -33,9 +33,10 @@ further group.
 `purge_keys` runs `purge_decisions`' steps over the keys of another identity, with no
 lineage: the shared proven-query records a user erasure removes by their writer.
 
-`purge_versions` applies a removal's plan for one decision that keeps some of its versions
-(`decision_removal.decide_versions`): the versions that go are purged, the others settled
-and kept without what the removed sources gave them.
+`settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
+some of its versions (`decision_removal.decide_versions`): the first settles the versions
+that stay, without what the removed sources gave them, and moves the row off those that
+go, and the second purges those, which waits while the mutation tables are behind.
 """
 
 from __future__ import annotations
@@ -69,7 +70,13 @@ from server.memory.app import (
 )
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.records import RecordChange, restamp_records
-from server.memory.domain.decision_people import People, field_keys, read_people, without_fields
+from server.memory.domain.decision_people import (
+    People,
+    field_keys,
+    keyless,
+    read_people,
+    without_fields,
+)
 from server.memory.domain.decision_removal import VersionPlan
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import CASCADE_ACTOR, ERASURE_CAUSE, EXTRACTOR_AGENT, MemoryKey
@@ -250,20 +257,21 @@ async def purge_keys(
     return confirmed
 
 
-async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> str:
-    """Apply `plan` to the extractor's decision `key` while a version stays (`plan.current`
-    set); the caller holds the decision's review lease and writes the plan's edges after.
-    Each step is one a replay finds again: the kept versions are restamped first, without
-    the people fields their removed author's source gave them (the erasure form, which
-    deletes their lower rows) and marked `source_gone` once no live source is left; then
-    the settle (`decision_current.retire_versions`) tombstones the retired versions, makes
-    the latest said of the rest the active record, its revision above the ordinal read
-    while the purged versions' records still stand, and moves the memory row to it; the
-    people tags the row may hold of what goes leave it; the memory versions that held only
-    the text of a version that goes are redacted; then those versions' records and the
-    proposals a removed source stated are deleted. A record or row moved since the plan's
-    read raises PreconditionFailedError, and the next pass plans again. Answers the
-    current record id."""
+async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> str:
+    """The steps of `plan` for the extractor's decision `key` that delete nothing from the
+    mutation tables (`mutations_behind`), so they run while those tables are behind, while
+    a version stays (`plan.current` set); the caller holds the decision's review lease,
+    then runs `purge_versions` and writes the plan's edges. The kept versions are
+    restamped first, without the people fields their removed author's source gave them
+    (the erasure form, which deletes their lower rows) and marked `source_gone` once no
+    live source is left; then the settle (`decision_current.retire_versions`) tombstones
+    the retired versions, supersedes a purged active one, makes the latest said of the
+    rest the active record, its revision above the ordinal read while the purged
+    versions' records still stand, and moves the memory row to it; then the people tags
+    the row may hold of what goes leave it. So the row states no version that goes, and
+    each step is one a replay finds settled. A record or row moved since the plan's read
+    raises PreconditionFailedError, and the next pass plans again. Answers the current
+    record id."""
     from server.memory.app.speaker_decisions import clear_people
 
     namespace, memory_key = key[0], key[4]
@@ -275,10 +283,22 @@ async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> str:
         raise PreconditionFailedError(f"decision {memory_key!r} holds no version to keep")
     if plan.untagged:
         await clear_people(org, key, plan.untagged, own_row=True)
-    # The redactions' removal records name the cascade; the row move above stays the
+    return current
+
+
+async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
+    """The deletes of `plan` for the extractor's decision `key`, once `settle_versions`
+    moved its row off what goes: the memory versions that held only the text of a version
+    that goes are redacted, which mutates `memory_versions`, then those versions' records
+    and the proposals a removed source stated are deleted. The records go after the
+    redaction, so a replay still reads the memory versions to redact. A row's head that
+    still serves a version to redact (one written since the plan's read) raises
+    PreconditionFailedError, with no record deleted, and the next pass plans again."""
+    namespace, memory_key = key[0], key[4]
+    # The redactions' removal records name the cascade; the row move before them stays the
     # extractor's own write, which no frozen rule reads as a person's edit.
     with pipeline_actor(CASCADE_ACTOR):
-        left = await redact_versions(
+        left = await redact_decision_versions(
             org, key, plan.scrub, reason=SOURCE_REMOVAL_SCRUB_REASON, redacted_by=CASCADE_ACTOR
         )
     if left:
@@ -289,14 +309,14 @@ async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> str:
             # A delete moves no write mark: a record read answered before it is not reused.
             await namespace_write_marks.bump(org, namespace, "record")
         await store.delete_proposals(org, key, plan.proposals)
-    return current
 
 
 async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: VersionPlan) -> None:
     """The kept versions' records without the people fields their removed author's source
     gave them, in the erasure form, which deletes their lower rows and the conflict rows
-    holding the emptied people (all that name the record when a due date is emptied,
-    which no person key reaches), and marked `source_gone` once no live source supports
+    holding the emptied people (all that name the record when an emptied field holds a
+    value no person key reaches: a due date, or a person or group named without keys),
+    and marked `source_gone` once no live source supports
     them, by an insert alone when only the mark changes, so their record-time history
     stays; each over the version read, and one that moved raises."""
     if not plan.restamped:
@@ -322,7 +342,7 @@ async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: Version
             cleared.append((read_people(record, writer_agent=EXTRACTOR_AGENT), step.cleared))
     person_keys = (
         None
-        if any("due" in fields for _people, fields in cleared)
+        if any(keyless(people, fields) for people, fields in cleared)
         else [k for people, fields in cleared for k in field_keys(people, fields)]
     )
     for changes, scrub in ((scrubbed, True), (marked, False)):
@@ -349,7 +369,7 @@ def _set(record: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in record.items() if v is not None}
 
 
-async def redact_versions(
+async def redact_decision_versions(
     org: str, key: MemoryKey, versions: Collection[int], *, reason: str, redacted_by: str
 ) -> int:
     """Redact each of the memory `versions` of the decision `key` as `memory.redact` leaves

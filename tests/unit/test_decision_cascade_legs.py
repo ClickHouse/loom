@@ -12,9 +12,10 @@ public counts (the kill switch: tests/unit/test_decision_cascade_backfill.py).""
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -132,12 +133,17 @@ class _Store:
         async def unmarked(org: str, ns: str, key: str, edges: Any) -> bool:
             return True
 
+        @contextlib.asynccontextmanager
+        async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
+            yield
+
         from server.memory.app import handlers
 
         monkeypatch.setattr(acts.store, "set_edge_state", set_edge_state)
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
         monkeypatch.setattr(acts.store, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(acts.decision_current, "unmark_source_gone", unmarked)
+        monkeypatch.setattr(acts, "review_lease", lease)
         monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
         monkeypatch.setattr(handlers, "_retire_derived", retire_derived)
         monkeypatch.setattr(acts.webhooks, "announce", announce)

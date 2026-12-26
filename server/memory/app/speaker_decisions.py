@@ -677,7 +677,7 @@ async def scrub_versions(
     with decision_reads():
         left = await store.unstamped(org, key, ids, active_id=active_id)
     versions = {v for held in scrub.values() for v in held}
-    return left + await decision_purge.redact_versions(
+    return left + await decision_purge.redact_decision_versions(
         org, key, versions, reason=ERASURE_SCRUB_REASON, redacted_by=redacted_by
     )
 

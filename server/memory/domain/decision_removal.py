@@ -60,6 +60,7 @@ class VersionPlan:
     terms: bool  # a provider's terms took one of the documents (`TERMS_CAUSES`)
     steps: tuple[VersionStep, ...]  # one per held version, oldest first
     current: str | None  # the version said latest of those that stay; None for none
+    active: str | None  # the active version as read; None for none
     # The memory row moves to the current version: False while a person or a process
     # stands behind the active version, which stays.
     move_row: bool
@@ -82,6 +83,11 @@ class VersionPlan:
     @property
     def retired(self) -> tuple[str, ...]:
         return self.ids("retire")
+
+    @property
+    def moves(self) -> bool:
+        """The memory row moves off the active version to another that stays."""
+        return self.move_row and self.current not in (None, self.active)
 
     @property
     def restamped(self) -> tuple[VersionStep, ...]:
@@ -175,6 +181,7 @@ def decide_versions(
         terms=any(c in TERMS_CAUSES for c in out.values()),
         steps=tuple(steps),
         current=current,
+        active=active,
         move_row=not held_by,
         scrub=_scrub(by_id, steps),
         untagged=_untagged(by_id, steps, current),
@@ -225,9 +232,11 @@ def _edge_fates(
 ) -> tuple[tuple[KeptEdge, ...], tuple[LineageEdge, ...], tuple[LineageEdge, ...]]:
     """Each edge at a removed or gone document is `kept` when it supports a version kept
     with no live source left, with that version's frozen reason (the latest such
-    version's) and the document's cause, and dropped otherwise. An edge at a document left
-    that supports only versions that go is dropped, since it would name no record (the
-    document's next mining places it again); else a `kept` or `retired` one is released."""
+    version's) and the document's cause, and dropped otherwise, never written `retired`:
+    a `retired` own edge under a served row reads as a person's restore. An edge at a
+    document left that supports only versions that go is dropped, since it would name no
+    record (the document's next mining places it again); else a `kept` or `retired` one
+    is released."""
     kept: list[KeptEdge] = []
     dropped: list[LineageEdge] = []
     released: list[LineageEdge] = []
