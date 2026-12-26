@@ -427,12 +427,15 @@ branch has from the index it is added from:
   servers](history-and-prs.md#self-hosted-servers)). On github.com, gitlab.com and
   bitbucket.org the host decides, and naming one is refused (`BAD_FORGE`), as is a value the
   remote cannot be read by.
-- `depends_on` names the namespaces the entry's code calls into.
+- `depends_on` names the namespaces the entry's code calls into, each once and at most as
+  many as one lookup reads (`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`, 8 at most); a longer
+  list is refused.
 - `scip_extra_producers` and `scip_ts_projects` name further compiler tiers and the
   TypeScript projects of a tree whose root is not one.
 - `org_readable` lets every member of the org read the index; a restricted index is
   never org-readable, and an entry written restricted (a taken-back name included) stores
-  it off. A platform admin alone may name it, whatever
+  it off. Restricting an entry later (`code.repo.set_access`) turns it off too, and setting
+  it back to standard does not turn it on again. A platform admin alone may name it, whatever
   `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says.
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
   of the remote the entry's mirror carries, fetched at each pass, never indexed by the
@@ -476,7 +479,9 @@ when the wait ends, it answers busy and nothing changes. Every refusal below tha
 on the entry reads that row. A rotated token is checked against the entry's remote before
 the claim. If the namespace was retired and taken by another repository (or the same one
 at another branch or remote) since the call read it, the update is refused (`NOT_A_REPO`)
-and nothing changes. The answer lists the fields written and when each applies.
+and nothing changes. The answer lists the fields written and when each applies;
+`refresh_pending` says that the fields are stored but the process that answered could not
+read the registry after, and serves the entry as before until its next read.
 
 `org_readable` turned on here, and any of `org_readable`, `git_extra_branches`,
 `git_fetch_pr_heads` off and `trunk` that an add or a branch add would store, wait for

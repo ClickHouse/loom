@@ -15349,6 +15349,7 @@ class CodeRepoUpdateOutput(TypedDict, total=False):
     applies_at_once: NotRequired[list[str]]
     applies_next_pass: NotRequired[list[str]]
     effective_within_s: Required[int]
+    refresh_pending: NotRequired[bool]
 
 
 class CodeRepoGroupDeleteInput(TypedDict, total=False):

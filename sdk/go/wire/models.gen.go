@@ -4756,6 +4756,7 @@ type CodeRepoUpdateOutput struct {
 	AppliesAtOnce    *[]string          `json:"applies_at_once,omitempty"`
 	AppliesNextPass  *[]string          `json:"applies_next_pass,omitempty"`
 	EffectiveWithinS int64              `json:"effective_within_s"`
+	RefreshPending   *bool              `json:"refresh_pending,omitempty"`
 }
 
 // CodeReposInput is the request to code.repos.

@@ -33270,6 +33270,8 @@ pub struct CodeRepoUpdateOutput {
     #[serde(default = "default_code_repo_update_output_applies_next_pass")]
     pub applies_next_pass: Vec<String>,
     pub effective_within_s: Integer,
+    #[serde(default = "default_code_repo_update_output_refresh_pending")]
+    pub refresh_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168028,6 +168030,9 @@ fn default_code_repo_update_output_applies_at_once() -> Vec<String> {
 }
 fn default_code_repo_update_output_applies_next_pass() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_update_output_refresh_pending() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_code_repo_group_delete_output_members() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

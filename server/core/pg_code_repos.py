@@ -405,8 +405,9 @@ async def change_access(
     inherits_trunk_access: int | None = None,
 ) -> bool:
     """Set the active row's access fields in place, `inherits_trunk_access` where given
-    (None keeps the row's), so every other column (a token a reseal rewrote since it was
-    read included) stays as stored; False when the key has no row."""
+    (None keeps the row's) and `org_readable` off for a restricted one, so every other
+    column (a token a reseal rewrote since it was read included) stays as stored; False
+    when the key has no row."""
     await _copied()
     refuse_access(
         org,
@@ -419,6 +420,7 @@ async def change_access(
         changed = await conn.fetchval(
             "UPDATE loom.code_repos AS c SET classification = $3, join_policy = $4, "
             "created_by = $5, inherits_trunk_access = coalesce($6, c.inherits_trunk_access), "
+            "org_readable = CASE WHEN $3 = 'restricted' THEN 0 ELSE c.org_readable END, "
             f"active = true, updated_at = now(), version = {_NEXT_VERSION} "
             "WHERE org = $1 AND namespace = $2 RETURNING true",
             org,

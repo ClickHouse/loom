@@ -3826,6 +3826,7 @@ export interface CodeRepoUpdateOutput {
   applies_at_once?: string[];
   applies_next_pass?: string[];
   effective_within_s: number;
+  refresh_pending?: boolean;
 }
 
 export interface CodeRepoGroupDeleteInput {

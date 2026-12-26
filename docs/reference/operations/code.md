@@ -2295,6 +2295,7 @@ Change what a repository added from the page (a registry entry) says about itsel
 | `applies_at_once` | `list[str]` | Of `changed`: those every process applies within `effective_within_s`, and those the next ingest pass or fetch applies. |
 | `applies_next_pass` | `list[str]` |  |
 | `effective_within_s` | `int` | Seconds within which every process re-reads the entry. |
+| `refresh_pending` | `bool` | The fields are stored, but the registry could not be read after: the process that answered serves the entry as before until its next read. |
 
 ## `code.repo_group.delete`
 

@@ -526,32 +526,20 @@ def _require_no_trunk(org: str, repo: str, git_remote: str) -> None:
         )
 
 
-def _require_forge(forge: str, repo: str, git_remote: str, indexer: str = "local") -> None:
-    """BAD_FORGE for a `forge` the entry's pull requests would not be read from: one whose
-    remote is on a host Loom knows (github.com, gitlab.com, bitbucket.org), which that host
-    decides; `forgejo` for a remote that names no Forgejo repository; and `git` for an entry
-    another Loom instance indexes, which has no mirror here (`RepoConfig.pr_source`). ''
-    lets the host say."""
+def _require_forge(forge: str, git_remote: str, indexer: str = "local") -> None:
+    """BAD_FORGE for a `forge` the entry's pull requests would not be read from
+    (`RepoConfig.pr_source`): any where the remote is on github.com, gitlab.com or
+    bitbucket.org, which decides; `forgejo` for a remote that names no Forgejo repository;
+    and `git` for an entry another Loom instance indexes, which has no mirror here. '' lets
+    the host say."""
     from server.code.domain.index.remote import forgejo_api_repo, public_provider
 
     if not forge:
         return
-    entry = code_repos.RepoConfig(
-        org="",
-        namespace="",
-        repo=repo,
-        git_dir="",
-        git_remote=git_remote,
-        git_branch="",
-        path_prefixes=(),
-        github_token="",
-        forge=forge,
-        indexer=indexer,
-    )
     try:
         if forge == "forgejo":
             forgejo_api_repo(git_remote)
-        reads = not public_provider(git_remote) and entry.pr_source == forge
+        reads = not public_provider(git_remote) and (forge == "forgejo" or indexer == "local")
     except ValueError:
         reads = False
     if not reads:
@@ -1081,6 +1069,16 @@ def _stripped(values: list[str]) -> list[str]:
     return [v.strip() for v in values if v.strip()]
 
 
+def _dependencies(names: list[str]) -> list[str]:
+    """`depends_on` as stored: each name once, and no more than a symbol's miss reads
+    (`symbol._dependency_presence`), which answers none of a longer list."""
+    from server.code.app.presence import check_cap
+
+    names = list(dict.fromkeys(_stripped(names)))
+    check_cap("depends_on", names)
+    return names
+
+
 def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
     """The indexing fields an add names beyond its paths, as the row columns
     `repo_registry._indexing` reads: what the entry embeds, the `contrib/` paths it takes
@@ -1095,7 +1093,7 @@ def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
         "include_contrib": int(input.include_contrib),
         "include_contrib_paths": _stripped(input.include_contrib_paths),
         "forge": input.forge,
-        "depends_on": _stripped(input.depends_on),
+        "depends_on": _dependencies(input.depends_on),
         "scip_extra_producers": list(input.scip_extra_producers),
         "scip_ts_projects": _stripped(input.scip_ts_projects),
         "org_readable": int(input.org_readable),
@@ -1226,7 +1224,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             code="REPO_EXISTS",
         )
     classification = input.classification
-    _require_forge(input.forge, repo, git_remote, "external")
+    _require_forge(input.forge, git_remote, "external")
     return await _register(
         org=input.org,
         namespace=namespace,
@@ -1272,7 +1270,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     token, proxy_identity = input.access_token, input.git_proxy_identity
     repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
     reuse_from = await _reuse_from(input.org, input.embed_reuse_from)
-    _require_forge(input.forge, repo, git_remote)
+    _require_forge(input.forge, git_remote)
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
     await _require_repo_room(input.org)
@@ -1426,7 +1424,7 @@ def _update_columns(input: CodeRepoUpdateInput) -> dict[str, Any]:
     """The columns `input` names, as `code.repo.update` writes them."""
     wanted: dict[str, Any] = {
         "forge": input.forge,
-        "depends_on": None if input.depends_on is None else _stripped(input.depends_on),
+        "depends_on": None if input.depends_on is None else _dependencies(input.depends_on),
         "org_readable": None if input.org_readable is None else int(input.org_readable),
         "github_token_enc": None
         if input.access_token is None
@@ -1502,7 +1500,7 @@ def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, 
             "an entry read at a path on the server takes no access_token: git uses none there",
             code="BAD_REPO",
         )
-    _require_forge(input.forge or "", entry.repo, entry.git_remote, entry.indexer)
+    _require_forge(input.forge or "", entry.git_remote, entry.indexer)
     if input.org_readable and entry.classification == "restricted":
         raise ValidationError(
             "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
@@ -1564,7 +1562,8 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     the write is refused when the row is not the one read: nothing is written on a refusal.
     A rotated token is checked before the claim, which a slow remote outlasts, against the
     row as it then reads; the row under the claim names the same remote, or is refused. Each
-    process re-reads the entry within `code_repos_refresh_seconds`; this one at once."""
+    process re-reads the entry within `code_repos_refresh_seconds`; this one at once, or
+    `refresh_pending` says that read failed."""
     require_code_intel()
     _require_self_service()
     _require_same_org(input.org)
@@ -1597,8 +1596,7 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
                 f"{quoted_name(cfg.namespace)} changed while this update was made; retry"
             )
     with sequential_reads():  # a lagging replica would leave the row before the write
-        if not await reg.read_registry(ch):
-            reg.keep_written(reg.row_to_config({**row, **changes}))
+        refreshed = await reg.read_registry(ch)
     changed = [f for f in _UPDATABLE if _column_of(f) in changes]
     return CodeRepoUpdateOutput(
         org=cfg.org,
@@ -1608,6 +1606,7 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
         applies_at_once=[f for f in changed if f in _AT_ONCE],
         applies_next_pass=[f for f in changed if f not in _AT_ONCE],
         effective_within_s=int(settings.code_repos_refresh_seconds),
+        refresh_pending=not refreshed,
     )
 
 
@@ -2088,11 +2087,11 @@ def _branch_rules(src: code_repos.RepoConfig, input: CodeRepoAddBranchInput) -> 
     the trunk (neither of which a branch inherits)."""
     rules = inherited_rules(src)
     columns = dict(rules.get("columns") or {})
-    for field in ("forge", "depends_on", "scip_extra_producers", "scip_ts_projects"):
+    for field in ("forge", "scip_extra_producers", "scip_ts_projects"):
         if (value := getattr(input, field)) is not None:
-            columns[field] = (
-                _stripped(value) if field in ("depends_on", "scip_ts_projects") else value
-            )
+            columns[field] = _stripped(value) if field == "scip_ts_projects" else value
+    if input.depends_on is not None:
+        columns["depends_on"] = _dependencies(input.depends_on)
     columns["org_readable"] = int(input.org_readable)
     columns["trunk"] = int(input.trunk)
     return {**rules, "columns": columns}
@@ -2243,8 +2242,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         if input.embed_reuse_from is None
         else await _reuse_from(input.org, input.embed_reuse_from)
     )
-    _require_forge(input.forge or "", src.repo, src.git_remote)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
+    _require_forge(input.forge or "", remote)
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")

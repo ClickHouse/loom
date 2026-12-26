@@ -664,7 +664,7 @@ def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None,
         operator = [c for c in members if c.source == "config"]
         candidates = [c for c in operator or members if is_trunk(c)]
         if not operator:
-            candidates = _first_registered([c for c in candidates if c.trunk] or candidates)
+            candidates = [c for c in candidates if c.trunk] or _first_registered(candidates)
     if len(candidates) == 1:
         return candidates[0], False
     return None, len(candidates) > 1

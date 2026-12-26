@@ -22441,6 +22441,11 @@ fn code_repo_update() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo.update:applies_next_pass"
     );
+    assert_eq!(
+        encoded["refresh_pending"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.repo.update:refresh_pending"
+    );
 }
 #[test]
 fn code_repo_remove() {

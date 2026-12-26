@@ -34,7 +34,6 @@ from server.code.domain.index.repos import (
     INDEXER_VALUES,
     WHOLE_TREE,
     RepoConfig,
-    page_namespaces,
     registry_repos,
     registry_unread,
     replace_registry_orgs,
@@ -366,15 +365,6 @@ async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
         return False
 
 
-def keep_written(cfg: RepoConfig) -> None:
-    """Serve `cfg`, an entry this process has just written, in place of the snapshot's
-    entry of its namespace: for a write whose registry read after it failed."""
-    held = [
-        cfg if (c.org, c.namespace) == (cfg.org, cfg.namespace) else c for c in registry_repos()
-    ]
-    set_registry_repos(held, page_namespaces())
-
-
 # What a command says when it needs the registry and its read failed.
 REGISTRY_UNREAD_MESSAGE = "the self-service repository registry could not be read; retry"
 
@@ -695,9 +685,10 @@ async def upsert_access(
 ) -> None:
     """A maintainer's access row for `cfg`'s namespace: a new version of the registry
     row carrying the chosen classification and join policy, and `inherits_trunk_access`
-    where given (None keeps the row's). `current` is the row `live_row` read under the
+    where given (None keeps the row's). A restriction turns `org_readable` off, so a later
+    way back to standard does not bring it back. `current` is the row `live_row` read under the
     caller's account claim. It is copied whole (every column, including ones added by
-    later migrations) with only those fields, `created_by` and the stamps changed, so a
+    later migrations) with only these fields, `created_by` and the stamps changed, so a
     member's add stays one. An operator entry with no active row gets an access row built
     from the repository as configured, which `_with_registry` lets win over the entry.
     Under the Postgres authority a current row is changed in place, so a column written
@@ -714,6 +705,8 @@ async def upsert_access(
     }
     if inherits_trunk_access is not None:
         access["inherits_trunk_access"] = inherits_trunk_access
+    # The Postgres statement of `change_access` turns it off itself.
+    reach = {"org_readable": 0} if classification == "restricted" else {}
     if current and pg.enabled():
         # Before governed_write records a narrowing that never commits.
         pg_code_repos.refuse_access(
@@ -727,7 +720,7 @@ async def upsert_access(
             "loom.code_repos",
             [current],
             lambda: pg_code_repos.change_access(cfg.org, cfg.namespace, **access),
-            sets=access,
+            sets=access | reach,
         )
         if changed:
             return
@@ -749,7 +742,7 @@ async def upsert_access(
             "created_at": now,
             "row_kind": "access",
         }
-    row.update({**access, "active": True, "updated_at": now, "version": time.time_ns()})
+    row.update({**access, **reach, "active": True, "updated_at": now, "version": time.time_ns()})
     await repo.insert_code_repo_row(row)
 
 

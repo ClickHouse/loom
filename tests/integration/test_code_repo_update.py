@@ -1,8 +1,9 @@
 """Per-repository settings on the live registry of the authority the run is configured for
 (ClickHouse, or the Postgres head under LOOM_STORAGE_AUTHORITY): an add stores the fields
-only the configuration set (further branches, PR-heads switch, trunk mark and vector source among them), `code.repo.update` changes them in place
-and reseals a rotated token, refuses what the compiler tiers index, and a write over a row
-that changed since it was read writes nothing."""
+only the configuration set (further branches, PR-heads switch, trunk mark and vector source
+among them), `code.repo.update` changes them in place and reseals a rotated token, refuses
+what the compiler tiers index, a write over a row that changed since it was read writes
+nothing, and a restriction turns `org_readable` off."""
 
 from __future__ import annotations
 
@@ -579,6 +580,51 @@ async def test_a_change_postgres_cannot_store_records_nothing_in_the_journal(
     assert recorded == []
     now = await store.code_repo_row(org, added.namespace)
     assert now is not None and now["org_readable"] and int(now["version"]) == int(read["version"])
+
+
+async def test_restricting_an_entry_turns_org_readable_off_for_good(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standard to restricted and back. Fails where the row keeps `org_readable` while it is
+    restricted, so the whole org reads the index again after the way back, or where the
+    journal does not hold that it was turned off."""
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+    from server.core import governance_journal
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main", org_readable=True)
+    )
+    recorded: list[Any] = []
+
+    async def record(changes: Any, **_: Any) -> None:
+        recorded.extend(changes)
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: object())
+    monkeypatch.setattr(governance_journal, "record", record)
+    cfg = repo_for_namespace(org, added.namespace)
+    assert cfg is not None and cfg.org_readable
+    for classification, policy in (("restricted", "approval"), ("standard", "open")):
+        await reg.upsert_access(
+            cfg,
+            classification=classification,
+            join_policy=policy,
+            created_by="ops@x",
+            current=await reg.live_row(cfg),
+        )
+        row = await CodeRepo().code_repo_row(org, added.namespace)
+        assert row is not None and (row["classification"], row["org_readable"]) == (
+            classification,
+            0,
+        )
+    await reg.refresh_db_repos(force=True)
+    back = repo_for_namespace(org, added.namespace)
+    assert back is not None and not back.org_readable
+    assert ["org_readable" in str(c.body) for c in recorded].count(True) == 1, recorded
 
 
 async def test_an_add_over_a_removed_entry_keeps_none_of_its_settings(admin_of: str) -> None:

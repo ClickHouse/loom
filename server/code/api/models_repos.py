@@ -430,7 +430,8 @@ class CodeRepoAddInput(BaseModel):
     forge: _Forge = ""
     # Namespaces this repository's code calls into (a vendored submodule indexed as its own
     # entry): a definition missing here is looked for there, under the caller's own
-    # authorization. Blank entries are dropped.
+    # authorization. Blank entries and repeats are dropped; more than the deployment's
+    # fan-out cap are refused, since one lookup reads no more.
     depends_on: list[str] = Field(default_factory=list, fail_fast=True)
     # Further compiler tiers over the same tree, beside `scip_producer`.
     scip_extra_producers: list[_Producer] = Field(default_factory=list, fail_fast=True)
@@ -639,6 +640,9 @@ class CodeRepoUpdateOutput(BaseModel):
     applies_next_pass: list[str] = Field(default_factory=list)
     # Seconds within which every process re-reads the entry.
     effective_within_s: int
+    # The fields are stored, but the registry could not be read after: the process that
+    # answered serves the entry as before until its next read.
+    refresh_pending: bool = False
 
 
 class CodeRepoSetAccessInput(BaseModel):

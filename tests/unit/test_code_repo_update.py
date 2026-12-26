@@ -668,36 +668,117 @@ async def test_a_forge_the_remote_is_not_read_by_is_refused(
     assert (rows, written) == (([source] * 2, [source]) if source else ([], []))
 
 
-async def test_an_update_serves_what_it_wrote_when_the_registry_cannot_be_read_after(
+async def test_an_update_whose_registry_read_fails_says_the_refresh_is_pending(
     plane: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The reviewer's repro: the write lands and the read after it fails. Fails where the
-    answer says a field applies at once and this process still serves the entry as before."""
+    """The write lands and the read after it fails. Fails where the answer does not say so, or
+    where the entry this process serves is replaced by what the update read, which an update
+    made meanwhile may have overtaken."""
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo
     from tests.unit.principals import acting_as
 
     await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
     stored = dict(_registered(plane)[0])
-    rows = CodeRepo.registry_rows
 
     async def _live(_cfg: Any, _ch: Any) -> dict[str, Any]:
         return stored
 
-    async def _unread(_self: Any) -> list[dict[str, Any]]:
-        raise TimeoutError("no answer")
+    async def _written(_self: Any, _row: Any, _changes: Any) -> bool:
+        return True
 
-    async def _write(_self: Any, _row: Any, _changes: Any) -> bool:
-        monkeypatch.setattr(CodeRepo, "registry_rows", _unread)
+    monkeypatch.setattr(reg, "live_row", _live)
+    monkeypatch.setattr(CodeRepo, "change_code_repo_fields", _written)
+    call = CodeRepoUpdateInput(org=ORG, namespace="code-widgets", depends_on=["code-lib"])
+    with acting_as(_platform_admin()):
+        assert not (await admin.handle_code_repo_update(call)).refresh_pending
+        served = repo_for_namespace(ORG, "code-widgets")
+
+        async def _unread(_self: Any) -> list[dict[str, Any]]:
+            raise TimeoutError("no answer")
+
+        async def _lost(_self: Any, _row: Any, _changes: Any) -> bool:
+            monkeypatch.setattr(CodeRepo, "registry_rows", _unread)
+            return True
+
+        monkeypatch.setattr(CodeRepo, "change_code_repo_fields", _lost)
+        out = await admin.handle_code_repo_update(call)
+    assert out.refresh_pending and out.changed == ["depends_on"]
+    assert repo_for_namespace(ORG, "code-widgets") == served
+
+
+async def test_two_marked_trunks_are_several_whenever_they_were_registered() -> None:
+    """Fails where the time of registration chooses between two marks."""
+    from datetime import datetime
+
+    from server.code.domain.index.repos import RepoConfig, _repository_trunk
+
+    def marked(branch: str, day: int) -> Any:
+        return RepoConfig(
+            org=ORG,
+            namespace=f"code-widgets-{branch}",
+            repo="acme/widgets",
+            git_dir="",
+            git_remote="",
+            git_branch=branch,
+            path_prefixes=("",),
+            github_token="",
+            source="registry",
+            trunk=True,
+            created_at=datetime(2026, 1, day),
+        )
+
+    for day in (1, 2):
+        assert _repository_trunk([marked("dev", 1), marked("staging", day)]) == (None, True)
+
+
+async def test_a_dependency_list_the_reader_refuses_is_refused(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A symbol's miss reads at most `fanout_cap` dependencies and answers none of a longer
+    list. Fails where an add, a branch add or an update stores one, or counts a name twice."""
+    from server.code.app.search_fanout import fanout_cap
+    from server.code.store.index import CodeRepo
+    from tests.unit.principals import acting_as
+
+    most = [f"code-lib-{i}" for i in range(fanout_cap())]
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    stored = dict(_registered(plane)[0])
+    plane.ch.heads["code-widgets"] = "a" * 40
+    written: list[Any] = []
+
+    async def _live(_cfg: Any, _ch: Any = None) -> dict[str, Any]:
+        return stored
+
+    async def _write(_self: Any, _row: Any, changes: Any) -> bool:
+        written.append(changes["depends_on"])
         return True
 
     monkeypatch.setattr(reg, "live_row", _live)
     monkeypatch.setattr(CodeRepo, "change_code_repo_fields", _write)
+
+    async def _each(deps: list[str]) -> None:
+        for branch, call in (("dev", CodeRepoAddInput), ("next", CodeRepoAddBranchInput)):
+            at = {"repo": "acme/widgets"} if branch == "dev" else {"namespace": "code-widgets"}
+            await _asked(call(org=ORG, branch=branch, depends_on=deps, **at), deps)
+        await _asked(CodeRepoUpdateInput(org=ORG, namespace="code-widgets", depends_on=deps), deps)
+
+    async def _asked(input: Any, deps: list[str]) -> None:
+        handler: Any = {
+            CodeRepoAddInput: admin.handle_code_repo_add,
+            CodeRepoAddBranchInput: admin.handle_code_repo_add_branch,
+            CodeRepoUpdateInput: admin.handle_code_repo_update,
+        }[type(input)]
+        if len(set(deps)) <= len(most):
+            await handler(input)
+            return
+        with pytest.raises(ValidationError, match="depends_on: .* exceed"):
+            await handler(input)
+
     with acting_as(_platform_admin()):
-        out = await admin.handle_code_repo_update(
-            CodeRepoUpdateInput(org=ORG, namespace="code-widgets", depends_on=["code-lib"])
-        )
-    assert CodeRepo.registry_rows is not rows and out.applies_at_once == ["depends_on"]
-    served = repo_for_namespace(ORG, "code-widgets")
-    assert served is not None and served.depends_on == ("code-lib",)
+        await _each([*most, "code-lib-more"])
+        assert len(_registered(plane)) == 1 and written == []
+        await _each([*most, *most])
+    assert [r["depends_on"] for r in _registered(plane)[1:]] == [most, most] and written == [most]
