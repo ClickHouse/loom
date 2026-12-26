@@ -112,16 +112,20 @@ export function qualifyFinished(
   return !!ran && ran !== before?.qualification?.ran_at;
 }
 
-/** Whether a report of the revision `digest` landed between two reads. A report of
- *  another digest, or no revision, never counts. */
+/** Whether a report of the revision `digest` landed since its request: `after` shows that
+ *  revision with a report that ran no earlier than the request it holds, and that `before`
+ *  did not show. The server keeps a revision's last report through a request for another
+ *  one, so a report older than the request is an earlier request's. A report of another
+ *  digest, or no revision, never counts. */
 export function revisionQualified(
   before: ContractView | null | undefined,
   after: ContractView | null | undefined,
   digest: string,
 ): boolean {
   const rev = after?.revision;
-  const ran = rev?.spec_digest === digest ? rev.qualification?.ran_at : undefined;
-  if (!ran) return false;
+  if (rev?.spec_digest !== digest) return false;
+  const ran = rev.qualification?.ran_at;
+  if (!ran || Date.parse(ran) < Date.parse(rev.requested_at)) return false;
   const earlier = before?.revision?.spec_digest === digest ? before.revision.qualification?.ran_at : undefined;
   return ran !== earlier;
 }

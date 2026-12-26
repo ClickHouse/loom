@@ -30,7 +30,8 @@ import { Loading, Summary } from "../components/ui";
 import { ListPager } from "../components/ui/ListPager";
 import { ListState } from "../components/ui/ListState";
 import { Modal } from "../components/ui/Modal";
-import { humanizeError } from "../lib/errorWords";
+import { wordLabels } from "../lib/catalogCard";
+import { humanizeError, refusalLine } from "../lib/errorWords";
 import { andList, listTimeTitle } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { NotAppliedError, requireApplied } from "../lib/notApplied";
@@ -488,7 +489,8 @@ const TRANSPORT_WORDS: Readonly<Record<string, string>> = { http: "HTTP", mcp: "
 
 /** What a profile's spec is proven to do, from the newest qualification report of its
  *  digest on a source of this collection: its computed ceiling, each data set's ceiling and
- *  declared words, the upstream API version and transport, and when the report ran. */
+ *  declared words (labelled as the Contract section labels them), the upstream API version
+ *  and transport, and when the report ran. */
 function SpecLines({ spec }: { spec: WorkerSpecSummary | null | undefined }) {
   if (spec === undefined)
     return <p className="m-0 text-xs text-text-muted">Spec details: not reported by this server.</p>;
@@ -505,7 +507,7 @@ function SpecLines({ spec }: { spec: WorkerSpecSummary | null | undefined }) {
       <ul aria-label="Data sets" className="m-0 list-none space-y-0.5 p-0">
         {spec.data_sets.map((set) => (
           <li key={set.name}>
-            {set.name}: {set.ceiling} (words: {set.declared_words.join(", ") || "none"})
+            {set.name}: {set.ceiling} (words: {wordLabels(set.declared_words).join(", ") || "none"})
           </li>
         ))}
       </ul>
@@ -545,7 +547,7 @@ function RevisionRequest({
     } catch (e) {
       if (!mounted.current) return;
       setBusy(false);
-      setFailure({ words: humanizeError(e), notApplied: e instanceof NotAppliedError });
+      setFailure({ words: refusalLine(e), notApplied: e instanceof NotAppliedError });
       return;
     }
     if (mounted.current) source.onRequested(row.profile_digest);
@@ -555,7 +557,11 @@ function RevisionRequest({
       <Button type="secondary" htmlType="button" loading={busy} disabled={busy} onClick={ask}>
         Qualify as a revision of {source.name}
       </Button>
-      {failure && <p className={`m-0 ${failure.notApplied ? "text-warn" : "text-danger"}`}>{failure.words}</p>}
+      {failure && (
+        <p role="alert" className={`m-0 ${failure.notApplied ? "text-warn" : "text-danger"}`}>
+          {failure.words}
+        </p>
+      )}
     </div>
   );
 }

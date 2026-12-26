@@ -6,12 +6,12 @@ import { type AssignmentSaved, assignSource } from "../../api/knowledgeSources";
 import { CopyButton } from "../../components/CopyButton";
 import { MetaList, MetaRow, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { humanizeError } from "../../lib/errorWords";
+import { refusalLine } from "../../lib/errorWords";
 import { listTimeTitle } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
 import { heldAssignment, type KnowledgeSourceDetail } from "../../lib/knowledgeSources";
 import { linkPatternLine, qualificationLine, revisionRefusalLine } from "../../lib/sourceContract";
-import { type Refusal, type Wait, WaitControls, WordsTable } from "./ContractParts";
+import { type Refusal, RefusalLine, type Wait, WaitControls, WordsTable } from "./ContractParts";
 
 const WorkerProfilesDialog = lazy(() =>
   import("../WorkerProfilesDialog").then((m) => ({ default: m.WorkerProfilesDialog })),
@@ -25,8 +25,14 @@ export const KEEPS_SYNCING = "This source keeps syncing with the spec approved b
 export const APPROVABLE = "Approvable: Qualify passed under this digest.";
 export const NOT_HELD =
   "Only the account that assigned this source (a person or a worker token) can approve a revision: it sends the assignment again with this digest.";
-/** The command that approves the revision `digest`, shown under NOT_HELD. */
-const approveCommand = (digest: string) => `loom knowledge source assign --profile-digest ${digest}`;
+/** The command that approves the revision `digest` of the source `name`, shown under
+ *  NOT_HELD. `assign` takes the whole assignment again, so the rest of it goes with it. */
+const approveCommand = (scope: Scope, name: string, digest: string) =>
+  `loom knowledge source assign --namespace ${scope.namespace} --name ${name} --profile-digest ${digest}, with the source's other assignment flags as assigned`;
+/** Why Worker profiles… is unavailable while a qualification wait runs. It stays focusable
+ *  (`Unavailable`), since its dialog hands the focus back to it when a request starts the
+ *  wait. */
+const WAITING = "Wait for the qualification that is running.";
 const CHECKING = "Checking the new spec against this source…";
 
 /** The digest as a person reads it: its first 12 hex digits. Every request sends it whole. */
@@ -105,7 +111,7 @@ export function Revision({
       if (!mounted.current) return;
       setApproving(false);
       toggle(false);
-      setFailure(humanizeError(e));
+      setFailure(refusalLine(e));
       // The refusal's line then matches what the server holds.
       onReread();
       return;
@@ -179,7 +185,10 @@ export function Revision({
               </div>
             </fieldset>
           ) : (
-            <Unavailable reason={reason} tip={rev.approvable && !held ? approveCommand(rev.spec_digest) : undefined}>
+            <Unavailable
+              reason={reason}
+              tip={rev.approvable && !held ? approveCommand(scope, name, rev.spec_digest) : undefined}
+            >
               <Button
                 ref={approveRef}
                 type="secondary"
@@ -194,7 +203,7 @@ export function Revision({
               </Button>
             </Unavailable>
           )}
-          {failure && <p className="m-0 text-danger">{failure}</p>}
+          {failure && <RefusalLine words={failure} />}
         </>
       ) : (
         <p className="m-0 text-text-muted">{NO_REVISION}</p>
@@ -209,11 +218,13 @@ export function Revision({
         />
       )}
       {refusal && refusal.digest !== rev?.spec_digest && (
-        <p className={`m-0 ${refusal.notApplied ? "text-warn" : "text-danger"}`}>{refusal.words}</p>
+        <RefusalLine words={refusal.words} notApplied={refusal.notApplied} />
       )}
-      <Button type="empty" htmlType="button" disabled={busy} onClick={() => setProfilesOpen(true)}>
-        Worker profiles…
-      </Button>
+      <Unavailable reason={busy ? WAITING : null}>
+        <Button type="empty" htmlType="button" onClick={() => setProfilesOpen(true)}>
+          Worker profiles…
+        </Button>
+      </Unavailable>
       {profilesOpen && (
         <Suspense fallback={null}>
           <WorkerProfilesDialog

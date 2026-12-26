@@ -2306,15 +2306,18 @@ approved. The source keeps syncing under the approved spec until the revision is
   source. Every mounted profile with another digest offers **Qualify as a revision** of
   the source, which records the first request (`sync_now` with `qualify` and
   `profile_digest`). The panel then waits for that digest's report as Qualify does.
-- **Qualify the revision** asks again and waits for a newer report of that digest.
+- **Qualify the revision** asks again and waits for a report of that digest that ran
+  after the request: the server keeps a revision's last report while another revision is
+  asked for, so an earlier report does not end the wait.
 - **Approve…** asks first, with the whole digest, then sends
   `knowledge.source.worker_assign` with the source's assignment unchanged but for
   `profile_digest`. It is offered only while the revision is approvable and to the account
   that assigned the source, the only caller `knowledge.source.inspect` answers the
   assignment to; otherwise it says why: `revision_unqualified`, `link_pattern_failed` or
-  `rung_unproven` in words, or who can approve, with the command that approves the
-  revision's digest. A refusal the server answers anyway shows the server's words, and the
-  section reads the source again. When the source was removed since the read, the
+  `rung_unproven` in words, or who can approve, with the `assign` command that approves
+  the revision's digest, which also carries the source's other assignment flags. A refusal
+  the server answers anyway shows the server's words, and the section reads the source
+  again. When the source was removed since the read, the
   assignment adds it again under a new id, and the section says so.
 
 From a terminal, `loom knowledge source sync-now --qualify --profile-digest <sha256>`

@@ -19,10 +19,11 @@ type Scope = Pick<Identity, "org" | "namespace">;
 /** The most pages one read follows: a longer catalogue is listed with `loom sources catalog`. */
 export const CATALOG_MAX_PAGES = 20; // not a setting: the default reply budget reads a namespace in one page
 
-/** Every part of a card a read can name in `fields`, as the server lists them
- *  (tests/unit/test_frontend_card_mirrors.py). A read that names none leaves `contract`
- *  out, since it repeats the mode, words and data sets. */
-export const CATALOG_FIELDS = [
+/** The parts of a card the Catalogue shows, which its read names in `fields`: every part
+ *  the server lists but `progress`, which reads every namespace's pass records and no card
+ *  shows (tests/unit/test_frontend_card_mirrors.py). A read that names none leaves
+ *  `contract` out, since it repeats the mode, words and data sets. */
+export const CARD_FIELDS = [
   "items",
   "mode",
   "capabilities",
@@ -34,7 +35,6 @@ export const CATALOG_FIELDS = [
   "rate",
   "cost_30d",
   "contract",
-  "progress",
   "probe",
   "mode_advice",
 ] as const;
@@ -449,14 +449,14 @@ async function pages(
   return { pages: read, cut: typeof cursor === "string" && !!cursor };
 }
 
-/** The namespace's whole catalogue, each card complete with its contract, whose link
- *  pattern the Catalogue shows beside the words. `lint` asks for the findings, which the
- *  server answers a namespace admin alone. */
+/** The namespace's whole catalogue, each card with every part the Catalogue shows, its
+ *  contract included, whose link pattern the Catalogue shows beside the words. `lint` asks
+ *  for the findings, which the server answers a namespace admin alone. */
 export function readCatalog(
   scope: Scope,
   opts: { lint: boolean; signal?: AbortSignal },
 ): Promise<{ pages: KnowledgeCatalogOutput[]; cut: boolean }> {
-  return pages({ org: scope.org, namespace: scope.namespace, fields: CATALOG_FIELDS, lint: opts.lint }, opts.signal);
+  return pages({ org: scope.org, namespace: scope.namespace, fields: CARD_FIELDS, lint: opts.lint }, opts.signal);
 }
 
 /** One source's items as its card serves them, in server order, for the Edit card dialog.

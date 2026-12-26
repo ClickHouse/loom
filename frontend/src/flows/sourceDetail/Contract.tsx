@@ -5,7 +5,7 @@ import { ModeAdvicePanel } from "../../components/ModeAdvicePanel";
 import { UnreadLine } from "../../components/ReadFailure";
 import { MetaList, MetaRow } from "../../components/ui";
 import { wordRows } from "../../lib/catalogCard";
-import { humanizeError } from "../../lib/errorWords";
+import { refusalLine } from "../../lib/errorWords";
 import { listTimeTitle } from "../../lib/format";
 import { useAbortableEffect, useMounted, useVisiblePoll } from "../../lib/hooks";
 import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
@@ -157,7 +157,7 @@ export function Contract({
     } catch (e) {
       if (!mounted.current) return;
       setWait(null);
-      setRefusal({ digest, words: humanizeError(e), notApplied: e instanceof NotAppliedError });
+      setRefusal({ digest, words: refusalLine(e), notApplied: e instanceof NotAppliedError });
       return;
     }
     if (mounted.current) follow(digest);
@@ -193,13 +193,7 @@ export function Contract({
             onChanged={onChanged}
           />
           {contract.deletion_lag_action && (
-            <DeletionAction
-              key={contract.deletion_lag_action}
-              scope={scope}
-              name={name}
-              action={contract.deletion_lag_action}
-              onChanged={onChanged}
-            />
+            <DeletionAction scope={scope} name={name} action={contract.deletion_lag_action} onChanged={onChanged} />
           )}
           <Qualification
             contract={contract}

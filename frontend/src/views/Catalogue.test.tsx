@@ -7,7 +7,7 @@
 // pages are the server-written answers of catalog.fixture.json.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CATALOG_FIELDS, type CatalogCard, type KnowledgeCatalogOutput } from "../api/catalog";
+import { CARD_FIELDS, type CatalogCard, type KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
@@ -34,8 +34,8 @@ const COMPOSITE: CatalogCard = fixture.composite;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
 const WAIT = { timeout: 5000 };
-// Every part of a card, the contract included: what each read of the tab names.
-const ALL = [...CATALOG_FIELDS];
+// Every part a card shows, the contract included: what each read of the tab names.
+const ALL = [...CARD_FIELDS];
 
 // Each call's answer in order; the last answers every later call. An applied move's update
 // is taken as sent.

@@ -781,8 +781,9 @@ describe("the Worker profiles dialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  // Fails when a profile's proven ceiling, a data set's words, the API version or when its
-  // report ran is not shown, or a server that sends no spec reads as a spec with no report.
+  // Fails when a profile's proven ceiling, a data set's words (labelled and ordered as the
+  // Contract section prints them), the API version or when its report ran is not shown, or
+  // a server that sends no spec reads as a spec with no report.
   it("says what each profile's spec is proven to do, as the server reports it", async () => {
     api.listWorkerProfiles.mockResolvedValue(
       page([
@@ -791,7 +792,9 @@ describe("the Worker profiles dialog", () => {
             api_version: "2024-06",
             transport: "http",
             ceiling: "rolling",
-            data_sets: [{ name: "documents", declared_words: ["listing", "list_changes"], ceiling: "rolling" }],
+            data_sets: [
+              { name: "documents", declared_words: ["list_changes", "custom_word", "listing"], ceiling: "rolling" },
+            ],
             qualified_at: "2026-12-01T09:30:00Z",
           },
         }),
@@ -803,7 +806,7 @@ describe("the Worker profiles dialog", () => {
     const reported = await row("a1");
     expect(reported).toHaveTextContent("Computed ceiling: rolling");
     expect(within(reported).getByRole("list", { name: "Data sets" })).toHaveTextContent(
-      "documents: rolling (words: listing, list_changes)",
+      "documents: rolling (words: Listing, List changes, custom_word)",
     );
     expect(reported).toHaveTextContent("API version 2024-06 over HTTP");
     expect(reported).toHaveTextContent(`Qualified ${listTimeTitle("2026-12-01T09:30:00Z")}`);
@@ -844,8 +847,8 @@ describe("the Worker profiles dialog", () => {
       await waitFor(() => expect(source.onRequested).toHaveBeenCalledExactlyOnceWith(digest("b2")));
     });
 
-    // Fails when a refusal is not shown on its profile, or a request a server did not apply
-    // is waited on.
+    // Fails when a refusal is not shown on its profile in the server's words, or goes
+    // unannounced, or a request a server did not apply is waited on.
     it("shows a refusal or an unapplied digest on the profile, and hands nothing on", async () => {
       api.listWorkerProfiles.mockResolvedValue(page([profile("b2")]));
       api.requestQualification.mockRejectedValueOnce(
@@ -860,9 +863,9 @@ describe("the Worker profiles dialog", () => {
       openFor(source);
       const other = await row("b2");
       await userEvent.click(within(other).getByRole("button", { name: QUALIFY }));
-      expect(
-        await within(other).findByText(/Only a source assigned to a worker subject is qualified\.$/),
-      ).toBeInTheDocument();
+      expect(await within(other).findByRole("alert")).toHaveTextContent(
+        /^Only a source assigned to a worker subject is qualified\.$/,
+      );
       api.requestQualification.mockResolvedValueOnce({
         name: "tracker",
         enabled: true,
