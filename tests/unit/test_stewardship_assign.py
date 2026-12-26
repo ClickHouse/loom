@@ -72,7 +72,10 @@ def _label_head(
     `label_heads_by_identity_keys` reads it: its identity, version and label columns,
     and its deletion with `include_tombstoned`, never its value."""
     fields = _LABEL_HEAD + (("tombstoned_at",) if include_tombstoned else ())
-    return dict(zip(_IDENTITY, key, strict=True)) | {c: row.get(c) for c in fields}
+    values = dict(zip(_IDENTITY, key, strict=True)) | {c: row.get(c) for c in fields}
+    if include_tombstoned:
+        values["expired"] = row.get("expired", False)
+    return values
 
 
 class _World:
@@ -940,6 +943,9 @@ class Postgres:
     def _row(self) -> dict[str, Any]:
         return {
             "memory_key": self.key,
+            "namespace": next(
+                (k[1] for k, h in self.heads.items() if h["version"] == self.published), NS
+            ),
             "id": "00000000-0000-0000-0000-0000000000a1",
             "version": self.published,
             "sensitivity": "low",

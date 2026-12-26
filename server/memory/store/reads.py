@@ -1048,7 +1048,8 @@ async def label_heads_by_identity_keys(
     the identity, `version`, `input_namespaces`, `label_set_id` and `reach_removed`, no
     value. With `include_tombstoned` the head is the newest row, a deleted one included,
     and carries `tombstoned_at` too: a datetime under ClickHouse and the stored text under
-    Postgres, so a caller tests only whether it is None. Keyed by the six-tuple; a key
+    Postgres, which also returns an expiry flag for the publication check.
+    A caller tests only whether the deletion time is None. Keyed by the six-tuple; a key
     with no such head is absent. Under Postgres, the authority's heads. The heads pick
     the version a write revises and the label it keeps, so each statement is a decision
     statement."""
@@ -3380,11 +3381,15 @@ async def identity_tally(
 
 # A memory row within its namespace: (agent, user_id, session_id, memory_key).
 RowKey = tuple[str, str, str, str]
-# One revision of a row: its RowKey and version.
-RevisionKey = tuple[str, str, str, str, int]
+# Copies can share the same key and version.
+RevisionKey = tuple[RowKey, str, str, int, bool]
 
 
-_REVISION_LABELS = ("namespace", "input_namespaces", "label_set_id", "reach_removed")
+_REVISION_LABELS = ("input_namespaces", "label_set_id", "reach_removed")
+
+
+def _revision_expiry(include_expired: bool) -> str:
+    return "" if include_expired else " AND (expires_at IS NULL OR expires_at > now())"
 
 
 def _revision_order(label: LabelScope) -> str:
@@ -3405,6 +3410,7 @@ async def live_revisions(
     hash_max_bytes: int,
     ch: _CHClient | None = None,
     noted: bool = False,
+    include_expired: bool = True,
 ) -> list[dict[str, Any]]:
     """The live heads of the rows named by `memory_ids` or by full identity
     (agent, user_id, session_id, memory_key), with the identifiers a citation needs
@@ -3414,9 +3420,10 @@ async def live_revisions(
     high-sensitivity row gets none: a short secret's hash can be guessed, and these
     reports are unaudited reads, so it is left out as
     memory.list leaves it out. `hash_withheld` says which rule left a hash out: 'high',
-    'size', or '' for a row that is hashed. Under Postgres a citation must match
+    'size', or '' for a row that is hashed. A citation must match
     the live head a read by key selects within both scopes, including a row in a
     readable shadow. Its id, version and redaction state must still agree.
+    Review excludes expired rows before choosing the head. Findings can cite them.
     With `noted`, note the served head's label for an audit that names this key."""
     if not memory_ids and not identities:
         return []
@@ -3424,7 +3431,8 @@ async def live_revisions(
     label = await label_scope.scope(org, [namespace])
     # Under Postgres the authority picks the winner after this read.
     # Allow a candidate under each readable name until then.
-    copies = len(label_scope.read_names(label)) if pg.enabled() else 1
+    names = len(label_scope.read_names(label))
+    copies = names if pg.enabled() else 1
     params: dict[str, Any] = {"org": org, "cap": (len(memory_ids) + len(identities)) * copies}
     labels = ", " + ", ".join(_REVISION_LABELS) if noted and not pg.enabled() else ""
     in_label = label_scope.namespaces_sql(label, params)
@@ -3432,9 +3440,21 @@ async def live_revisions(
     # list, a server that does not fold it away cannot prune the other branch by the
     # sorting key or the memory_id index, and reads the whole namespace.
     named: list[str] = []
+    visible = f"org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL"
+    visible += _revision_expiry(include_expired) + scope_and(scope, params)
+    by_copy = memory_ids and names > 1 and not pg.enabled()
     if memory_ids:
         params["ids"] = list(memory_ids)
-        named.append("memory_id IN {ids:Array(UUID)}")
+        by_id = "memory_id IN {ids:Array(UUID)}"
+        if by_copy:
+            # Locate the keys before selecting the winner. A requested id
+            # alone could otherwise force a losing copy to win.
+            by_id = (
+                "(agent, user_id, session_id, memory_key) IN ("
+                "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
+                f"WHERE {visible} AND {by_id})"
+            )
+        named.append(by_id)
     if identities:
         params["identities"] = list(identities)
         named.append(
@@ -3445,18 +3465,19 @@ async def live_revisions(
     # column in WHERE.
     rows = await ch.query_all(
         f"""
-        SELECT memory_key, toString(memory_id) AS id, version, sensitivity, value_len,
+        SELECT namespace, memory_key, toString(memory_id) AS id, version, sensitivity, value_len,
                redacted_at IS NOT NULL AS redacted,
                agent, user_id, session_id, memory_type, source_class, updated_at, status{labels}
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL
-          AND ({" OR ".join(named)})
-          {scope_and(scope, params)}
+        WHERE {visible} AND ({" OR ".join(named)})
         {"" if pg.enabled() else _revision_order(label)}
         LIMIT {{cap:UInt32}}
         """,
         params=params,
     )
+    if by_copy:
+        ids, keys = set(memory_ids), set(identities)
+        rows = [r for r in rows if r["id"] in ids or _row_key(r) in keys]
     heads = None
     if pg.enabled() and rows:
         heads = await pg_memory.served_key_heads(
@@ -3465,14 +3486,16 @@ async def live_revisions(
             label=label,
             scope=scope,
             include_tombstoned=False,
+            include_expired=include_expired,
         )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
     # 0 cites no hash; otherwise every row but a high one or one over the bound.
     for r in rows:
         r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)
     hashable = [r for r in rows if not r["hash_withheld"]]
-    hashes = await _served_hashes(org, namespace, hashable, hash_max_bytes, ch, heads)
+    hashes = await _served_hashes(org, label, hashable, hash_max_bytes, ch, heads, include_expired)
     for r in rows:
+        r["content_sha256"] = hashes.get(_revision_key(r), "")
         r["memory_id"] = r.pop("id")
         if noted:
             if heads is not None:
@@ -3481,8 +3504,7 @@ async def live_revisions(
                 audit_label.note({**r, "org": org})
                 for column in _REVISION_LABELS:
                     del r[column]
-        del r["sensitivity"], r["value_len"], r["redacted"]
-        r["content_sha256"] = hashes.get(_revision_key(r), "")
+        del r["namespace"], r["sensitivity"], r["value_len"], r["redacted"]
     return rows
 
 
@@ -3499,7 +3521,7 @@ def _row_key(r: dict[str, Any]) -> RowKey:
 
 
 def _revision_key(r: dict[str, Any]) -> RevisionKey:
-    return (*_row_key(r), r["version"])
+    return (_row_key(r), r["namespace"], str(r["id"]), int(r["version"]), bool(r["redacted"]))
 
 
 def _served(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
@@ -3507,6 +3529,7 @@ def _served(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
     return (
         head is not None
         and head.get("tombstoned_at") is None
+        and head["namespace"] == r["namespace"]
         and str(head["memory_id"]) == str(r["id"])
         and int(head["version"]) == int(r["version"])
         and (head.get("redacted_at") is not None) == bool(r["redacted"])
@@ -3515,13 +3538,14 @@ def _served(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
 
 async def _served_hashes(
     org: str,
-    namespace: str,
+    label: LabelScope,
     revisions: list[dict[str, Any]],
     max_bytes: int,
     ch: _CHClient,
     heads: dict[RowKey, dict[str, Any]] | None,
+    include_expired: bool,
 ) -> dict[RevisionKey, str]:
-    """The hash memory.get serves for each revision, by its row key and version: the hash
+    """The hash memory.get serves for each exact copy of a revision: the hash
     of the value it serves, not the stored column, which can differ for an object (the
     JSON column drops a null field). The value is read by each row's whole sorting key
     (the primary index prunes to their granules), hashed here and never returned. Under
@@ -3541,17 +3565,22 @@ async def _served_hashes(
         }
     keys = [_row_key(r) for r in revisions]
     params: dict[str, Any] = {"org": org, "keys": keys, "cap": len(keys), "max": max_bytes}
-    label = await label_scope.scope(org, [namespace])
     in_label = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL
-          AND (agent, user_id, session_id, memory_key)
-              IN {{keys:Array(Tuple(String, String, String, String))}}
-          AND value_len <= {{max:UInt32}}
-        {_revision_order(label)}
+        SELECT namespace, agent, user_id, session_id, memory_key, version, id, redacted, value
+        FROM (
+            SELECT namespace, agent, user_id, session_id, memory_key, version,
+                   toString(memory_id) AS id, redacted_at IS NOT NULL AS redacted,
+                   sensitivity, value_len, {SERVED_VALUE} AS value
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL
+              {_revision_expiry(include_expired)}
+              AND (agent, user_id, session_id, memory_key)
+                  IN {{keys:Array(Tuple(String, String, String, String))}}
+            {_revision_order(label)}
+        )
+        WHERE sensitivity != 'high' AND value_len <= {{max:UInt32}}
         LIMIT {{cap:UInt32}}
         """,
         params=params,

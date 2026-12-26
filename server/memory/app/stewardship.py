@@ -283,6 +283,7 @@ async def _heads_once(
         memory_ids=[],
         identities=[(agent, "-", "-", key) for agent, key in targets],
         hash_max_bytes=rules.REVIEWED_VALUE_MAX_BYTES,
+        include_expired=False,
         noted=held is not None,
     )
     by_target = {(str(r["agent"]), str(r["memory_key"])): r for r in rows}
@@ -310,7 +311,8 @@ async def _unserved(
     the scope does not admit its newest deleted one: a tombstone carries the label of
     the row it replaced, so a memory deleted or renamed stays hidden from a caller who
     could not read it. Under Postgres a committed head can still be waiting for
-    publication under either name of the key. If the caller can read that live head,
+    publication under either name of the key. An expired head is no longer reviewable.
+    If the caller can read a current head,
     read again before asking the caller to retry. The call may already have read the
     label rows into `held`. Otherwise read them here for `unread` alone."""
     if not unread:
@@ -327,7 +329,8 @@ async def _unserved(
         if judged and not any(label_scope.admits(r, scope) for r in judged):
             hidden.add(target)
         elif pg.enabled() and any(
-            r["tombstoned_at"] is None and label_scope.admits(r, scope) for r in judged
+            r["tombstoned_at"] is None and not r["expired"] and label_scope.admits(r, scope)
+            for r in judged
         ):
             trailing.append(target)
     return trailing, hidden
@@ -1044,7 +1047,7 @@ async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> i
         org=input.org, namespace=input.namespace, agent=agent, user_id="-", session_id="-"
     )
     row = await memory_repo.get_by_key(
-        identity, key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        identity, key, fresh=True, strong=True, scope=WHOLE_NAMESPACE, include_expired=False
     )
     if row is None:
         raise ValidationError(_UNAVAILABLE.format(key=key))
