@@ -2459,8 +2459,8 @@ PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py --check-doc
 With no flag it prints the table. `--write-doc` writes
 [the report page](./link-quality.md), and `--check-doc` writes nothing and exits 1 when
 the page differs from what the checkout renders; `tests/unit/test_link_quality.py` runs
-the check, so a change to an extractor, the profile or the labels writes the page again
-in the same pull request. `--fixture <dir>` scores another labelled set in the same
+the check, so a change to the extraction path, the profile or the labels writes the page
+again in the same pull request. `--fixture <dir>` scores another labelled set in the same
 three files, and `--out <file>` writes the rows as JSON. The page reports the committed
 fixture alone, so `--write-doc` or `--check-doc` with another fixture exits 2, and that
 set's rows go only to the terminal or `--out`. A fixture file the harness cannot read

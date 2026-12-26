@@ -1,12 +1,16 @@
 """Per-extractor link precision and recall on a labelled link set.
 
-A source profile's reference extractors run over a corpus whose true links are all
-labelled, through the path a sync's derive runs them on (`extraction.item_facts`, then
-`extraction.contribute`), with no model, no server and nothing seeded. An extractor's
-precision is the share of the links it asserts that a label holds; its recall, the share
-of the labelled links it is expected to find that it asserts. Both carry Wilson 95%
-intervals. The `all` row scores the union of every extractor's links against every
-label.
+The reference extractors of the fixture's source profile run over a corpus whose true
+links are all labelled, through the path a sync's derive runs extractors on
+(`extraction.item_facts`, then `extraction.contribute`), with no model, no server and
+nothing seeded. The extractors are the fixture's own rules for a synthetic tracker, in
+the form of the rules Loom ships, so the score measures that extraction path under them:
+a change to the path or to the fixture changes it, and a change to one of Loom's default
+rules does not. A link whose two ends are one item is left out, since a sync's relation
+registry refuses it (`self_link`). An extractor's precision is the share of the
+links it asserts that a label holds; its recall, the share of the labelled links it is
+expected to find that it asserts. Both carry Wilson 95% intervals. The `all` row scores
+the union of every extractor's links against every label.
 
 The fixture folder holds:
 
@@ -19,8 +23,8 @@ The fixture folder holds:
 
 `--write-doc` writes docs/benchmarks/link-quality.md, and `--check-doc` writes nothing
 and exits 1 when that page differs from what this checkout renders. The unit suite runs
-the check, so every release carries a current report. The page reports the committed
-fixture alone: another `--fixture` prints its rows or writes them to `--out`.
+the check, so the page stays current. The page reports the committed fixture alone:
+another `--fixture` prints its table or writes its rows to `--out`.
 
     PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py [--fixture DIR] [--out FILE.json]
         [--write-doc | --check-doc]
@@ -138,9 +142,11 @@ def load(fixture: Path) -> tuple[SourceProfile, list[CorpusItem], frozenset[Gold
 
 def _gold(path: Path, ids: frozenset[str], owners: frozenset[str]) -> frozenset[GoldLink]:
     gold: dict[Triple, GoldLink] = {}
-    for at, row in _rows(path, ("owner", "relation", "target", "expected_by")):
-        expected = row["expected_by"]
-        if not isinstance(expected, list) or not ids.issuperset(expected):
+    for at, row in _rows(path, ("owner", "relation", "target")):
+        expected = row.get("expected_by")
+        if not isinstance(expected, list) or not all(
+            isinstance(e, str) and e in ids for e in expected
+        ):
             raise FixtureError(f"{at}: expected_by is not a list of the profile's extractor ids")
         owner, target = _address(row["owner"], at), _address(row["target"], at)
         link = GoldLink(owner, row["relation"], target, frozenset(expected))
@@ -167,8 +173,8 @@ def _json(path: Path) -> Any:
 
 
 def _rows(path: Path, keys: Sequence[str]) -> list[tuple[str, dict[str, Any]]]:
-    """Each row of a JSONL file with where it is, `<file>:<line>`; every key a string
-    but `expected_by`."""
+    """Each row of a JSONL file with where it is, `<file>:<line>`: an object that holds a
+    string under each of `keys`."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as e:
@@ -180,9 +186,7 @@ def _rows(path: Path, keys: Sequence[str]) -> list[tuple[str, dict[str, Any]]]:
             row = json.loads(line)
         except ValueError as e:
             raise FixtureError(f"{where}: not JSON") from e
-        if not isinstance(row, dict) or not all(
-            k in row and (k == "expected_by" or isinstance(row[k], str)) for k in keys
-        ):
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in keys):
             raise FixtureError(f"{where}: not an object with {', '.join(keys)}")
         out.append((where, row))
     return out
@@ -204,8 +208,10 @@ def extract(
     """Per extractor label, in profile order, its rule id and the (owner, relation, target)
     triples it asserts over the corpus. Each container's highest known number is the
     highest the corpus holds, each item's facts come from `extraction.item_facts`, and
-    `extraction.contribute` runs every extractor over the item under MATCH_LIMIT.
-    FixtureError for a profile that names an extractor this build does not run."""
+    `extraction.contribute` runs every extractor over the item under MATCH_LIMIT. A link
+    whose two ends are one address is left out, as the relation registry refuses it
+    (`self_link`), so a sync never stores it. FixtureError for a profile that names an
+    extractor this build does not run."""
     loaded = compiled_extractors(profile)
     if loaded.unloaded:
         raise FixtureError(
@@ -232,8 +238,9 @@ def extract(
         facts = extraction.item_facts(inp, loaded.container)
         c = extraction.contribute(inp, facts, loaded.compiled, profile.trust, limit=MATCH_LIMIT)
         for link in c.links:
-            triple = (canonical(link.from_address), link.relation, canonical(link.to_address))
-            found[link.asserter].add(triple)
+            owner, target = canonical(link.from_address), canonical(link.to_address)
+            if owner != target:
+                found[link.asserter].add((owner, link.relation, target))
     return {ce.spec.label: (ce.id, frozenset(found[a])) for a, ce in asserting.items()}
 
 
@@ -281,28 +288,35 @@ def _row(
 # ---------------------------------------------------------------- the page
 
 
-def render(rows: Sequence[Row], fixture: Path) -> str:
-    """The report page: what is measured, on which fixture, and one table row per
-    extractor with ALL last. Deterministic: no date, no commit, no run id."""
-    fixture = fixture.resolve()
-    shown = fixture.relative_to(ROOT) if fixture.is_relative_to(ROOT) else fixture
+def render(rows: Sequence[Row]) -> str:
+    """The report page of the committed fixture: what is measured, and its table.
+    Deterministic: no date, no commit, no run id."""
     lines = [
         "# Link extraction quality",
         "",
-        "Each reference extractor of a source profile runs over a labelled corpus on the path a",
-        "sync's derive runs it on, with no model and no server. An extractor's precision is the",
-        "share of the links it asserts that a label holds; its recall, the share of the labelled",
-        "links it is expected to find that it asserts. Intervals are Wilson 95%, and a rate over",
-        f"fewer than {MIN_LABELS} links is marked `(n < {MIN_LABELS})`. The `all` row scores the",
-        "union of every extractor's links against every label.",
+        "The reference extractors of the fixture's source profile run over a labelled corpus",
+        "on the path a sync's derive runs them on, with no model and no server. They are the",
+        "fixture's own rules for a synthetic tracker, in the form of the rules Loom ships: the",
+        "table measures that extraction path under them, not Loom's default rules. A link",
+        "from an item to itself is left out, as a sync's relation registry refuses it. An",
+        "extractor's precision is the share of the links it asserts that a label holds; its",
+        "recall, the share of the labelled links it is expected to find that it asserts.",
+        f"Intervals are Wilson 95%, and a rate over fewer than {MIN_LABELS} links is marked",
+        f"`(n < {MIN_LABELS})`. The `all` row scores the union of every extractor's links",
+        "against every label.",
         "",
-        f"The fixture is `{shown.as_posix()}/`: the source profile, a corpus whose text",
-        "carries decoys (fenced code, quoted replies, negations, numbers past the container's",
-        "highest, links to another container, references to the item itself), and one label",
-        "per true link. Generated by `bench/link_quality.py`; the unit suite fails when it is",
-        "stale.",
+        f"The fixture is `{FIXTURE.relative_to(ROOT).as_posix()}/`: the source profile, a",
+        "corpus whose text carries decoys (fenced code, quoted replies, negations, numbers",
+        "past the container's highest, links to another container, references to the item",
+        "itself), and one label per true link. Generated by `bench/link_quality.py`; the unit",
+        "suite fails when it is stale.",
         "",
     ]
+    return "\n".join(lines + _table(rows)) + "\n"
+
+
+def _table(rows: Sequence[Row]) -> list[str]:
+    """The markdown table: one line per extractor's row, ALL last as `rows` holds it."""
     cells = [
         [
             r.extractor if r.extractor == ALL else f"`{r.extractor}`",
@@ -315,8 +329,7 @@ def render(rows: Sequence[Row], fixture: Path) -> str:
         ]
         for r in rows
     ]
-    table = [_HEADER, ["---"] * len(_HEADER), *cells]
-    return "\n".join(lines + [f"| {' | '.join(row)} |" for row in table]) + "\n"
+    return [f"| {' | '.join(row)} |" for row in (_HEADER, ["---"] * len(_HEADER), *cells)]
 
 
 def _rate(rate: float | None, ci: tuple[float, float] | None, n: int) -> str:
@@ -354,11 +367,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FixtureError as e:
         print(f"link_quality: {e}", file=sys.stderr)
         return 2
-    page = render(rows, args.fixture)
     if args.out is not None:
         args.out.write_text(json.dumps([asdict(r) for r in rows], indent=2) + "\n")
     if args.check_doc:
-        if not DOC.is_file() or DOC.read_text(encoding="utf-8") != page:
+        if not DOC.is_file() or DOC.read_text(encoding="utf-8") != render(rows):
             print(
                 f"link_quality: {DOC.relative_to(ROOT)} is stale; write it again with "
                 "bench/link_quality.py --write-doc",
@@ -367,9 +379,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return 0
     if args.write_doc:
-        DOC.write_text(page, encoding="utf-8")
+        DOC.write_text(render(rows), encoding="utf-8")
     else:
-        print("\n".join(page.splitlines()[-len(rows) - 2 :]))
+        print("\n".join(_table(rows)))
     return 0
 
 

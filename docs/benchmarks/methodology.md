@@ -1277,11 +1277,12 @@ session's namespace and the chain's code.
 
 ## Link extraction quality
 
-`bench/link_quality.py` measures each reference extractor of a source profile on a
-labelled link set, with no model and no server. The extractors run over every item of a
-corpus on the path a sync's derive runs them on (`extraction.item_facts`, then
+`bench/link_quality.py` measures the reference extractors of a labelled fixture's source
+profile, with no model and no server. The extractors run over every item of a corpus on
+the path a sync's derive runs them on (`extraction.item_facts`, then
 `extraction.contribute`), and every link the corpus states is labelled, so a link an
-extractor asserts that no label holds is a false positive:
+extractor asserts that no label holds is a false positive. A link from an item to itself
+is left out, since the relation registry refuses it on a sync (`self_link`):
 
 - **precision**: the share of an extractor's links that a label holds;
 - **recall**: the share of the labels that name the extractor as expected to find them
@@ -1293,7 +1294,10 @@ Addresses compare in canonical form on both sides.
 
 The committed set, `bench/fixtures/link_quality/`, is synthetic: a profile with a closing
 reference, a full-address reference and a bare `#<n>` reference resolved in the item's
-own container, and items whose text carries decoys. A label is one link the text states:
+own container, and items whose text carries decoys. The three rules are the fixture's
+own, for a synthetic tracker, in the form of the rules Loom ships, so the report measures
+the extraction path under them: a change to that path or to the fixture changes it, and a
+change to one of Loom's default rules does not. A label is one link the text states:
 
 - `fixes` where the text says it closes, fixes or resolves an item, in any form of the
   verb, named by `#<n>` or by its address; a list such as `Closes #3, #4` fixes each;
@@ -1304,7 +1308,8 @@ own container, and items whose text carries decoys. A label is one link the text
   item has, none for the item itself, and none for `#<n>` used as an ordinal.
 
 The report page, [link extraction quality](./link-quality.md), is generated, and a unit
-test fails when it no longer matches the fixture, so each release carries it.
+test fails when it no longer matches the fixture or the extraction path, so each release
+carries it.
 
 ## The measured-goal report
 

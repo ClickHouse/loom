@@ -3,7 +3,8 @@ set in `bench/fixtures/link_quality/`, and its report page.
 
 A defect these fail on: a report page that no longer matches its fixture, or that
 another fixture's numbers overwrite, recall held to labels another extractor is expected
-to find, an interval not the Wilson interval, a decoy that counts as a true link, an
+to find, an interval not the Wilson interval, a decoy that counts as a true link, a
+link from an item to itself that a sync never stores scored as asserted, an
 extractor with too few labels to measure, a page that differs between two runs, a fixture
 file scored where it should be refused, and a fixture that names a private party.
 """
@@ -76,6 +77,8 @@ def test_the_page_reports_the_committed_fixture_alone(
     out = tmp_path / "rows.json"
     assert lq.main(["--fixture", str(other), "--out", str(out)]) == 0
     assert [r["extractor"] for r in json.loads(out.read_text())][-1] == lq.ALL
+    # Without a page mode it prints the table the page would hold.
+    assert capsys.readouterr().out == page[page.index("| Extractor |") :]
 
 
 def test_recall_is_held_to_the_labels_an_extractor_is_expected_to_find() -> None:
@@ -123,17 +126,21 @@ def test_the_fixtures_decoys_assert_no_labelled_link() -> None:
     assert asserted(f"{APP}5", f"{APP}14") == {"deployment/bare_ref@1": {"references"}}
     assert (f"{APP}5", "references", f"{APP}14") in labels
     # A number past the container's highest is dropped, or within the range margin
-    # asserted and false; a reference to the item itself is asserted and false.
+    # asserted and false.
     assert asserted(f"{APP}6", f"{APP}9000") == {}
-    for owner, target in ((f"{APP}6", f"{APP}87"), (f"{APP}7", f"{APP}7")):
-        assert asserted(owner, target) == {"deployment/bare_ref@1": {"references"}}
-        assert (owner, "references", target) not in labels
+    assert asserted(f"{APP}6", f"{APP}87") == {"deployment/bare_ref@1": {"references"}}
+    assert (f"{APP}6", "references", f"{APP}87") not in labels
+    # A reference to the item itself, by `#<n>` or by its address: the registry refuses
+    # the link, so nothing is asserted.
+    for own in (f"{APP}7", f"{APP}10", f"{LIB}56"):
+        assert asserted(own, own) == {}
+    assert not any(o == t for _, made in produced.values() for o, _, t in made)
     # Another container's item by its address, and a removed one.
     assert asserted(f"{APP}8", f"{LIB}9") == {"deployment/url_ref@1": {"references"}}
     assert (f"{APP}8", "references", f"{LIB}9") in labels
     assert (f"{APP}8", "references", f"{LIB}96") not in labels
     # The page holds this run's numbers.
-    assert lq.render(lq.score(produced, gold), lq.FIXTURE) == lq.DOC.read_text()
+    assert lq.render(lq.score(produced, gold)) == lq.DOC.read_text()
 
 
 def test_each_extractor_has_enough_labels_and_two_runs_render_the_same() -> None:
@@ -148,7 +155,7 @@ def test_each_extractor_has_enough_labels_and_two_runs_render_the_same() -> None
     assert [r.extractor for r in first[:-1]] == list(produced)
     assert all(r.expected >= lq.MIN_LABELS for r in first)
     again = lq.score(lq.extract(*lq.load(lq.FIXTURE)[:2]), gold)
-    assert lq.render(first, lq.FIXTURE) == lq.render(again, lq.FIXTURE)
+    assert lq.render(first) == lq.render(again)
 
 
 # The fixture as `edit` sees it: "profile" the profile object, "corpus" and "gold" their rows.
@@ -187,8 +194,18 @@ Fixture = dict[str, Any]
             f"gold.jsonl:{{n}}: owner {APP}999 is no corpus item",
         ),
         (
-            lambda d: d["gold"].append({"owner": f"{APP}1"}),
-            "gold.jsonl:{n}: not an object with owner, relation, target, expected_by",
+            lambda d: d["gold"].append({**d["gold"][0], "expected_by": [["closing"]]}),
+            "gold.jsonl:{n}: expected_by is not a list of the profile's extractor ids",
+        ),
+        (
+            lambda d: d["gold"].append(
+                {k: v for k, v in d["gold"][0].items() if k != "expected_by"}
+            ),
+            "gold.jsonl:{n}: expected_by is not a list of the profile's extractor ids",
+        ),
+        (
+            lambda d: d["gold"].append({"owner": f"{APP}1", "expected_by": ["closing"]}),
+            "gold.jsonl:{n}: not an object with owner, relation, target",
         ),
     ],
 )

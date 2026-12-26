@@ -4305,20 +4305,21 @@ keeps and in what order). This page records no run of it.
 
 ### Link extraction precision and recall
 
-[Link extraction quality](./link-quality.md) gives each reference extractor's link
-precision and recall, with Wilson 95% intervals, on the synthetic labelled set in
-`bench/fixtures/link_quality/`: one source profile, 150 invented items in two containers
-and a label for every link their text states. It runs no model and no server, so it
-measures the extractors of the checkout only. The page is the artifact: the harness
-writes it, and a unit test fails while it differs from what the checkout gives
+[Link extraction quality](./link-quality.md) gives the link precision and recall, with
+Wilson 95% intervals, of each reference extractor in the synthetic labelled set of
+`bench/fixtures/link_quality/`: a source profile whose rules are the fixture's own, in the
+form of the rules Loom ships, invented items, and a label for every link their text
+states. It runs no model and no server, so it measures the checkout's extraction path
+under those rules; Loom's default rules are not scored. The page is the artifact: the
+harness writes it, and a unit test fails while it differs from what the checkout gives
 ([method](./methodology.md#link-extraction-quality)).
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py --write-doc
 ```
 
-The set is small and invented, so its numbers compare an extractor change with main's,
-not with another system or with a deployment's own sources.
+The set is small and invented, so its numbers compare a change to the extraction path or
+the fixture with main's, not with another system or with a deployment's own sources.
 
 ## Reference computations
 
