@@ -2668,6 +2668,11 @@ those that mark nothing (`idempotency.delete`, a user erasure's
 `namespaces.forget_optout_adder` and a namespace erasure's `label_reached.erase`), so each of
 those runs in that run; a record that cannot be written or a ledger row that cannot be read
 ends the run before any other write.
+`loom reconcile` clears an abandonment likewise, after the checkpoint of each erasure it
+leaves to the recovery worker: after a ClickHouse restore those include one abandoned since
+the point when it was requested in the last 88 days, the last five for a session erasure (a
+day inside the days the recovery worker resumes), and an older one is printed for a new
+request ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read
