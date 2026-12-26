@@ -364,7 +364,7 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     const owners = await screen.findByRole("button", { name: "Filter by review owner" });
     await userEvent.click(owners);
-    await userEvent.click(within(await screen.findByRole("dialog")).getByText("group ops"));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
     const problems = screen.getByRole("button", { name: "Problems only" });
     vi.mocked(listStewardship).mockResolvedValueOnce({ ...LIST, items: [ITEMS[0]] });
     await userEvent.click(problems);
@@ -462,7 +462,7 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     const owners = await screen.findByRole("button", { name: "Filter by review owner" });
     await userEvent.click(owners);
-    await userEvent.click(within(await screen.findByRole("dialog")).getByText("group ops"));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
     const row = screen.getByRole("button", { name: "on-call-rota" });
     row.focus();
     await userEvent.keyboard("{Enter}");
@@ -496,17 +496,17 @@ describe("the Stewardship tab", () => {
     const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const owners = screen.getByRole("button", { name: "Filter by review owner" });
     await userEvent.click(owners);
-    await userEvent.click(within(await screen.findByRole("dialog")).getByText("group ops"));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
     expect(within(table).getAllByRole("row")).toHaveLength(2);
     expect(owners).toHaveAccessibleDescription(/1 item assigned to group ops/);
     expect(within(table).getByText("on-call-rota")).toBeVisible();
     expect(listStewardship).toHaveBeenCalledTimes(1);
     await userEvent.click(owners);
-    await userEvent.click(within(await screen.findByRole("dialog")).getByText("ana@example.com"));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "ana@example.com" }));
     expect(within(table).getAllByRole("row")).toHaveLength(3);
     expect(within(table).queryByText("on-call-rota")).toBeNull();
     await userEvent.click(owners);
-    await userEvent.click(within(await screen.findByRole("dialog")).getByText("No owner"));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "No owner" }));
     expect(within(table).getByText("sla-hours")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Mine" }));
     expect(owners).toHaveTextContent("All owners");

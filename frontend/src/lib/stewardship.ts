@@ -7,7 +7,7 @@ import { isOpAbsent } from "./opAbsent";
 
 // The words of stewardship, one place for the Review queue's tab and the item dialog.
 
-/** A namespace holds at most this many schedules. */
+/** The maximum number of schedules to request in one read. */
 export const STEWARDSHIP_LIMIT = 500;
 
 export type ReviewGroups = { known: ReadonlyMap<string, boolean>; complete: boolean };

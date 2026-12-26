@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, use
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Select } from "@clickhouse/click-ui/Select";
+import { Dropdown } from "@clickhouse/click-ui/Dropdown";
+import { MenuChoice } from "../../components/MenuChoice";
+import { MenuTrigger } from "../../components/ui/Menu";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import {
   assignStewardship,
@@ -358,6 +360,7 @@ export function StewardshipPanel() {
   const refreshing = answered !== asked;
   const groups = { known: reviewGroups(available), complete: !narrowed && !list.truncated && !refreshing };
   const owners = new Set(available.map((item) => item.steward ?? ""));
+  const ownerLabel = (id: string | null) => (id === null ? "All owners" : id ? stewardName(id) : "No owner");
   if (owner !== null) owners.add(owner);
   // A filter or a cut list may hide the item: only the whole list says that it is gone.
   const gone = named && !selected && !filtered && !list.truncated && !refreshing;
@@ -430,25 +433,41 @@ export function StewardshipPanel() {
       {!empty && (
         <div className="flex flex-wrap items-center gap-2">
           <div ref={ownerFilter} className="min-w-0 max-w-full sm:max-w-xs">
-            <Select
-              label="Review owner"
-              value={owner === null ? "all" : `owner:${owner}`}
-              onSelect={(value) => {
-                setOwner(value === "all" ? null : value.slice("owner:".length));
-                setMine(false);
-              }}
-              triggerProps={{
-                "aria-label": "Filter by review owner",
-                "aria-describedby": !refreshing && list.truncated ? `${ownerStatus} ${ownerStatus}-limit` : ownerStatus,
-              }}
-            >
-              <Select.Item value="all">All owners</Select.Item>
-              {[...owners].sort().map((id) => (
-                <Select.Item key={id} value={`owner:${id}`}>
-                  {id ? stewardName(id) : "No owner"}
-                </Select.Item>
-              ))}
-            </Select>
+            <div className="mb-1 text-sm text-text-muted">Review owner</div>
+            <Dropdown modal={false}>
+              <MenuTrigger>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  iconRight="chevron-down"
+                  className="max-w-full"
+                  aria-label="Filter by review owner"
+                  aria-describedby={!refreshing && list.truncated ? `${ownerStatus} ${ownerStatus}-limit` : ownerStatus}
+                >
+                  <span className="truncate">{ownerLabel(owner)}</span>
+                </Button>
+              </MenuTrigger>
+              <Dropdown.Content
+                align="start"
+                aria-label="Review owner"
+                aria-labelledby={undefined}
+                className="max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] max-w-[calc(100vw-2rem)] overflow-y-auto"
+              >
+                {[null, ...[...owners].sort()].map((id) => (
+                  <MenuChoice
+                    key={id === null ? "all" : `owner:${id}`}
+                    radio
+                    checked={owner === id}
+                    onSelect={() => {
+                      setOwner(id);
+                      setMine(false);
+                    }}
+                  >
+                    <span className="min-w-0 whitespace-normal wrap-anywhere">{ownerLabel(id)}</span>
+                  </MenuChoice>
+                ))}
+              </Dropdown.Content>
+            </Dropdown>
           </div>
           <Chip
             label="Mine"

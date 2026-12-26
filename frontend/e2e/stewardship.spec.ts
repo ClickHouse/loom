@@ -720,3 +720,52 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
   expect(writer).toBe("-");
   expect(writes).toBe(0);
 });
+
+for (const width of [375, 1280]) {
+  test(`the review owner filter keeps keyboard choices visible at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 750 });
+    await installApi(page);
+    const items = Array.from({ length: 50 }, (_, i) => ({
+      ...LIST.items[3],
+      target_key: `limit-${i}`,
+      steward: `owner${String(i).padStart(2, "0")}@example.test`,
+    }));
+    await page.route("**/v1/stewardship.list", (route) =>
+      route.fulfill({
+        json: {
+          ...LIST,
+          items,
+          counts: { total: items.length, by_state: { never_reviewed: items.length }, by_problem: {} },
+        },
+      }),
+    );
+    await page.goto("/admin/review_queue?tab=stewardship");
+    const trigger = page.getByRole("button", { name: "Filter by review owner" });
+    const active = async (name: string) => {
+      const option = page.getByRole("menuitemradio", { name, exact: true });
+      await expect(option).toBeFocused();
+      await expect(option).toBeInViewport({ ratio: 0.8 });
+    };
+    await trigger.click();
+    await page.keyboard.press("End");
+    await active("owner49@example.test");
+    await page.keyboard.press("Home");
+    await active("All owners");
+    for (let i = 0; i < 28; i++) {
+      await page.keyboard.press("ArrowDown");
+      await active(`owner${String(i).padStart(2, "0")}@example.test`);
+    }
+    await page.keyboard.press("Enter");
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAccessibleDescription(/1 item assigned to owner27@example.test/);
+    await expect(page.getByRole("button", { name: "limit-27", exact: true })).toBeVisible();
+    await trigger.press("Enter");
+    await expect(page.getByRole("menuitemradio", { checked: true })).toHaveAccessibleName("owner27@example.test");
+    await page.keyboard.press("End");
+    await active("owner49@example.test");
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAccessibleDescription(/1 item assigned to owner27@example.test/);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+  });
+}
