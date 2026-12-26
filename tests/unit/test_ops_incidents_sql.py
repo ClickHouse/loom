@@ -449,9 +449,9 @@ def test_the_waiting_and_failing_reads_share_one_served_source_filter() -> None:
 
     scope = " AND namespace != 'x'"
     for build in (sources._failing_sources_sql, sources._notice_waiting_sql):
-        assert f"{scope}{sources._served_states()}" in build(scope)
+        assert f"{scope}{sources._SERVED_STATES}" in build(scope)
     held = sources._held_partitions_sql(scope)
-    assert f"{scope}{sources._served_states(worker=True)}" in held
+    assert f"{scope}{sources._SERVED_WORKER_STATES}" in held
     served = pg_sources._served(scope)
     assert served in pg_sources._failing(scope) and served in pg_sources._notice_waiting(scope)
     assert pg_sources._served(scope, worker=True) in pg_sources._held_partitions(scope)

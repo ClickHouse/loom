@@ -835,19 +835,7 @@ async def _commit(
             same_turn=same_turn,
             accepted=schedule.accepts_absent(state, turn.claimed_at),
         )
-        answer.absent_held = absent.held
-        answer.held_partitions = [
-            KnowledgeSourceWorkerHeldPartition(partition=group, absent=a, copies=c)
-            for group, (a, c) in sorted(absent.partitions.items())
-        ]
-        if absent.copies is not None and absent.partitions:
-            # The count alone: a partition's name is the upstream's.
-            log.info(
-                "knowledge_source_worker: %s/%s: holding %d partitions over the absent share",
-                src.namespace,
-                src.name,
-                len(absent.partitions),
-            )
+        _answer_held(answer, turn, absent)
         # Before the checkpoint: a commit never moves the cursor past a removal it did
         # not apply, so a retirement that fails fails the commit.
         answer.retired = await _retire_observed(turn, input, held_uris=absent.held_uris)
@@ -912,6 +900,24 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _answer_held(answer: KnowledgeSourceWorkerCommitOutput, turn: Turn, absent: _Absent) -> None:
+    """Name in `answer` what the share guard holds of the commit: the held total and
+    each held partition. A commit that measured the groups logs how many partitions it
+    holds, the count alone: a partition's name is the upstream's."""
+    answer.absent_held = absent.held
+    answer.held_partitions = [
+        KnowledgeSourceWorkerHeldPartition(partition=group, absent=a, copies=c)
+        for group, (a, c) in sorted(absent.partitions.items())
+    ]
+    if absent.copies is not None and answer.held_partitions:
+        log.info(
+            "knowledge_source_worker: %s/%s: holding %d partitions over the absent share",
+            turn.src.namespace,
+            turn.src.name,
+            len(answer.held_partitions),
+        )
 
 
 def _profile_read(

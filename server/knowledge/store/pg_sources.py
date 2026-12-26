@@ -624,7 +624,7 @@ async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[di
 
 def _served(scope: str, *, worker: bool = False) -> str:
     """The org's sources every reader of their namespace sees, each with its sync head
-    (`sources._served_states`, with `worker` those a worker subject is assigned): the
+    (`sources._SERVED_STATES`, with `worker` `sources._SERVED_WORKER_STATES`): the
     registry's filters, `scope` and the namespace heads, inside."""
     turns = (
         "credential_mode = 'worker'"

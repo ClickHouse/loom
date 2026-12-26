@@ -1722,30 +1722,36 @@ async def sources_with_gap_above(
     ]
 
 
-def _served_states(*, worker: bool = False) -> str:
-    """The sync states of the org's sources shown to every reader of their namespace
-    (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms: those
-    a sync turn reads with a shared credential, and with `worker` those assigned to a
-    worker subject. The state of a removed source stays, so the registry's active row is
-    joined in; a mirrored source's and an inactive namespace's are left out.
-    `pg_sources._served` repeats these filters for the Postgres reads: a filter changed
-    here changes there too."""
-    turns = (
-        "credential_mode = 'worker'"
-        if worker
-        else f"credential_mode = 'shared'\n        AND NOT {WORKER_HISTORY}"
-    )
+def _registered_states(turns: str) -> str:
+    """The sync states of the org's active namespace-wide sources whose turns `turns`
+    names: the state of a removed source stays, so the registry's active row is joined
+    in."""
     return f"""
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL
       WHERE org = {{org:String}} AND active
         AND access = '{NAMESPACE_ACCESS}' AND {turns}
-  )
+  )"""
+
+
+_ACTIVE_NAMESPACES = """
   AND namespace NOT IN (
       SELECT namespace FROM loom.namespaces FINAL
-      WHERE org = {{org:String}} AND active = false
+      WHERE org = {org:String} AND active = false
   )"""
+
+# The sync states of the org's sources shown to every reader of their namespace
+# (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms: those a
+# sync turn reads with a shared credential, and in `_SERVED_WORKER_STATES` those assigned
+# to a worker subject. A mirrored source's and an inactive namespace's are left out.
+# `pg_sources._served` repeats these filters for the Postgres reads: a filter changed here
+# changes there too.
+_SERVED_STATES = (
+    _registered_states(f"credential_mode = 'shared'\n        AND NOT {WORKER_HISTORY}")
+    + _ACTIVE_NAMESPACES
+)
+_SERVED_WORKER_STATES = _registered_states("credential_mode = 'worker'") + _ACTIVE_NAMESPACES
 
 
 # The served sources whose last turn failed, newest failure first, each row with how many
@@ -1761,7 +1767,7 @@ FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
-  AND {not_reserved_sql()}{scope}{_served_states()}
+  AND {not_reserved_sql()}{scope}{_SERVED_STATES}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
@@ -1785,7 +1791,7 @@ WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''
   AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {{cutoff:String}}
-  AND {not_reserved_sql()}{scope}{_served_states()}
+  AND {not_reserved_sql()}{scope}{_SERVED_STATES}
 ORDER BY waiting_since, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
@@ -1867,7 +1873,7 @@ WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND JSONExtractUInt(detail, 'absent_held') > 0
   AND JSONLength(detail, 'held_partitions') > 0
-  AND {not_reserved_sql()}{scope}{_served_states(worker=True)}
+  AND {not_reserved_sql()}{scope}{_SERVED_WORKER_STATES}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
