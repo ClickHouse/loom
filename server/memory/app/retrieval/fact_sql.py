@@ -126,17 +126,17 @@ def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
 VECTOR_MODES = ("semantic", "hybrid", "bm25_hybrid", "rrf")
 
 
-def fact_order(q: SearchQuery, *, keyed: bool = False) -> str:
+def fact_order(q: SearchQuery) -> str:
     """The fact leg's ORDER BY. The codes-first read applies only when ORDER BY is a BARE
     cosineDistance(col, ref). The `least(value_dist, key_dist)` composite that `distance`
     aliases does NOT qualify (full sort). So vector modes ORDER BY a bare value_distance
     alias and keep `distance` in the SELECT for scoring. The shortlist then sees only the
-    value-embedding axis; the 4× over-fetch partially covers the key-embedding gap.
-    A `keyed` read, the rows of the keys a graph proposed, takes no codes and sorts few
-    rows: it orders by `distance`, the nearer of the two axes on the key axis, which the
-    graph proposed its keys by. Lexical keeps composite ordering (token WHERE filter)."""
+    value-embedding axis; the 4× over-fetch partially covers the key-embedding gap. A
+    keyed read, the rows of the keys a graph proposed, orders the same way, so the page
+    of a namespace does not move with its method. Lexical keeps composite ordering
+    (token WHERE filter)."""
     if q.search_mode in VECTOR_MODES:
-        return "ORDER BY distance ASC" if keyed else "ORDER BY value_distance ASC"
+        return "ORDER BY value_distance ASC"
     return "ORDER BY rank_score DESC, distance ASC, e.memory_key ASC"
 
 
@@ -219,12 +219,12 @@ async def _fact_leg_sql(
     """Phase 6 of `vector_search`: the fact leg's statement, on the key axis or off it.
     Binds `internal_limit` into `params`. Unless `keyed` it scans the scope. `keyed`, it
     ranks the rows of the keys (agent, user_id, session_id, memory_key) a graph proposed
-    alone, exactly: few rows, so no codes. Those keys are the statement's own parameters
-    (`candidate_params`), which its reader binds."""
+    alone, exactly, in the scan's order: few rows, so no codes. Those keys are the
+    statement's own parameters (`candidate_params`), which its reader binds."""
     internal_limit = fact_limit(q)
     params["internal_limit"] = internal_limit
 
-    order_clause = fact_order(q, keyed=keyed)
+    order_clause = fact_order(q)
 
     # The head set filters by this PREWHERE and the read's identity tests, so both stay on
     # identity columns (`head_test_sql`); row-state tests stay in the WHERE.

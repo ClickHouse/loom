@@ -63,15 +63,20 @@ class IndexSpec:
     # The index table and the state table, each `loom.`-qualified.
     index_table: str
     state_table: str
-    # The migration that creates the state table. A build that reports it writes an
-    # index row with every source row of a namespace whose method is `hnsw` and runs
-    # the erasure step that resets the index.
+    # The migration a process must run to write every row the index holds: the one that
+    # creates the state table, or a later one that adds rows to the index. A build that
+    # reports it writes an index row with every source row of a namespace whose method
+    # is `hnsw` and runs the erasure step that resets the index. While a process below it
+    # is live no build begins or vouches for an index, a search reads no index vouched
+    # for before such a process's last beat, and a build begun before that beat begins
+    # again.
     migration: int
     # The worker that builds the index, as its registry row names it.
     worker: str
     # The table a build fills and verifies before `REPLACE PARTITION` moves its parts into
-    # the index table, `loom.`-qualified, and the migration that creates it: no build
-    # begins or moves on while a process below that migration is live.
+    # the index table, `loom.`-qualified, and the migration that creates it, or a later one
+    # that changes its columns, no earlier than `migration`: no build begins or moves on
+    # while a process below that migration is live.
     staging_table: str
     staging_migration: int
     # Whether the state is Postgres's under the Postgres authority (`pg_state`), in place

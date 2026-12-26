@@ -745,7 +745,6 @@ async def state() -> Literal["pending", "enforced"]:
     narrows a content read by its audience; `pending` before, and when the fleet cannot
     be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read for no later
     call."""
-
     return "enforced" if await instances.fleet_at_cached(AUDIENCE_MIGRATION) else "pending"
 
 

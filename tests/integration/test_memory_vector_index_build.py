@@ -4,14 +4,15 @@ check passed and every servable head in the index once, and an erasure, a purge
 request, revisions past the dead-row bound and the retention TTL each leave the index
 holding no copy its source no longer has. A `hnsw` row written in the index worker's own
 name, as a build of the index that chose its own namespaces left it, goes back to the
-scan and its partitions are dropped, while an admin's row beside it stays.
+class default at the key leg's migration and its partitions are dropped, while an
+admin's row beside it stays.
 
 A defect these fail on: a build that never reaches `ready` or passes a recall check
 below the floor, a servable head with no index row or one held twice, a user erasure
 whose rebuild copies a row of the user, a purge request that starts no rebuild or whose
 rebuild copies a deleted version, dead rows past the bound that start no build, an
 index a search may read while a process below the migration beats, a TTL that removes
-the documents and keeps their copies, a worker's own `hnsw` row left serving or an
+the documents and keeps their copies, a worker's own `hnsw` row left on a graph or an
 admin's turned back, and a statement ClickHouse refuses.
 
 The method row is written with the selection's own writer and the documents straight
@@ -25,20 +26,21 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import instances
 from server.core.ch import get_client
+from server.core.schema.journal import split_statements
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
-from server.memory.app import vector_index_build
 from server.memory.app.vector_index_build import MEMORY
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import KEY_LEG_MIGRATION, MEMORY_INDEX
 from server.memory.store import vector_index as repo
 from server.settings import settings
 from server.storage import retention_overrides
@@ -51,6 +53,7 @@ pytestmark = pytest.mark.oldest_clickhouse
 
 MODEL = "mem-idx-model"
 KEYS = 3000
+MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 # `n` keys from the `first`th at `version`, half of them the user u-1's and half u-2's, their vectors
 # pseudo-random and distinct, `days` old. No index row goes in with them: what a write
@@ -273,13 +276,12 @@ async def test_the_retention_ttl_removes_the_copies_with_their_documents() -> No
             await get_client().execute(f"ALTER TABLE {table} REMOVE TTL")
 
 
-async def test_a_method_row_in_the_workers_name_goes_back_to_the_scan_and_its_index_is_dropped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_method_row_in_the_workers_name_goes_back_to_the_default_and_is_dropped() -> None:
     """A namespace built under a `hnsw` row the index worker wrote in its own name, and
-    another whose row an admin wrote: `clear_selection` writes the scan over the first
-    alone, and the turn of a namespace set to the scan drops its partitions."""
-    monkeypatch.setattr(vector_index_build, "_selection_cleared", False)
+    another whose row an admin wrote: the key leg's migration writes `default` over the
+    first alone, and the turn of a namespace no longer set to a graph drops its
+    partitions. The migration's statement runs on the test's org alone, as other tests
+    share the ClickHouse."""
     ns = _Namespace("mem-idx-chosen")
     await ns.add(1, n=100)
     actor = MEMORY_INDEX.actor
@@ -290,9 +292,11 @@ async def test_a_method_row_in_the_workers_name_goes_back_to_the_scan_and_its_in
     await index_state.write_method(MEMORY_INDEX, ns.org, "chosen-by-admin", vi.HNSW, actor="test")
     await ns.audit_due()  # no fill statement of the build can still commit
 
-    await vector_index_build.clear_selection()
+    migration = MIGRATIONS / f"{KEY_LEG_MIGRATION:03d}_memory_vector_key_leg.sql"
+    (step,) = [s for s in split_statements(migration.read_text()) if s.startswith("INSERT")]
+    await get_client().execute(f"{step} AND org = {{org:String}}", {"org": ns.org})
     index_state.forget(MEMORY_INDEX, ns.org)
-    assert (await ns.state()).method == vi.BRUTE_FORCE
+    assert (await ns.state()).method == vi.DEFAULT
     admin = await index_state.build_state(MEMORY_INDEX, ns.org, "chosen-by-admin")
     assert admin.method == vi.HNSW
     assert await engine.turn_off(MEMORY, await ns.state()) == vi.OFF

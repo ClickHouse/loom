@@ -259,6 +259,13 @@ class MethodState:
     # What serves a graph scope while its graph cannot.
     fallback: Literal["copy", "exact"] = "exact"
 
+    def graph_skip(self) -> str | None:
+        """Why a search names the scan for a scope whose method is `hnsw` and whose graph
+        does not serve: `building`; None when no graph is planned for it, its `hnsw` the
+        class default, since a build begins only for a namespace whose `method` row says
+        `hnsw`."""
+        return None if self.source == "default" else vi.SKIP_BUILDING
+
 
 async def method_for(
     org: str, ns: str, cls: VectorClass, scope: str = "", *, spec: vi.IndexSpec

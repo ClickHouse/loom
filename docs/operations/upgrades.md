@@ -336,13 +336,12 @@ other scope is ranked by the scan it was ranked by before
 ([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
 
 A build of the memory index that chose its own namespaces, the largest ones, wrote
-their `method` rows in the worker's name, `process:memory-vector-index`. The first pass
-of `memory_vector_index` after the upgrade writes `brute_force` over each memory
-`method` row that says `hnsw` in that name, so those namespaces are ranked by the scan
-again and their graphs are dropped. To keep the graph of such a namespace, write an
-`hnsw` row in the operator's name over its row before the upgrade, so that the first
-pass finds no row of the worker's for it; written after that pass, the row starts a
-new build from an empty partition. The rows the worker wrote:
+their `method` rows in the worker's name, `process:memory-vector-index`. The migration
+writes `default` over each memory `method` row that says `hnsw` in that name, so those
+namespaces follow `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` again and their graphs are
+dropped. To keep such a namespace on a graph, write an `hnsw` row in the operator's
+name over its row before the upgrade, so that the migration finds no row of the
+worker's for it. The rows the worker wrote:
 
 ```sql
 SELECT org, namespace FROM loom.memory_vector_state FINAL
@@ -361,8 +360,10 @@ WHERE slot = 'method' AND value = 'hnsw' AND actor = 'process:memory-vector-inde
   AND (org, namespace) IN (('acme', 'support'))
 ```
 
-Each row is newer than the one it replaces, and an `hnsw` row keeps the namespace's
-build and its ready graph.
+Each row is newer than the one it replaces. Every memory graph built before the upgrade
+is built again once every process runs the migration, with a row for each memory's key
+vector beside its value vector; searches scan the namespace until the new graph is
+ready.
 
 After the upgrade a namespace admin turns a namespace's memory graph on with
 `knowledge.vector_search_set`, here for `support`; the server before this one refuses
@@ -376,8 +377,10 @@ loom knowledge vector-search set hnsw --namespace support --class memory --apply
 
 The migration adds the column `leg` to `loom.memory_vectors` and
 `loom.memory_vectors_staging`: metadata only. A memory version's key vector gets an index
-row of its own once every live process runs the migration, and the next audit of each
-ready index copies the key rows written before then.
+row of its own once every live process runs the migration; until then no memory graph is
+built, no search reads one, and `knowledge.vector_search_set` refuses a memory `hnsw`
+with `rollout_incomplete`. A build copies up to twice the rows and vector bytes of a
+build of value vectors alone, and a dry run prices the graph by those rows.
 
 ## Session search's word indexes and statistics
 

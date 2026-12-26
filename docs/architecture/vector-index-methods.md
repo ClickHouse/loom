@@ -150,7 +150,7 @@ and writes nothing on a refusal:
 | 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                          |
 | 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read; for `ivf` also, the namespace's graph is still in place (below) |
 | 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                      |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need (a write only)                                                                                                                                                                                                                                                                        |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows (a write only)                                                                                                                                                                                         |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -167,6 +167,10 @@ bound warns; a graph below `knowledge_vector_index_min_chunks` warns and is not 
 A graph of a namespace whose chunks expire warns `index_rows_expire`: its rows expire
 with their chunks, and a row still there twice `merge_with_ttl_timeout` past its expiry
 starts a rebuild at the next hourly audit.
+
+A memory graph's figures are those of the rows its build copies: a value row for each
+servable head of the namespace's two scopes, and a key row beside each whose key vector
+has the build's width.
 
 A write runs `methods.plan`, which reads the scope's rows now with sequential
 consistency, so a row another replica wrote a moment ago is in them, then

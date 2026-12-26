@@ -148,7 +148,6 @@ from server.core.vectors.index import budget, ivf, methods, thresholds, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import Method
-from server.core.vectors.index.methods import MethodState
 from server.core.vectors.search_settings import codes_first_applies
 from server.knowledge.app import copy_freshness, ivf_routers, search
 from server.knowledge.domain import vector_copy
@@ -451,13 +450,6 @@ def _copy_refused(q: search.HybridSearchQuery) -> bool:
     return bool(_clusters_reason(dataclasses.replace(q, shared_only=False)))
 
 
-def _not_served(state: MethodState) -> str | None:
-    """Why a namespace whose method is `hnsw` is not read through its graph; None when no
-    graph is planned for it: its `hnsw` is the class default, and a build begins only for
-    a namespace whose `method` row says `hnsw`."""
-    return None if state.source == "default" else vi.SKIP_BUILDING
-
-
 def _candidates(q: search.HybridSearchQuery) -> int:
     """The candidates a read of the request through a graph or clusters asks for."""
     return vi.candidate_count(max(int(q.top_k), 1), settings.vector_hnsw_rescore_multiplier)
@@ -570,7 +562,7 @@ async def plan(
             legs[ns] = LegPlan(ns, "exact" if state.serving == "exact" else scan)
             exact_scan[ns] = full
         elif state.serving != "hnsw":
-            legs[ns] = LegPlan(ns, scan, _not_served(state))
+            legs[ns] = LegPlan(ns, scan, state.graph_skip())
             exact_scan[ns] = full
         elif reason:
             legs[ns] = LegPlan(ns, scan, reason)

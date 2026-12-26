@@ -1389,10 +1389,11 @@ the newest, another model than the serving one or another width than the declare
 index's, when a process below the state table's migration beat since the build was last
 vouched for, when a key is in the partition twice, and when dead rows pass their bound.
 A reset whose drop is still to come belongs to an erasure: the build waits for the
-erasure's second `reset`. No build moves while a process below the staging tables'
-migration (`IndexSpec.staging_migration`) is live: such a process builds in the index
-table itself. A ready index is still vouched for meanwhile, and its audit begins no
-build: a worn index is built again at its first audit after the gate. A purge request
+erasure's second `reset`. No build moves while a process below the staging table's
+migration (`IndexSpec.staging_migration`, the one that creates it or, for memory, the key
+leg's, which adds `leg` to it) is live: such a process builds in the index table itself.
+A ready index is still vouched for meanwhile, and its audit begins no build: a worn
+index is built again at its first audit after the gate. A purge request
 waits for the gate unaudited: each pass vouches for the index, finds the request again
 and skips the audit, and the first pass after the gate begins the build. The steps,
 each resumed from the `build` row by whichever process runs the next pass, each logged
@@ -2079,18 +2080,17 @@ copy of a vector: the version's value vector (`leg` `value`), or its key vector 
 Every version is its own row, so the table needs no `FINAL`.
 
 **Two legs.** A version whose key vector has the build's width gets a key row beside its
-value row. A search on the key axis ranks a memory by the nearer of its value and key
-distances; the graph folds a key's two rows into one candidate at that distance, and
-the keyed read orders its candidates by it, so a memory near the query by its key alone
-is among the rows the statement returns. A read asks for two candidates per row of
-the statement at least, since a key's two rows can both be among them. Off the key axis
-the key rows rank nothing, and the read asks the graph for twice the candidates. Both
-are clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`; a statement of more rows than the
-ceiling is scanned (`page_size`). The key rows are written once every live process
-runs migration 448 (`instances.fleet_at_cached`, [rolling upgrades](rolling-upgrades.md));
-until then the index holds value rows alone. A walk's fill of a range copies the legs
-its count of that range took, so a gate that opens between the two splits no batch.
-The recall check samples both legs, at least ten rows of each the staging table holds,
+value row. The graph folds a key's two rows into one candidate at the nearer of their
+distances, so a memory near the query by its key alone is among the candidates, and the
+keyed read orders the candidates by the value distance, as the scan does. A read asks
+for twice the candidates a read of value rows would, since a key's two rows can both be
+among them, clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`; a statement of more rows
+than the ceiling is scanned (`page_size`). Writes send key rows once every live process
+runs migration 448 (`instances.fleet_at_cached`, [rolling upgrades](rolling-upgrades.md)),
+which is also the index's migration: no build begins while a process below it is live,
+so a build's walk always copies both legs. Its fill reads both vector columns of each
+head and writes up to two rows a head, up to twice the rows and vector bytes of a fill
+of value rows alone. The recall check samples both legs, at least ten rows of each the staging table holds,
 scores each one against the exact scan of its own source column, and passes a graph
 only when each leg reaches the floor; the `build` row keeps each leg's recall under
 `checked_recall_legs`.
@@ -2156,9 +2156,9 @@ no change in the index: the audit counts the copy dead.
 
 **Which namespaces get an index.** A namespace whose `method` row says `hnsw`, which
 `knowledge.vector_search_set` writes for the `memory` class; the worker
-`memory_vector_index` writes no such row, and writes `brute_force` over each one
-written in its name by a build of the memory index that chose its own namespaces
-([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). Its build takes a build slot and
+`memory_vector_index` writes no such row. Migration 448 writes `default` over each one
+written in the worker's name by a build of the memory index that chose its own
+namespaces ([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). Its build takes a build slot and
 counts against the same memory budget as the document index's, since both index tables
 share ClickHouse's index cache, and the partitions are bounded by what that budget
 holds. A budget of `0` turns both indexes off and drops every partition. An operator

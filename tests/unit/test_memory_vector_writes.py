@@ -26,7 +26,7 @@ import pytest
 from server.core import instances
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.memory.domain.vector_index import COPIED_COLUMNS, MEMORY_INDEX
+from server.memory.domain.vector_index import COPIED_COLUMNS, KEY_LEG_MIGRATION, MEMORY_INDEX
 from server.memory.store import inserts, refusals
 from server.memory.store import vector_index as repo
 from server.memory.store.shared import insert_shared_embedding
@@ -318,8 +318,12 @@ async def test_a_promoted_copy_gets_its_index_row_first(
     assert (copy["agent"], copy["scope"], copy["created_at"]) == ("_shared", "shared", CREATED)
 
 
-def test_the_memory_index_migration_is_the_file_that_creates_its_table() -> None:
-    (path,) = (ROOT / "schemas/migrations").glob(f"{MEMORY_INDEX.migration:03d}_*.sql")
+def test_the_memory_index_migration_is_the_key_legs_after_its_tables() -> None:
+    """No build begins while a process below the index's migration is live: the key leg's,
+    so every build copies both legs, and a later one than the tables' creation."""
+    assert MEMORY_INDEX.migration == KEY_LEG_MIGRATION
+    (path,) = (ROOT / "schemas/migrations").glob("*_memory_vectors.sql")
+    assert int(path.name.split("_", 1)[0]) < MEMORY_INDEX.migration
     text = path.read_text()
     assert re.search(r"CREATE TABLE IF NOT EXISTS loom\.memory_vectors\b", text)
     assert re.search(r"CREATE TABLE IF NOT EXISTS loom\.memory_vector_state\b", text)

@@ -6,11 +6,13 @@ vector method (`methods.method_for`), and what it reports of it.
 scope whose graph is ready and vouched for proposes keys instead: the nearest rows of
 either leg (a memory's value vector and its key vector) in the scope's partition of
 `loom.memory_vectors`, one per memory key (`vector_index.candidates`). The fact
-statement then ranks those keys' rows of `loom.memory_embeddings` with today's rank
-expression, its head test (`fact_sql.head_test_sql`) and every term of the request, so a
-key's live head alone is served: a key an old version's row proposed is ranked by its
-head, or left out when the key has none, and a filter or a label removal the graph
-cannot see still decides.
+statement then ranks those keys' rows of `loom.memory_embeddings` with the scan's rank
+expression, order and limit, its head test (`fact_sql.head_test_sql`) and every term of
+the request, so a key's live head alone is served: a key an old version's row proposed
+is ranked by its head, or left out when the key has none, and a filter or a label
+removal the graph cannot see still decides. The graph only picks the rows the
+statement ranks, and the statement orders them as the scan does, so a namespace's page
+moves with its method only where the graph's candidates leave a row out.
 
 The scan serves, and the leg is named with why, when:
 
@@ -22,12 +24,15 @@ The scan serves, and the leg is named with why, when:
 - the statement's rows pass `vector_index_candidate_ceiling`, which no read can fill
   (`page_size`), or the rows its candidates rescore pass the bound (`merging`);
 - the label removals the request does not hold keep less than
-  `vector_filter_postfilter_min_share` of the scope's rows (`permission`), or its
-  filters and those removals together do (`filtered`), by two counts each kept
-  `FILTER_SHARE_SECONDS`: the scope's rows and those the removals keep, shared by every
-  set of filters, and the rows every term keeps; a count that fails, cannot read the
-  scope in `FILTER_COUNT_SECONDS` or finds no row gives no share (`filtered`, or
-  `permission` under removals alone);
+  `vector_filter_postfilter_min_share` of the scope's index rows (`permission`), or
+  its filters and those removals together do (`filtered`). The base is the scope's
+  value rows in the index, the rows its graph proposes from (`vector_index.scope_rows`),
+  and the share is a count of the heads the removals keep, then one of those every term
+  keeps (`vector_index.kept_count`), each kept `FILTER_SHARE_SECONDS` and sent once at a
+  time. A count that fails, or a scope with no index row, gives no share (`filtered`, or
+  `permission` under removals alone). A count that cannot read its rows in
+  `FILTER_COUNT_SECONDS` leaves its share unknown: the graph serves with the larger
+  candidate count, and a page left short falls to the scan;
 - the ranked page is shorter than the statement's limit while the graph had more
   candidates to give (`permission` under removals alone, else `filtered`).
 
@@ -57,6 +62,7 @@ from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE
 from server.core.ch_errors import error_code as ch_error_code
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
@@ -139,11 +145,6 @@ class FactRows(NamedTuple):
     # The graph's, or the scan's once a short page of the graph's keys fell to it.
     plan: MemoryLegPlan
 
-    @property
-    def keyed(self) -> bool:
-        """Whether the rows are the keys a graph proposed, ordered by `distance`."""
-        return self.plan.fact_keys is not None
-
 
 class Narrowing(NamedTuple):
     """The terms of a fact statement's WHERE that leave out rows the graph proposes."""
@@ -165,13 +166,19 @@ class Narrowing(NamedTuple):
 
 
 class Shares(NamedTuple):
-    """The shares of a scope's rows that a request's narrowing terms keep."""
+    """The shares of a scope's index rows that a request's narrowing terms keep; None for
+    one whose count could not read its rows in `FILTER_COUNT_SECONDS`."""
 
     # Under the label removals alone; 1.0 with none.
-    readable: float
+    readable: float | None
     # Under every term; the removals' share where that alone is below the cut, which the
     # filters only lower.
-    kept: float
+    kept: float | None
+
+
+class CountFailed(Exception):
+    """A count failed other than by its time limit: its share is unknown and kept for no
+    later search."""
 
 
 # The scopes whose graph this process does not read for `INDEX_SKIP_SECONDS`, by (org,
@@ -179,23 +186,25 @@ class Shares(NamedTuple):
 _skips: TtlCache[tuple[str, str, str], bool] = TtlCache(
     vi.INDEX_SKIP_SECONDS, name="memory.index_skips", maxsize=10_000
 )
-# A scope's servable heads and those a request's label removals keep, by the removals'
-# key: the base of the shares of every set of filters searched under them. None when no
-# count gave them.
-_heads: TtlCache[_CountKey, repo.HeadCounts | None] = TtlCache(
-    vi.FILTER_SHARE_SECONDS, name="memory.index_head_counts", maxsize=10_000
+# A scope's value rows in the index, the base of the shares of every set of terms
+# searched in it, by the scope's key; None when the count passed its time limit.
+_rows: TtlCache[_CountKey, int | None] = TtlCache(
+    vi.FILTER_SHARE_SECONDS, name="memory.index_scope_rows", maxsize=10_000
 )
-# The heads a request's filters and removals keep, by their key; None when no count gave
-# them.
+# The heads a request's removals, or its filters and removals, keep, by their key; None
+# when the count passed its time limit.
 _kept: TtlCache[_CountKey, int | None] = TtlCache(
     vi.FILTER_SHARE_SECONDS, name="memory.index_kept_counts", maxsize=10_000
 )
+# The counts running, by the cache they fill and their key: searches that miss a count
+# while it runs wait for it rather than send it again.
+_running: SingleFlight[tuple[str, _CountKey], int | None] = SingleFlight()
 
 
 def reset_caches() -> None:
     """Tests only."""
     _skips.clear()
-    _heads.clear()
+    _rows.clear()
     _kept.clear()
 
 
@@ -241,40 +250,32 @@ def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
     return Narrowing([w for w in where if w not in held], removals)
 
 
-def _candidate_count(limit: int, key_axis: bool) -> int | None:
+def _candidate_count(limit: int) -> int | None:
     """The candidates a graph read of a statement of `limit` rows asks for, at most
     `vector_index_candidate_ceiling`; None when the statement's rows pass the ceiling,
-    where a full read could not fill it. A key's value row and key row can both be among
-    them, so the read asks for two per row of the statement at least, whatever
-    `vector_hnsw_rescore_multiplier` says: a full read names `limit` keys or more. On the
-    key axis the statement orders its candidates by the nearer of a key's two distances,
-    which the graph's fold of a key's rows gives too. Off it the statement orders by the
-    value distance alone and a key row ranks nothing: the read asks for twice as many.
-    A read clamped to the ceiling names fewer keys than that may: a page it leaves short
-    falls to the scan (`fact_rows`)."""
+    where a full read could not fill it. The statement orders as the scan does, by the
+    value distance on either axis, where a key row ranks nothing: the read asks for
+    twice `vector_hnsw_rescore_multiplier` candidates a row, and four at least, since
+    half of them may be key rows. A read clamped to the ceiling names fewer keys than
+    that may: a page it leaves short falls to the scan (`fact_rows`)."""
     ceiling = settings.vector_index_candidate_ceiling
     if limit > ceiling:
         return None
     count = max(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), 2 * limit)
-    return min(count if key_axis else 2 * count, ceiling)
+    return min(2 * count, ceiling)
 
 
 async def plan_leg(
-    q: SearchQuery,
-    where: Sequence[str],
-    params: Mapping[str, Any],
-    *,
-    key_axis: bool,
-    ch: _CHClient,
+    q: SearchQuery, where: Sequence[str], params: Mapping[str, Any], *, ch: _CHClient
 ) -> MemoryLegPlan:
-    """How the fact statement whose WHERE is `where`, with its `params`, on the key axis
-    or off it, ranks the request's scope. An unreadable state serves the scan."""
+    """How the fact statement whose WHERE is `where`, with its `params`, ranks the
+    request's scope. An unreadable state serves the scan."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
     scan = await _scan(ch)
     if budget.switched_off() or "hnsw" not in (state.configured, state.serving):
         return _scanned(q, scan)
     if state.serving != "hnsw":
-        return _scanned(q, scan, None if state.source == "default" else vi.SKIP_BUILDING)
+        return _scanned(q, scan, state.graph_skip())
     if reason := _request_reason(q):
         return _scanned(q, scan, reason)
     verified = await index_state.verified_states(MEMORY_INDEX, q.org)
@@ -284,7 +285,7 @@ async def plan_leg(
         return _scanned(q, scan, why)
     if (q.org, q.namespace, q.scope) in _skips:
         return _scanned(q, scan, vi.SKIP_FAILED)
-    count = _candidate_count(fact_limit(q), key_axis)
+    count = _candidate_count(fact_limit(q))
     if count is None:
         return _scanned(q, scan, vi.SKIP_PAGE_SIZE)
     narrowing = _narrowing(q, where)
@@ -294,11 +295,11 @@ async def plan_leg(
         cut = settings.vector_filter_postfilter_min_share
         if shares is None:
             return _scanned(q, scan, narrowing.reason())
-        if shares.readable < cut:
+        if shares.readable is not None and shares.readable < cut:
             return _scanned(q, scan, vi.SKIP_PERMISSION)
-        if shares.kept < cut:
+        if shares.kept is not None and shares.kept < cut:
             return _scanned(q, scan, vi.SKIP_FILTERED)
-        if shares.kept < 1.0:
+        if shares.kept is None or shares.kept < 1.0:
             count, fallback = vi.postfilter_count(count)[0], narrowing.reason()
     if vi.rescored_by(verified.states[q.namespace].rescored_rows(), count) >= (
         vi.RESCORING_BOUND_ROWS
@@ -354,42 +355,21 @@ def _bound(terms: Sequence[str], params: Mapping[str, Any]) -> dict[str, Any]:
 async def _kept_shares(
     q: SearchQuery, narrowing: Narrowing, params: Mapping[str, Any], ch: _CHClient
 ) -> Shares | None:
-    """The shares of the scope's servable heads that the label removals of `narrowing`,
-    then all of its terms, keep, with the values of `params` they name; None when they
-    are unknown: a count failed, could not read the scope in `FILTER_COUNT_SECONDS`, or
-    found no row. The scope's heads and those the removals keep are one count
-    (`vector_index.head_counts`), shared by every set of filters searched under those
-    removals; the heads every term keeps are another (`vector_index.kept_count`), which
-    the primary key narrows to the request's agent, user or session, and which is not
-    read without filters or under removals that already keep less than the cut."""
+    """The shares of the scope's value rows in the index (`vector_index.scope_rows`) that
+    the label removals of `narrowing`, then all of its terms, keep, with the values of
+    `params` they name; None when a count failed or the partition holds no row. The base
+    is one count of the partition's `leg` column, shared by every set of terms searched
+    in the scope. The heads the removals keep are a count of the scope's heads through
+    FINAL, shared by every set of filters searched under them; the heads every term keeps
+    are another, which the primary key narrows to the request's agent, user or session,
+    and which is not read without filters or under removals that already keep less than
+    the cut (`vector_index.kept_count`). A share whose count passed its time limit is
+    None. The graph proposes from the index rows, dead versions among them until the
+    audit, so the share is that of its candidates the terms keep."""
     removals = narrowing.removals
-    heads = await _counted(
-        _heads,
-        q,
-        [removals] if removals else [],
-        params,
-        lambda names, bound: repo.head_counts(
-            q.org,
-            scope=q.scope,
-            model=q.embedding_model,
-            names=names,
-            removals=removals,
-            params=bound,
-            ch=ch,
-        ),
-    )
-    if heads is None or not heads.n:
-        return None
-    readable = heads.readable / heads.n
-    if not narrowing.filters or readable < settings.vector_filter_postfilter_min_share:
-        return Shares(readable, readable)
-    terms = narrowing.terms()
-    kept = await _counted(
-        _kept,
-        q,
-        terms,
-        params,
-        lambda names, bound: repo.kept_count(
+
+    def heads(terms: list[str]) -> Callable[[str, dict[str, Any]], Awaitable[int]]:
+        return lambda names, bound: repo.kept_count(
             q.org,
             scope=q.scope,
             model=q.embedding_model,
@@ -397,22 +377,52 @@ async def _kept_shares(
             terms=terms,
             params=bound,
             ch=ch,
-        ),
-    )
-    return None if kept is None else Shares(readable, kept / heads.n)
+        )
+
+    try:
+        rows = await _counted(
+            _rows,
+            q,
+            [],
+            params,
+            lambda _names, _bound: repo.scope_rows(
+                q.org, q.namespace, model=q.embedding_model, scope=q.scope, ch=ch
+            ),
+        )
+        if rows is None:
+            return Shares(None, None)
+        if rows == 0:
+            return None
+        readable: float | None = 1.0
+        if removals:
+            readable = _share(await _counted(_kept, q, [removals], params, heads([removals])), rows)
+        cut = settings.vector_filter_postfilter_min_share
+        if not narrowing.filters or (readable is not None and readable < cut):
+            return Shares(readable, readable)
+        terms = narrowing.terms()
+        kept = _share(await _counted(_kept, q, terms, params, heads(terms)), rows)
+    except CountFailed:
+        return None
+    return Shares(readable, kept)
 
 
-async def _counted[T](
-    cache: TtlCache[_CountKey, T | None],
+def _share(kept: int | None, rows: int) -> float | None:
+    """The share of `rows` that `kept` is; None for a count that passed its time limit."""
+    return None if kept is None else kept / rows
+
+
+async def _counted(
+    cache: TtlCache[_CountKey, int | None],
     q: SearchQuery,
     terms: Sequence[str],
     params: Mapping[str, Any],
-    count: Callable[[str, dict[str, Any]], Awaitable[T]],
-) -> T | None:
+    count: Callable[[str, dict[str, Any]], Awaitable[int]],
+) -> int | None:
     """`count`'s answer for the scope under `terms`, which it takes with the namespace
     term and the values of `params` they name, kept in `cache` under the terms and those
-    values; None when it failed. A count that passed its limit is kept unknown as an
-    answer is, so a scope too large to count costs one count a period."""
+    values, and sent once at a time for them. None when it passed its time limit, which
+    is kept as an answer is, so a scope too large to count costs one count a period.
+    Raises `CountFailed` on any other failure, which is kept for no later search."""
     bound = _bound(terms, params)
     # `since` and `until` are the request's own instants, the same at each request that
     # sends them: the key takes their values as they are.
@@ -420,19 +430,23 @@ async def _counted[T](
     held = cache.get(key, MISS)
     if held is not MISS:
         return held
-    answer: T | None = None
-    try:
-        answer = await count(names_key_sql(q, bound), bound)
-    except Exception as e:  # noqa: BLE001 — an unread count is answered by the scan, which is always right
-        if ch_error_code(e) != TIMEOUT_EXCEEDED_CODE:
-            log.warning(
-                "memory filter count failed for org %s; its scope is scanned: %s",
-                log_value(q.org),
-                error_summary(e),
-            )
-            return None
-    cache.put(key, answer)
-    return answer
+
+    async def once() -> int | None:
+        try:
+            answer: int | None = await count(names_key_sql(q, bound), bound)
+        except Exception as e:
+            if ch_error_code(e) != TIMEOUT_EXCEEDED_CODE:
+                log.warning(
+                    "memory filter count failed for org %s; its scope is scanned: %s",
+                    log_value(q.org),
+                    error_summary(e),
+                )
+                raise CountFailed from e
+            answer = None
+        cache.put(key, answer)
+        return answer
+
+    return await _running.run((cache.name, key), once)
 
 
 async def fact_rows(

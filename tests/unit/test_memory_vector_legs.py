@@ -2,14 +2,14 @@
 the method of a memory scope.
 
 A defect these fail on: a key row written before every live process runs the key leg's
-migration, or for a key vector of another width, or carrying the value vector; a walk's
-fill that copies other legs than its count of the range took; a row of a recall sample
+migration, or for a key vector of another width, or carrying the value vector; a walk
+that counts or fills the value leg alone; a row of a recall sample
 the release before kept read as a key of this one; a value row and a key row of one
 version counted as a row held twice; a recall check that lets the larger leg hide a
 graph that misses the other one, or forgets what a cut pass found of each leg; a memory
 scope that waits for a `build` row no build writes; memory's `hnsw` not served; and an
-earlier release's selection rows left on `hnsw`, or an admin's row turned back with
-them.
+earlier release's selection rows left on `hnsw` past the key leg's migration, or an
+admin's row turned back with them.
 """
 
 from __future__ import annotations
@@ -25,10 +25,10 @@ from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
-from server.memory.app import vector_index_build
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import COPIED_COLUMNS, KEY_LEG_MIGRATION, MEMORY_INDEX
 from server.memory.store import vector_index as repo
+from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import ddl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -101,40 +101,18 @@ def test_no_key_row_before_the_fleet_runs_the_key_leg() -> None:
     assert [r["leg"] for r in rows] == ["value"]
 
 
-class _WalkCH:
-    """Answers a walk's count with `lacking` rows and records the fill it sends."""
-
-    def __init__(self, lacking: int) -> None:
-        self.lacking = lacking
-        self.filled: list[str] = []
-
-    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        return [{"n": self.lacking}]
-
-    async def execute(self, sql: str, **_: Any) -> None:
-        self.filled.append(sql)
-
-
 @pytest.mark.parametrize("staged", [False, True])
-async def test_a_fill_takes_the_legs_its_count_took_when_the_gate_opens_between(
-    monkeypatch: pytest.MonkeyPatch, staged: bool
-) -> None:
-    """The key leg's gate opens between a batch's count and its fill: the fill copies the
-    value leg the count saw, not a batch of both legs that could leave value rows out as
-    the cursor moves on. A fill of a range no count kept reads the gate itself."""
-    gate = iter([False, True])
-
-    async def key_leg() -> bool:
-        return next(gate)
-
-    monkeypatch.setattr(repo, "key_leg", key_leg)
-    ch = _WalkCH(lacking=3)
-    span = {"model": MODEL, "dim": WIDTH, "after": "", "upto": '["private","a","u","s","k"]'}
-    assert await repo.missing("o", "n", **span, staged=staged, ch=ch) == 3  # type: ignore[arg-type]
-    await repo.fill("o", "n", **span, rows=9, staged=staged, ch=ch)  # type: ignore[arg-type]
-    await repo.fill("o", "n", **span, rows=9, staged=staged, ch=ch)  # type: ignore[arg-type]
-    value_fill = repo._reads(staged, keys=False).fill
-    assert ch.filled == [value_fill, repo._reads(staged).fill]
+def test_a_walk_counts_and_fills_both_legs_of_each_head(staged: bool) -> None:
+    """No build moves on while a process below the key leg's migration is live, so a
+    walk takes a key row of every head whose key vector has the build's width, in the
+    count and the fill alike: a fill of other legs than its count could leave rows out
+    as the cursor moves on."""
+    reads = repo._reads(staged)
+    legs = "arrayFilter(l -> l = 'value' OR (memory_key_embedding_dim = {dim:UInt16}"
+    for sql in (reads.missing, reads.fill):
+        assert legs in sql and "AS leg_name" in sql
+    assert "if(leg_name = 'key', memory_key_embedding, embedding) AS vector" in reads.fill
+    assert reads.missing.startswith("SELECT count() AS n FROM loom.memory_embeddings FINAL")
 
 
 def test_a_key_names_its_leg_and_a_sample_of_six_values_starts_again() -> None:
@@ -237,53 +215,56 @@ def test_memory_serves_hnsw_and_its_scopes_read_the_namespace_wide_build_row() -
     assert methods.method_from(queued, "n", "memory", "private").serving == "codes_first"
 
 
-def test_a_cleared_selection_reads_as_the_scan() -> None:
+def test_a_default_row_returns_the_scope_to_the_class_default() -> None:
+    """The row the key leg's migration writes over a selection row: the class default
+    configured, and no graph named as coming, while the build turns the index off."""
     values = index_state.SlotValues(
-        {("n", methods.slot("method", "memory")): vi.BRUTE_FORCE, ("n", "build"): vi.READY}
+        {("n", methods.slot("method", "memory")): vi.DEFAULT, ("n", "build"): vi.READY}
     )
     state = methods.method_from(values, "n", "memory", "private")
-    assert (state.configured, state.serving) == ("codes_first", "codes_first")
+    assert (state.configured, state.source) == ("codes_first", "default")
+    assert state.graph_skip() is None
+    assert vi.DEFAULT in engine._TURNED_OFF
 
 
-async def test_the_selection_rows_turn_back_to_the_scan_once(
-    monkeypatch: pytest.MonkeyPatch,
+def _selection_step() -> str:
+    path = ROOT / "schemas/migrations" / f"{KEY_LEG_MIGRATION:03d}_memory_vector_key_leg.sql"
+    (step,) = [s for s in clickhouse_local.migration(path.name) if s.startswith("INSERT")]
+    return step
+
+
+def test_the_migration_returns_the_workers_hnsw_rows_alone_to_the_default() -> None:
+    step = _selection_step()
+    assert f"INTO {MEMORY_INDEX.state_table} " in step
+    assert f"actor = '{MEMORY_INDEX.actor}'" in step
+    assert f"slot = '{vi.METHOD}' AND value = '{vi.HNSW}'" in step
+    assert f"'{vi.DEFAULT}'" in step and f"FROM {MEMORY_INDEX.state_table} FINAL" in step
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_migration_turns_the_selection_back_and_keeps_an_admins_row(
+    tmp_path: Path,
 ) -> None:
-    """Every `hnsw` row the worker wrote in its own name is written `brute_force`, which
-    the build turns off and drops; the read looks for the worker's actor alone, and a
-    process that found none sends no read again."""
-    monkeypatch.setattr(vector_index_build, "_selection_cleared", False)
-    asked: list[str] = []
-    found = [[("o1", "n1"), ("o1", "n2"), ("o2", "n1")], []]
-
-    async def selected(*, actor: str, ch: Any = None) -> list[tuple[str, str]]:
-        asked.append(actor)
-        return found.pop(0)
-
-    written: list[tuple[str, str, str, str]] = []
-
-    async def write_method(spec: Any, org: str, ns: str, value: str, *, actor: str) -> None:
-        assert spec is MEMORY_INDEX
-        written.append((org, ns, value, actor))
-
-    forgotten: list[str] = []
-    monkeypatch.setattr(repo, "selected", selected)
-    monkeypatch.setattr(index_state, "write_method", write_method)
-    monkeypatch.setattr(index_state, "forget", lambda spec, org: forgotten.append(org))
-
-    assert await vector_index_build.clear_selection() == 3
-    actor = MEMORY_INDEX.actor
-    assert written == [
-        ("o1", "n1", vi.BRUTE_FORCE, actor),
-        ("o1", "n2", vi.BRUTE_FORCE, actor),
-        ("o2", "n1", vi.BRUTE_FORCE, actor),
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_vector_state"))
+    worker, admin = MEMORY_INDEX.actor, "user:ada@example.com"
+    rows = [
+        ("n1", vi.METHOD, vi.HNSW, worker),
+        ("n2", vi.METHOD, vi.HNSW, admin),
+        ("n3", vi.BUILD, vi.READY, worker),
     ]
-    assert sorted(forgotten) == ["o1", "o2"]
-    assert await vector_index_build.clear_selection() == 0
-    assert await vector_index_build.clear_selection() == 0
-    assert asked == [actor, actor]
-
-
-def test_the_selection_read_names_the_worker_and_hnsw_alone() -> None:
-    assert "actor = {actor:String}" in repo.SELECTED
-    assert f"slot = '{vi.METHOD}' AND value = '{vi.HNSW}'" in repo.SELECTED
-    assert "FROM loom.memory_vector_state FINAL" in repo.SELECTED
+    for ns, slot, value, actor in rows:
+        await ch.insert(
+            MEMORY_INDEX.state_table,
+            [{"org": "acme", "namespace": ns, "slot": slot, "value": value, "actor": actor}],
+        )
+    await ch.execute(_selection_step())
+    await ch.execute(_selection_step())
+    got = await ch.query_all(
+        f"SELECT namespace, slot, value, actor FROM {MEMORY_INDEX.state_table} FINAL "
+        "ORDER BY namespace"
+    )
+    assert [(r["namespace"], r["value"], r["actor"]) for r in got] == [
+        ("n1", vi.DEFAULT, worker),
+        ("n2", vi.HNSW, admin),
+        ("n3", vi.READY, worker),
+    ]

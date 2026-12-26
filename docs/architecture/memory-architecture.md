@@ -1958,22 +1958,20 @@ ready and vouched for is ranked from its graph in
 [`memory_vectors`](clickhouse.md#the-memory-vector-index):
 
 1. The graph read takes the nearest rows of the scope's partition, of either leg (a
-   memory's value vector and its key vector), `vector_hnsw_rescore_multiplier` per row
-   of the fact statement and at least two, twice that off the key axis, at most
-   `vector_index_candidate_ceiling`, and folds them into one candidate per memory key
-   at the nearer of its rows' distances. The statement holds four rows per row of the
-   search's pool, at least 60, so at the defaults (8 and 1,000) a standard search of
-   ten (a pool of 30) asks for 960 candidates on the key axis, and a reranked or `deep`
-   search of ten (a pool of 60 or 50) is clamped to 1,000.
+   memory's value vector and its key vector), twice `vector_hnsw_rescore_multiplier`
+   per row of the fact statement and four at least, as a key's two rows can both be
+   among them, at most `vector_index_candidate_ceiling`, and folds them into one
+   candidate per memory key at the nearer of its rows' distances. The statement holds
+   four rows per row of the search's pool, at least 60, so at the defaults (8 and
+   1,000) a search whose statement holds 60 rows asks for 960 candidates, and a
+   standard search of ten (a pool of 30) is clamped to 1,000.
 2. The fact statement ranks those keys' rows of `memory_embeddings`, the keys in its
    identity `PREWHERE` and in the set its [head test](clickhouse.md#the-fact-legs-head-test)
-   reads, with the scan's rank expression and every term of the request, and orders
-   them by `distance`: on the key axis the nearer of a key's value
-   and key distances, the distance the graph proposed them by. So only a key's live
-   head is served: a key an old version proposed is ranked by its head, or left out
-   when it has none, and filters and label removals the graph cannot see still decide.
-   The keys are bound to that statement alone. Under the Postgres authority the gap
-   leg and the merge with its rows take the same order.
+   reads, with the scan's rank expression, order and limit and every term of the
+   request. So only a key's live head is served: a key an old version proposed is
+   ranked by its head, or left out when it has none, and filters and label removals
+   the graph cannot see still decide. A scope's page moves with its method only where
+   the candidates leave a row out. The keys are bound to that statement alone.
 3. A page shorter than the statement's limit, from a graph that gave every candidate it
    was asked for, is read again by the scan, named `filtered` (`permission` under label
    removals alone). The index keeps a version whose `valid_to` or `expires_at` passed,
@@ -1990,17 +1988,21 @@ which no read can fill (`page_size`: a pool above 250 at the defaults), or the r
 candidates rescore pass the bound (`merging`); when the label removals the request does
 not hold keep less than `vector_filter_postfilter_min_share` of the scope's rows
 (`permission`); and when the request's filters, with those removals, keep less than
-that (`filtered`). Two counts weigh them, each kept a minute whatever the query: one
-of the scope's rows and of those the removals keep, shared by every set of filters
-searched under the same removals, and one of the rows the filters and removals keep,
-for the searches that send the same filters. The second takes the filters in its
-`WHERE`, so the primary key narrows it to the granules of the request's agent, user or
-session, and is not read under removals that already keep too little. A count fails
-after a quarter second rather than stop where it is: the table's sort key leads with
-the agent, the user and the session, so a stopped count would hold the rows of those
-that sort first. A count that fails, or finds no row, gives no share, and the scan
-serves, named `filtered` (`permission` under removals alone); one past its time is kept
-a minute too. Under filters or removals that keep more, the read asks for
+that (`filtered`). The base of both shares is the scope's value rows in the index, the
+rows its graph proposes from: one count of the partition's `leg` column, shared by
+every search of the scope. One count of the heads the removals keep is shared by every
+set of filters searched under the same removals, and one of the heads the filters and
+removals keep by the searches that send the same filters. The last takes the filters in
+its `WHERE`, so the primary key narrows it to the granules of the request's agent, user
+or session, and is not read under removals that already keep too little. Each count is
+kept a minute whatever the query, and a process sends one at a time: searches that miss
+it while it runs wait for its answer. A count fails after a quarter second rather than
+stop where it is: the table's sort key leads with the agent, the user and the session,
+so a stopped count would hold the rows of those that sort first. Such a share is
+unknown, kept a minute too: the graph serves with the larger candidate count below,
+and a page left short falls to the scan. A count that fails otherwise, or a scope with
+no index row, gives no share, and the scan serves, named `filtered` (`permission` under
+removals alone). Under filters or removals that keep more, the read asks for
 `vector_filter_fetch_multiplier` times the candidates. `unverified` and `failed` are
 also noted in `degraded`. Coverage and `degraded` name the plan of each namespace's own
 fact statement: the supplemental legs of a search (its sub-queries and set-expansion

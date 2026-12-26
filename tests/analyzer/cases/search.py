@@ -265,8 +265,8 @@ async def _set_chunk_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 # proposes two keys, so the fact statement ranks them inside its identity PREWHERE.
 _GRAPH_ROWS = rows_by_substring(
     {
-        " AS readable, count() AS n FROM ": [{"readable": 1, "n": 1}],
-        "SELECT count() AS kept FROM ": [{"kept": 1}],
+        "SELECT count() AS n FROM loom.memory_vectors ": [{"n": 1}],
+        "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL": [{"n": 1}],
         "count() AS n FROM (SELECT agent": [
             {"agent": AGENT, "user_id": "u", "session_id": "s", "memory_key": k, "n": 1}
             for k in ("k1", "k2")

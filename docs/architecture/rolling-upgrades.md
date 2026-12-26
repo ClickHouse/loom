@@ -21971,23 +21971,32 @@ in ClickHouse as before.
      migration** (`448_memory_vector_key_leg.sql`: the column `leg` of
      `loom.memory_vectors` and `loom.memory_vectors_staging`;
      `vector_index.KEY_LEG_MIGRATION`): N writes a second index row of a memory version,
-     its key vector, and its build's fill and recall check take both legs. N-1 knows no
+     its key vector, and its build's walk and recall check take both legs. N-1 knows no
      `leg`: its recall check would take a key row for a neighbour of a value vector, and
-     its counts a key row for a second row of its key. So N writes no key row, at a write
-     or in a fill, until every live process runs migration 448, as one read of the
-     heartbeats kept 30 seconds says (`instances.fleet_at_cached`); an unread fleet
-     writes none. Once N-1 is gone, each ready index's next audit copies the key rows the
-     writes left out. N's memory search reads a scope's graph where its `method` row says
-     `hnsw` and N-1 scans it: both serve the scope's live heads under the same rank
-     expression, the graph within its recall. N's `knowledge.vector_search_set` takes
-     the memory class's `hnsw`, which N-1 refuses (`method_unavailable`) and reads as the
-     scan (`method_not_served`). N's first index pass writes `brute_force`, which N-1
-     reads as the scan, over each memory `method` row its worker wrote `hnsw` in its own
-     name. A rollback needs nothing beyond rule 886's: N-1's audit counts a key row as a
-     row held twice and builds that index again from an empty partition, with value rows
-     alone. `tests/unit/test_memory_vector_writes.py` checks the gate and
+     its counts a key row for a second row of its key. So N writes no key row until every
+     live process runs migration 448, as one read of the heartbeats kept 30 seconds says
+     (`instances.fleet_at_cached`); an unread fleet writes none. The memory index's
+     migration is 448 too (`MEMORY_INDEX.migration`): while a process below it is live no
+     build begins or vouches for an index and N's searches read no graph, and once N-1 is
+     gone each index vouched for before its last beat is built again from an empty
+     partition, with both legs (`BEGAN_STALE`). The memory staging table's gate is 448 as
+     well (`MEMORY_INDEX.staging_migration`), since a gate is no earlier than its
+     index's: no memory build moves while a process below it is live. A set that queues a
+     memory graph answers 503 `rollout_incomplete` until the same mark. N's memory search
+     reads a scope's graph where its `method` row says `hnsw` and N-1 scans it: both
+     serve the scope's live heads under the same rank expression and order, the graph
+     within its recall. N's `knowledge.vector_search_set` takes the memory class's
+     `hnsw`, which N-1 refuses (`method_unavailable`) and reads as the scan
+     (`method_not_served`). The migration writes `default` over each memory `method` row
+     the index worker wrote `hnsw` in its own name, which both builds read as the class
+     default and turn the index off for. A rollback needs nothing beyond rule 886's:
+     N-1's audit counts a key row as a row held twice and builds that index again from an
+     empty partition, with value rows alone. `tests/unit/test_memory_vector_writes.py`
+     checks the gate and that the index's migration is the key leg's,
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
-     column, and the mixed-version gate does not check this rule.
+     column and what its data step writes, `tests/unit/test_vector_staging_structure.py`
+     that the staging gate changes the staging table, and the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

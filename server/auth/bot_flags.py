@@ -499,7 +499,6 @@ async def state() -> Literal["pending", "enforced"]:
     the fleet cannot be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read
     for no later call. A bot that requires an audience waits for
     `REQUIRE_AUDIENCE_MIGRATION` too (`account_admin.create_bot`)."""
-
     return "enforced" if await instances.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"
 
 

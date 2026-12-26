@@ -252,6 +252,33 @@ async def test_hnsw_for_memory_queues_the_namespace_graph(world: World) -> None:
     assert _scope(answer, "memory").configured == "hnsw"
 
 
+async def test_a_memory_graph_is_priced_by_the_rows_its_build_copies(world: World) -> None:
+    """A dry run states the bytes of the value and key rows the graph would hold, and a
+    graph past the budget is refused as a documents graph is."""
+    world.memory_rows = 600_000
+    dry = (await _set(vi.HNSW, vector_class="memory", dry_run=True)).dry_run
+    assert dry is not None and dry.memory_bytes > 0 and dry.storage_bytes > 0
+    assert dry.build_seconds > 0
+    world.weight = budget.Weight(limit=dry.memory_bytes, deployment=MIB, org=0, own=0)
+    refused = await _refused(world, ValidationError, "budget_exceeded", vector_class="memory")
+    assert rules.size(dry.memory_bytes) in refused.message
+
+
+async def test_a_memory_graph_waits_for_every_server_to_write_key_rows(world: World) -> None:
+    """A set that queues a memory graph waits for the index's migration, and a scan
+    for the method slots alone."""
+    world.fleet_runs = MEMORY_INDEX.migration - 1
+    assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+    with pytest.raises(OverloadedError) as refused:
+        await _set(vi.HNSW, vector_class="memory")
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert world.written == []
+    assert (await _set(vi.HNSW, vector_class="memory", dry_run=True)).changed is False
+    assert (await _set("exact", vector_class="memory")).changed is True
+    # The documents graph is built of rows every such process writes.
+    assert (await _set(vi.HNSW)).changed is True
+
+
 async def test_a_method_the_class_is_not_served_is_unavailable(world: World) -> None:
     refused = await _refused(
         world, ValidationError, "method_unavailable", method="ivf", vector_class="memory"
