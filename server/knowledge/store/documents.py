@@ -15,6 +15,7 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
+from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import audit_label, ch_params, label_scope
@@ -1672,7 +1673,7 @@ async def uris_by_link(
                     "read_overflow_mode": "throw",
                 },
             )
-    except Exception as e:
+    except DatabaseError as e:
         if error_code(e) == TOO_MANY_ROWS_CODE:
             raise LinkScanTooLarge from e
         raise

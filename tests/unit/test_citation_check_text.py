@@ -7,18 +7,21 @@ import json
 import time
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core import instances, label_scope
+from server.core import instances, label_scope, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.identity.app import history_policy, policy_gate
+from server.identity.store import policy as policy_repo
 from server.knowledge.api.models_citations import (
     MAX_CITATIONS,
     MAX_DRAFT_CHARS,
@@ -37,6 +40,7 @@ from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import read_receipts as receipts_store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.ch_fake import RecordingCH, server_error
@@ -361,9 +365,9 @@ async def test_a_quote_copied_from_a_json_read_is_compared_as_the_text_it_encode
 async def test_a_draft_is_priced_as_its_own_shape(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A draft check is the `draft` shape whatever its reads noted: a memory read notes a
-    shape of its own and a comparison past one document's bound of text the `bulk` one,
-    and the draft's budget prices both."""
+    """A draft check that reads memory is the `draft` shape whatever its reads noted: a
+    memory read notes a shape of its own and a comparison past one document's bound of
+    text the `bulk` one, and the draft's budget prices both."""
     docs.put("half", text_bytes=app.MAX_DOCUMENT_BYTES // 2)
     docs.put("other-half", text_bytes=app.MAX_DOCUMENT_BYTES // 2 + 1)
     docs.install(monkeypatch)
@@ -379,6 +383,26 @@ async def test_a_draft_is_priced_as_its_own_shape(
     assert current_budget_shape() == checker.DRAFT_SHAPE
     priced = OP_SHAPE_BUDGETS_P99_MS["knowledge.citations.check"]
     assert priced[checker.DRAFT_SHAPE] > priced[app.BULK_SHAPE]
+
+
+async def test_a_draft_that_reads_no_memory_and_no_link_keeps_the_structured_shapes(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft of document citations and unchecked markers costs what a structured check
+    of its documents costs: it keeps the shape its comparison noted, `bulk` past one
+    document's bound of text and none below it. A lookup by source link prices it as a
+    draft."""
+    docs.put("half", text_bytes=app.MAX_DOCUMENT_BYTES // 2)
+    docs.put("other-half", text_bytes=app.MAX_DOCUMENT_BYTES // 2 + 1)
+    _links(docs.install(monkeypatch), {})
+    for text, shape in (
+        (f'[doc:half | "{QUOTE}"] [doc:other-half | "{QUOTE}"]', app.BULK_SHAPE),
+        (f'[doc:half | "{QUOTE}"] [help:features/knowledge.md] [live:0123456789ab]', ""),
+        ("[doc:half] https://example.com/page", checker.DRAFT_SHAPE),
+    ):
+        note_budget_shape("")
+        await _check(text)
+        assert current_budget_shape() == shape, text
 
 
 def test_the_structured_form_keeps_its_exact_match() -> None:
@@ -622,6 +646,7 @@ async def test_each_memory_answer_maps_to_its_state(monkeypatch: pytest.MonkeyPa
         "redacted": MemoryGetOutput(found=True, verdict="redacted"),
         "withdrawn": MemoryGetOutput(found=False, verdict="withdrawn"),
         "not_retained": MemoryGetOutput(found=False, verdict="not_retained"),
+        "pending": MemoryGetOutput(found=False, verdict="pending"),
         "current": value,
         "changed": value.model_copy(update={"since": "changed"}),
         "deleted": value.model_copy(update={"since": "deleted"}),
@@ -641,6 +666,7 @@ async def test_each_memory_answer_maps_to_its_state(monkeypatch: pytest.MonkeyPa
         ("redacted", "unresolved", "redacted"),
         ("withdrawn", "unresolved", "withdrawn"),
         ("not_retained", "unresolved", "not_retained"),
+        ("pending", "unresolved", "pending"),
         ("current", "resolved", ""),
         ("changed", "stale", "changed"),
         ("deleted", "stale", "deleted"),
@@ -739,6 +765,98 @@ async def test_a_memory_citation_leaves_the_receipt_and_the_exposure_row_of_a_re
         assert queued() == read_once[1:]
         await rr.flush_deferred(None)
     assert queued() == read_once
+
+
+# A `forbid` rule on every memory op whose leaf always holds (a count is never below zero):
+# it names no op the transport asks about for knowledge.citations.check.
+_DENY_MEMORY_READS = {
+    "policy_id": "no-memory-reads",
+    "effect": "forbid",
+    "actions": ["memory.*"],
+    "condition": json.dumps(
+        {
+            "op": "count_within",
+            "within": "1h",
+            "operation": ["memory.set"],
+            "cmp": "gte",
+            "value": 0,
+        }
+    ),
+    "description": "",
+    "enabled": True,
+    "mode": "inherit",
+}
+
+
+async def test_a_memory_read_a_history_policy_refuses_is_not_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rule on memory.get judges each memory citation's read as it judges that call made
+    directly, under the labels of the call the transport kept: a refused read answers
+    `policy` and leaves no read, receipt or exposure row, and the draft's other citations
+    still answer."""
+    decisions: list[dict[str, Any]] = []
+    receipts: list[dict[str, Any]] = []
+    exposures: list[dict[str, Any]] = []
+
+    async def list_rules(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        return [_DENY_MEMORY_READS]
+
+    async def insert_decision(row: dict[str, Any], **_: Any) -> None:
+        decisions.append(row)
+
+    class _Trace:
+        async def query_all(self, _sql: str, _params: Any = None) -> list[dict[str, int]]:
+            return [{"protected_history": 0, "n": 0}]
+
+    async def flushed() -> None:
+        return None
+
+    async def read_keys(*_a: Any, **_k: Any) -> past_time.PastRead:
+        raise AssertionError("a version the policy refuses is read")
+
+    monkeypatch.setattr(settings, "policy_mode", "enforce")
+    monkeypatch.setattr(policy_repo, "list_rules", list_rules)
+    monkeypatch.setattr(policy_repo, "insert_decision", insert_decision)
+    monkeypatch.setattr("server.core.ch.get_client", _Trace)
+    monkeypatch.setattr(
+        "server.observability.events.get_emitter", lambda: SimpleNamespace(flush_now=flushed)
+    )
+    monkeypatch.setattr(past_time, "read_keys", read_keys)
+    monkeypatch.setattr(rr.RECEIPTS, "enqueue", receipts.extend)
+    monkeypatch.setattr(exposure_ledger.EXPOSURES, "enqueue", exposures.extend)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+    history_policy.invalidate()
+    labels = {"agent": "bot", "user_id": "ada", "session_id": "-"}
+    try:
+        with request_work.bind(request_work.begin()):
+            policy_gate.keep_call(
+                OPERATIONS_BY_NAME["knowledge.citations.check"],
+                labels,
+                {},
+                request_id="r",
+                asked=(ORG, NS),
+                exposed_as=("bot", "ada", "-"),
+            )
+            assert await _check("[memory:k@v7] [memory:k@v7] [help:a.md]", user_id="ada") == [
+                ("k", "unresolved", "policy"),
+                ("k", "unresolved", "policy"),
+                ("a.md", "unresolved", "kind_not_checked"),
+            ]
+            await policy_gate.drain()
+    finally:
+        history_policy.invalidate()
+    assert receipts == [] and exposures == []
+    # One ask for the one cited version, filed under the kept call's labels.
+    [row] = decisions
+    assert (row["operation"], row["namespace"], row["agent"], row["user_id"]) == (
+        "memory.get",
+        NS,
+        "bot",
+        "ada",
+    )
+    assert row["enforced"] and row["determining_rules"] == ["no-memory-reads"]
 
 
 async def test_no_source_text_reaches_the_answer(
