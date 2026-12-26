@@ -149,6 +149,9 @@ async def test_publication_truncates_and_redeclares_every_index_at_the_new_width
         "memory_vectors",
         "chunk_vectors_staging",
         "memory_vectors_staging",
+        "chunk_vectors_2",
+        "chunk_vectors_3",
+        "chunk_vectors_4",
     )
 
 

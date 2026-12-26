@@ -455,6 +455,8 @@ async def warm_up(
         for cls, plane in by_class.items():
             set_query_tag(f"restore_drill.warm_up.{cls}")
             store, model = plane.store, plane.hooks.model()
+            # The graph table each index was placed in, for a class with more than one.
+            placed = await index_state.graph_slots(plane.spec) if len(plane.spec.tables) > 1 else {}
             for s in await index_state.build_states(plane.spec):
                 if s.method != vi.HNSW or reached(s) != vi.READY:
                     continue
@@ -463,9 +465,10 @@ async def warm_up(
                     continue
                 scope = scope_id(cls, s)
                 start = time.monotonic()
+                table = plane.spec.table_of(placed.get((s.org, s.namespace), ""))
                 try:
-                    await build.keep_loaded(store, s.org, s.namespace, model=model)
-                    parts = await store.parts(s.org, s.namespace, model=model)
+                    await build.keep_loaded(store, s.org, s.namespace, model=model, table=table)
+                    parts = await store.parts(s.org, s.namespace, model=model, table=table)
                 except Exception as e:  # noqa: BLE001 — a graph that does not load is a finding of the drill
                     print(
                         f"loom restore-drill: the graphs of {scope} did not load: "

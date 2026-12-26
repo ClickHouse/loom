@@ -28203,35 +28203,37 @@ type SchemaLinkInput struct {
 
 // ScopeStatus is a model used by Loom operations.
 type ScopeStatus struct {
-	Scope           string                    `json:"scope"`
-	Label           *string                   `json:"label,omitempty"`
-	Configured      string                    `json:"configured"`
-	Serving         string                    `json:"serving"`
-	Phase           string                    `json:"phase"`
-	Source          string                    `json:"source"`
-	Reason          *string                   `json:"reason,omitempty"`
-	Detail          *string                   `json:"detail,omitempty"`
-	Progress        Optional[int64]           `json:"progress,omitempty"`
-	Recall          Optional[float64]         `json:"recall,omitempty"`
-	Clusters        Optional[int64]           `json:"clusters,omitempty"`
-	Generation      Optional[int64]           `json:"generation,omitempty"`
-	FreshRows       Optional[int64]           `json:"fresh_rows,omitempty"`
-	RecentreDue     *bool                     `json:"recentre_due,omitempty"`
-	Rows            Optional[int64]           `json:"rows,omitempty"`
-	IndexedRows     Optional[int64]           `json:"indexed_rows,omitempty"`
-	DeadShare       Optional[float64]         `json:"dead_share,omitempty"`
-	Parts           Optional[int64]           `json:"parts,omitempty"`
-	Partitions      Optional[int64]           `json:"partitions,omitempty"`
-	MemoryBytes     Optional[int64]           `json:"memory_bytes,omitempty"`
-	MemoryCountedBy Optional[string]          `json:"memory_counted_by,omitempty"`
-	StorageBytes    Optional[int64]           `json:"storage_bytes,omitempty"`
-	BudgetLimit     *string                   `json:"budget_limit,omitempty"`
-	BuiltAt         Optional[string]          `json:"built_at,omitempty"`
-	VerifiedAt      Optional[string]          `json:"verified_at,omitempty"`
-	Replicas        *[]ReplicaWarmth          `json:"replicas,omitempty"`
-	Ivf             Optional[VectorIvfStatus] `json:"ivf,omitempty"`
-	Refused         *map[string]string        `json:"refused,omitempty"`
-	Warnings        *[]ScopeWarning           `json:"warnings,omitempty"`
+	Scope           string                     `json:"scope"`
+	Label           *string                    `json:"label,omitempty"`
+	Configured      string                     `json:"configured"`
+	Serving         string                     `json:"serving"`
+	Phase           string                     `json:"phase"`
+	Source          string                     `json:"source"`
+	Reason          *string                    `json:"reason,omitempty"`
+	Detail          *string                    `json:"detail,omitempty"`
+	Progress        Optional[int64]            `json:"progress,omitempty"`
+	Recall          Optional[float64]          `json:"recall,omitempty"`
+	Clusters        Optional[int64]            `json:"clusters,omitempty"`
+	Generation      Optional[int64]            `json:"generation,omitempty"`
+	FreshRows       Optional[int64]            `json:"fresh_rows,omitempty"`
+	RecentreDue     *bool                      `json:"recentre_due,omitempty"`
+	Rows            Optional[int64]            `json:"rows,omitempty"`
+	IndexedRows     Optional[int64]            `json:"indexed_rows,omitempty"`
+	DeadShare       Optional[float64]          `json:"dead_share,omitempty"`
+	Parts           Optional[int64]            `json:"parts,omitempty"`
+	Partitions      Optional[int64]            `json:"partitions,omitempty"`
+	MemoryBytes     Optional[int64]            `json:"memory_bytes,omitempty"`
+	MemoryCountedBy Optional[string]           `json:"memory_counted_by,omitempty"`
+	StorageBytes    Optional[int64]            `json:"storage_bytes,omitempty"`
+	BudgetLimit     *string                    `json:"budget_limit,omitempty"`
+	BuiltAt         Optional[string]           `json:"built_at,omitempty"`
+	VerifiedAt      Optional[string]           `json:"verified_at,omitempty"`
+	Replicas        *[]ReplicaWarmth           `json:"replicas,omitempty"`
+	Table           Optional[string]           `json:"table,omitempty"`
+	PartBudget      Optional[VectorPartBudget] `json:"part_budget,omitempty"`
+	Ivf             Optional[VectorIvfStatus]  `json:"ivf,omitempty"`
+	Refused         *map[string]string         `json:"refused,omitempty"`
+	Warnings        *[]ScopeWarning            `json:"warnings,omitempty"`
 }
 
 // ScopeWarning is a model used by Loom operations.
@@ -32387,6 +32389,14 @@ type VectorLeg struct {
 	Namespace string           `json:"namespace"`
 	Method    string           `json:"method"`
 	Skipped   Optional[string] `json:"skipped,omitempty"`
+}
+
+// VectorPartBudget is a model used by Loom operations.
+type VectorPartBudget struct {
+	Table  string  `json:"table"`
+	Parts  int64   `json:"parts"`
+	Budget int64   `json:"budget"`
+	Share  float64 `json:"share"`
 }
 
 // VectorSearchSetInput is a model used by Loom operations.

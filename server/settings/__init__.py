@@ -174,6 +174,7 @@ VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
 VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
 VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
 VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
+VECTOR_ORG_PARTS_SETTING = "vector_index_parts_per_org_max"
 
 # The chunks from which a namespace's documents graph pays off, which a dry run's
 # `below_min_size` warning names (`server.knowledge.domain.vector_method_reference`).
@@ -627,6 +628,7 @@ __all__ = [
     "VECTOR_BUILDS_SETTING",
     "VECTOR_MIN_CHUNKS_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
+    "VECTOR_ORG_PARTS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",

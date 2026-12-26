@@ -519,7 +519,7 @@ def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         name="loom.vector_index.document_reads",
         callbacks=[_cached_series(cache, "document_index_reads")],
         description="Statements of the last 10 minutes that read the document vector index "
-        "(loom.chunk_vectors) for an op, not for its build, by ClickHouse replica",
+        "(any of its graph tables) for an op, not for its build, by ClickHouse replica",
         unit="{read}",
     )
     meter.create_observable_gauge(
@@ -603,6 +603,38 @@ def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | No
         callbacks=[_cached_series(cache, "search_leg_searches")],
         description="Searches whose statements read in a leg over the last 10 minutes, by leg",
         unit="{search}",
+    )
+
+
+def _register_vector_part_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The active parts of each vector graph table against the part budget, and of the
+    whole service on a managed one. No probe, no gauges. Cached one minute: system.parts
+    metadata, moving on inserts and merges."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.vector_index.parts",
+        callbacks=[_cached_series(cache, "vector_parts")],
+        description="Active parts of a vector graph table, by table: the build places a new "
+        "graph in its class's table with the most room under vector_index_part_budget, "
+        "and holds it while every table is at the budget",
+        unit="{part}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.part_budget",
+        callbacks=[_cached_series(cache, "vector_part_budget")],
+        description="vector_index_part_budget: the active parts one vector graph table may "
+        "hold before no new graph is placed in it",
+        unit="{part}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.service_parts",
+        callbacks=[_cached_series(cache, "vector_service_parts")],
+        description="Active parts of every table on a managed ClickHouse service, which "
+        "holds new graph builds past four times vector_index_part_budget; no series on "
+        "another deployment",
+        unit="{part}",
     )
 
 
@@ -1267,7 +1299,8 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         name="loom.vector_index.builds_waiting",
         callbacks=[_waiting_cb],
         description="Vector index builds waiting after the last pass, by index table and "
-        "state: queued for a build slot, held for room in the memory budget",
+        "state: queued for a build slot, held for room in the memory budget or the part "
+        "budget",
         unit="{build}",
     )
     meter.create_observable_gauge(
@@ -2293,6 +2326,7 @@ def register_state_gauges(
     restore_drill_probe: Callable[[], CodeSeries] | None = None,
     replicas_probe: Callable[[], CodeSeries] | None = None,
     search_leg_probe: Callable[[], CodeSeries] | None = None,
+    vector_parts_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -2323,6 +2357,9 @@ def register_state_gauges(
 
     `search_leg_probe` feeds the searches and the CPU per search of each search leg, from
     one `system.query_log` read over every replica on the lease holder.
+
+    `vector_parts_probe` feeds the active parts of each vector graph table and the part
+    budget, from `system.parts` on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -2343,6 +2380,7 @@ def register_state_gauges(
         _register_restore_drill_gauge(meter, restore_drill_probe)
         _register_replica_gauges(meter, replicas_probe)
         _register_search_leg_gauges(meter, search_leg_probe)
+        _register_vector_part_gauges(meter, vector_parts_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_config_changed_gauge(meter)

@@ -8,9 +8,11 @@ key, author or vector than its chunk, an index part written with its graph, a mo
 a restore that leaves the index short or holds a key twice, and an index row written
 for a namespace with no method.
 
-The method row is written through the state module, to the store that holds the
-state (Postgres's under the Postgres authority), before the first call that names the
-org: the server reads an org's state once and keeps it for its cache period.
+The method row and the `building` row of a build that began are written through the
+state module, to the store that holds the state (Postgres's under the Postgres
+authority), before the first call that names the org: a write copies index rows only
+once a build has begun, and the server reads an org's state once and keeps it for its
+cache period.
 """
 
 from __future__ import annotations
@@ -101,6 +103,7 @@ def _methods(ch_client_module: Any) -> None:
     async def every() -> None:
         for namespace in INDEXED:
             await _vector_index.set_method(ORG, namespace)
+            await _vector_index.begin_build(ORG, namespace)
 
     _in_process.run(every)
 

@@ -55,32 +55,40 @@ documents (default hnsw)
   whole namespace: configured hnsw; serving codes_first; building 61%
     The graph is being built; compressed scan serves until it passes its recall check.
     2,939,445 rows; 1,790,210 indexed; loaded 1.4 GiB (block model); 14 parts
+    Index table: chunk_vectors_2 (812 of 2,500 parts; your organization holds 18% of its share).
 memory (default codes_first)
   whole namespace: configured codes_first; serving codes_first; ready
 Other class defaults: code codes_first, conversations codes_first, entities codes_first, tracker codes_first, other codes_first.
-Organization budget use: memory 42%
+Organization budget use: memory 42%, parts 18%
 ```
+
+The last line is an admin's alone (`org_budget`): the org's loaded graphs over its share
+of the memory budget (`memory_share`), and once the namespace's index is placed, the
+org's active parts in its index table over its share of the part budget (`parts_share`).
+The index table's own parts are printed to a platform admin alone.
 
 The documents whole-namespace scope answers:
 
-| Field                                | Holds                                                                                                                                                                                                |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `configured`, `source`               | The method set (`override`), the class default (`default`), or the scan the upgrade kept the namespace on (`upgrade`, [below](#namespaces-the-upgrade-kept-on-their-scan)).                          |
-| `serving`                            | What a search of the namespace that sets only its query reads now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree.          |
-| `phase`, `progress`                  | `ready`, `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`, `clustering`, `warming` or `below_minimum`, with a whole percent while a build runs.                                    |
-| `reason`, `detail`                   | Why `serving` is not `configured`, or why the newest build failed while the graph it was to replace still serves: a word from the table below and one sentence.                                      |
-| `rows`, `indexed_rows`               | The namespace's live chunks under the serving embedding model, and the rows the index holds.                                                                                                         |
-| `dead_share`                         | The share of index rows whose chunk is no longer live. The index is built again when it passes 20%.                                                                                                  |
-| `parts`, `partitions`                | The parts and partitions the index is in. ClickHouse's merges reduce the parts.                                                                                                                      |
-| `recall`                             | The recall@10 the build measured on this namespace's own chunks against the exact ranking, before a search read the index.                                                                           |
-| `built_at`, `verified_at`            | When the index first was ready, and when the index build last verified it. A search reads an index verified in the last ten minutes.                                                                 |
-| `memory_bytes`, `memory_counted_by`  | The bytes its graphs take loaded in ClickHouse's vector index cache, as the build counted them for the memory budget (`observed`), or the allocator's block model of their parts (`block_capacity`). |
-| `storage_bytes`                      | The index's bytes on disk.                                                                                                                                                                           |
-| `budget_limit`                       | The setting that queues or holds the build (`reason` `queued` or `held`); empty otherwise.                                                                                                           |
-| `replicas`                           | For a graph searches can read: each ClickHouse replica, whether it has loaded the graph, when, and after a restart how long it took ([warm-up](#warm-up-after-a-restart)). Empty otherwise.          |
-| `clusters`, `generation`, `ivf`, ... | For a namespace read through clusters ([below](#namespaces-read-through-clusters)).                                                                                                                  |
-| `refused`                            | For an admin: the sentence each method would be refused with now.                                                                                                                                    |
-| `warnings`                           | Facts worth reading first, one sentence each.                                                                                                                                                        |
+| Field                                | Holds                                                                                                                                                                                                                       |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `configured`, `source`               | The method set (`override`), the class default (`default`), or the scan the upgrade kept the namespace on (`upgrade`, [below](#namespaces-the-upgrade-kept-on-their-scan)).                                                 |
+| `serving`                            | What a search of the namespace that sets only its query reads now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree.                                 |
+| `phase`, `progress`                  | `ready`, `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`, `clustering`, `warming` or `below_minimum`, with a whole percent while a build runs.                                                           |
+| `reason`, `detail`                   | Why `serving` is not `configured`, or why the newest build failed while the graph it was to replace still serves: a word from the table below and one sentence.                                                             |
+| `rows`, `indexed_rows`               | The namespace's live chunks under the serving embedding model, and the rows the index holds.                                                                                                                                |
+| `dead_share`                         | The share of index rows whose chunk is no longer live. The index is built again when it passes 20%.                                                                                                                         |
+| `parts`, `partitions`                | The parts and partitions the index is in. ClickHouse's merges reduce the parts.                                                                                                                                             |
+| `recall`                             | The recall@10 the build measured on this namespace's own chunks against the exact ranking, before a search read the index.                                                                                                  |
+| `built_at`, `verified_at`            | When the index first was ready, and when the index build last verified it. A search reads an index verified in the last ten minutes.                                                                                        |
+| `memory_bytes`, `memory_counted_by`  | The bytes its graphs take loaded in ClickHouse's vector index cache, as the build counted them for the memory budget (`observed`), or the allocator's block model of their parts (`block_capacity`).                        |
+| `storage_bytes`                      | The index's bytes on disk.                                                                                                                                                                                                  |
+| `budget_limit`                       | The setting that queues or holds the build (`reason` `queued` or `held`), `vector_index_part_budget` or `vector_index_parts_per_org_max` among them; empty otherwise.                                                       |
+| `replicas`                           | For a graph searches can read: each ClickHouse replica, whether it has loaded the graph, when, and after a restart how long it took ([warm-up](#warm-up-after-a-restart)). Empty otherwise.                                 |
+| `table`                              | The index table the namespace's index is placed in, such as `chunk_vectors_2` ([index tables](#index-tables-and-the-part-budget)); null before its first build places it.                                                   |
+| `part_budget`                        | To a platform admin: that table's active parts, or those of the table a first build would take, against `vector_index_part_budget`, and the share of `vector_index_parts_per_org_max` the org's parts take. Null otherwise. |
+| `clusters`, `generation`, `ivf`, ... | For a namespace read through clusters ([below](#namespaces-read-through-clusters)).                                                                                                                                         |
+| `refused`                            | For an admin: the sentence each method would be refused with now.                                                                                                                                                           |
+| `warnings`                           | Facts worth reading first, one sentence each.                                                                                                                                                                               |
 
 A viewer reads the method, the state, the sentences and the figures of the documents
 whole-namespace scope; no viewer reads another scope's sizes, an agent's id, the
@@ -158,18 +166,23 @@ is audited.
 
 A set is refused, and writes nothing, with one sentence:
 
-| Refused                                                                                                                                | Method          | Until                                                                                         |
-| -------------------------------------------------------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------- |
-| 409 `not_eligible`: a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread       | `hnsw`          | ClickHouse is upgraded                                                                        |
-| 409 `not_eligible`: the namespace is an access mirror or a code store                                                                  | `hnsw`, `ivf`   | never: Loom keeps those for its own rows                                                      |
-| 409 `not_eligible`: the budget cannot be read: ClickHouse reports no vector index cache size                                           | `hnsw`, `ivf`   | it does                                                                                       |
-| 422 `budget_exceeded` or `org_share_exceeded`: the graph or router would pass the vector index memory budget, or the org's share of it | `hnsw`, `ivf`   | another namespace is set to a scan, or a platform admin raises the setting the sentence names |
-| 422 `budget_exceeded`: every index is switched off for the deployment                                                                  | `hnsw`, `ivf`   | a platform admin unsets `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` or raises it                  |
-| 503 `rollout_incomplete`: a server below this release is live                                                                          | any, on a write | the rolling upgrade is over and no such server is live                                        |
+| Refused                                                                                                                                                                                                                                              | Method          | Until                                                                                         |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------- |
+| 409 `not_eligible`: a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread                                                                                                                     | `hnsw`          | ClickHouse is upgraded                                                                        |
+| 409 `not_eligible`: the namespace is an access mirror or a code store                                                                                                                                                                                | `hnsw`, `ivf`   | never: Loom keeps those for its own rows                                                      |
+| 409 `not_eligible`: the budget cannot be read: ClickHouse reports no vector index cache size                                                                                                                                                         | `hnsw`, `ivf`   | it does                                                                                       |
+| 409 `not_eligible`: the namespace's index is not placed yet, and every index table it could take is at the part budget, the managed service's tables together are at four times it, the org holds its share of it in each, or their parts are unread | `hnsw`          | a table has room, or a platform admin raises the setting the sentence names                   |
+| 422 `budget_exceeded` or `org_share_exceeded`: the graph or router would pass the vector index memory budget, or the org's share of it                                                                                                               | `hnsw`, `ivf`   | another namespace is set to a scan, or a platform admin raises the setting the sentence names |
+| 422 `budget_exceeded`: every index is switched off for the deployment                                                                                                                                                                                | `hnsw`, `ivf`   | a platform admin unsets `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` or raises it                  |
+| 503 `rollout_incomplete`: a server below this release is live                                                                                                                                                                                        | any, on a write | the rolling upgrade is over and no such server is live                                        |
 
-A fact that cannot be read refuses the methods of its row. A scan and `default` are
-never refused by the deployment's state or the namespace's. A set whose build would wait
-for a build slot is not refused: the build is `queued` and starts on its own.
+A fact that cannot be read refuses the methods of its row. The part budget refuses as a
+state of the deployment, as the other 409 rows do, not as a cost of the change, so an
+admin's status names it in `refused` before any set; the sentence names the setting and
+its value, and the tables' parts stay a platform admin's figures (`part_budget`). A scan
+and `default` are never refused by the deployment's state or the namespace's. A set
+whose build would wait for a build slot is not refused: the build is `queued` and starts
+on its own.
 
 After a set to `hnsw` the index build copies the namespace's chunks into a staging
 table that no search reads, has ClickHouse merge them and build their graphs there,
@@ -316,6 +329,37 @@ holds copies of rows (a ready, held or failed index), after an erasure, a purge 
 worn index, takes no slot and is never queued: the copies of purged rows leave within
 an audit period. The build's fill statements run at the `background` traffic class's
 priority, below every read a request makes.
+
+## Index tables and the part budget
+
+ClickHouse builds a graph for each active part, and a search plans over the parts of the
+table it reads, so the document index spreads over four index tables, `chunk_vectors`
+and `chunk_vectors_2` to `chunk_vectors_4`, each kept within
+`LOOM_VECTOR_INDEX_PART_BUDGET` active parts. A namespace's first build places its index
+in the table, of the first `LOOM_VECTOR_INDEX_TABLES_PER_CLASS`, with the fewest active
+parts under the budget, the first of those on a tie, and the namespace stays there: a
+build begun again, the writes and the searches use that table, and the status names it
+(`table`). An index with no `graph/documents` slot is in `chunk_vectors`, and stays there
+until it is turned off and dropped: a later first build places it like a new one. While a
+server below this release is live, every first build is placed in `chunk_vectors` and
+none is held for the part budget: such a server reads, writes and erases that table
+alone.
+
+With every table offered at the budget, a first build is held before it starts, under
+`vector_index_part_budget`, and a set to `hnsw` is refused with 409 `not_eligible` and a
+sentence that names the setting and its value. On a managed ClickHouse service with all
+its tables together at four times the budget, the build is held and the set refused the
+same way, with a sentence that names the service. While
+`LOOM_VECTOR_INDEX_PARTS_PER_ORG_MAX` is below 1, an org whose partitions hold that
+share of the budget in every table with room is held and refused the same way, under its
+own name. A held namespace's searches scan, each pass checks again, and no write is ever
+refused for the part budget: inserts go on while every table is at it, and copy no index
+row until the build begins, so a held build adds no part to any table. An index that is
+placed keeps its table and keeps serving past the budget. Each table's active parts are
+exported as `loom.vector_index.parts` beside `loom.vector_index.part_budget`, and
+[`LoomVectorIndexBudget`](../operations/alerts.md#loomvectorindexbudget) fires when one
+holds 80% of the budget or more for 15 minutes; a table that crosses 80% is also logged
+once by the build.
 
 ## Vector classes and their default method
 
@@ -516,30 +560,32 @@ index](../architecture/clickhouse.md#where-there-is-a-vector-index-and-why-not-e
 
 All are live settings ([configuration](../reference/configuration.md)).
 
-| Setting                                      | Default       | Meaning                                                                                                                                                                                        |
-| -------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES`      | unset         | The bytes of each replica's vector index cache every graph may take, counted as loaded. Unset: 80% of the cache. `0` turns every index off.                                                    |
-| `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX`     | `1.0`         | The share of the budget one org's graphs may take; past it only that org's builds are held.                                                                                                    |
-| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`         | `2`           | Builds of an index that has never been ready running at once in the deployment; the others wait `queued`.                                                                                      |
-| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `1`           | Of those, builds of one org at once.                                                                                                                                                           |
-| `LOOM_VECTOR_INDEX_PART_BUDGET`              | `2500`        | The active parts one index table may take (four times this for a managed ClickHouse service as a whole). A clustered namespace takes 8 partitions of the coded copy of its own only within it. |
-| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks from which a graph pays off; a dry run of `hnsw` below it warns.                                                                                                               |
-| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                            |
-| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                                                                      |
-| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                                    |
-| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
-| `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
-| `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                                                                                 |
-| `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates a graph or clustered read asks for per row of its page, at least 60, each rescored at full precision.                                                                           |
-| `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                                                                       |
-| `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`        | `10.0`        | How many times its candidates a filtered index read asks for.                                                                                                                                  |
-| `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`        | `1000`        | The most candidates a graph read asks for; a search that needs more is ranked by the scan, and reads no clusters or coded copy either.                                                         |
-| `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`          | `1000`        | The milliseconds a search's graph read may take, 100 to 5,000; a slower read is answered by the scan ([warm-up](#warm-up-after-a-restart)).                                                    |
-| `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
-| `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |
-| `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                   |
-| `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS`  | `1024`        | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read. `0` sends nothing, so ClickHouse's default applies.                                                 |
-| `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector or literal leg makes the leg's `tier` `cold`.                                                                                 |
+| Setting                                      | Default       | Meaning                                                                                                                                                                                                                            |
+| -------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES`      | unset         | The bytes of each replica's vector index cache every graph may take, counted as loaded. Unset: 80% of the cache. `0` turns every index off.                                                                                        |
+| `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX`     | `1.0`         | The share of the budget one org's graphs may take; past it only that org's builds are held.                                                                                                                                        |
+| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`         | `2`           | Builds of an index that has never been ready running at once in the deployment; the others wait `queued`.                                                                                                                          |
+| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `1`           | Of those, builds of one org at once.                                                                                                                                                                                               |
+| `LOOM_VECTOR_INDEX_PART_BUDGET`              | `2500`        | The active parts one index table may take before no new index is placed in it (four times this for a managed ClickHouse service as a whole). A clustered namespace takes 8 partitions of the coded copy of its own only within it. |
+| `LOOM_VECTOR_INDEX_TABLES_PER_CLASS`         | `4`           | The index tables of a class a new index may be placed in, the first ones, 1 to 4. An index keeps the table it was placed in.                                                                                                       |
+| `LOOM_VECTOR_INDEX_PARTS_PER_ORG_MAX`        | `1.0`         | The share of the part budget one org's partitions may hold in a table a new index of the org is placed in.                                                                                                                         |
+| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks from which a graph pays off; a dry run of `hnsw` below it warns.                                                                                                                                                   |
+| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                                                                |
+| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                                                                                                          |
+| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                                                                        |
+| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                                                           |
+| `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                                                                  |
+| `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                                                                                                                     |
+| `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates a graph or clustered read asks for per row of its page, at least 60, each rescored at full precision.                                                                                                               |
+| `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                                                                                                           |
+| `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`        | `10.0`        | How many times its candidates a filtered index read asks for.                                                                                                                                                                      |
+| `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`        | `1000`        | The most candidates a graph read asks for; a search that needs more is ranked by the scan, and reads no clusters or coded copy either.                                                                                             |
+| `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`          | `1000`        | The milliseconds a search's graph read may take, 100 to 5,000; a slower read is answered by the scan ([warm-up](#warm-up-after-a-restart)).                                                                                        |
+| `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                                                              |
+| `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                                                             |
+| `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                                                       |
+| `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS`  | `1024`        | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read. `0` sends nothing, so ClickHouse's default applies.                                                                                     |
+| `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector or literal leg makes the leg's `tier` `cold`.                                                                                                                              |
 
 With the budget at `0`, no server writes an index row or reads an index, a set of
 `hnsw` or `ivf` is refused (`budget_exceeded`, the sentence says indexes are switched

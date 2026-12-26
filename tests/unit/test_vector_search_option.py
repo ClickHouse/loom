@@ -577,6 +577,183 @@ async def test_a_write_waits_for_every_server_to_read_the_slots(world: World) ->
     assert world.written == []
 
 
+async def test_every_index_table_at_the_part_budget_refuses_hnsw(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace not placed yet is refused while every index table it could be placed
+    in is at vector_index_part_budget, with the setting and the budget, and taken once
+    one table has room; the tables offered are the first ones the setting allows."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_500)
+    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    assert refused.message == rules.PART_BUDGET_REFUSAL.format(budget="2,500")
+    assert "2,500 active parts" in refused.message
+    assert _scope(await _status()).refused == {"hnsw": refused.message}
+
+    monkeypatch.setattr(settings, "vector_index_tables_per_class", 3)
+    world.graph_parts[DOCUMENT_INDEX.tables[3]] = 0  # not offered
+    world.counted.clear()
+    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    assert refused.message == rules.PART_BUDGET_REFUSAL.format(budget="2,500")
+    assert DOCUMENT_INDEX.tables[3] not in world.counted
+    world.graph_parts[DOCUMENT_INDEX.tables[1]] = 2_499
+    assert (await _set()).changed is True
+
+
+async def test_an_org_at_its_share_of_the_parts_is_refused_hnsw(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Below 1, vector_index_parts_per_org_max refuses an org whose partitions hold that
+    share of the budget in every table with room, naming the setting's value."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 1_000)
+    monkeypatch.setattr(settings, "vector_index_parts_per_org_max", 0.5)
+    world.org_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 500)
+    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    assert refused.message == rules.ORG_PARTS_REFUSAL.format(share=0.5)
+
+
+async def test_a_managed_service_at_four_times_the_budget_refuses_hnsw(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a managed service whose tables together hold four times
+    vector_index_part_budget, a namespace not placed yet is refused with the service's
+    own sentence, though its class's index tables have room."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 1_000)
+    world.managed, world.service_parts = True, 4_000
+    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    assert refused.message == rules.SERVICE_PARTS_REFUSAL.format(budget="4,000")
+    assert "4,000 active parts" in refused.message
+
+    world.service_parts = 3_999
+    assert (await _set()).changed is True
+
+
+def test_a_build_held_by_the_service_says_so() -> None:
+    """A build held for the part budget names the index tables it could be placed in,
+    and one the managed service's parts hold names the service instead."""
+    limit, serving = "vector_index_part_budget", rules.words("codes_first")
+    tables = rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
+    service = rules.HELD_FOR_SERVICE_PARTS.format(serving=serving)
+    assert rules.detail(vi.HELD, serving="codes_first", limit=limit) == tables
+    assert rules.detail(vi.HELD, serving="codes_first", limit=limit, service=True) == service
+    assert "service" in rules.HELD_FOR_SERVICE_PARTS and "service" not in rules.HELD_FOR_PARTS
+
+
+@pytest.mark.parametrize("service", [False, True])
+async def test_the_status_of_a_build_held_for_parts_names_what_holds_it(
+    world: World, service: bool
+) -> None:
+    """The status of a build held for the part budget gives the sentence of what holds
+    it: the index tables, or the managed service when its row records the service's
+    parts."""
+    limit = "vector_index_part_budget"
+    held = {vi.SERVICE_PARTS: 4_000} if service else {}
+    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=2_500, **held)
+
+    scope = _scope(await _status())
+
+    assert (scope.phase, scope.reason, scope.budget_limit) == ("held", vi.HELD, limit)
+    sentence = rules.HELD_FOR_SERVICE_PARTS if service else rules.HELD_FOR_PARTS
+    assert scope.detail == sentence.format(limit=limit, serving=rules.words(scope.serving))
+
+
+async def test_unreadable_part_counts_refuse_hnsw(world: World) -> None:
+    world.graph_parts = {DOCUMENT_INDEX.index_table: RuntimeError("Code: 159. TIMEOUT")}
+    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    assert refused.message == rules.PARTS_UNREAD
+
+
+async def test_a_placed_index_keeps_its_table_and_its_figures_go_to_a_platform_admin(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status names the index table a namespace's index is in, and to a platform
+    admin alone that table's parts against the budget and the org's share of it. A
+    namespace placed already is never refused for the part budget: it keeps its table.
+    The slot is read with the namespace's build row, now: the org's kept state was read
+    before the build placed it."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_000)
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_000)
+    world.org_parts = {DOCUMENT_INDEX.tables[2]: 500}
+    world.indexed(vi.READY)
+    world.slots[(NS, DOCUMENT_INDEX.graph_slot)] = DOCUMENT_INDEX.tables[2]
+
+    scope = _scope(await _status())
+    assert (scope.table, scope.part_budget) == ("chunk_vectors_3", None)
+    # IVF waits for the graph in place to be dropped; no method waits for the budget.
+    assert list(scope.refused) == [vi.IVF]
+
+    world.platform = True
+    scope = _scope(await _status())
+    figures = scope.part_budget
+    assert figures is not None and scope.table == "chunk_vectors_3"
+    assert (figures.table, figures.parts, figures.budget) == ("chunk_vectors_3", 2_000, 2_000)
+    assert figures.share == 0.25  # 500 of the org's allowance of 2,000
+
+
+async def test_the_status_of_an_index_not_placed_reads_each_tables_parts_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin's status of a namespace whose build is queued, before it is
+    placed, gives the figures of the table a placement would take now, from the parts
+    the placement read: no table's parts are read twice."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_000)
+    world.graph_parts = dict(zip(DOCUMENT_INDEX.tables, (1_900, 300, 1_200, 700), strict=True))
+    world.indexed(vi.QUEUED)
+    world.platform = True
+
+    scope = _scope(await _status())
+
+    figures = scope.part_budget
+    assert scope.table is None and figures is not None
+    assert (figures.table, figures.parts) == ("chunk_vectors_2", 300)
+    assert sorted(world.counted) == sorted(DOCUMENT_INDEX.tables)
+
+
+async def test_an_admins_org_budget_gives_its_share_of_the_parts_of_its_index_table(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace admin reads, beside the org's memory share, its active parts in the
+    index table the namespace's index is in over its allowance there; null before the
+    index is placed. A platform admin's figures of the table give the same share from
+    the same one read of the org's parts."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_000)
+    monkeypatch.setattr(settings, "vector_index_parts_per_org_max", 0.5)
+    world.org_parts = {DOCUMENT_INDEX.tables[2]: 250}
+    world.indexed(vi.QUEUED)
+    held = (await _status()).org_budget
+    assert held is not None and held.memory_share == 0.0 and held.parts_share is None
+
+    world.indexed(vi.READY)
+    world.slots[(NS, DOCUMENT_INDEX.graph_slot)] = DOCUMENT_INDEX.tables[2]
+    held = (await _status()).org_budget
+    assert held is not None and held.parts_share == 0.25  # 250 of an allowance of 1,000
+
+    world.platform, world.org_counted = True, []
+    answer = await _status()
+    figures = _scope(answer).part_budget
+    assert figures is not None and answer.org_budget is not None
+    assert figures.share == answer.org_budget.parts_share == 0.25
+    assert world.org_counted == [DOCUMENT_INDEX.tables[2]]
+
+    world.admin = False
+    assert (await _status()).org_budget is None
+
+
+async def test_below_the_tables_migration_hnsw_is_never_refused_for_the_parts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a process below the migration that creates the other index tables is live,
+    a first build goes to the first table and is never held, so a set of `hnsw` is not
+    refused for the part budget and no table's parts are read for it."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_500)
+    world.tables_fleet = False
+
+    assert (await _set(dry_run=True)).changed is False
+    assert "hnsw" not in _scope(await _status()).refused
+    assert world.counted == []
+
+
 async def test_a_graph_past_the_budget_names_the_setting_and_its_own_need(world: World) -> None:
     world.weight = budget.Weight(limit=GIB, deployment=GIB - MIB, org=0, own=0)
     refused = await _refused(world, ValidationError, "budget_exceeded")
@@ -1526,6 +1703,8 @@ _TEMPLATES = [
     rules.QUEUED_FOR_PASS,
     rules.HELD_UNNAMED,
     rules.HELD_FOR_SLOT,
+    rules.HELD_FOR_PARTS,
+    rules.HELD_FOR_SERVICE_PARTS,
     rules.INVALID_SCOPE,
     rules.METHOD_UNAVAILABLE,
     rules.BUDGET_EXCEEDED,
@@ -1534,6 +1713,10 @@ _TEMPLATES = [
     rules.VERSION_UNREAD,
     rules.RESERVED,
     rules.BUDGET_UNREAD,
+    rules.PARTS_UNREAD,
+    rules.PART_BUDGET_REFUSAL,
+    rules.SERVICE_PARTS_REFUSAL,
+    rules.ORG_PARTS_REFUSAL,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,
@@ -1592,6 +1775,8 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
     [
         ("vector_index_memory_budget_bytes", "its loaded bytes would pass"),
         ("vector_index_builds_in_flight", "fit the vector index memory budget"),
+        ("vector_index_part_budget", "every index table it could be placed in"),
+        ("vector_index_parts_per_org_max", "every index table it could be placed in"),
         ("", "queued for the index worker's next pass"),
     ],
 )

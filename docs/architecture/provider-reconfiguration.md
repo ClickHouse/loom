@@ -211,7 +211,8 @@ identities, not a current lifecycle participant whose context was lost.
 
 The rebuild inventory accounts for each live vector column. It preserves history
 vectors and treats caches and derived code prefixes separately. The `derive_index`
-tables `chunk_vectors` and `memory_vectors` hold copies under fixed-width indexes.
+tables (the document graph tables `chunk_vectors` and `chunk_vectors_2` to `_4`, and
+`memory_vectors`) hold copies under fixed-width indexes.
 The `refresh_catalog` table `knowledge_catalog_index` holds lines and vectors
 derived from catalogue cards. [Publication](#publication-primitives) empties all
 three without making staging copies. An unknown vector column fails preflight.
@@ -388,7 +389,7 @@ identity check guards the resume.
 After the last replacement table is live and before the views are re-created,
 publication clears the derived indexes (`server/insights/store/provider_index.py`).
 It truncates each nonempty table with `max_table_size_to_drop = 0` so the server's
-table-size limit allows it. For `chunk_vectors` and `memory_vectors` it declares
+table-size limit allows it. For each graph table it declares
 the [vector index](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)
 again if its dimension or quantization differs from the target. A repeated
 publication after a lost response leaves empty tables and matching indexes alone.

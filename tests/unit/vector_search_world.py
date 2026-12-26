@@ -5,9 +5,9 @@ every state row they write, for the unit tests of the two ops
 `install` replaces each read of `server/knowledge/app/vector_search_option.py` with the
 world's own: the documents namespace's state row (`World.row`), the slots of every class
 (`World.slots`, `World.memory_slots`), the classes the namespace holds, the caller's
-roles, the memory budget, the rows a memory graph would hold and the deployment states.
-Every replica holds every graph loaded (`every_graph_warm`). A write lands in
-`World.written` and in the rows the next read returns.
+roles, the memory budget, the rows a memory graph would hold, the graph tables' parts
+and the deployment states. Every replica holds every graph loaded (`every_graph_warm`).
+A write lands in `World.written` and in the rows the next read returns.
 """
 
 from __future__ import annotations
@@ -92,6 +92,18 @@ class World:
         self.generation: list[dict[str, Any]] = []
         # The oldest generation of centroids the namespace stores (0 for none).
         self.oldest = 0
+        # Each graph table's active parts and the org's of them, whether every live
+        # process knows the other graph tables, and the tables each part read and each
+        # read of the org's parts named.
+        self.graph_parts: dict[str, int | Exception] = {}
+        self.org_parts: dict[str, int] = {}
+        self.tables_fleet = True
+        self.counted: list[str] = []
+        self.org_counted: list[str] = []
+        # Whether the deployment is a managed service, and the active parts of all its
+        # tables.
+        self.managed = False
+        self.service_parts = 0
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -110,7 +122,7 @@ class World:
         now = time.monotonic()
         index_state._cache[(DOCUMENT_INDEX, ORG)] = (
             math.inf,
-            index_state._State([], frozenset({NS}), WIDTH),
+            index_state._State(DOCUMENT_INDEX, [], frozenset({NS}), WIDTH),
         )
         index_state._fleet[DOCUMENT_INDEX] = (now, 10**12)
         index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
@@ -181,7 +193,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     every_graph_warm(monkeypatch)
 
     async def build_state(spec: vi.IndexSpec, org: str, namespace: str, **_: Any) -> vi.IndexState:
-        return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})
+        if namespace != NS:
+            return vi.index_state({"org": org, "namespace": namespace})
+        return vi.index_state({**w.row, "placed": w.slots.get((NS, spec.graph_slot), "")})
 
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
         upgraded = w.upgraded if spec != MEMORY_INDEX else set()
@@ -222,6 +236,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         w._record(spec, ns, slot, value, detail, actor)
 
     async def fleet_at(ch: Any, migration: int) -> bool:
+        if migration == DOCUMENT_INDEX.tables_migration:
+            return w.tables_fleet
         return w.fleet and (w.fleet_runs is None or migration <= w.fleet_runs)
 
     async def graph_rows(org: str, namespace: str) -> int:
@@ -263,6 +279,22 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def parts_used(table: str, **_: Any) -> int:
         return w.table_parts
 
+    async def table_parts(spec: vi.IndexSpec, table: str, **_: Any) -> int:
+        assert spec is DOCUMENT_INDEX
+        w.counted.append(table)
+        return await _value(w.graph_parts.get(table, 0))
+
+    async def org_parts(spec: vi.IndexSpec, table: str, org: str, **_: Any) -> int:
+        assert spec is DOCUMENT_INDEX and org == ORG
+        w.org_counted.append(table)
+        return w.org_parts.get(table, 0)
+
+    async def managed_service(**_: Any) -> bool:
+        return w.managed
+
+    async def service_parts(**_: Any) -> int:
+        return w.service_parts
+
     monkeypatch.setattr(index_state, "build_state", build_state)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     monkeypatch.setattr(index_state, "fresh_slot_values", slot_values)
@@ -284,6 +316,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(budget, "weigh", weigh)
     monkeypatch.setattr(budget, "parts_used", parts_used)
+    monkeypatch.setattr(budget, "table_parts", table_parts)
+    monkeypatch.setattr(budget, "org_parts", org_parts)
+    monkeypatch.setattr(budget, "managed_service", managed_service)
+    monkeypatch.setattr(budget, "service_parts", service_parts)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(option, "fleet_at", fleet_at)

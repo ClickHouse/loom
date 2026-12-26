@@ -131,10 +131,11 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
   it as the vector index memory budget unless `vector_index_memory_budget_bytes` is set,
   and refuses `hnsw` for a namespace whose graph, counted at its loaded bytes, would not
   fit beside the graphs already served, so the cache bounds how many chunks a service
-  can index. No namespace has an index until its administrator sets the method. The
-  part counts take the service's active parts together, at four times
-  `vector_index_part_budget`, since the service bounds every table's parts as one; no
-  build of this release reads them.
+  can index. No namespace has an index until its administrator sets the method. A new
+  index is placed in the document index table with the most room under
+  `vector_index_part_budget`, and a first build is also held while the service's active
+  parts together reach four times it, since the service bounds every table's parts as
+  one ([index tables](../features/document-vector-search.md#index-tables-and-the-part-budget)).
 
 ## A multi-org deployment
 
@@ -158,8 +159,8 @@ Postgres authority, and there the runner creates the memory tables and the table
 `working_memory` and the rest) with no partition key
 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)). The index tables keep
 their tenant partitions, one for each namespace whose method is `hnsw`: the vector index
-memory budget bounds how many graphs, and so how many partitions, `chunk_vectors` and
-`memory_vectors` hold. `values-cell.yaml` sets `vector_index_memory_org_share_max: 0.1`,
+memory budget bounds how many graphs, and so how many partitions, the document graph
+tables (`chunk_vectors` to `chunk_vectors_4`) and `memory_vectors` hold. `values-cell.yaml` sets `vector_index_memory_org_share_max: 0.1`,
 so one org's graphs take at most a tenth of that budget and past it only that org's
 builds are held.
 

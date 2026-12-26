@@ -498,15 +498,15 @@ async def _run_docs(
     await _document_steps(org, namespace, keys.filter, erasure_id=erasure_id, user_id=user_id)
     scope: str = user_id or namespace
     spellings = await saga_steps.folded_spellings(org, user_id) if user_id else []
-    # Neither the index table nor its staging table is counted: a vector of the documents
-    # in either asked for the rebuild above, which drops both, and the count after it
-    # (`released_vectors_left`) reads both.
+    # Neither a graph table nor the staging table is counted: a vector of the documents in
+    # any of them asked for the rebuild above, which drops them all, and the count after
+    # it (`released_vectors_left`) reads them all.
     residue = await census.document_residue(
         org,
         "user_id" if user_id else "namespace",
         scope,
         keys,
-        skip=("loom.chunk_vectors", "loom.chunk_vectors_staging"),
+        skip=(*steps_held.GRAPH_TABLES, "loom.chunk_vectors_staging"),
         spellings=spellings,
     )
     released = {uri for _, uri in keys.filter.docs}

@@ -81,6 +81,11 @@ def test_other_scopes_and_classes_are_qualified() -> None:
     assert methods.slot("build", "memory", "private") == "build/memory/private"
     assert methods.slot("method", "documents", "feature/x") == "method/documents/feature/x"
     assert methods.slot("table", "documents") == "table/documents"
+    # The slot of the graph table an index is placed in is another than the copy's band
+    # row, `table/<class>`, and the lower module spells it as this one does.
+    assert DOCUMENT_INDEX.graph_slot == "graph/documents" != methods.TABLE_SLOT
+    for cls in classes.VECTOR_CLASSES:
+        assert vi.graph_slot(cls) == methods.slot("graph", cls, "a")
     assert methods.slot("copy", "memory", "private") == "copy/memory"
 
 
@@ -238,7 +243,10 @@ async def test_a_build_the_release_before_failed_for_the_cache_reads_as_held(
     elif reason:
         build["detail"] = json.dumps({"reason": reason})
     read = state._State(
-        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build], frozenset({NS}), 0
+        DOCUMENT_INDEX,
+        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build],
+        frozenset({NS}),
+        0,
     )
 
     async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
@@ -268,7 +276,7 @@ def test_a_build_that_keeps_its_graph_serving_serves_hnsw(store: str, value: str
         scanning["detail"] = json.dumps({**detail, vi.SERVING: vi.BRUTE_FORCE})
     method = {"slot": vi.METHOD, "value": vi.HNSW}
     rows = [{"namespace": NS, **method}, {"namespace": "other", **method}, serving, scanning]
-    read = state._State(rows, frozenset({NS, "other"}), 0)
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS, "other"}), 0)
     assert read.values.serving_graphs == {(NS, vi.BUILD)}
 
     found = methods.method_from(read.values, NS, "documents")
@@ -297,7 +305,7 @@ def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
     loads = json.loads
     monkeypatch.setattr(vi.json, "loads", lambda text: parsed.append(text) or loads(text))
 
-    read = state._State(rows, frozenset({NS}), 0)
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS}), 0)
 
     assert read.values.serving_graphs == frozenset() and parsed == []
 

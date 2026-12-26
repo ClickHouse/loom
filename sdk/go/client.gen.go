@@ -7499,6 +7499,9 @@ type VectorIvfStatus = wire.VectorIvfStatus
 // VectorLeg is a model used by Loom operations.
 type VectorLeg = wire.VectorLeg
 
+// VectorPartBudget is a model used by Loom operations.
+type VectorPartBudget = wire.VectorPartBudget
+
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput = wire.VectorSearchSetInput
 

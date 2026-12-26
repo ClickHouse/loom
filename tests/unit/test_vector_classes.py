@@ -129,14 +129,20 @@ def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> Non
     for cls in classes.VECTOR_CLASSES:
         assert {t.state for t in classes.CLASS_TABLES[cls]} == {state_spec(cls).state_table}, cls
     graphs = {t.base: t.graph for ts in classes.CLASS_TABLES.values() for t in ts if t.graph}
+    assert DOCUMENT_INDEX.tables == (
+        "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
+    )
     assert graphs == {
-        "loom.chunks": (DOCUMENT_INDEX.index_table,),
+        "loom.chunks": DOCUMENT_INDEX.tables,
         "loom.memory_embeddings": (MEMORY_INDEX.index_table,),
     }
     # A build names the class of its graph table, whose scan serves while it fails.
     assert classes.graph_class(DOCUMENT_INDEX.index_table) == "documents"
     assert classes.graph_class(MEMORY_INDEX.index_table) == "memory"
-    with pytest.raises(ValueError, match="no graph index table"):
+    with pytest.raises(ValueError, match="is no graph table"):
         classes.graph_class(DOCUMENT_INDEX.staging_table)
 
 

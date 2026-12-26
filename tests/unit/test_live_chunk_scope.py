@@ -37,6 +37,7 @@ from server.knowledge.domain.live_chunks import (
     live_copy_sql,
 )
 from server.knowledge.domain.screen import HELD_UNEMBEDDED
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms, source_candidates, source_documents, sources
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
@@ -380,12 +381,16 @@ def test_a_statement_the_paths_above_do_not_send_fixes_what_its_tuple_leaves_out
     from server.observability import integrity_census
 
     statements = {
-        "index build count": vector_index_repo.MISSING,
-        "index build fill": vector_index_repo.FILL,
-        "staging build count": vector_index_repo.MISSING_STAGING,
-        "staging build fill": vector_index_repo.FILL_STAGING,
-        "index counts": vector_index_repo.COUNTS,
-        "index counts past the last chunk": vector_index_repo.COUNTS_TAIL,
+        "index build count": vector_index_repo.WALK_READS.of(DOCUMENT_INDEX.index_table).missing,
+        "index build fill": vector_index_repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill,
+        "staging build count": vector_index_repo.WALK_READS.of(
+            DOCUMENT_INDEX.staging_table
+        ).missing,
+        "staging build fill": vector_index_repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill,
+        "index counts": vector_index_repo.COUNTS[DOCUMENT_INDEX.index_table, False, False],
+        "index counts past the last chunk": vector_index_repo.COUNTS[
+            DOCUMENT_INDEX.index_table, True, False
+        ],
         "index live chunks": vector_index_repo.LIVE_CHUNKS,
         "staging exact neighbours": vector_index_repo.EXACT_NEIGHBOURS_STAGING,
         "postings": chunk_terms.POSTINGS,

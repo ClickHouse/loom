@@ -33360,6 +33360,8 @@ class ScopeStatus(TypedDict, total=False):
     built_at: NotRequired[Optional[str]]
     verified_at: NotRequired[Optional[str]]
     replicas: NotRequired[list["ReplicaWarmth"]]
+    table: NotRequired[Optional[str]]
+    part_budget: NotRequired[Optional["VectorPartBudget"]]
     ivf: NotRequired[Optional["VectorIvfStatus"]]
     refused: NotRequired[dict[str, str]]
     warnings: NotRequired[list["ScopeWarning"]]
@@ -33372,6 +33374,15 @@ class ReplicaWarmth(TypedDict, total=False):
     warm: Required[bool]
     warmed_at: NotRequired[Optional[str]]
     warmup_seconds: NotRequired[Optional[float]]
+
+
+class VectorPartBudget(TypedDict, total=False):
+    "The active parts of the index table that holds, or would hold, the namespace's"
+
+    table: Required[str]
+    parts: Required[int]
+    budget: Required[int]
+    share: Required[float]
 
 
 class VectorIvfStatus(TypedDict, total=False):
