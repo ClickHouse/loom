@@ -14,7 +14,7 @@ import {
 } from "./boot";
 import type { MyNamespaceEntry } from "../api";
 import { VIEW_LOADERS } from "../views/registry";
-import { ALL_VIEWS } from "./state";
+import { ALL_VIEWS, pathToView, viewToPath } from "./state";
 
 function jwt(payload: Record<string, unknown>): string {
   const b64 = (s: string) =>
@@ -121,7 +121,10 @@ describe("identity equality", () => {
 
 describe("view registry", () => {
   it("has a loader for every view", () => {
-    for (const v of ALL_VIEWS) expect(typeof VIEW_LOADERS[v]).toBe("function");
+    for (const v of ALL_VIEWS) {
+      expect(typeof VIEW_LOADERS[v]).toBe("function");
+      expect(pathToView(viewToPath(v))).toBe(v);
+    }
     expect(Object.keys(VIEW_LOADERS).sort()).toEqual([...ALL_VIEWS].sort());
   });
 });
