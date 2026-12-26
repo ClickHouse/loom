@@ -77,7 +77,7 @@ class TenancyMiddleware:
         if not acts_in_token_org(path):
             await self.app(scope, receive, send)
             return
-        from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
+        from server.auth.jwt import AuthUnavailable, BotFlagsPending, TokenError, authenticate_token
 
         try:
             token = _bearer(scope)
@@ -90,17 +90,23 @@ class TenancyMiddleware:
                     else await authenticate_token(token)
                 )
         except AuthUnavailable as e:
-            # Cannot judge the token yet: refused, never passed on unchecked. The caller
-            # gets the error's kind; the text is logged.
+            # Cannot judge the token yet: refused, never passed on unchecked. A bot whose
+            # flags this server does not enforce is told so in `BotFlagsPending`'s fixed
+            # words, as every other surface tells it; for any other wait the caller gets the
+            # error's kind, and the text is logged.
             from server.observability.metrics import record_auth_refusal
 
             # The assistant's answers count as assistant.ask's requests; the rest are other.
             surface = "op" if path == ASSISTANT_PATH else "other"
-            record_auth_refusal(e, transport="http", surface=surface)
+            transport = "scim" if path.startswith("/scim/") else "http"
+            record_auth_refusal(e, transport=transport, surface=surface)
             from server.auth.bearer import unavailable_reason
 
-            kind = shown_unauthenticated(log, "tenancy middleware", e)
-            message = f"this server cannot judge the token yet ({kind}); retry shortly"
+            if isinstance(e, BotFlagsPending):
+                message = str(e)
+            else:
+                kind = shown_unauthenticated(log, "tenancy middleware", e)
+                message = f"this server cannot judge the token yet ({kind}); retry shortly"
             await _refuse(
                 scope,
                 receive,

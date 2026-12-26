@@ -68,25 +68,21 @@ def test_the_readers_are_imported_once(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_thread_binds_and_a_channel_day_does_not() -> None:
     thread = slack_domain.thread_address(TEAM, "C0123", "1700000000.000100")
     day = slack_domain.day_address(TEAM, "C0123", date(2026, 1, 2))
-    item = fresh.item_of("acme", "team", _document(thread), (0, 10))
+    item = fresh.item_of("acme", "team", _document(thread))
     assert item is not None
     assert (item.kind, item.source_name, item.upstream_id) == (
         "slack",
         "chat",
         "C0123/1700000000.000100",
     )
-    assert (item.stored_revision, item.range, item.mirrored) == (
-        "2026-01-02T03:04:05.000Z",
-        (0, 10),
-        False,
-    )
+    assert (item.stored_revision, item.mirrored) == ("2026-01-02T03:04:05.000Z", False)
     # The strings the sync's own read of its copies answers, the JSON numbers as text.
     assert item.stored == {
         "read_at": "2026-01-02T03:05:00.000Z",
         "reply_count": "2",
         "message_count": "3",
     }
-    assert fresh.item_of("acme", "team", _document(day), None) is None
+    assert fresh.item_of("acme", "team", _document(day)) is None
 
 
 def test_a_copy_without_counts_holds_zero_counts() -> None:
@@ -96,7 +92,7 @@ def test_a_copy_without_counts_holds_zero_counts() -> None:
     row["metadata"] = {
         k: v for k, v in row["metadata"].items() if k not in ("source_reply_count", "read_at")
     }
-    item = fresh.item_of("acme", "team", row, None)
+    item = fresh.item_of("acme", "team", row)
     assert item is not None
     assert item.stored == {"read_at": "", "reply_count": "0", "message_count": "3"}
 
@@ -105,14 +101,14 @@ def test_an_item_holds_only_what_its_reader_takes_read_only() -> None:
     """The values a kind's reader takes from the metadata are read-only and out of the
     item's hash; a kind whose reader takes none holds nothing."""
     thread = slack_domain.thread_address(TEAM, "C0123", "1700000000.000100")
-    item = fresh.item_of("acme", "team", _document(thread), None)
+    item = fresh.item_of("acme", "team", _document(thread))
     assert item is not None
     assert hash(item) == hash(replace(item, stored={}))
     with pytest.raises(TypeError):
         item.stored["read_at"] = ""  # type: ignore[index]
     page = _document("https://notion.example.com/Plan-1c2d")
     page["metadata"] = {**page["metadata"], "source_kind": "notion"}
-    other = fresh.item_of("acme", "team", page, None)
+    other = fresh.item_of("acme", "team", page)
     assert other is not None and other.stored == {}
 
 
@@ -121,7 +117,7 @@ def test_an_unknown_kind_has_no_reader() -> None:
     assert read_item.reader_for("fixture_unknown") is None
     row = _document("https://docs.example.com/1")
     row["metadata"] = {**row["metadata"], "source_kind": "fixture_unknown"}
-    assert fresh.item_of("acme", "team", row, None) is None
+    assert fresh.item_of("acme", "team", row) is None
 
 
 @pytest.mark.parametrize(
@@ -135,7 +131,7 @@ def test_an_unknown_kind_has_no_reader() -> None:
 )
 def test_a_copy_no_sync_wrote_here_has_no_item(over: dict[str, Any]) -> None:
     thread = slack_domain.thread_address(TEAM, "C0123", "1700000000.000100")
-    assert fresh.item_of("acme", "team", _document(thread, **over), None) is None
+    assert fresh.item_of("acme", "team", _document(thread, **over)) is None
 
 
 def test_a_mirrored_copy_names_its_registration() -> None:
@@ -147,7 +143,7 @@ def test_a_mirrored_copy_names_its_registration() -> None:
         # As the column stores it.
         metadata='{"source_kind": "gdrive", "source_name": "drive", "ingested_from": "abc"}',
     )
-    item = fresh.item_of("acme", "team", row, None)
+    item = fresh.item_of("acme", "team", row)
     assert item is not None and item.upstream_id == "abc"
     assert (item.mirrored, item.source_id, item.copy_namespace) == (
         True,
@@ -156,4 +152,4 @@ def test_a_mirrored_copy_names_its_registration() -> None:
     )
     # Without its registration's tag a mirrored copy is no source's.
     row["tags"] = ["source:drive"]
-    assert fresh.item_of("acme", "team", row, None) is None
+    assert fresh.item_of("acme", "team", row) is None

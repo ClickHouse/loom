@@ -383,7 +383,9 @@ def _batch_spans(monkeypatch: pytest.MonkeyPatch, batch: list[Any]) -> Any:
     async def _dispatch(req: Any) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
 
-    observed = partial(mcp._gate_and_observe, headers={}, dispatch=_dispatch, auth=None)
+    observed = partial(
+        mcp._gate_and_observe, headers={}, dispatch=_dispatch, auth=None, toolset="core"
+    )
     asyncio.run(mcp._dispatch_batch(batch, observed))
     return exporter.get_finished_spans()
 

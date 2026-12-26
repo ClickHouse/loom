@@ -1,0 +1,36 @@
+# The platform app the adapter runs as. Create the app from this manifest; the scopes
+# and events are exactly what the adapter calls and reads (scopes.scope_problems).
+display_information:
+  name: Loom
+  description: Answers questions from your organisation's sources, with dated citations.
+features:
+  bot_user:
+    display_name: Loom
+    always_online: true
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - channels:read
+      - chat:write
+      - groups:read
+      - im:history
+      - im:read
+      - mpim:read
+      - reactions:write
+      - users:read
+      - users:read.email
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.im
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

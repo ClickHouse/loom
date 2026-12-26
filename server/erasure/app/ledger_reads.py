@@ -2,11 +2,13 @@
 rows live in, which the in-use check of a new name reads; the erasures still open in an
 org, which the knowledge plane's move of originals to the bucket is fenced by; those
 that may reach one namespace's rows, which a document restore checks; the namespace
-erasures that will still run, which a document source's add waits for; the
-unfinished namespace erasures that source worker setup writes (an approval, an account
-enrollment) are fenced by; the session sagas that will still run, which a session
-delete reuses and caps by; and the erasures not completed, which the boot copy of the
-conversation messages' saved state leaves out.
+erasures that will still run, which a document source's add waits for and the source
+governance pass's link repair of removed sources leaves alone; the unfinished namespace
+erasures that source worker setup writes (an approval, an account enrollment) are fenced
+by; the session sagas that will still run, which a session delete reuses and caps by;
+the erasures not completed, which the boot copy of the conversation messages' saved
+state leaves out; and the namespaces an org holds rows in, as an org deletion finds them,
+which the evidence pack narrows to the caller's org-wide scope.
 
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
@@ -19,7 +21,7 @@ from typing import Any
 
 from server.core import pg
 from server.erasure.domain.scopes import Unfinished, may_cover, unfinished
-from server.erasure.store import census, ledger, pg_ledger, steps_pg
+from server.erasure.store import census, ledger, org_deletions, pg_ledger, steps_pg
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
 _OPEN_SCOPE_ROWS = 100  # not a setting: bounds one read; a full page counts as erasing
@@ -53,6 +55,12 @@ async def pg_holds_org(org: str) -> bool:
     return await steps_pg.pg_holds_org(org)
 
 
+async def org_namespaces(org: str) -> list[str]:
+    """The namespaces `org` holds rows in, registered or holding memory or documents, as an
+    org deletion finds them (`org_deletions.org_namespaces`)."""
+    return await org_deletions.org_namespaces(org)
+
+
 async def unfinished_since(
     org: str, since_s: int, margin_s: int, *, limit: int | None = None
 ) -> list[dict[str, Any]]:
@@ -65,7 +73,8 @@ async def unfinished_since(
 
 async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str, Any]]:
     """The org's namespace erasures that will still run (`ledger.open_namespace_erasures`,
-    `pg_ledger.open_namespace_erasures`): a source add waits for them."""
+    `pg_ledger.open_namespace_erasures`): a source add waits for them, and the source
+    governance pass's link repair leaves the removed sources they may cover alone."""
     if pg.enabled():
         return await pg_ledger.open_namespace_erasures(org)
     return await ledger.open_namespace_erasures(org, ch=ch)

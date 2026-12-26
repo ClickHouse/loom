@@ -31,7 +31,9 @@ from server.memory.app import kind_status
 from server.memory.domain.record_kinds import STATUS_BY as BY
 from server.memory.store import lifecycle, pg_memory, refusals
 from server.memory.store.rows import identity_key
+from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.memory_rows import memory_head, projection_row
+from tests.unit.memory_store import pair_read_from
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC).replace(tzinfo=None)
 EXP, HYP = "exp:latency-run", "hyp:ledger-latency"
@@ -435,12 +437,12 @@ def test_a_clear_hears_the_experiments_of_each_page_once(
 
     monkeypatch.setattr(lifecycle, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(lifecycle, "reemit_embedding_rows_for_keys", reemitted)
-    total, _ = asyncio.run(
+    total, _, protected = asyncio.run(
         lifecycle._tombstone_ch_heads(
-            "agent = 'a'", {"at": NOW, "clear_version": 10}, None, ch=_CH()
+            "agent = 'a'", {"org": "o", "ns": "n", "at": NOW, "clear_version": 10}, None, ch=_CH()
         )
     )
-    assert total == 2
+    assert (total, protected) == (2, 0)
     assert heard.calls == [("n", "agent:a", [EXP], [])]
 
 
@@ -463,8 +465,10 @@ def test_a_clear_under_postgres_hears_each_committed_page(
     monkeypatch.setattr(lifecycle.pg_publish, "commit", commit)
     monkeypatch.setattr(lifecycle.pg_publish, "publish", pending)
     monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", retired)
-    total, _, _ = asyncio.run(lifecycle._tombstone_heads("o", "n", None, "a", NOW, None, ch=None))
-    assert total == 2
+    total, _, _, protected = asyncio.run(
+        lifecycle._tombstone_heads("o", "n", None, "a", NOW, None, ch=None)
+    )
+    assert (total, protected) == (2, 0)
     assert heard.calls == [("n", "agent:a", [EXP], [])]
 
 
@@ -491,8 +495,7 @@ def test_a_copy_is_heard_as_a_new_row(
         return by_id.get(memory_id)
 
     async def get_by_key(identity: Any, key: str, **_k: Any) -> Any:
-        # The sources are read by their keys; the destination holds no version of them.
-        return sources.get(key) if identity.namespace == "A" else None
+        return sources.get(key)
 
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
@@ -502,6 +505,7 @@ def test_a_copy_is_heard_as_a_new_row(
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    unlabelled_copies(monkeypatch)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", nothing)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", nothing)
     monkeypatch.setattr("server.memory.app.embed_queue.queue_written", nothing)
@@ -646,16 +650,19 @@ def test_memory_set_hears_its_row_once_it_landed(
     async def resolve(inp: Any) -> tuple[Any, str, str]:
         return inp, "experiment", ""
 
-    async def fetch(inp: Any) -> tuple[None, Any, Any, Any]:
+    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None, Any, None]:
         from server.memory.domain.labels import Pair
 
-        return None, planned, Pair(served=planned, hidden=(), live=(planned,)), inp
+        return None, planned, None, Pair(served=planned, hidden=(), live=(planned,)), None
+
+    async def unguarded(*_a: Any) -> tuple[bool, None]:
+        return False, None
 
     async def expiry(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def review(w: Any, ch: Any) -> tuple[bool, dict[Any, Any]]:
-        return False, {}
+    async def review(w: Any, ch: Any) -> bool:
+        return False
 
     async def decided(w: Any, *_a: Any, **_k: Any) -> Any:
         # The row lands, then a follow-up fails; or the write fails before it.
@@ -668,7 +675,7 @@ def test_memory_set_hears_its_row_once_it_landed(
     monkeypatch.setattr(write, "get_client", lambda: None)
     monkeypatch.setattr(write, "_set_resolve_type", resolve)
     monkeypatch.setattr(write, "_set_fetch_existing", fetch)
-    monkeypatch.setattr(write, "_guard_existing_row", lambda *_a: (False, None))
+    monkeypatch.setattr(write, "_guard_existing_row", unguarded)
     monkeypatch.setattr(write, "_set_expiry", expiry)
     monkeypatch.setattr(write, "_review_outcome", review)
     monkeypatch.setattr(write, "_set_decided", decided)
@@ -721,6 +728,7 @@ def delete(heard: _Heard, monkeypatch: pytest.MonkeyPatch) -> _Delete:
         return w.announces
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    pair_read_from(monkeypatch, get_by_key)
     monkeypatch.setattr(handlers, "get_client", lambda: None)
     monkeypatch.setattr(handlers, "_retire_derived", retired)
     monkeypatch.setattr(webhooks, "announce", announce)
@@ -791,13 +799,13 @@ def _erasure_step(
 def test_the_erasure_step_recomputes_each_namespace_of_the_user(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from server.erasure.app import saga_steps
+    from server.erasure.domain.scopes import ERASURE_ACTOR
 
     recomputed, changed = _erasure_step(monkeypatch, {"b": RuntimeError("a bug")})
     # A failure no retry clears never stops the others, nor the erasure; the process
     # actor, never a token's.
     assert changed == 3
-    actor = saga_steps._INDEX_RESET_ACTOR
+    actor = ERASURE_ACTOR
     assert recomputed == [
         ("a", ["exp:1", "exp:2"], actor),
         ("b", ["exp:3"], actor),

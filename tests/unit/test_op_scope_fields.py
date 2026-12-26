@@ -21,7 +21,9 @@ through the gate), a collection's `parent` (`collection.create` / `move`, checke
 WRITER by `server/identity/app/collections.py`), `scope_value` (`erasure.request` /
 `erasure.export`, whose target `scope_type` decides; checked for an org-wide or
 namespace ADMIN by `server.erasure.app.handlers.handle_erasure_request` and
-`handle_erasure_export`), and fields of nested models.
+`handle_erasure_export`), and fields of nested models, among them `knowledge.get`'s
+`items[].namespace`, each of which `server.knowledge.app.fetch_items.authorize_items`
+checks for VIEWER before the item is read.
 """
 
 from __future__ import annotations
@@ -75,6 +77,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("code.search", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
     ("code.verify_citations", "base_namespace"): "server.code.app.citations._readable_namespaces",
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    # an unreadable or unknown name is left out of the read and counted, never named
+    ("search.query", "namespaces"): "server.knowledge.app.readable.readable_named",
     # Each name through `readable_namespaces` before any definition is read.
     ("knowledge.search", "glossary_namespaces"): (
         "server.knowledge.app.glossary_search.compared_namespaces"
@@ -92,6 +96,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     # an unreadable name is left out of the read, never refused
     ("run.active", "namespaces"): "server.knowledge.app.readable.readable_subset",
+    # an answer's set: an unreadable name is left out and counted, and the answer's
+    # token holds only what its delegation carries (`runtime.answer_token`)
+    ("assistant.ask", "namespaces"): "server.knowledge.app.readable.readable_subset",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (
         "run.compare_revisions",
@@ -123,6 +130,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ),
     # names the namespaces the source creates; a taken one is refused
     ("tracker.source.add", "namespaces"): "server.tracker.app.sources._namespace_taken",
+    # names the namespace the external add creates; a taken one is refused
+    ("code.repo.add", "index_namespace"): "server.code.app.repo_admin._namespace_taken",
     ("code.repo.set_source", "tracker_namespaces"): "server.code.app.repo_admin._tracker_or_refuse",
     # each listed branch passes row_reach at ADMIN or is answered NOT_A_REPO, unretired
     ("code.repo.remove_all", "namespaces"): (
@@ -148,6 +157,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # A token that wields platform_admin reaches every org; no other reaches the op
     ("instance.export", "orgs"): "server.identity.app.instance_transfers._admin",
     ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
+    # the source deployment's orgs, which the absorb refuses where this one holds one
+    ("instance.absorb", "orgs"): "server.identity.app.instance_transfers._admin",
     ("usage.month", "orgs"): "server.auth.authz.require_platform_admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",
     ("code.coverage.unwatch", "inbox"): "server.code.app.coverage_watch._authorize",

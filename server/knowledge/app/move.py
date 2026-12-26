@@ -15,12 +15,18 @@ from dataclasses import dataclass, replace
 from datetime import UTC
 from typing import Any, Literal, NoReturn, TypeGuard
 
+from server.auth import namespace_labels
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import governance_journal, org_quota, pg
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
-from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
+from server.core.errors import (
+    HoldsUnreadableError,
+    LabelledCopyRefusedError,
+    LegalHoldError,
+    ValidationError,
+)
 from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseUnavailable
 from server.core.logging_config import request_id_var
@@ -47,6 +53,7 @@ from server.knowledge.app import (
     document_gate,
     document_rules,
     ingest_jobs,
+    item_links_write,
     legal_holds,
     link_effects,
     protection,
@@ -67,7 +74,11 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    json_object,
+    require_live_card_writer,
+)
 from server.knowledge.store import blobs, discussion_turns, held_items
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import datasets as datasets_repo
@@ -130,10 +141,16 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
     caller cannot write answers found=False, never a 403 that says it exists. It never
     answers PUBLICATION_PENDING: a row committed under the Postgres authority counts as
     written. A meeting moved names nobody on the target's attribution opt-out list once
-    the rewrite the call starts has run."""
+    the rewrite the call starts has run. A live source's schema card, which keeps its
+    address in the target, refuses the whole call (`LIVE_CARD_LOCKED`), and so does a
+    labelled document (`LABELLED_COPY_REFUSED`, `_refuse_labelled`). A namespace with a
+    default label moves nothing out (422 `source_labelled`)."""
     # not served: a move copies rows; it serves no text
     from server.auth.authz import Role, row_in_scope
 
+    writer = writer_actor()
+    for uri in input.source_uris:
+        require_live_card_writer(uri, writer)
     named = present(input.to_namespace)
     if named is None or named == "*":
         raise ValidationError("to_namespace names no one namespace")
@@ -146,6 +163,9 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         raise ValidationError("to_namespace is the namespace the documents are in")
     if not await row_in_scope(input.org, to, Role.WRITER):
         return KnowledgeMoveOutput(found=False)
+    # A moved document keeps its label, which never names the namespace it leaves: one
+    # with a default label moves nothing out.
+    await namespace_labels.refuse_labelled_source(input.org, input.namespace, to)
     # One held document refuses the call, and nothing moves.
     await legal_holds.assert_not_held(input.org, input.namespace, input.source_uris, verb="move")
     # The transport registers the request's namespace; the one written to is this call's,
@@ -158,6 +178,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         started = await blobs.ch_now_s()
         read = await documents_repo.get_many_by_uris(input.org, input.namespace, uris)
         docs = {d.source_uri: d for d in read}
+        # One labelled document refuses the call, and nothing moves.
+        _refuse_labelled(uris, docs)
         there = await _rows_there(input.org, to, read)
         await _judge_move(input.org, input.namespace, to, read, there)
         # A copy over a deleted document there writes the moved document's tags over its
@@ -244,6 +266,36 @@ def _raise_first(
         went = [u for u in uris if u in moved]
         raise legal_holds.refused_in_move(first, docs[uri], named=len(uris), moved=went) from first
     raise first
+
+
+def _refuse_labelled(uris: list[str], docs: dict[str, DocumentRow]) -> None:
+    """422 `LABELLED_COPY_REFUSED` naming every document of `uris` that holds a label set,
+    entries or a removal. Its copy would keep the label columns (`build_document_row`,
+    `chunks.copy_revision`) but be stored in the destination itself, whose reads check no
+    label set and whose removal summary holds no entry for the document's removals: every
+    reader there would be served it, and a removal would never lapse. A removal of the
+    destination itself refuses too: on the copy, it would leave the document out of the
+    destination's pushed and repository sets, answer its tables as missing to a source
+    profile's dictionaries and refuse the destination's export. `derived_from_run` alone
+    is no label: no read checks it."""
+    labelled = [
+        u
+        for u in uris
+        if (d := docs.get(u)) is not None
+        and (d.label_set_id or d.input_namespaces or d.reach_removed)
+    ]
+    if not labelled:
+        return
+    others = len(labelled) - 1
+    also = f" and {others} other document{'' if others == 1 else 's'}" if others else ""
+    raise LabelledCopyRefusedError(
+        f"knowledge.move refuses {labelled[0]!r}{also}: a document written from reads of "
+        "other namespaces, or one that carries a removal, is served only to the readers its "
+        "label allows, and its copy where it goes would keep the label unchecked. Leave "
+        f"{'them' if others else 'it'} out and call again.",
+        labelled=labelled,
+        labelled_count=len(labelled),
+    )
 
 
 async def _rows_there(org: str, dst: str, docs: list[DocumentRow]) -> dict[str, DocumentRow]:
@@ -813,13 +865,16 @@ async def _delete_and_record(
     # could land after a move back and a delete, and name that delete a move. A row that
     # failed (audit writes fail open) leaves a plain delete.
     await _audit_moved(doc, dst)
-    if deleted and arrival is not None and arrival.row is not None:
+    if deleted and arrival is not None and (arrived := arrival.row) is not None:
         # the code state and the sources go with the text: the arrival's parse then finds
         # its anchors and open marks, and the source's tombstone none left to close
-        if await document_effects.guarded(_carry(doc, arrival.row), arrival):
+        if await document_effects.guarded(_carry(doc, arrived), arrival):
             # the carry ended the edges a deleted document left there: the live ones are
             # its own
             arrival = replace(arrival, inert_edges="ended")
+        # then its owned links, before the tombstone's effects retract them where it was;
+        # a failure is logged and leaves the edges' carry as it stands
+        await item_links_write.carry_on_move(doc, arrived, actor=writer_actor())
     ctxs = [arrival] if arrival is not None else []
     if deleted:
         ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))

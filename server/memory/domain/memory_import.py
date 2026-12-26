@@ -1,24 +1,42 @@
 """What `memory.import` decides with no I/O: what the stored versions of a key say
-before the write, how an entry repeating an earlier one of the request answers, and why
-an entry's category is not linked (`category_note`).
+before the write, how an entry repeating an earlier one of the request answers, and why an
+entry's category is not linked (`category_note`).
 The key itself is `import_keys.import_key`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any, Final, Literal
+from datetime import datetime
+from typing import Any, Final, Literal, get_args
 
+from server.core.datetimes import to_naive_utc_second
 from server.core.hashing import hash_text
 from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS, SUPERSEDED_STATUS
 
 Outcome = Literal["written", "held", "skipped", "refused"]
+# The reasons of an entry refused for its label, as a write of the entry alone would be:
+# its bulk result's verdict. An import takes no more entries than a bulk call writes alone
+# (`labels.ALONE_MAX`), so none is refused for that bound.
+LabelRefusal = Literal[
+    "derivation_required",
+    "derivation_unknown",
+    "derived_from_mirror",
+    "label_too_wide",
+    "label_shadow",
+    "label_person",
+    "label_alias",
+    "declares_derivation_required",
+    "person_entry_user",
+]
+LABEL_REFUSALS: Final[frozenset[str]] = frozenset(get_args(LabelRefusal))
 # Why an entry was not plainly written; the values are listed in
 # docs/features/memory/writing.md#importing-from-another-memory-system.
 Reason = Literal[
     "",
     "blacklist",
     "blacklist_unchecked",
+    "memory_protected",
     "pinned",
     "locked",
     "pinned_peer",
@@ -33,32 +51,16 @@ Reason = Literal[
     "proposed",
     "revised",
     "sensitivity_kept",
+    "valid_to_kept",
     "repeated",
     "unknown",
     "duplicate",
     "conflicted",
     "refines",
-    # Refused for its label, as a write of the entry alone would be.
-    "derivation_required",
-    "derivation_unknown",
-    "derived_from_mirror",
-    "label_too_wide",
-    "label_shadow",
-    "declares_derivation_required",
-    "person_entry_user",
+    LabelRefusal,
+    # An entry written alone for its label whose write refused it with another code.
+    "write_refused",
 ]
-# The reasons of an entry refused for its label: its bulk result's verdict.
-LABEL_REFUSALS: Final[frozenset[str]] = frozenset(
-    {
-        "derivation_required",
-        "derivation_unknown",
-        "derived_from_mirror",
-        "label_too_wide",
-        "label_shadow",
-        "declares_derivation_required",
-        "person_entry_user",
-    }
-)
 
 # Why an entry's category is not linked to its key ('' when it is): the same docs section.
 Note = Literal[
@@ -75,19 +77,22 @@ _LEFT_AS_IS: Final[dict[str, Reason]] = {
 
 
 # The reasons of a skipped entry whose key holds its item.
-_HOLDS_ITEM: Final[frozenset[Reason]] = frozenset({"unchanged", "sensitivity_kept", "repeated"})
+_HOLDS_ITEM: Final[frozenset[Reason]] = frozenset(
+    {"unchanged", "sensitivity_kept", "valid_to_kept", "repeated"}
+)
 
 
 def skip_reasons(
     heads: Iterable[Mapping[str, Any]],
     content_shas: Mapping[str, str],
     sensitivities: Mapping[str, str],
+    valid_tos: Mapping[str, datetime | None],
 ) -> dict[str, Reason]:
     """Key → why the import leaves it as it is, from its newest version across sessions
-    (rows with `memory_key`, `deleted`, `head_status`, `head_sha256` and
-    `head_sensitivity`), the `content_sha256` the bulk write would store for its item
-    (`content_shas`, not the key's digest) and the sensitivity the item names ('' none).
-    A key with no stored version is absent and is written."""
+    (rows with `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`
+    and `head_valid_to`), the `content_sha256` the bulk write would store for its item
+    (`content_shas`, not the key's digest), and the sensitivity ('' none) and `valid_to`
+    (None none) the item names. A key with no stored version is absent and is written."""
     out: dict[str, Reason] = {}
     for row in heads:
         key = str(row["memory_key"])
@@ -100,12 +105,22 @@ def skip_reasons(
                 reason = "revised"
             elif sensitivities[key] and sensitivities[key] != row["head_sensitivity"]:
                 reason = "sensitivity_kept"  # the stored level stands; memory.set changes it
+            elif _other_end(valid_tos[key], row["head_valid_to"]):
+                reason = "valid_to_kept"  # the stored end stands; memory.set changes it
             else:
                 reason = "unchanged"
         else:
             reason = _LEFT_AS_IS.get(status, "unknown")
         out[key] = reason
     return out
+
+
+def _other_end(named: datetime | None, stored: datetime | None) -> bool:
+    """Whether the item names a `valid_to` (naive UTC, to the second, as the entry holds
+    it) the stored row does not hold."""
+    if named is None:
+        return False
+    return stored is None or named != to_naive_utc_second(stored)
 
 
 def repeat_outcome(outcome: Outcome, reason: Reason) -> tuple[Outcome, Reason]:

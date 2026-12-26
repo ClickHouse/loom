@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import governance_journal
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_scoped
@@ -128,6 +128,24 @@ async def active_entries(
         )
 
 
+async def created_at_of(
+    org: str, namespace: str, entry_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, datetime]:
+    """When each active entry of `entry_ids` was created, by id: an id with no active row
+    (an entry removed since) is absent. Reads no hash of the person."""
+    ids = sorted(set(entry_ids))
+    if not ids:
+        return {}
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT entry_id, created_at FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND entry_id IN {ids:Array(String)} LIMIT {n:UInt32}",
+            {"org": org, "ns": namespace, "ids": ids, "n": len(ids)},
+        )
+    return {str(r["entry_id"]): r["created_at"] for r in rows}
+
+
 async def entries_erased_whole_at(
     org: str, namespace: str, address_sha256: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -146,6 +164,49 @@ async def entries_erased_whole_at(
             " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
             {"org": org, "ns": namespace, "at": address_sha256, "cap": limit},
         )
+
+
+async def entries_erased_whole_among(
+    org: str,
+    namespace: str,
+    address_sha256s: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """`entries_erased_whole_at` for several documents in one statement: the active
+    entries that erased any of the documents at `address_sha256s` whole, in creation
+    order, at most `limit`. A batch of writes reads the entries once."""
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            f"SELECT {_ACTIVE} FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active' AND entry_id IN ("
+            f" SELECT entry_id FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND hasAny(added_sha256, {at:Array(String)}))"
+            " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
+            {"org": org, "ns": namespace, "at": sorted(set(address_sha256s)), "cap": limit},
+        )
+
+
+async def email_hashes_held(
+    org: str, hashes: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `hashes` (`person_hash(org, "email", ...)`), those an entry of any namespace of
+    the org holds, in any state: an erased person's addresses, which a mail source's
+    personal-mailbox guard refuses. Every version of an entry holds the same hashes, so the
+    answer needs no latest one. One decision statement, read past every committed write."""
+    wanted = sorted(set(hashes))
+    if not wanted:
+        return set()
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT arrayJoin(arrayIntersect(email_sha256, {h:Array(String)})) AS h"
+            f" FROM {TABLE} WHERE org = {{org:String}}"
+            " AND hasAny(email_sha256, {h:Array(String)})",
+            {"org": org, "h": wanted},
+        )
+    return {str(r["h"]) for r in rows}
 
 
 async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
@@ -286,6 +347,7 @@ __all__ = [
     "active_entries",
     "delete_entries_by_namespace",
     "dropped_counts",
+    "entries_erased_whole_among",
     "entries_erased_whole_at",
     "entry",
     "entry_ids",

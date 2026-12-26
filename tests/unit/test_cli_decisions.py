@@ -330,3 +330,158 @@ def test_a_pr_report_names_its_own_repair(capsys: pytest.CaptureFixture[str]) ->
     assert "decision:a: failed: TimeoutError; a later run with --apply writes a missing one" in out
     assert "lineage worker" not in out
     assert "- deleted decision:b: the source no longer states it" in out
+
+
+DRIVE_COPY = "https://docs.example.com/document/d/doc1/edit"
+
+
+def _extract_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    metadata: dict[str, Any],
+    *extra: str,
+    source: Any = None,
+    uri: str = DRIVE_COPY,
+) -> tuple[int, str, list[str]]:
+    """`loom decisions extract` of a stored copy at `uri` with `metadata`, `source` the
+    source its `source_name` names: the exit code, what it printed to stderr, and the chunk
+    reads. No model is called: a run that reads the chunks finds none."""
+    from types import SimpleNamespace
+
+    from server.erasure.app import speaker_saga
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import sources as source_store
+
+    parser = argparse.ArgumentParser()
+    cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
+    scope = ["--org", ORG, "--namespace", "docs", "--source-uri", uri]
+    args = parser.parse_args(["decisions", "extract", *scope, *extra])
+    chunk_reads: list[str] = []
+
+    async def may(org: str, namespace: str, role: Any) -> bool:
+        return True
+
+    async def get(body: Any) -> Any:
+        return SimpleNamespace(
+            found=True, metadata=metadata, content="# Plan", title="Plan", tags=[], revision=1
+        )
+
+    async def chunks(org: str, namespace: str, uri: str) -> list[Any]:
+        chunk_reads.append(uri)
+        return []
+
+    async def get_source(org: str, namespace: str, name: str) -> Any:
+        return source if source is not None and name == source.name else None
+
+    async def no_saga(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(decision_extract, "no_model_error", lambda: "")
+    monkeypatch.setattr(decision_extract, "_may", may)
+    monkeypatch.setattr(repo_scope, "repo_trunk", lambda org, repo: (TRUNK, "repo:abc"))
+    monkeypatch.setattr(document_reads, "ordinary_get", get)
+    monkeypatch.setattr(document_reads, "document_chunks", chunks)
+    monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(speaker_saga, "after_mined", no_saga)
+    monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
+    code = cli._cmd_extract(args)
+    return code, capsys.readouterr().err, chunk_reads
+
+
+@pytest.mark.parametrize(
+    "extra", [(), ("--apply",), ("--repo", "acme/api", "--into", "repo")], ids=str
+)
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"},
+        {"source_kind": "gdrive", "source_name": "plans"},
+    ],
+    ids=["stamped", "unstamped"],
+)
+def test_extract_refuses_a_copy_of_a_rolling_source(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    metadata: dict[str, Any],
+    extra: tuple[str, ...],
+) -> None:
+    """Fails when `loom decisions extract` mines a copy of a rolling source, derived again
+    within the source's window, in a dry run, with --apply or into a repository: a decision
+    would outlive the copy. A copy written before the stamp existed is a Drive copy of a
+    default source, refused the same. Nothing is read past the document's head."""
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    plans = KnowledgeSource(ORG, "docs", "plans", "gdrive", "id-plans")
+    code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, *extra, source=plans)
+    assert code == 1 and chunk_reads == []
+    assert "'plans'" in err and "source_terms: rolling" in err and "28-day window" in err
+
+
+SLACK_COPY = "slack://T0ACME01/C0DESIGN1/1765700000.000100"
+
+
+@pytest.mark.parametrize("extra", [(), ("--apply",)], ids=str)
+@pytest.mark.parametrize(
+    ("entry", "mines", "held"),
+    [
+        (None, True, True),
+        ({"mining_notice": "pending"}, True, True),
+        ({"mining_notice": "named"}, True, False),
+        # An older build's entry reads as the source mines.
+        ({}, True, False),
+        ({}, False, True),
+    ],
+    ids=["no_entry", "pending", "named", "older_build_mining", "older_build_not_mining"],
+)
+def test_extract_refuses_a_copy_of_a_channel_whose_members_were_not_told(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    entry: dict[str, str] | None,
+    mines: bool,
+    held: bool,
+    extra: tuple[str, ...],
+) -> None:
+    """Fails when `loom decisions extract` mines, in a dry run or with --apply, a copy of a
+    Slack channel whose members were not told that a model reads it, which the sync's
+    mining leg holds back, an older build's entry on a source that does not mine among
+    them; or refuses one whose members were told. Nothing is read past the document's
+    head."""
+    from collections.abc import Sequence
+
+    from server.knowledge.app import slack_sources
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    chat = KnowledgeSource(ORG, "docs", "chat", "slack", "id-chat", mine_decisions=mines)
+    read = {"read_from": "2026-12-01T00:00:00+00:00", "status": "ok"}
+    channels = {} if entry is None else {"C0DESIGN1": read | entry}
+
+    async def follow_states(
+        org: str, namespace: str, sources: Sequence[KnowledgeSource]
+    ) -> dict[str, dict[str, Any]]:
+        assert (org, namespace, list(sources)) == (ORG, "docs", [chat])
+        return {chat.source_id: {"slack_channels": channels, "mining_confirmed": {}}}
+
+    monkeypatch.setattr(slack_sources, "follow_states", follow_states)
+    metadata = {"source_kind": "slack", "source_name": "chat"}
+    code, err, chunk_reads = _extract_copy(
+        monkeypatch, capsys, metadata, *extra, source=chat, uri=SLACK_COPY
+    )
+    if held:
+        assert code == 1 and chunk_reads == []
+        assert "were not told that a model reads it" in err
+    else:
+        assert chunk_reads == [SLACK_COPY] and "no chunks" in err
+
+
+def test_extract_reads_a_copy_of_a_drive_source_kept_as_any_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an unstamped copy of a Drive source that is not rolling (its terms
+    attested, no `rolling_days`) is refused: it is mined as any document is."""
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    attested = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
+    plans = KnowledgeSource(ORG, "docs", "plans", "gdrive", "id-plans", kind_options=attested)
+    metadata = {"source_kind": "gdrive", "source_name": "plans"}
+    code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, source=plans)
+    assert chunk_reads == [DRIVE_COPY] and "rolling" not in err and "no chunks" in err

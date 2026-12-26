@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-from server.code.domain.pr_lexemes import linked_issues, pr_lexemes
+from server.code.domain.pr_lexemes import pr_lexemes
 from server.core.datetimes import naive_utc_now as _now
 
 # ---------------------------------------------------------------------------
@@ -113,6 +113,7 @@ CODE_EDGE_COLS: dict[str, Any] = {
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
+    "site_ranges": [],
 }
 
 
@@ -131,6 +132,7 @@ CODE_CALL_MISS_COLS: dict[str, Any] = {
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
+    "site_ranges": [],
 }
 
 
@@ -382,10 +384,30 @@ CODE_TEST_FACETS_COLS: dict[str, Any] = {
 # key, the per-file key-diff and the tombstones are the same.
 CODE_CONTRACT_FACETS_COLS: dict[str, Any] = dict(CODE_TEST_FACETS_COLS)
 
+CODE_REGISTRATIONS_COLS: dict[str, Any] = {
+    "org": "",
+    "namespace": "",
+    "key": "",
+    "role": "",
+    "path": "",
+    "line": 0,
+    "ordinal": 0,
+    "symbol": "",
+    "container": "",
+    "receiver": "",
+    "lang": "",
+    "facts_version": 0,
+    "indexed_commit": "",
+    "tombstoned_at": None,
+    "created_at": None,
+    "version": 0,
+}
+
 
 _TABLE_COLS: dict[str, dict[str, Any]] = {
     "code_test_facets": CODE_TEST_FACETS_COLS,
     "code_contract_facets": CODE_CONTRACT_FACETS_COLS,
+    "code_registrations": CODE_REGISTRATIONS_COLS,
     "code_files": CODE_FILE_COLS,
     "code_chunks": CODE_CHUNK_COLS,
     "code_symbols": CODE_SYMBOL_COLS,
@@ -416,7 +438,7 @@ _TABLE_COLS: dict[str, dict[str, Any]] = {
 # have picked over all of them. Widen this set only with that invariant in
 # mind; moved_of() refuses to touch these columns.
 VERSION_INVARIANT_COLS: dict[str, frozenset[str]] = {
-    "code_chunks": frozenset({"content", "content_hash", "lexemes", "path", "chunk_id"}),
+    "code_chunks": frozenset({"content", "content_hash", "path", "chunk_id"}),
     # Every copy of a key is one event a hook posted again under one token identity
     # (`code.hook_events`): a re-post repeats the event, so its copies differ only in
     # `ingested_at`.
@@ -503,15 +525,14 @@ def pr_history_row(
     deletions: int = 0,
     merge_commit_sha: str = "",
     opened_at: Any = None,
-    linked: list[int] | None = None,
+    linked: Iterable[int] = (),
     issue_titles: Iterable[str] = (),
     target_branch: str = "",
     head_ref: str = "",
 ) -> dict[str, Any]:
-    """One full `code_pr_history` row (every persisted column) with lexemes
-    and linked_issues derived here. `linked` overrides the numbers parsed
-    from the excerpt — the fetch path passes what it saw in the full body."""
-    numbers = list(linked) if linked is not None else linked_issues(body_excerpt)
+    """One full `code_pr_history` row (every persisted column) with its lexemes derived
+    here. `linked` fills `linked_issues`: the issues the full description closes in the
+    change's own repository (`pr_links.closing_numbers`)."""
     return build_row(
         "code_pr_history",
         org=org,
@@ -529,7 +550,7 @@ def pr_history_row(
         merged_at=merged_at,
         **({"opened_at": opened_at} if opened_at is not None else {}),
         lexemes=pr_lexemes(title, body_excerpt, issue_titles),
-        linked_issues=[int(n) for n in numbers],
+        linked_issues=[int(n) for n in linked],
         target_branch=str(target_branch or ""),
         head_ref=str(head_ref or ""),
     )

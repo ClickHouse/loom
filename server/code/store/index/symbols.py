@@ -5,8 +5,8 @@ hash of a symbol.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from itertools import zip_longest
+from collections.abc import Collection, Iterator, Sequence
+from itertools import batched, zip_longest
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
@@ -15,28 +15,56 @@ from server.code.domain.index.compiler_tiers import TIERS
 from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _batched, _hex, like_contains
+from server.code.store.index.sql import SYMBOL_KEY, _batched, _hex, like_contains
 from server.code.store.index.symbol_rank import (
     SYMBOL_GENERATED_PATH_RE,
     SYMBOL_NOISE_PATH_RE,
     _prefer_scip,
     collapse_outline_rows,
-    demote_generated_paths,
-    demote_member_rows,
-    demote_noise_paths,
+    rank_named,
     return_type_from_signature,
 )
 from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
+from server.core.final_reads import keyed_by_index
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
+# not a setting: the paths one `functions_for_paths` call reads; it drops the rest
+FUNCTION_PATHS = 200
+# What can enclose a line that sits in no function; the lane languages' containers too
+ENCLOSING_KINDS: tuple[str, ...] = (
+    "class",
+    "struct",
+    "enum",
+    "interface",
+    "type",
+    "const",
+    "suite",
+    "module",
+    "trait",
+    "impl",
+    "type_extension",
+    "model",
+    "macro",
+)
+# What a name finds after every definition of it, as `symbols_by_name` sorts them
+AFTER_DEFINITIONS = frozenset({"suite", "statement", "section"})
+# not a setting: the rows of both tiers one `symbols_by_name` read takes, before it joins the
+# two tiers' rows of one definition
+NAME_ROWS = 50
 # not a setting: how long one `type_candidates` read may run, which `namespace.tune`'s
 # latency budget counts
 TYPE_READ_S = 10
 # not a setting: the keys one `type_rows_by_key` statement binds, CALLER_COUNT_IDS_MAX's
 # size for the same reason
 TYPE_ROW_KEYS_MAX = 800
+# not a setting: the definitions one `ids_at_paths` statement asks for, fewer when they do not
+# fit a field; the read asks for every place in as many statements as that takes
+IDS_PLACES = 500
+# not a setting: the ids one page of `ids_at_paths` returns; the read pages past it, so no
+# answer depends on it
+IDS_PAGE = 5_000
 
 # The callers note names three marked paths; a bounded read returns one more, so the
 # note can tell whether there are others.
@@ -318,6 +346,31 @@ class SymbolsMixin(CodeRepoBase):
                 out[(str(r["qualified_name"]), str(r["symbol_id"]))] = str(r["kind"])
         return out
 
+    async def ids_defined_outside(
+        self, org: str, ns: str, keys: list[tuple[str, str]], excluded: Collection[str]
+    ) -> set[str]:
+        """The symbol ids of `keys` ((qualified_name, symbol_id)) that either tier defines in
+        a file not in `excluded`. The key is the table's sort key under the tier, so the
+        primary index serves the read; it holds one path a tier for a key, so `excluded`,
+        which can be thousands of deleted files, is compared here and never bound. Named
+        `excluded`, not `paths`: `RoundReads` trusts a `paths` parameter to bound the files a
+        read returns."""
+        out: set[str] = set()
+        for batch in _batched(keys, 500):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows = await self._ch.query_all(
+                f"""
+                SELECT symbol_id, path FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier IN ('treesitter', 'scip') AND {key_match}
+                  AND tombstoned_at IS NULL
+                LIMIT 1000
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+            out.update(str(r["symbol_id"]) for r in rows if str(r["path"]) not in excluded)
+        return out
+
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> NameCandidates:
         """Live name candidates across both tiers, including kind for fixture resolution."""
         merged, _ = await self.name_candidate_views(org, ns, names)
@@ -371,7 +424,7 @@ class SymbolsMixin(CodeRepoBase):
         return calls, reads
 
     async def symbols_by_name(
-        self, org: str, ns: str, name: str, *, limit: int = 50, path: str = ""
+        self, org: str, ns: str, name: str, *, limit: int = NAME_ROWS, path: str = ""
     ) -> list[dict[str, Any]]:
         """Exact/suffix symbol lookup, both tiers. `name` may be bare
         (`insert`), qualified (`DB::IColumn::insert`), or partially
@@ -482,9 +535,7 @@ class SymbolsMixin(CodeRepoBase):
                 "generated": SYMBOL_GENERATED_PATH_RE,
             },
         )
-        if "::" not in name:  # a bare name answers its top-level declaration first
-            rows = demote_member_rows(rows)
-        return _prefer_scip(demote_generated_paths(demote_noise_paths(rows)))
+        return _prefer_scip(rank_named(rows, name))
 
     async def functions_for_paths(
         self,
@@ -498,21 +549,19 @@ class SymbolsMixin(CodeRepoBase):
         per_statement: int = 20,
         with_revision: bool = False,
         source_only: bool = False,
+        collapse: bool = True,
     ) -> list[dict[str, Any]]:
-        """Live function/method symbols defined in the given paths, both
-        tiers (scip preferred), or the parser tier's rows alone, uncollapsed
-        (`source_only`, named as a parse of the file names them). Powers
-        code.ask mechanism expansion: match question terms against the
-        symbol table of the retrieved files to find the implementing
-        function whose chunk retrieval ranked below the context cutoff.
-        `per_statement` paths share one statement (the read is a skip-index
-        scan that costs the same whatever the IN list holds; the weekly
-        builder passes a whole round).
-        The ORDER BY closes with (path, start_line, symbol_id): two
-        single-line compiler rows tie on (tier, extent), and the row order
-        decides which symbol's callees fill a chunk's risk hop first, so
-        without the tie-break the same file read alone and read in a batch
-        could give different callee lists."""
+        """Live functions in the given paths. Prefer the compiler unless `collapse=False`.
+        With `source_only`, return only the parser rows, as the file names them.
+        Powers code.ask mechanism expansion: match question
+        terms against the symbol table of the retrieved files to find the implementing
+        function whose chunk retrieval ranked below the context cutoff. `per_statement`
+        paths share one statement, which reads their keys first (`keyed_by_index`); the risk
+        builder passes `unit_risk.SYMBOL_PATHS_PER_STATEMENT`. The ORDER BY closes with
+        (path, start_line, symbol_id): two single-line compiler rows tie on (tier, extent),
+        and the row order decides which symbol's callees fill a chunk's risk hop first, so
+        without the tie-break the same file read alone and read in a batch could give
+        different callee lists."""
         if not paths:
             return []
         # Batched by path so a diff touching many files drops none of them and
@@ -521,7 +570,14 @@ class SymbolsMixin(CodeRepoBase):
         rows: list[dict[str, Any]] = []
         step = max(1, int(per_statement))
         revision_col = ", toString(indexed_commit) AS extent_commit" if with_revision else ""
-        for i in range(0, len(paths[:200]), step):
+        where = (
+            "org = {org:String} AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+            " AND kind IN {kinds:Array(String)} AND tombstoned_at IS NULL"
+            + (" AND end_line > start_line" if with_extent_only else "")
+            + (" AND tier = 'treesitter'" if source_only else "")
+        )
+        keyed = keyed_by_index("loom.code_symbols", SYMBOL_KEY, where)
+        for i in range(0, len(paths[:FUNCTION_PATHS]), step):
             batch = paths[i : i + step]
             rows.extend(
                 await self._ch.query_all(
@@ -529,16 +585,9 @@ class SymbolsMixin(CodeRepoBase):
                 SELECT symbol_id, qualified_name, name, signature, path,
                        start_line, end_line, tier, kind{revision_col}
                 FROM loom.code_symbols FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND path IN {{paths:Array(String)}}
-                  AND kind IN {{kinds:Array(String)}}
-                  AND tombstoned_at IS NULL
-                """
-                    + ("  AND end_line > start_line\n" if with_extent_only else "")
-                    + ("  AND tier = 'treesitter'\n" if source_only else "")
-                    + """
+                WHERE 1{keyed}
                 ORDER BY tier DESC, end_line - start_line DESC, path, start_line, symbol_id
-                LIMIT {limit:UInt32}
+                LIMIT {{limit:UInt32}}
                 """,
                     {
                         "org": org,
@@ -549,7 +598,7 @@ class SymbolsMixin(CodeRepoBase):
                     },
                 )
             )
-        return rows if source_only else _prefer_scip(rows)
+        return rows if source_only or not collapse else _prefer_scip(rows)
 
     async def outline_for_path(
         self,
@@ -560,13 +609,10 @@ class SymbolsMixin(CodeRepoBase):
         kinds: tuple[str, ...] = ("function", "method", "class", "struct", "fixture"),
         limit: int = 3000,
     ) -> list[dict[str, Any]]:
-        """Every live declaration of the requested kinds in ONE file, in
-        source order — the read behind code.outline ("what is in this
-        file?"). One statement: `code_symbols` is keyed (org, namespace,
-        tier, qualified_name, symbol_id), so the path predicate is served by
-        `idx_code_symbols_path` (bloom_filter, GRANULARITY 4) exactly as
-        `functions_for_paths` pays for it; plain WHERE, as everywhere in the
-        code plane.
+        """Every live declaration of the requested kinds in ONE file, in source order — the
+        read behind code.outline ("what is in this file?"). One statement, which reads the
+        file's keys first (`keyed_by_index`) as `functions_for_paths` does; plain WHERE,
+        as everywhere in the code plane.
 
         Two-tier collapse, per declaration (qualified_name, start_line): the
         compiler tier records a one-line span for classes and for functions
@@ -578,32 +624,35 @@ class SymbolsMixin(CodeRepoBase):
         Tombstones are excluded; the caller budgets rows whole."""
         if not path:
             return []
+        where = (
+            "org = {org:String} AND namespace = {ns:String} AND path = {path:String}"
+            " AND kind IN {kinds:Array(String)} AND tombstoned_at IS NULL"
+        )
+        keyed = keyed_by_index("loom.code_symbols", SYMBOL_KEY, where)
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT symbol_id, qualified_name, name, signature, path,
                    start_line, end_line, tier, kind
             FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path = {path:String}
-              AND kind IN {kinds:Array(String)}
-              AND tombstoned_at IS NULL
+            WHERE 1{keyed}
             ORDER BY start_line ASC, end_line - start_line DESC, tier DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "path": path, "kinds": list(kinds), "limit": limit},
         )
         return collapse_outline_rows(rows)
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
-        """Paths the compiler tier has at least one live symbol in — the
-        per-file coverage fact behind `epistemic: exact`. Read from the live
-        symbol table, not from code_scip_parts: the parts are upload blobs
-        keyed by batch with no path column and a seven-day TTL, so they
-        cannot say which files the tier covers now. `tier` leads the sort key
-        after the identity and the path
-        bloom filter prunes the rest; plain WHERE. The paths travel in lists that each
-        fit one HTTP form field (`chunks`), so a round of long paths is read in parts
-        rather than refused whole."""
+        """Paths the compiler tier has at least one live symbol in — the per-file coverage
+        fact behind `epistemic: exact`. Read from the live symbol table, not from
+        code_scip_parts: the parts are upload blobs keyed by batch with no path column and a
+        seven-day TTL, so they cannot say which files the tier covers now. `tier` leads the
+        sort key after the identity, so the read stays inside the compiler tier's rows, and
+        it reads only the key columns, paths, versions and tombstones: reading the paths'
+        keys first (`keyed_by_index`) would read all of them but the versions twice,
+        which costs more than it saves past a few dozen paths. The paths travel in lists
+        that each fit one HTTP form field (`chunks`), so a round of long paths is read in
+        parts rather than refused whole."""
         if not paths:
             return set()
         covered: set[str] = set()
@@ -741,22 +790,7 @@ class SymbolsMixin(CodeRepoBase):
             ns,
             paths,
             limit=limit,
-            # The lane languages' containers enclose lines too
-            kinds=(
-                "class",
-                "struct",
-                "enum",
-                "interface",
-                "type",
-                "const",
-                "suite",
-                "module",
-                "trait",
-                "impl",
-                "type_extension",
-                "model",
-                "macro",
-            ),
+            kinds=ENCLOSING_KINDS,
             with_extent_only=True,
             with_revision=with_revision,
         )
@@ -1229,9 +1263,10 @@ class SymbolsMixin(CodeRepoBase):
         return out
 
     async def symbols_by_ids(
-        self, org: str, ns: str, symbol_ids: list[str]
+        self, org: str, ns: str, symbol_ids: list[str], *, collapse: bool = True
     ) -> list[dict[str, Any]]:
-        """Rows by symbol id, both tiers. The id is the last component of the
+        """Rows by symbol id, both tiers. Use `collapse=False` to check each tier's
+        freshness before choosing one definition. The id is the last component of the
         sort key, so a direct read scans the namespace (498k rows / 207 MB
         per call). Key discovery goes through the id-keyed side table
         `code_symbol_ids` (the same pattern as `symbols_by_name`, fed by a
@@ -1267,7 +1302,7 @@ class SymbolsMixin(CodeRepoBase):
                 ],
             },
         )
-        return _prefer_scip(rows)
+        return _prefer_scip(rows) if collapse else rows
 
     async def symbol_spans_by_ids(
         self,
@@ -1354,6 +1389,63 @@ class SymbolsMixin(CodeRepoBase):
             )
             out |= {str(r["path"]) for r in rows if r.get("path")}
         return out
+
+    async def ids_at_paths(
+        self, org: str, ns: str, places: Sequence[tuple[str, str]], *, members: bool = False
+    ) -> dict[tuple[str, str], list[str]]:
+        """(path, qualified name) -> every symbol id either tier ever stored of the
+        definitions at `places`; with `members`, of those declared inside them in the same
+        file too. The pairs are matched whole, never a name of one in the path of another,
+        and a pair read by two statements (one asked for and declared inside another) lists
+        each id once, so the answer does not depend on which pairs share a statement. Two
+        files' definitions under one id have one row once their parts merge, which names
+        one of the files (the sort key holds no path), so the other file's pair has no id
+        here; the read has no FINAL, so until then both rows come back. No liveness filter:
+        an id holds the signature, and an unchanged caller's edge names the id its callee
+        had before a change of signature. Read a page at a time: a class has an id for each
+        signature its members ever had."""
+        # The tuple IN prunes by the sort key's qualified_name and by the path skip index.
+        # The OR that adds the members uses neither, and `path IN` gives the skip index back.
+        asked = "(path, qualified_name) IN {places:Array(Tuple(String, String))}"
+        if members:
+            asked = f"""path IN {{paths:Array(String)}}
+                AND ({asked}
+                     OR arrayExists(
+                         p -> p.1 = path
+                              AND (startsWith(qualified_name, concat(p.2, '::'))
+                                   OR startsWith(qualified_name, concat(p.2, '.'))),
+                         {{places:Array(Tuple(String, String))}}))"""
+        # (path, qualified name) -> its ids in the order read, each once
+        out: dict[tuple[str, str], dict[str, None]] = {}
+        # a pair renders wider than its path: the paths of a part that fits a field fit one
+        for part in (p for some in batched(places, IDS_PLACES) for p in chunks(some)):
+            after = "", "", ""
+            while True:
+                rows = await self._ch.query_all(
+                    f"""
+                    SELECT DISTINCT path, qualified_name, symbol_id FROM loom.code_symbols
+                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                      AND {asked}
+                      AND (path, qualified_name, symbol_id)
+                          > {{after:Tuple(String, String, String)}}
+                    ORDER BY path, qualified_name, symbol_id
+                    LIMIT {{limit:UInt32}}
+                    """,
+                    {
+                        "org": org,
+                        "ns": ns,
+                        "places": part,
+                        "after": after,
+                        "limit": IDS_PAGE,
+                        **({"paths": sorted({path for path, _ in part})} if members else {}),
+                    },
+                )
+                for r in rows:
+                    after = str(r["path"]), str(r["qualified_name"]), str(r["symbol_id"])
+                    out.setdefault(after[:2], {})[after[2]] = None
+                if len(rows) < IDS_PAGE:
+                    break
+        return {place: list(ids) for place, ids in out.items()}
 
     async def symbols_by_signatures(
         self,

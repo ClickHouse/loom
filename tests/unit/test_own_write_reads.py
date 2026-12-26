@@ -109,6 +109,7 @@ def test_append_builds_its_write_from_the_consistent_head(monkeypatch: pytest.Mo
     alone)."""
     import server.memory.app.working_memory as wm
     from server.memory.api.models_working_memory import WorkingMemoryAppendInput
+    from server.memory.domain.labels import LabelSet
 
     head = {
         "namespace": "n",
@@ -130,7 +131,8 @@ def test_append_builds_its_write_from_the_consistent_head(monkeypatch: pytest.Mo
         wm.handle_working_memory_append(
             WorkingMemoryAppendInput(
                 org="o", namespace="n", agent="a", block_key="b", addition="second"
-            )
+            ),
+            label=LabelSet((), (), "person", "person"),
         )
     )
     written = ch.inserts[-1][1][0]["content"]
@@ -181,11 +183,11 @@ def test_memory_get_and_list_read_consistently(monkeypatch: pytest.MonkeyPatch) 
 
     seen: list[bool] = []
 
-    async def _get(inp: Any) -> Any:
+    async def _get(inp: Any, **_: Any) -> Any:
         seen.append(sequential_reads_active())
         return MemoryGetOutput(found=False)
 
-    async def _list(inp: Any) -> Any:
+    async def _list(inp: Any, *, code_states: bool) -> Any:
         seen.append(sequential_reads_active())
         return MemoryListOutput(entries=[], truncated=False)
 
@@ -267,7 +269,6 @@ def test_a_section_written_a_moment_ago_is_scored_from_its_own_text(
         "session_id": "-",
         "memory_key": "drinks",
         "value": '"likes tea"',
-        "text_hash": 7,
     }
     emb = _Emb({q: [1.0, 0.0], ps.profile_embed_text("drinks", '"likes tea"'): [0.8, 0.6]})
     queued: list[Any] = []
@@ -295,7 +296,6 @@ def test_a_current_vector_is_not_re_embedded(monkeypatch: pytest.MonkeyPatch) ->
         "session_id": "-",
         "memory_key": "drinks",
         "value": '"likes tea"',
-        "text_hash": 7,
     }
     emb = _Emb({"q": [1.0, 0.0]})
 
@@ -308,7 +308,7 @@ def test_a_current_vector_is_not_re_embedded(monkeypatch: pytest.MonkeyPatch) ->
                         for k in ("namespace", "agent", "user_id", "session_id", "memory_key")
                     },
                     "scope": "private",
-                    "excerpt_hash": 7,
+                    "content_excerpt": ps.profile_embed_text("drinks", '"likes tea"'),
                     "embedding_dim": 2,
                     "similarity": 0.9,
                 }
@@ -330,3 +330,30 @@ def test_the_leg_reads_consistently(monkeypatch: pytest.MonkeyPatch) -> None:
         )
     )
     assert out == [] and ch.seen == [True]
+
+
+# ---- the centroids of a clustered copy ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "read",
+    ["read_generation", "latest_generation", "has_generation", "generation_span"],
+)
+def test_a_centroid_read_sees_a_generation_written_just_before(read: str) -> None:
+    """A re-centre, a split and a build read and number generations another holder of
+    the clusters lease wrote just before: a read that missed one would keep centroids an
+    erasure replaces, or write a second generation under its number."""
+    from server.knowledge.store import vector_centroids
+
+    ch = _RecCH()
+    scope = ("o", "n", "documents", "")
+    calls = {
+        "read_generation": lambda: vector_centroids.read_generation(
+            *scope, model="m", generation=2, ch=ch
+        ),
+        "latest_generation": lambda: vector_centroids.latest_generation(*scope, ch=ch),
+        "has_generation": lambda: vector_centroids.has_generation(*scope, 2, ch=ch),
+        "generation_span": lambda: vector_centroids.generation_span(*scope, ch=ch),
+    }
+    asyncio.run(calls[read]())
+    assert ch.seen == [True]

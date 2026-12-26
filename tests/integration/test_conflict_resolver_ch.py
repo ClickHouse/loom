@@ -414,9 +414,11 @@ async def test_a_write_with_a_peer_past_the_floor_is_owed_a_judgement(ch, wired)
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(set_commit, "get_embedder", lambda: Placed())
-        await _set(org, "s2", "pet_new", "The user also has a cat named Tom")
-        await _set(org, "s2", "bird", "The user keeps a parrot named Kiwi")
-        await _set(org, "s2", "car", "The user drives a blue car")
+        # Judged before each answers, so the marks are in when the write returns.
+        judged = {"wait_for_verdict": True}
+        await _set(org, "s2", "pet_new", "The user also has a cat named Tom", **judged)
+        await _set(org, "s2", "bird", "The user keeps a parrot named Kiwi", **judged)
+        await _set(org, "s2", "car", "The user drives a blue car", **judged)
     marks = await _marks(ch, org)
     assert marks["pet_new"] == 1 and marks["bird"] is None and marks["car"] is None
 
@@ -732,7 +734,7 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
     await _pair(ch, org, "old", "new", 153, gap=False)
     rows = await _rows(ch, org)
     ids = [rows[key]["id"] for key in ("old", "new")]
-    heads = await lifecycle.written_heads_by_ids(org, NS, ids, ch=ch, strong=True)
+    heads = await lifecycle.heads_by_ids_for_write(org, NS, ids, ch=ch, strong=True)
     expected = {mid: heads[mid].content_sha256 for mid in ids}
     for mid, peer in (ids, ids[::-1]):
         await lifecycle.write_versions_by_ids(
@@ -786,7 +788,7 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
     else:
         assert await settle() == []
 
-    after = await lifecycle.written_heads_by_ids(org, NS, ids, ch=ch, strong=True)
+    after = await lifecycle.heads_by_ids_for_write(org, NS, ids, ch=ch, strong=True)
     assert all(after[mid].status == ("active" if change == "none" else "conflicted") for mid in ids)
     # A settled row keeps its `conflict_with`, as a resolve leaves it.
     for mid, peer in (ids, ids[::-1]):
@@ -1082,7 +1084,7 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
     replaced_session = "s2" if replace_winner else "s1"
 
     if change == "relabel_guard":
-        original_heads = lifecycle.written_heads_by_ids
+        original_heads = lifecycle.heads_by_ids_for_write
         relabelled = False
 
         async def relabel_before_guard(*args: Any, **kwargs: Any) -> Any:
@@ -1100,7 +1102,7 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
                 )
             return await original_heads(*args, **kwargs)
 
-        monkeypatch.setattr(lifecycle, "written_heads_by_ids", relabel_before_guard)
+        monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", relabel_before_guard)
     elif replace_winner:
         original_insert = lifecycle.insert_versions_over_heads
         replacing = False
@@ -1329,8 +1331,9 @@ async def test_the_anonymous_users_two_spellings_are_one_subject(ch, wired, monk
     from server.memory.store import conflict_resolver as queue
 
     org, _ = wired
-    await _set(org, "s1", "office_city", "The office is in Paris", user="-")
-    await _set(org, "s1", "office_location", "The office moved to Rome", stored_user="")
+    waits = {"wait_for_verdict": True}  # `_place` moves the search documents
+    await _set(org, "s1", "office_city", "The office is in Paris", user="-", **waits)
+    await _set(org, "s1", "office_location", "The office moved to Rome", stored_user="", **waits)
     await _place(ch, org, "s1", "office_city", _vec((90, 1.0)), owed=False, user="-")
     await _place(ch, org, "s1", "office_location", _vec((90, 0.8), (91, 0.6)), owed=True, user="")
     (row,) = [r for r in await queue.owed_rows(limit=50) if r["org"] == org]
@@ -1345,8 +1348,9 @@ async def test_a_spelling_twin_of_the_row_is_its_peer(ch, wired, monkeypatch) ->
     from server.memory.store import conflict_resolver as queue
 
     org, _ = wired
-    await _set(org, "-", "office", "The office is in Paris", stored_user="")
-    await _set(org, "-", "office", "The office moved to Rome", user="-")
+    waits = {"wait_for_verdict": True}  # `_place` moves the search documents
+    await _set(org, "-", "office", "The office is in Paris", stored_user="", **waits)
+    await _set(org, "-", "office", "The office moved to Rome", user="-", **waits)
     await _place(ch, org, "-", "office", _vec((92, 1.0)), owed=False, user="")
     await _place(ch, org, "-", "office", _vec((92, 0.8), (93, 0.6)), owed=True, user="-")
     (row,) = [r for r in await queue.owed_rows(limit=50) if r["org"] == org]
@@ -4441,7 +4445,7 @@ async def test_an_undelete_whose_answer_and_reread_were_lost_finishes_on_retry(
 
     org, _ = wired
     key = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s1"}
-    await _set(org, "s1", "home3", "Ana lives in Braga")
+    await _set(org, "s1", "home3", "Ana lives in Braga", wait_for_verdict=True)
     await asyncio.sleep(1.0)
     await retire_reversibly(MemoryDeleteInput(**key, memory_key="home3"))
     await asyncio.sleep(1.0)

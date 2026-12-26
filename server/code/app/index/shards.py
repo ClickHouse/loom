@@ -3,10 +3,14 @@
 In Postgres mode every workers pod (`leader.runs_shards()`: its lifespan found that it
 serves no traffic, contends for the workers lease and runs its workers in process) runs
 the sharded workers over the code entries it owns, whether or not it leads: the code
-workers whose work is per entry and reads the entry's mirror (`WorkerSpec.sharded`). An
-entry's owner is the rendezvous-hash winner of its mirror key (`git_dir`, else
-`git_remote`) among the members, so the branches of one repository land on one pod, and a
-pod that joins or leaves moves only the entries it wins or won.
+workers whose work is per entry and reads the entry's mirror, and the shipment apply,
+which claims the `code_paths` jobs of the namespaces of its shard group (`claim_scope`,
+`WorkerSpec.sharded`). An entry's owner is the rendezvous-hash winner of its mirror key
+(`git_dir`, else `git_remote`) among the members, so the branches of one repository land on
+one pod, and a pod that joins or leaves moves only the entries it wins or won. The document
+source sync is sharded too but owns no entry here: each pod, of any group, starts the
+sources in the order of its own `rank` of them (its `host`) and leases each turn
+(`server.knowledge.app.source_sync`).
 
 A member is a host whose presence row `code_shard/<host>` in `loom.leases` was renewed
 within `code_shard_grace_s`. A pod takes its row once its mirror warm-up has cloned the
@@ -23,7 +27,9 @@ both start one.
 
 A pod serves one group, `code_shard_group` ("" the default group), and runs only the entries
 whose namespace `code_shard_group_namespaces` lists in it; its presence rows are its group's
-(`_prefix`), so the hash below is among the pods of that group.
+(`_prefix`), so the hash below is among the pods of that group. Work kept as Postgres jobs
+of a namespace and read from no mirror (a shipped index's apply) is claimed by any pod of
+the namespace's group (`claim_scope`).
 
 A pod keeps the mirrors it would own if it were a member (`kept`): the warm-up clones only
 those, and the mirror sweep removes one it has not kept for the grace (`long_unkept`),
@@ -47,7 +53,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import cache
 from typing import Any
 
-from server.core import leases, readiness
+from server.core import jobs, leases, readiness
 from server.core.background import detached_task
 from server.core.ch import set_query_tag
 from server.settings import settings
@@ -107,13 +113,27 @@ def _mine[T](entries: Sequence[T], namespace: Callable[[T], str]) -> list[T]:
     return [e for e in entries if listed.get(namespace(e), "") == settings.code_shard_group]
 
 
+def claim_scope() -> jobs.Namespaces | None:
+    """The namespaces this pod's group holds, as a job claim takes them: a named group's
+    listed ones, or for the default group every namespace no other group lists. None
+    outside a workers pod, which claims the jobs of every namespace."""
+    if not leader.runs_shards():
+        return None
+    listed = _listed(settings.code_shard_group_namespaces)
+    group = settings.code_shard_group
+    if group:
+        return jobs.Namespaces(tuple(sorted(ns for ns, g in listed.items() if g == group)), True)
+    return jobs.Namespaces(tuple(sorted(ns for ns, g in listed.items() if g)), False)
+
+
+def rank(member: str, key: str) -> bytes:
+    """`member`'s rendezvous hash for `key`: the highest among the members wins it."""
+    return hashlib.sha256(f"{member}\n{key}".encode()).digest()
+
+
 def owner(key: str, members: Iterable[str]) -> str | None:
     """The rendezvous-hash winner of `key` among `members`; None with no member."""
-    return max(
-        members,
-        key=lambda m: hashlib.sha256(f"{m}\n{key}".encode()).digest(),
-        default=None,
-    )
+    return max(members, key=lambda m: rank(m, key), default=None)
 
 
 async def _member_rows() -> dict[str, float]:

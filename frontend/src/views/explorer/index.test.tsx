@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Coverage, PathResponse, RelatedEntity, TraversalNode, TraverseResponse } from "../../api";
 import { useStore } from "../../lib/state";
+import { NotAppliedError } from "../../lib/notApplied";
 import { GRAPH_DATE_COPY } from "./notices";
 import { Explorer } from "./index";
 
@@ -11,6 +12,16 @@ import { Explorer } from "./index";
 const traverseFacts = vi.hoisted(() => vi.fn());
 const pathFacts = vi.hoisted(() => vi.fn());
 const transitiveRelations = vi.hoisted(() => vi.fn(async () => ["depends_on"]));
+const entityTypes = vi.hoisted(() =>
+  vi.fn(async () => ({
+    types: [
+      { kind: "entity_type", name: "service", parent_type: "" },
+      { kind: "entity_type", name: "team", parent_type: "" },
+    ],
+    counts: { service: 3, team: 1 },
+    countsApplied: true,
+  })),
+);
 const relatedFacts = vi.hoisted(() =>
   vi.fn(
     async (..._args: unknown[]): Promise<{ entity: string; related: RelatedEntity[] }> => ({
@@ -38,6 +49,7 @@ vi.mock("../../api", async (importOriginal) => ({
   })),
   relatedFacts: (...args: unknown[]) => relatedFacts(...args),
   transitiveRelations: () => transitiveRelations(),
+  entityTypes: () => entityTypes(),
   traverseFacts: (...args: unknown[]) => traverseFacts(...args),
   pathFacts: (...args: unknown[]) => pathFacts(...args),
 }));
@@ -385,5 +397,70 @@ describe("Explorer Follow one relation", () => {
     await waitFor(() => expect(status).not.toHaveTextContent("This server cannot follow one relation yet."));
     await waitFor(() => expect(status).not.toBeEmptyDOMElement());
     expect(screen.getByRole("treeitem", { name: /^ledger/ })).toBeInTheDocument();
+  });
+});
+
+// Type picks: the walk reads only through nodes of the picked types, labelling each node
+// with its type; Expand filters by the one pick, and with more reads every neighbour.
+
+/** The options of the last call of `read`. */
+function lastOpts(read: { mock: { calls: unknown[][] } }): Record<string, unknown> {
+  const call = read.mock.calls[read.mock.calls.length - 1];
+  return call[call.length - 1] as Record<string, unknown>;
+}
+
+async function pickType(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name }));
+}
+
+describe("Explorer type picks", () => {
+  it("walks the picked types, Expand filtering by one pick and reading all with two", async () => {
+    traverseFacts.mockImplementation(async (...args: unknown[]) => {
+      const opts = args[args.length - 1] as { node_types?: string[] };
+      if (!opts.node_types?.length) return WALK;
+      return { ...WALK, nodes: WALK.nodes.map((n) => ({ ...n, entity_type: "service" })) };
+    });
+    window.history.replaceState(null, "", "/graph?seed=checkout");
+    render(<Explorer />);
+    await screen.findByRole("treeitem", { name: /^ledger/ });
+    expect(lastOpts(traverseFacts).node_types).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Entity type" }));
+    await pickType("service, about 3 entities");
+    await waitFor(() => expect(lastOpts(traverseFacts).node_types).toEqual(["service"]));
+    await waitFor(() =>
+      expect([...document.querySelectorAll(".graph-label")].map((t) => t.textContent)).toContain("ledger (service)"),
+    );
+    expect(screen.getByText("Type picks filter the walk and Expand; Path shows every type.")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("treeitem", { name: /^ledger/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Expand ledger in place" }));
+    await waitFor(() => expect(relatedFacts).toHaveBeenCalledTimes(1));
+    expect(lastOpts(relatedFacts)).toMatchObject({ neighbor_type: "service" });
+
+    await pickType("team, about 1 entity");
+    await waitFor(() => expect(lastOpts(traverseFacts).node_types).toEqual(["service", "team"]));
+    expect(screen.getByText("Type picks filter the walk; Expand and Path show every type.")).toBeInTheDocument();
+    // The walk read again keeps ledger selected.
+    fireEvent.click(await screen.findByRole("button", { name: "Expand ledger in place" }));
+    await waitFor(() => expect(relatedFacts).toHaveBeenCalledTimes(2));
+    expect(lastOpts(relatedFacts).neighbor_type).toBeUndefined();
+  });
+
+  it("shows the not-applied line in place of the walk and keeps the picks", async () => {
+    traverseFacts.mockImplementation(async (...args: unknown[]) => {
+      const opts = args[args.length - 1] as { node_types?: string[] };
+      if (!opts.node_types?.length) return WALK;
+      throw new NotAppliedError("facts.traverse", ["node_types"], { labels: { node_types: "entity type" } });
+    });
+    window.history.replaceState(null, "", "/graph?seed=checkout");
+    render(<Explorer />);
+    await screen.findByRole("treeitem", { name: /^ledger/ });
+    fireEvent.click(screen.getByRole("button", { name: "Entity type" }));
+    await pickType("service, about 3 entities");
+    expect(
+      await screen.findByText("Not applied by this server: entity type. Try again after the upgrade."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("treeitem", { name: /^ledger/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "service, about 3 entities" })).toHaveAttribute("aria-pressed", "true");
   });
 });

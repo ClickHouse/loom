@@ -177,7 +177,12 @@ async def test_the_listing_hands_the_gate_its_grant(
     [
         (PermissionError("no access"), False),
         (IdentityIncompleteError("scoped token needs org and namespace"), False),
-        (BackendUnavailableError("cannot read whether SCIM deactivated the subject"), True),
+        (
+            BackendUnavailableError(
+                "the account state behind this token could not be read; retry shortly"
+            ),
+            True,
+        ),
     ],
 )
 def test_the_listing_gate_names_a_check_it_could_not_run_not_a_refusal(
@@ -208,5 +213,7 @@ def test_the_listing_gate_names_a_check_it_could_not_run_not_a_refusal(
 
     listed, notes = asyncio.run(gate())
     assert listed is False  # request-only either way
-    unread = "BACKEND_UNAVAILABLE: cannot read whether SCIM deactivated the subject"
+    unread = (
+        "BACKEND_UNAVAILABLE: the account state behind this token could not be read; retry shortly"
+    )
     assert notes == ([f"identity: listing_gate_unchecked ({unread})"] if noted else [])

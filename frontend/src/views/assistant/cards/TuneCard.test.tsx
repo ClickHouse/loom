@@ -1,9 +1,9 @@
 // The tune card's apply: a guide or category draft is ticked, "Apply selected" shows the
 // ticked drafts once with what can be undone, and its confirm sends them by id in one
 // namespace.tune_apply under one idempotency key. Each draft then shows what the answer
-// said; an applied guide draft is undone with its previous text. Every call here goes
-// through the dashboard's own request path to a stubbed fetch, so the header and the body
-// are the ones a server receives.
+// said; an applied guide draft is undone with its previous text, an applied category draft
+// with the removal its answer names. Every call here goes through the dashboard's own
+// request path to a stubbed fetch, so the header and the body are the ones a server receives.
 import { cleanup, render, screen, waitFor, within } from "../../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,6 +135,19 @@ const GUIDE_APPLIED = result(GUIDE, {
   undo: { op: "namespace.guide_set", restore_revision: 2, expected_revision: 3 },
 });
 
+/** The digest an applied category draft answers: of the description it registered. */
+const DIGEST = "d".repeat(64);
+const BILLING_APPLIED = result(BILLING, {
+  detail: "Undone by removing the category while no memory is filed under it.",
+  undo_category: { op: "namespace.remove_category", if_match_sha256: DIGEST },
+});
+/** The removal's refusal, with its reason and what else its detail carries. */
+const removalRefused = (reason: string, more: Record<string, unknown> = {}) =>
+  new Response(
+    JSON.stringify({ detail: { code: "PRECONDITION_FAILED", message: "m", reason, current_sha256: "", ...more } }),
+    { status: 409 },
+  );
+
 type Call = { path: string; body: Record<string, unknown>; key: string | null; keepalive: boolean };
 let calls: Call[] = [];
 /** What the stubbed server answers each op with; a function that throws is a lost connection. */
@@ -142,6 +155,7 @@ let serve: Record<string, (body: Record<string, unknown>) => unknown> = {};
 const sentTo = (path: string) => calls.filter((c) => c.path === path);
 const APPLY = "/v1/namespace.tune_apply";
 const GUIDE_SET = "/v1/namespace.guide_set";
+const REMOVE_CATEGORY = "/v1/namespace.remove_category";
 
 const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace: "team",
@@ -179,7 +193,9 @@ beforeEach(() => {
       });
       const answer = serve[url];
       if (!answer) throw new Error(`no answer set for ${url}`);
-      return new Response(JSON.stringify(await answer(body)), { status: 200 });
+      const answered = await answer(body);
+      // A Response is the server's own refusal; anything else is a 200's body.
+      return answered instanceof Response ? answered : new Response(JSON.stringify(answered), { status: 200 });
     }),
   );
 });
@@ -214,6 +230,24 @@ async function review(card: HTMLElement, ...drafts: TuneProposal[]) {
   return screen.findByRole("dialog");
 }
 const confirm = (dialog: HTMLElement) => userEvent.click(within(dialog).getByRole("button", { name: "Apply" }));
+/** The register's refusal of a draft whose name the namespace stored after the drafts were read. */
+const refusedAsChanged = () =>
+  new Response(
+    JSON.stringify({
+      detail: {
+        code: "PRECONDITION_FAILED",
+        message: "the entry changed since it was read",
+        reason: "ontology_entry_moved",
+        current_sha256: "0".repeat(64),
+        changed_by: "ann@example.com",
+        changed_at: new Date().toISOString(),
+      },
+    }),
+    { status: 409, headers: { "X-Request-Id": "req-moved" } },
+  );
+/** What a draft of `name` refused that way says. */
+const changedLine = (name: string) => `ann@example.com changed ${name} just now, after these drafts were read.`;
+const UNCHECKED = "Saved. The server that answered is older and did not check for a change since the drafts were read.";
 
 describe("the tune card's apply", () => {
   it("applies the ticked drafts in one call", async () => {
@@ -273,7 +307,7 @@ describe("the tune card's apply", () => {
     });
   });
 
-  it("says before the confirm which drafts have no undo", async () => {
+  it("says before the confirm how each draft is undone", async () => {
     const card = await openTune();
     const dialog = await review(card, BILLING, GUIDE);
     const billing = dialog.querySelector(`[data-draft="${BILLING.id}"]`) as HTMLElement;
@@ -281,7 +315,7 @@ describe("the tune card's apply", () => {
     expect(within(billing).getByText("billing")).toBeInTheDocument();
     expect(within(billing).getByText("(none)")).toBeInTheDocument();
     expect(within(billing).getByText("Memories tagged billing.")).toBeInTheDocument();
-    expect(within(billing).getByText("No undo: corrected by registering it again")).toBeInTheDocument();
+    expect(within(billing).getByText("Undo: available while no memory is filed under it")).toBeInTheDocument();
     const guide = dialog.querySelector(`[data-draft="${GUIDE.id}"]`) as HTMLElement;
     expect(within(guide).getByText("Namespace guide")).toBeInTheDocument();
     expect(within(guide).getByText("Undo: available")).toBeInTheDocument();
@@ -415,6 +449,86 @@ describe("the tune card's apply", () => {
     expect(screen.queryByText("Guide restored")).toBeNull();
   });
 
+  it("undoes an applied category draft with its name and the answer's digest", async () => {
+    serve[APPLY] = () => ({ results: [BILLING_APPLIED, GUIDE_APPLIED] });
+    serve[REMOVE_CATEGORY] = () => ({ removed: true, category_id: "c".repeat(32) });
+    const card = await openTune();
+    await confirm(await review(card, BILLING, GUIDE));
+    await userEvent.click(await within(card).findByRole("button", { name: "Undo Register billing" }));
+    expect(await screen.findByText("Remove the category billing this draft registered?")).toBeInTheDocument();
+    expect(sentTo(REMOVE_CATEGORY)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("Category removed")).toBeInTheDocument();
+    const sent = sentTo(REMOVE_CATEGORY);
+    expect(sent).toHaveLength(1);
+    // The draft's name and the digest the answer carried, and nothing of the guide's undo.
+    expect(sent[0].body).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "team",
+      name: "billing",
+      if_match_sha256: DIGEST,
+    });
+    expect(sentTo(GUIDE_SET)).toEqual([]);
+    const billing = draftOf(card, BILLING);
+    expect(within(billing).getByText("Undone")).toBeInTheDocument();
+    expect(within(billing).queryByRole("button", { name: /^Undo/ })).toBeNull();
+    // The guide draft keeps its own undo.
+    expect(within(draftOf(card, GUIDE)).getByRole("button", { name: "Undo Name the prefixes" })).toBeInTheDocument();
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  it("shows Undone for a category that is already gone", async () => {
+    serve[APPLY] = () => ({ results: [BILLING_APPLIED] });
+    serve[REMOVE_CATEGORY] = () => ({ removed: false, category_id: "" });
+    const card = await openTune();
+    await confirm(await review(card, BILLING));
+    await userEvent.click(await within(card).findByRole("button", { name: "Undo Register billing" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(await within(draftOf(card, BILLING)).findByText("Undone")).toBeInTheDocument();
+    expect(screen.getByText("The category was already removed")).toBeInTheDocument();
+  });
+
+  it("says how many memories are filed under it when the undo is refused", async () => {
+    serve[APPLY] = () => ({ results: [BILLING_APPLIED] });
+    serve[REMOVE_CATEGORY] = () => removalRefused("category_in_use", { item_count: 3 });
+    const card = await openTune();
+    await confirm(await review(card, BILLING));
+    await userEvent.click(await within(card).findByRole("button", { name: "Undo Register billing" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("3 memories are filed under billing now; it was not removed.")).toBeInTheDocument();
+    // Nothing was removed: the draft still reads applied and can be undone.
+    const billing = draftOf(card, BILLING);
+    expect(within(billing).getByText("Applied")).toBeInTheDocument();
+    expect(within(billing).queryByText("Undone")).toBeNull();
+    expect(within(billing).getByRole("button", { name: "Undo Register billing" })).toBeInTheDocument();
+    expect(screen.queryByText("Category removed")).toBeNull();
+  });
+
+  it("says the category changed when the undo is refused as moved", async () => {
+    serve[APPLY] = () => ({ results: [BILLING_APPLIED] });
+    serve[REMOVE_CATEGORY] = () => removalRefused("category_moved");
+    const card = await openTune();
+    await confirm(await review(card, BILLING));
+    await userEvent.click(await within(card).findByRole("button", { name: "Undo Register billing" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(
+      await screen.findByText("billing changed since the draft was applied; it was not removed."),
+    ).toBeInTheDocument();
+    const billing = draftOf(card, BILLING);
+    expect(within(billing).getByText("Applied")).toBeInTheDocument();
+    expect(within(billing).queryByText("Undone")).toBeNull();
+  });
+
+  it("an applied category draft of a server that answers no undo has no Undo", async () => {
+    serve[APPLY] = () => ({ results: [result(BILLING, {})] });
+    const card = await openTune();
+    await confirm(await review(card, BILLING));
+    const billing = draftOf(card, BILLING);
+    expect(await within(billing).findByText("Applied")).toBeInTheDocument();
+    expect(within(billing).queryByRole("button", { name: /^Undo/ })).toBeNull();
+  });
+
   it("a draft the op cannot apply has no tick box", async () => {
     const card = await openTune();
     for (const p of [CHUNKING, INSTRUCTIONS]) {
@@ -521,10 +635,18 @@ describe("the tune card's ontology drafts", () => {
   const register = (status: string) => ({
     op: "namespace.register_ontology",
     via: "op" as const,
-    args: { org: "dev", namespace: "team", kind: "relation_verb", name: "depends_on", description: "", status },
+    args: {
+      org: "dev",
+      namespace: "team",
+      kind: "relation_verb",
+      name: "depends_on",
+      description: "",
+      status,
+      if_match_sha256: "absent",
+    },
     args_complete: true,
     required_role: "admin",
-    guard: "None.",
+    guard: "The name must still be unregistered.",
   });
   const VERB = draft({
     id: "eeeeeeeeeeeeeee1",
@@ -598,6 +720,70 @@ describe("the tune card's ontology drafts", () => {
     expect(await screen.findByText(/^Rejecting depends_on failed: /)).toBeInTheDocument();
     expect(within(item).getByRole("button", { name: "Reject depends_on" })).toBeEnabled();
     expect(within(item).queryByText("depends_on: Rejected")).toBeNull();
+  });
+
+  // Fails if a refused write shows as a failure with both buttons back: the draft can never
+  // be accepted from this read, and nothing says what changed.
+  it("says who changed the name and offers Refresh drafts when an accept is refused as changed", async () => {
+    serve[REGISTER] = refusedAsChanged;
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
+    // The removed button's focus goes to the line that replaced it.
+    expect(await within(item).findByText(changedLine("depends_on"))).toHaveFocus();
+    for (const name of ["Accept depends_on", "Reject depends_on"])
+      expect(within(item).queryByRole("button", { name })).toBeNull();
+    expect(within(item).queryByRole("checkbox", { name: "Select depends_on" })).toBeNull();
+    expect(sentTo(REGISTER).map((c) => c.body.if_match_sha256)).toEqual(["absent"]);
+    expect(await axeViolations(card)).toEqual([]);
+    expect(screen.queryByText(/^Accepting the draft failed/)).toBeNull();
+    await userEvent.click(within(item).getByRole("button", { name: "Refresh drafts" }));
+    await waitFor(() => expect(sentTo("/v1/namespace.tune")).toHaveLength(2));
+  });
+
+  it("a held reject refused as changed shows the same line", async () => {
+    serve[REGISTER] = refusedAsChanged;
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Reject depends_on" }));
+    await userEvent.click(
+      within(toastOf("Rejected depends_on.")).getByRole("button", { name: "Dismiss notification" }),
+    );
+    expect(await within(item).findByText(changedLine("depends_on"))).toBeInTheDocument();
+    expect(within(item).getByRole("button", { name: "Refresh drafts" })).toBeInTheDocument();
+    expect(within(item).queryByRole("button", { name: "Reject depends_on" })).toBeNull();
+    // Its notice says the same, as information and not as a failure, with the request id
+    // of the refused call.
+    const notices = screen.getAllByText(changedLine("depends_on")).flatMap((el) => {
+      const notice = el.closest<HTMLElement>("[data-toast-kind]");
+      return notice ? [notice] : [];
+    });
+    expect(notices.map((notice) => notice.getAttribute("data-toast-kind"))).toEqual(["info"]);
+    expect(within(notices[0]).getByText("request id req-moved")).toBeInTheDocument();
+    expect(screen.queryByText(/^Rejecting depends_on failed/)).toBeNull();
+  });
+
+  it("says a server that did not check an accept", async () => {
+    serve[REGISTER] = () => ({ registered: true, ignored_args: ["if_match_sha256"] });
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
+    expect(await within(item).findByText("depends_on: Accepted")).toBeInTheDocument();
+    expect(toastOf(UNCHECKED)).toHaveAttribute("data-toast-kind", "info");
+  });
+
+  it("says a server that did not check a held reject, once its notice leaves", async () => {
+    serve[REGISTER] = () => ({ registered: true, ignored_args: ["if_match_sha256"] });
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Reject depends_on" }));
+    expect(screen.queryByText(UNCHECKED)).toBeNull();
+    await userEvent.click(
+      within(toastOf("Rejected depends_on.")).getByRole("button", { name: "Dismiss notification" }),
+    );
+    expect(await screen.findByText(UNCHECKED)).toBeInTheDocument();
+    expect(toastOf(UNCHECKED)).toHaveAttribute("data-toast-kind", "info");
+    expect(within(item).getByText("depends_on: Rejected")).toBeInTheDocument();
   });
 
   it("a caller below admin can neither accept nor reject", async () => {
@@ -840,6 +1026,7 @@ describe("the tune card's drafts from code", () => {
       name,
       description,
       code_refs: [`a1b2c3d4e5:db/schema.sql#${name}s`],
+      if_match_sha256: "absent",
     };
     const write = (status: string) => ({
       op: "namespace.register_ontology",
@@ -847,7 +1034,7 @@ describe("the tune card's drafts from code", () => {
       args: { ...args, status },
       args_complete: true,
       required_role: "admin",
-      guard: "None.",
+      guard: "The name must still be unregistered.",
     });
     return draft({
       id: `9${name.padEnd(15, "0")}`.slice(0, 16),
@@ -999,6 +1186,49 @@ describe("the tune card's drafts from code", () => {
       expect(within(card).getByRole("status")).toHaveTextContent(/^Accepted 1 of 2; 1 failed: order: /),
     );
     expect(named(draftOf(card, ORDER), "Accept order")).toBeEnabled();
+  });
+
+  it("a bulk accept counts a draft refused as changed as failed, with the same words", async () => {
+    serve[REGISTER] = (body) => (body.name === "order" ? refusedAsChanged() : { registered: true });
+    const card = await openTune();
+    await userEvent.click(named(card, "Select all (2)"));
+    await userEvent.click(named(card, "Accept selected (2)"));
+    await waitFor(() =>
+      expect(within(card).getByRole("status")).toHaveTextContent(
+        `Accepted 1 of 2; 1 failed: order: ${changedLine("order")}`,
+      ),
+    );
+    const order = draftOf(card, ORDER);
+    expect(within(order).getByText(changedLine("order"))).toBeInTheDocument();
+    expect(within(order).getByRole("button", { name: "Refresh drafts" })).toBeInTheDocument();
+    expect(within(order).queryByRole("button", { name: "Accept order" })).toBeNull();
+    // The refused draft is no longer one to select.
+    expect(named(card, "Select all (0)")).toBeInTheDocument();
+  });
+
+  // Fails if the drafts a bulk accept has still to send stay ticked: a second Accept selected
+  // would register them twice, and a Reject selected would show them Rejected until the run
+  // reached them and accepted them over it.
+  it("locks every draft of a bulk accept until its own write ends", async () => {
+    held();
+    const card = await openTune();
+    await userEvent.click(named(card, "Select all (2)"));
+    await userEvent.click(named(card, "Accept selected (2)"));
+    await waitFor(() => expect(land.customer).toBeDefined());
+    // order waits for its turn: out of the selection, its own controls locked.
+    const order = draftOf(card, ORDER);
+    expect(within(order).getByRole("checkbox", { name: "Select order" })).toBeDisabled();
+    expect(named(order, "Accept order")).toBeDisabled();
+    expect(named(order, "Reject order")).toBeDisabled();
+    await userEvent.click(named(card, "Accept selected (0)"));
+    await userEvent.click(named(card, "Reject selected (0)"));
+    expect(screen.queryByText("order: Rejected")).toBeNull();
+    land.customer();
+    await waitFor(() => expect(land.order).toBeDefined());
+    land.order();
+    await waitFor(() => expect(within(card).getByRole("status")).toHaveTextContent("Accepted 2."));
+    expect(bodies().map((b) => b.name)).toEqual(["customer", "order"]);
+    expect(within(draftOf(card, ORDER)).getByText("order: Accepted")).toBeInTheDocument();
   });
 
   it("holds a bulk reject while its toast shows, and Undo sends nothing and ticks them again", async () => {

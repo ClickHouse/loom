@@ -6,23 +6,16 @@ ReplicatedMergeTree replica's parts and mutations are its own, so a mask has fin
 once every server lists it finished, and a server that does not answer fails the read.
 
 A read of system.parts or system.mutations names the table `{parts}` or `{mutations}`, and
-the number of servers it asks `{servers}`, which `_on` fills in; its own parameters are in
-double braces."""
+the number of servers it asks `{servers}`, which `replicas.read` fills in; its own
+parameters are in double braces."""
 
 from __future__ import annotations
 
 from typing import Any, NamedTuple
 
 from server.core.ch_names import database, logical, split_table, telemetry_database
-from server.settings import settings
+from server.core.replicas import read
 
-# Whether the Loom database is Replicated, and how many servers system.clusters lists for
-# LOOM_CH_CLUSTER.
-_CLUSTER_SQL = """
-SELECT engine = 'Replicated' AS replicated,
-       (SELECT count() FROM system.clusters WHERE cluster = {c:String}) AS n
-FROM system.databases WHERE name = {db:String}
-"""
 # The tables of Loom's databases with an active part a lightweight delete masked, those
 # with the fewest bytes in such parts first.
 _MASKED_SQL = """
@@ -73,39 +66,10 @@ class Mask(NamedTuple):
     created: int
 
 
-async def cluster(ch: Any) -> str:
-    """The cluster whose servers the reads ask, '' for the connected server alone. On a
-    Replicated database, the cluster it is named after, which lists each of its replicas
-    whatever `LOOM_CH_CLUSTER` names (the telemetry database is Replicated on the same
-    servers); else `LOOM_CH_CLUSTER` where system.clusters lists more than one server for
-    it, such as ClickHouse Cloud's `default`. chDB: no statement."""
-    if settings.storage == "chdb":
-        return ""
-    row = await ch.query_one(_CLUSTER_SQL, {"db": database(), "c": settings.ch_cluster}) or {}
-    if row.get("replicated"):
-        return database()
-    return settings.ch_cluster if int(row.get("n") or 0) > 1 else ""
-
-
-def _on(cluster: str, sql: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """`sql` and its parameters, reading its system table on the connected server, or on
-    every server of `cluster`, counted in the statement itself, so a server that joins or
-    leaves the cluster during a pass is counted at once."""
-    if not cluster:
-        sql = sql.format(parts="system.parts", mutations="system.mutations", servers="1")
-        return sql, params
-    sql = sql.format(
-        parts="clusterAllReplicas({c:String}, system.parts)",
-        mutations="clusterAllReplicas({c:String}, system.mutations)",
-        servers="(SELECT count() FROM system.clusters WHERE cluster = {c:String})",
-    )
-    return f"{sql} SETTINGS skip_unavailable_shards = 0", {**params, "c": cluster}
-
-
 async def masked_tables(ch: Any, cluster: str) -> list[str]:
     """The tables with masked parts, as Loom's statements name them (`loom.memory`), the
     fewest masked bytes first."""
-    sql, params = _on(cluster, _MASKED_SQL, {"dbs": [database(), telemetry_database()]})
+    sql, params = read(cluster, _MASKED_SQL, {"dbs": [database(), telemetry_database()]})
     rows = await ch.query_all(sql, params)
     return [f"{logical(r['database'])}.{r['table']}" for r in rows]
 
@@ -113,7 +77,7 @@ async def masked_tables(ch: Any, cluster: str) -> list[str]:
 async def is_masked(ch: Any, table: str, cluster: str) -> bool:
     """`table` still has a masked part."""
     db, name = split_table(table)
-    row = await ch.query_one(*_on(cluster, _TABLE_MASKED_SQL, {"db": db, "t": name}))
+    row = await ch.query_one(*read(cluster, _TABLE_MASKED_SQL, {"db": db, "t": name}))
     return bool((row or {}).get("n"))
 
 
@@ -121,14 +85,14 @@ async def mutations_running(ch: Any, table: str, cluster: str) -> int:
     """The mutations of `table` not done yet on some server: a purge's, a restamp's or a
     mask's."""
     db, name = split_table(table)
-    row = await ch.query_one(*_on(cluster, _RUNNING_SQL, {"db": db, "t": name}))
+    row = await ch.query_one(*read(cluster, _RUNNING_SQL, {"db": db, "t": name}))
     return int((row or {}).get("n") or 0)
 
 
 async def masks(ch: Any, table: str, cluster: str) -> dict[str, Mask]:
     """The deleted-mask mutations of `table` that system.mutations keeps, by id."""
     db, name = split_table(table)
-    rows = await ch.query_all(*_on(cluster, _MASKS_SQL, {"db": db, "t": name}))
+    rows = await ch.query_all(*read(cluster, _MASKS_SQL, {"db": db, "t": name}))
     return {
         str(r["mutation_id"]): Mask(bool(r["running"]), bool(r["done"]), int(r["created"]))
         for r in rows
@@ -139,7 +103,7 @@ async def last_mask_done(ch: Any, table: str, cluster: str) -> int:
     """When the newest finished deleted mask of the whole of `table` that system.mutations
     keeps was created, Unix seconds by ClickHouse's clock; 0 when it keeps none."""
     db, name = split_table(table)
-    row = await ch.query_one(*_on(cluster, _LAST_MASK_SQL, {"db": db, "t": name}))
+    row = await ch.query_one(*read(cluster, _LAST_MASK_SQL, {"db": db, "t": name}))
     return int((row or {}).get("created") or 0)
 
 

@@ -196,8 +196,8 @@ def test_service_caches_by_ttl(monkeypatch: pytest.MonkeyPatch, clock: ManualClo
 def test_an_answer_two_ttls_old_is_not_served(
     monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    """A namespace whose packs are hours apart waits for a new audit rather than open with
-    an advisory the user may have acted on since."""
+    """A namespace whose lookups are hours apart waits for a new audit rather than open
+    with an advisory the user may have acted on since."""
     ch = _wire(monkeypatch, _SICK)
 
     async def packs() -> None:
@@ -215,7 +215,8 @@ def test_a_failed_refresh_keeps_the_health_it_was_to_replace(
 ) -> None:
     """The past-due answer was good enough to serve while the audit ran, so a refused audit
     keeps it, without a note, and tries again after the failure's TTL; the kept answer still
-    ends at twice its life, and the pack then waits for the audit and hears of the failure."""
+    ends at twice its life, and the next lookup then waits for the audit and hears of the
+    failure."""
     ch = _wire(monkeypatch, _SICK)
     retry = 300
     monkeypatch.setattr(settings, "memory_namespace_health_failure_ttl_s", retry)
@@ -432,6 +433,7 @@ def _pack(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Any:
 
 def test_pack_renders_the_section_for_a_critical_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, _SICK)
+    asyncio.run(nh.namespace_health("o", "ns"))  # warm the cache, as a first pack's audit does
     out = _pack(monkeypatch)
     body = out.sections["namespace_health"]
     assert body.startswith("Namespace ns: 2 critical, 2 warning")
@@ -450,11 +452,82 @@ def test_pack_renders_the_section_for_a_critical_namespace(monkeypatch: pytest.M
     assert "namespace_health" not in without.sections
 
 
+def _legs(out: Any) -> dict[str, tuple[str, str | None]]:
+    return {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
+
+
+async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_is_served_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first pack of a namespace, whose other sections run, does not wait for its audit:
+    the leg says the summary is not ready, the pack is not partial, and the audit goes on
+    for the packs after it."""
+    ch = _wire(monkeypatch, _SICK)
+    _other_sections_off(monkeypatch)
+    release = asyncio.Event()
+    compute = nh._compute
+    audits: list[tuple[Any, ...]] = []
+
+    async def held(*args: Any) -> Any:
+        audits.append(args)
+        await release.wait()
+        return await compute(*args)
+
+    monkeypatch.setattr(nh, "_compute", held)
+    inp = ContextPackInput(org="o", namespace="ns", agent="a", mode="startup")
+
+    first = await asyncio.wait_for(context_pack.handle_context_pack(inp), 10)
+    assert "namespace_health" not in first.sections
+    assert _legs(first)["namespace_health"] == ("cut_off", "not_ready")
+    assert (first.partial, first.partial_reason) == (False, "")
+
+    release.set()
+    await asyncio.wait_for(nh.namespace_health("o", "ns"), 10)  # joins the pack's audit
+    second = await asyncio.wait_for(context_pack.handle_context_pack(inp), 10)
+    assert second.sections["namespace_health"].startswith("Namespace ns: 2 critical")
+    assert _legs(second)["namespace_health"] == ("searched", None)
+    assert len(audits) == 1 and len(ch.sqls) == 6
+
+
+async def test_a_pack_serves_the_audit_that_finishes_while_its_other_sections_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _wire(monkeypatch, _SICK)
+    _other_sections_off(monkeypatch)
+    audit_started, audit, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    compute = nh._compute
+
+    async def held(*args: Any) -> Any:
+        audit_started.set()
+        await audit.wait()
+        return await compute(*args)
+
+    async def working_memory(st: Any) -> None:
+        await release.wait()  # a section that runs until the audit has ended
+
+    monkeypatch.setattr(nh, "_compute", held)
+    monkeypatch.setattr(context_pack, "_pack_working_memory", working_memory)
+    pack = asyncio.create_task(
+        context_pack.handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", mode="startup")
+        )
+    )
+    await asyncio.wait_for(audit_started.wait(), 10)  # the pack's own audit
+    audit.set()
+    await nh.namespace_health("o", "ns")  # joins it, to its end
+    release.set()
+    out = await pack
+    assert out.sections["namespace_health"].startswith("Namespace ns: 2 critical")
+    assert _legs(out)["namespace_health"] == ("searched", None)
+
+
 def test_pack_stays_silent_for_a_healthy_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, _WELL)
+    assert asyncio.run(nh.namespace_health("o", "ns")) is not None
     out = _pack(monkeypatch)
     assert "namespace_health" not in out.sections
     assert out.section_count == 0
+    assert _legs(out)["namespace_health"] == ("searched", None)
 
 
 def test_pack_drops_the_section_when_the_service_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,6 +538,7 @@ def test_pack_drops_the_section_when_the_service_fails(monkeypatch: pytest.Monke
     out = _pack(monkeypatch)
     assert "namespace_health" not in out.sections
     assert out.rendered == ""
+    assert _legs(out)["namespace_health"][0] == "unavailable"
 
 
 def test_pack_respects_the_character_cap(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -491,6 +565,7 @@ def test_pack_ttl_zero_means_no_section(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(settings, "namespace_health_ttl_seconds", 0)
     out = _pack(monkeypatch)
     assert "namespace_health" not in out.sections
+    assert _legs(out)["namespace_health"] == ("searched", None)
     assert ch.sqls == []
 
 
@@ -590,6 +665,7 @@ def test_a_pack_narrowed_to_one_user_or_session_has_no_health_section(
     assert "namespace_health" not in [b.section for b in out.blocks]
     assert "namespace_health" not in out.stable_sections
     assert "exact_key_store" not in out.rendered and "namespace.audit" not in out.rendered
+    assert "namespace_health" not in _legs(out)
     assert ch.sqls == []
 
 
@@ -599,6 +675,7 @@ def test_a_namespace_wide_tokens_pack_that_names_a_user_has_the_health_section(
     """A `user_id` in the body of a namespace-wide token names the user the pack is for;
     it does not narrow the read."""
     ch = _wire(monkeypatch, _SICK)
+    asyncio.run(nh.namespace_health("o", "ns"))  # warm the cache, as a first pack's audit does
     out = _served_pack(monkeypatch, {}, {"user_id": "user-a"})
     assert out.sections["namespace_health"].startswith("Namespace ns: 2 critical, 2 warning")
     assert out.section_meta["namespace_health"]["criticals"] == 2
@@ -680,6 +757,7 @@ def test_a_served_pack_that_reads_the_whole_namespace_has_the_health_section(
     _served: contract._Env, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     ch = _wire(monkeypatch, _SICK)
+    asyncio.run(nh.namespace_health("o", "ns"))  # warm the cache, as a first pack's audit does
     sent = _sent(_served, monkeypatch, transport, _WHOLE_PACK)
     assert "namespace_health" in sent and "Namespace ns: 2 critical, 2 warning" in sent, sent
     assert len(ch.sqls) == 6

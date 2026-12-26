@@ -50,16 +50,23 @@ JOURNALLED_ELSEWHERE = {
     "server.erasure.store.steps_ledgers.scrub_released_holds_by_namespace": _ERASURE,
     "server.knowledge.store.source_rules.delete_namespaces": _ERASURE,
     "server.knowledge.store.sources.erase_connected_owner": _ERASURE,
-    "server.knowledge.store.sources.erase_worker_owner": _ERASURE,
+    "server.knowledge.store.sources.erase_worker_owner": (
+        "an owner's deletion of its worker sources, which the `source_worker.owner_delete` "
+        "removal records"
+    ),
     "server.knowledge.store.sources.erase_worker_accounts": (
         "an offline restore's removal of the worker sources it restored, under `ungoverned`"
     ),
-    "server.knowledge.store.sources.retire_frozen": _ERASURE,
+    "server.knowledge.store.sources._retire_where": _ERASURE,
     "server.knowledge.store.legal_holds.delete_older_versions": (
         "drops versions below a hold's newest, under `store.superseded`"
     ),
     "server.core.org_admins:<module>": (
         "the Postgres statements `grant` and `revoke` run inside governed_write"
+    ),
+    "server.cli.absorb_revocations_pg:<module>": (
+        "an absorb's copy of the source's revocations: `carry` runs `_CARRY` on the "
+        "absorb's own connection (`move_pg.connect`), outside the pool the guard watches"
     ),
 }
 

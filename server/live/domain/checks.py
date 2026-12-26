@@ -4,9 +4,16 @@ a checklist run gives, and the state they put the registration in.
 A ClickHouse registration's items are numbered 1 to 12 in the order they run: the host
 (1), TLS (2) and the login (3) before anything is read, the user's read-only posture and
 its objects next (4 to 10), the operator's live settings profile when one is named (11),
-and the approved operations' golden parameters (12) last. A refusal names each failing
-item in a fixed sentence, never the target's own text, and gives the statement the owner
-runs to fix it.
+and the approved operations' golden parameters (12) last. A Postgres registration's are
+numbered 1 to 14: the same host, TLS and login items, the role's posture and its tables
+(4 to 13), and the golden check (14). A PromQL registration's are numbered 1 to 8: the
+same host and TLS items, the credential, a query, the tenant header, the enforced
+matchers, the caps and the golden check. A code names one item in every one of these
+engines, with the same words; only its number is the engine's. A mapped registration's
+are numbered 1 to 4, in words of their own: the source worker configured, the live
+profile approved, the account profile approved and the golden check, whose code is
+`golden` there too. A refusal names each failing item in a fixed sentence, never the
+target's own text, and gives the statement the owner runs to fix it.
 
 The read-only items judge the user by what the server itself answers: a trial statement
 that sets a limit past its pinned value must be refused by the server, and its `SETTINGS`
@@ -16,11 +23,12 @@ so neither a caller's input nor the client library's own setting checks decide i
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal, cast
 
 from server.live.domain.model import COLUMN_PATTERN, OBJECT_PATTERN, CheckState, JsonValue
@@ -38,6 +46,24 @@ CheckCode = Literal[
     "objects",
     "profile",
     "golden",
+    "pg_read_only_default",
+    "pg_role_attributes",
+    "pg_listed_roles",
+    "pg_write_privileges",
+    "pg_select_outside_objects",
+    "pg_schema_create",
+    "pg_other_hosts",
+    "pg_statement_timeout",
+    "pg_connection_limit",
+    "pg_objects",
+    "promql_login",
+    "promql_query_api",
+    "promql_tenant_header",
+    "promql_matchers",
+    "promql_caps",
+    "worker_configured",
+    "profile_approved",
+    "account_profile_approved",
 ]
 
 # The login's three refusals, by what the connection answered.
@@ -46,6 +72,15 @@ LOGIN_UNREACHABLE: Final = "The target could not be reached."
 LOGIN_FAILED: Final = "The login failed."
 # The login's refusal when no connection was tried: no root opens the stored credential.
 CREDENTIAL_UNOPENED: Final = "The stored credential cannot be opened."
+CERTIFICATE_INVALID: Final = "The server's certificate is not valid for the host."
+# The login's result when no new login ran: the run borrowed a connection that another
+# login opened. It fails, so a path that kept it would refuse; `judged` takes it out.
+LOGIN_UNJUDGED: Final = "No new login was tried."
+# A metrics API's credential item's refusals: the API answered and refused the
+# credential, it answered no build information, or basic auth was set with no login.
+PROMQL_REFUSED: Final = "The metrics API refused the credential."
+PROMQL_NO_BUILD: Final = "The metrics API did not answer its build information."
+PROMQL_NO_LOGIN: Final = "Basic auth needs a login."
 
 # A fix statement's placeholders, filled from the login and the item's subject.
 _LOGIN = "<login>"
@@ -59,13 +94,13 @@ _OPERATION = "{operation}"
 @dataclass(frozen=True, slots=True)
 class CheckItem:
     code: CheckCode
-    # The item's number in the checklist, 1 to 12.
+    # The item's number in its engine's checklist.
     number: int
     # What a passing item says.
     title: str
     # What a failing item says: one capitalised sentence with no number, where `{detail}`
-    # stands for the host's refusal, the login's fixed sentence or the golden check's
-    # failure, and `{operation}` for the operation it failed on.
+    # stands for the fixed words the failing check gives (`CheckResult.detail`), and
+    # `{operation}` for the operation it failed on.
     refusal: str
     # The statement or setting the owner runs to fix it; "" when none.
     fix: str = ""
@@ -83,9 +118,9 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
         CheckItem(
             "tls",
             2,
-            "The connection uses TLS",
-            "The connection must use TLS (secure: true); plain HTTP is allowed only to a "
-            "loopback address.",
+            "The connection uses TLS, or is a plain connection to a loopback address",
+            "The connection must use TLS (secure: true); a plain connection is allowed only to "
+            "a loopback address.",
         ),
         CheckItem("login", 3, "The target accepts the login", _DETAIL),
         CheckItem(
@@ -156,14 +191,195 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
 }
 
 
+# The most connections a Postgres live source's role may hold across every Loom process.
+# not a setting: the role's own limit bounds what every process's pool holds together
+PG_CONNECTION_LIMIT_MAX: Final = 32
+
+# A Postgres registration's items. The host, TLS and login items and the golden check
+# keep ClickHouse's words; each other item's fix names what its result found
+# (`pgcheck`), so it has none of its own.
+PG_CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
+    i.code: i
+    for i in (
+        CHECK_ITEMS["host"],
+        CHECK_ITEMS["tls"],
+        CHECK_ITEMS["login"],
+        CheckItem(
+            "pg_read_only_default",
+            4,
+            "The role's transactions are read-only by default",
+            "The role's transactions are not read-only by default.",
+        ),
+        CheckItem(
+            "pg_role_attributes",
+            5,
+            "The role has no attribute that bypasses privileges",
+            "The role has an attribute that bypasses privileges.",
+        ),
+        CheckItem(
+            "pg_listed_roles",
+            6,
+            "The role is a member of no role that reads or writes server files, runs "
+            "programs or reads or writes all data, and can switch to no other role",
+            "The role is a member of a role that reads or writes server files, runs programs "
+            "or reads or writes all data, or can switch to another role.",
+        ),
+        CheckItem("pg_write_privileges", 7, "The role cannot write", "The role can write."),
+        CheckItem(
+            "pg_select_outside_objects",
+            8,
+            "The role can read registered tables only",
+            "The role can read a table that is not registered.",
+        ),
+        CheckItem(
+            "pg_schema_create", 9, "The role cannot create objects", "The role can create objects."
+        ),
+        CheckItem(
+            "pg_other_hosts",
+            10,
+            "The role cannot open connections to other servers",
+            "The role can open connections to other servers.",
+        ),
+        CheckItem(
+            "pg_statement_timeout",
+            11,
+            "The role has a statement timeout at or below the live source's maximum execution time",
+            "The role has no statement timeout at or below the live source's maximum execution "
+            "time.",
+        ),
+        CheckItem(
+            "pg_connection_limit",
+            12,
+            f"The role has a connection limit at or below {PG_CONNECTION_LIMIT_MAX}",
+            f"The role has no connection limit at or below {PG_CONNECTION_LIMIT_MAX}.",
+        ),
+        CheckItem(
+            "pg_objects",
+            13,
+            "Every registered table can be read",
+            "A registered table is not readable.",
+        ),
+        replace(CHECK_ITEMS["golden"], number=14),
+    )
+}
+# A PromQL registration's items. The host and TLS items keep ClickHouse's words, and the
+# golden check its title and refusal with a fix of its own.
+PROMQL_CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
+    i.code: i
+    for i in (
+        CHECK_ITEMS["host"],
+        CHECK_ITEMS["tls"],
+        CheckItem("promql_login", 3, "The metrics API accepts the credential", _DETAIL),
+        CheckItem(
+            "promql_query_api",
+            4,
+            "The metrics API answers a query",
+            "The metrics API did not answer a query.",
+        ),
+        CheckItem(
+            "promql_tenant_header",
+            5,
+            "The tenant header, when set, has a value",
+            "The tenant header has no value.",
+        ),
+        CheckItem(
+            "promql_matchers",
+            6,
+            "Every enforced matcher is valid",
+            "An enforced matcher is not valid.",
+        ),
+        CheckItem(
+            "promql_caps",
+            7,
+            "The range, step, point and series caps are in range",
+            "A cap is out of range.",
+        ),
+        replace(
+            CHECK_ITEMS["golden"],
+            number=8,
+            fix="Run the operation's query with its golden parameters with the registered "
+            "credential, and declare the columns of its result type.",
+        ),
+    )
+}
+# A mapped registration's items, in words of their own.
+MAPPED_CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
+    i.code: i
+    for i in (
+        CheckItem(
+            "worker_configured",
+            1,
+            "The source worker this source names is configured",
+            "The source worker this source names is not configured on this deployment.",
+        ),
+        CheckItem(
+            "profile_approved",
+            2,
+            "The live profile is approved for this organization",
+            "Live profile {detail} is not approved for this organization in the worker routes "
+            "file.",
+        ),
+        CheckItem(
+            "account_profile_approved",
+            3,
+            "The account profile is approved for live reads",
+            "Operations that read as a person need an approved account profile on the source "
+            "worker.",
+        ),
+        # Its fix is the failure's own (`MAPPED_GOLDEN_FIXES`).
+        CheckItem(
+            "golden",
+            4,
+            "Every operation's golden call answers its declared columns",
+            f"Operation {_OPERATION} failed its golden call ({_DETAIL}).",
+        ),
+    )
+}
+# Each engine's items by code, which number its stored results.
+ENGINE_ITEMS: Final[Mapping[str, Mapping[str, CheckItem]]] = {
+    "clickhouse": CHECK_ITEMS,
+    "postgres": PG_CHECK_ITEMS,
+    "promql": PROMQL_CHECK_ITEMS,
+    "mapped": MAPPED_CHECK_ITEMS,
+}
+# Every database engine's code's words: a code two engines share has ClickHouse's.
+_WORDS: Final[Mapping[str, CheckItem]] = {**PROMQL_CHECK_ITEMS, **PG_CHECK_ITEMS, **CHECK_ITEMS}
+
+
+def _item(r: CheckResult) -> CheckItem:
+    """The words of `r`'s item: a mapped registration's own, else the same in every
+    engine."""
+    return MAPPED_CHECK_ITEMS[r.code] if r.engine == "mapped" else _WORDS[r.code]
+
+
+# The fix of a mapped operation's failed golden call, by the code it failed with.
+MAPPED_GOLDEN_FIXES: Final[Mapping[str, str]] = {
+    "mapping_changed": "Mount the live profile whose mapping matches the upstream's tool or "
+    "endpoint, then set and approve the spec with its operations.",
+    "denied": "Check that the source worker serves this live profile to the organization and "
+    "that the upstream lets the operation's credential read what it calls.",
+    "reconnect": "Connect your account on the account profile again, then approve.",
+    "columns_missing": "Declare the columns the operation answers, by name and in order, and "
+    "set the spec again.",
+    "cut_off": "Narrow the golden parameters so the answer fits the operation's byte bound, "
+    "then set the spec again.",
+    "upstream_error": "Approve again once the upstream answers the operation's call with its "
+    "golden parameters.",
+    "timeout": "Approve again once the operation's call answers in time.",
+    "no_account": "Approve from your own sign-in session, with an active account on the "
+    "account profile.",
+    "golden_params_invalid": "Set golden parameters that the operation's parameter schema accepts.",
+}
+
+
 @dataclass(frozen=True, slots=True)
 class CheckResult:
-    # A `CheckCode`; check 12 is "golden".
+    # A `CheckCode`; the golden check's is "golden".
     code: str
     ok: bool
     # Fixed words only, never the target's text.
     detail: str = ""
-    # Check 12: the operation that failed.
+    # The golden check: the operation that failed.
     operation: str = ""
     # What failed, at most 512 characters; never a secret or the target's text.
     subject: str = ""
@@ -171,30 +387,40 @@ class CheckResult:
     item: int = 0
     # A fix of this result's own, over its item's: what the failure names decides it.
     fix: str = ""
+    # The engine whose checklist numbers and words the item.
+    engine: str = "clickhouse"
 
 
-def result(code: CheckCode, ok: bool, **kw: Any) -> CheckResult:
-    """A result of `code`, numbered as its item."""
-    return CheckResult(code, ok, item=CHECK_ITEMS[code].number, **kw)
+def result(code: CheckCode, ok: bool, *, engine: str = "clickhouse", **kw: Any) -> CheckResult:
+    """A result of `code`, numbered and worded as its item in `engine`'s checklist."""
+    return CheckResult(code, ok, item=ENGINE_ITEMS[engine][code].number, engine=engine, **kw)
 
 
-def _stored(d: Mapping[str, Any]) -> CheckResult:
-    """One stored result. A known code takes its item's number, whatever number it was
-    stored under, so merged results keep item order."""
+def _stored(d: Mapping[str, Any], engine: str) -> CheckResult:
+    """One stored result. A code `engine`'s checklist knows takes its item's number,
+    whatever number it was stored under, so merged results keep item order."""
     code = str(d["code"])
-    known = CHECK_ITEMS.get(code)
+    known = ENGINE_ITEMS.get(engine, {}).get(code)
     return CheckResult(
         code,
         bool(d["ok"]),
         operation=str(d.get("operation", "")),
         subject=str(d.get("subject", "")),
         item=known.number if known else int(d.get("item", 0)),
+        engine=engine,
     )
 
 
-def results_of(check_items: str) -> list[CheckResult]:
-    """The results a stored `check_items` value holds."""
-    return [_stored(d) for d in json.loads(check_items or "[]")]
+def credential_unopened(engine: str) -> CheckResult:
+    """The credential item of `engine`'s list, failed with no connection tried: no root
+    opens the stored credential."""
+    code: CheckCode = "promql_login" if engine == "promql" else "login"
+    return result(code, False, engine=engine, detail=CREDENTIAL_UNOPENED)
+
+
+def results_of(check_items: str, *, engine: str) -> list[CheckResult]:
+    """The results a stored `check_items` value of an `engine` registration holds."""
+    return [_stored(d, engine) for d in json.loads(check_items or "[]")]
 
 
 def profile_result(name: str, held: bool) -> CheckResult:
@@ -214,16 +440,27 @@ def merge(old: Sequence[CheckResult], new: Sequence[CheckResult]) -> list[CheckR
 
 
 def merge_items(
-    stored: str, new: Sequence[CheckResult], *, login: str = ""
+    stored: str, new: Sequence[CheckResult], *, engine: str, login: str = ""
 ) -> list[dict[str, Any]]:
-    """A stored `check_items` value with the item of each code `new` holds replaced by its
-    new result, in item order. A kept item keeps its stored words, which name what it
-    found when it ran."""
+    """A stored `check_items` value of an `engine` registration with the item of each code
+    `new` holds replaced by its new result, in item order. A kept item keeps its stored
+    words, which name what it found when it ran."""
     fresh = {r.code for r in new}
     kept = [
-        {**d, "item": _stored(d).item} for d in json.loads(stored or "[]") if d["code"] not in fresh
+        {**d, "item": _stored(d, engine).item}
+        for d in json.loads(stored or "[]")
+        if d["code"] not in fresh
     ]
     return sorted([*kept, *items_of(new, login=login)], key=lambda d: d["item"])
+
+
+def judged(results: Sequence[CheckResult]) -> tuple[list[CheckResult], bool]:
+    """(`results` without a login result of `LOGIN_UNJUDGED`, whether they held one). A
+    run on a connection that another login opened (a Postgres check refused at the role's
+    connection limit runs on a pooled one) proves nothing of a new login, and says so with
+    that result, which is never stored or answered."""
+    kept = [r for r in results if not (r.code == "login" and r.detail == LOGIN_UNJUDGED)]
+    return kept, len(kept) < len(results)
 
 
 def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> CheckState:
@@ -237,7 +474,7 @@ def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> C
 
 
 def _sentence(r: CheckResult) -> str:
-    item = CHECK_ITEMS[r.code]
+    item = _item(r)
     if r.ok:
         return item.title
     return item.refusal.replace(_DETAIL, r.detail).replace(_OPERATION, r.operation)
@@ -251,7 +488,7 @@ def refusal_text(results: Sequence[CheckResult]) -> str:
 def _statement(r: CheckResult, login: str) -> str:
     """A failing item's fix, its login and object filled only with a plain identifier, so
     a copied statement never holds a value that needs quoting."""
-    fix = r.fix or CHECK_ITEMS[r.code].fix
+    fix = r.fix or _item(r).fix
     if r.ok or not fix:
         return ""
     if re.fullmatch(COLUMN_PATTERN, login):
@@ -278,7 +515,23 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
     ]
 
 
-# ---- the golden item (12)
+# ---- the TLS item (2)
+
+
+def plain_off_loopback(secure: bool, address: str) -> bool:
+    """Whether a connection to `address` would go in plain text to an address that is not
+    loopback: the rule of item 2, at the checklist and at every later connection. An IPv4
+    address carried in an IPv6 one (`::ffff:a.b.c.d`) is judged as the IPv4 address the
+    connection goes to: Python releases differ on the carrier's own `is_loopback`."""
+    if secure:
+        return False
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_loopback
+
+
+# ---- the golden item
 
 # A column name or type as a failing golden item names it, cut to this length.
 _COLUMN_CHARS: Final = 128

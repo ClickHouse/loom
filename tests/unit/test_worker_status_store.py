@@ -581,6 +581,36 @@ async def test_resume_cursor_is_empty_when_the_store_cannot_answer(ch: _FakeCH) 
     assert await store.resume_cursor("w") == ""
 
 
+async def test_newest_pass_answers_aware_utc_and_raises_when_the_store_cannot_answer() -> None:
+    """`newest_pass` answers its pass time as aware UTC with the detail that pass left, and
+    raises rather than answer None for an unread store."""
+    finished = datetime(2026, 3, 1, 10, 0)
+
+    class Answers:
+        params: dict[str, Any] = {}
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert sql == store.NEWEST_PASS_SQL
+            self.params = params
+            return {"finished": finished, "last_detail": '{"configured":1}'}
+
+    ch = Answers()
+    assert await store.newest_pass(
+        "w", within=timedelta(minutes=1), counted="configured", ch=ch
+    ) == (
+        finished.replace(tzinfo=UTC),
+        '{"configured":1}',
+    )
+    assert ch.params == {"worker": "w", "counted": "configured", "within_s": 60}
+
+    class Down:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> None:
+            raise ConnectionError("down")
+
+    with pytest.raises(ConnectionError):
+        await store.newest_pass("w", within=timedelta(minutes=1), ch=Down())
+
+
 async def test_admin_workers_status_returns_the_union_with_its_provenance(
     ch: _FakeCH,
     monkeypatch: pytest.MonkeyPatch,
@@ -756,24 +786,26 @@ def test_merge_carries_namespace_and_trigger_from_the_store_row() -> None:
 
 
 def test_pass_context_namespace_hook_is_bounded_and_quiet_outside_a_pass() -> None:
-    pass_context.clear()
     pass_context.set_namespace("ignored")  # no pass bound: a debug line, never an error
     ctx = pass_context.begin("w")
-    assert ctx.namespace == ""
-    pass_context.set_namespace("n" * 1000)
-    assert len(ctx.namespace) == pass_context.MAX_NAMESPACE
-    pass_context.clear()
+    try:
+        assert ctx.namespace == ""
+        pass_context.set_namespace("n" * 1000)
+        assert len(ctx.namespace) == pass_context.MAX_NAMESPACE
+    finally:
+        pass_context.clear()
 
 
 def test_pass_context_cursor_hook_is_bounded_and_quiet_outside_a_pass() -> None:
-    pass_context.clear()
     assert pass_context.resume_cursor() == ""
     pass_context.set_cursor("ignored")  # no pass bound: a debug line, never an error
     ctx = pass_context.begin("w", resume_cursor="x" * 5000)
-    assert len(ctx.resume_cursor) == pass_context.MAX_CURSOR
-    pass_context.set_cursor("y" * 5000)
-    assert len(ctx.cursor) == pass_context.MAX_CURSOR
-    pass_context.clear()
+    try:
+        assert len(ctx.resume_cursor) == pass_context.MAX_CURSOR
+        pass_context.set_cursor("y" * 5000)
+        assert len(ctx.cursor) == pass_context.MAX_CURSOR
+    finally:
+        pass_context.clear()
 
 
 async def test_pass_summaries_read_one_plane_by_name_prefix(ch: _FakeCH) -> None:

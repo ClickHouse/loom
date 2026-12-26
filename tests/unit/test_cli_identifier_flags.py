@@ -35,6 +35,14 @@ EXCEPTIONS = frozenset(
         ("loom erasure speaker erase", "--keep-title"),
         # Not the person: a member id the preview found from an email that is someone else's.
         ("loom erasure speaker preview", "--leave-out-slack-user-id"),
+        # A switch that names no source: the deployment's own stores, moved away from,
+        # serve again.
+        ("loom deployment move", "--release-source"),
+        ("loom lite", "--release-source"),
+        # Not a Loom source: a Notion data source (Notion's `data_source` object, a table of
+        # rows), named as the `exclude_data_source` item each adds.
+        ("loom knowledge source add", "--exclude-data-source"),
+        ("loom knowledge source update", "--exclude-data-source"),
     }
 )
 
@@ -167,6 +175,13 @@ def test_skip_document_belongs_to_the_speaker_preview_only() -> None:
     assert violations(_tree("loom things add", option)) != []
     assert violations(_tree("loom erasure speaker erase", option)) != []
     assert violations(_tree("loom erasure speaker preview", option)) == []
+
+
+def test_exclude_data_source_belongs_to_the_notion_exclusion_only() -> None:
+    option = ("--exclude-data-source", "exclude_data_source", "ID_OR_LINK")
+    assert violations(_tree("loom things add", option)) != []
+    assert violations(_tree("loom knowledge source add", option)) == []
+    assert violations(_tree("loom knowledge source update", option)) == []
 
 
 def test_keep_title_belongs_to_the_speaker_erase_only() -> None:

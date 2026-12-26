@@ -76,7 +76,9 @@ fn status(id: &str, state: &str) -> Value {
         },
         "cancel_requested": state == "cancelled",
         "created_at": "2030-01-01T00:00:00Z",
-        "updated_at": "2030-01-01T00:01:00Z"
+        "updated_at": "2030-01-01T00:01:00Z",
+        "media": null,
+        "next_attempt_at": null
     })
 }
 
@@ -87,7 +89,8 @@ fn missing(id: &str) -> Value {
         "attempts": 0, "error_code": "", "error_message": "", "format": "",
         "coverage": null, "warnings": [], "chunks": 0, "revision": 0,
         "expected_revision": null, "filename": "", "retrieval": "",
-        "cancel_requested": false, "created_at": null, "updated_at": null
+        "cancel_requested": false, "created_at": null, "updated_at": null,
+        "media": null, "next_attempt_at": null
     })
 }
 
@@ -109,7 +112,20 @@ fn assert_upload(output: &KnowledgeUploadOutput, expected: &Value) {
 }
 
 fn assert_status(output: &KnowledgeIngestStatusOutput, expected: &Value) {
-    assert_eq!(serde_json::to_value(output).unwrap(), *expected);
+    // The service omits an absent audience. Serde writes the decoded None as null.
+    let mut expected = expected.clone();
+    if expected.get("audience").is_none() {
+        expected["audience"] = Value::Null;
+    }
+    assert_eq!(serde_json::to_value(output).unwrap(), expected);
+}
+
+#[test]
+fn ingest_status_preserves_an_explicit_audience() {
+    let mut response = status("job", "ready");
+    response["audience"] = json!("group:g");
+    let output = serde_json::from_value(response.clone()).unwrap();
+    assert_status(&output, &response);
 }
 
 fn query(request: &Request) -> (String, HashMap<String, String>) {

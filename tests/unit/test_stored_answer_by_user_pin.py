@@ -4,9 +4,10 @@ the op and the client's key.
 
 Tokens of one org and subject pinned to two end users, or one pinned and one with no pin,
 are two callers: under one key each runs its own call and is answered from its own stored
-answer. A repeat by the same caller, under any token of the same org, subject and pin, is
-answered as the first, over either transport. A token with no pin has the key the org, the
-subject, the op and the client's key alone hash to."""
+answer. A repeat by the same caller, under any token of the same org, subject and pin
+through the same parties, is answered as the first, over either transport. A token with no
+pin and through no party has the key the org, the subject, the op and the client's key
+alone hash to."""
 
 from __future__ import annotations
 
@@ -290,9 +291,10 @@ def test_a_call_of_the_cache_is_found_however_the_module_names_it() -> None:
 
 def test_one_decision_builds_and_reads_a_stored_answers_key() -> None:
     """Under `server/` the key of a stored answer is hashed by `idempotency.scope` alone,
-    which passes the pin on, and `gates.idempotency_check` is the one caller of `scope`, with
-    the pin of its request, and of the two reads. No module imports one of those functions
-    by name, which a call found by the module's name would miss."""
+    which passes the pin on. Its callers are `gates.idempotency_check`, the one caller of the
+    two reads, and the assistant's turn-key claim, each with the pin of its request. No
+    module imports one of those functions by name, which a call found by the module's name
+    would miss."""
     calls: list[tuple[str, str, str, bool]] = []
     by_name: list[tuple[str, str]] = []
     for path in sorted(_SERVER.rglob("*.py")):
@@ -304,6 +306,7 @@ def test_one_decision_builds_and_reads_a_stored_answers_key() -> None:
         calls.extend((module, *call) for call in found.calls)
         by_name.extend((module, name) for name in found.by_name)
     assert sorted(calls) == [
+        ("assistant/app/turn_keys.py", "claim", "scope", True),
         ("core/idempotency.py", "scope", "scoped_key", True),
         ("transport/gates.py", "idempotency_check", "check", False),
         ("transport/gates.py", "idempotency_check", "check_owned", False),

@@ -5,6 +5,7 @@ something run, and a refusal's exit."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import json
 import shlex
@@ -15,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import _checkout, cli, cli_holds
+from loom.session_protection import SessionProtectionUnavailable
 
 from server.cli.login import SDK_COMMANDS
 from server.core.errors import ValidationError
@@ -59,7 +61,8 @@ WAITING = {
 
 
 class _Wire:
-    """A server that answers each op from a queue of (status, body) and keeps what it got."""
+    """A server that answers each op from a queue of (status, body) and keeps what it got.
+    A body that is an exception is raised in place of an answer."""
 
     def __init__(self, *replies: tuple[int, Any]) -> None:
         self.replies = list(replies)
@@ -68,6 +71,8 @@ class _Wire:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append((request.url.path.removeprefix("/v1/"), json.loads(request.content)))
         status, body = self.replies.pop(0)
+        if isinstance(body, Exception):
+            raise body
         return httpx.Response(status, json=body)
 
 
@@ -174,10 +179,163 @@ def test_off_a_terminal_a_change_that_needs_confirming_changes_nothing(
             "would_run": {**WAITING, "preview_sha256": ""},
         }
     }
-    wire = wired((422, refusal))
+    wire = wired((422, refusal), (200, {"hold": HOLD, "documents": [], "next_cursor": None}))
     code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
     assert code == 1 and out.splitlines()[-1] == cli_holds._OFF_TERMINAL
-    assert len(wire.calls) == 1
+    # After the refusal the command only reads the hold: nothing it sends applies the change.
+    assert [op for op, _ in wire.calls] == [
+        "knowledge.legal_hold.release",
+        "knowledge.legal_hold.get",
+    ]
+    assert not any({"confirm", "preview_sha256"} & body.keys() for _, body in wire.calls)
+
+
+def test_off_a_terminal_a_release_that_needs_confirming_names_the_matter_as_its_dry_run_does(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the preview of a release refused for its confirm opens with another
+    line than the dry run of the same release. The refusal carries what the release lets
+    run and no hold, so the command reads the hold for its matter: `-` in its place says
+    the hold has none."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    refusal = {
+        "detail": {
+            "code": "CONFIRM_REQUIRED",
+            "message": "confirm",
+            "would_run": {**WAITING, "preview_sha256": ""},
+        }
+    }
+    wire = wired(
+        (422, refusal),
+        (200, {"hold": HOLD, "documents": [], "next_cursor": None}),
+        (200, {"released": False, "would_run": WAITING, "hold": HOLD}),
+    )
+    code, out, err = _run(capsys, "release", "h-7", "--namespace", "legal")
+    _, dry_run, _ = _run(capsys, "release", "h-7", "--namespace", "legal", "--dry-run")
+    assert (code, err) == (1, "")
+    assert out.splitlines()[0] == dry_run.splitlines()[0]
+    assert out.splitlines()[0].startswith("Releasing H-7 (legal, Matter 2026-14) stops")
+    # The read is `show`'s without a page of documents: the preview prints the matter alone.
+    op, body = wire.calls[1]
+    assert op == "knowledge.legal_hold.get" and body["hold_id"] == "h-7"
+    assert not {"documents", "waiting_only", "if_removed", "dry_run"} & body.keys()
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "not an admin of legal"}}),
+        (200, {"documents": [], "next_cursor": None}),
+        # What a declared command's capsule raises for an answer it could not check.
+        (0, SessionProtectionUnavailable()),
+    ],
+    ids=["refused", "answered without a hold", "withheld"],
+)
+def test_off_a_terminal_a_release_whose_hold_was_not_read_names_no_matter(
+    wired: Any,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    read: tuple[int, Any],
+) -> None:
+    """Fails when a hold the command could not read is printed as a hold without a
+    matter (`-`), or when the read's refusal replaces the preview: the first refusal
+    still says what the release lets run and that it needs its confirm."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    wired((422, refusal), read)
+    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal")
+    assert (code, err) == (1, "")
+    assert out.splitlines() == [
+        "Releasing H-7 (legal) stops preserving its 32 documents; H-9 still preserves 2 of them.",
+        *cli_holds.run_lines(WAITING),
+        cli_holds._OFF_TERMINAL,
+    ]
+
+
+def _token_of_no_one_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A token whose session asks the server which org it acts in, once `_wired` ran."""
+    claims = base64.urlsafe_b64encode(json.dumps({"org": "*"}).encode()).decode()
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{claims.rstrip('=')}.sig")
+
+
+_DEFAULT_NAMESPACE = "/v1/me/default-namespace"
+
+
+@pytest.mark.parametrize("stalled", [_DEFAULT_NAMESPACE, "/v1/knowledge.legal_hold.get"])
+def test_off_a_terminal_a_release_waits_for_its_hold_no_longer_than_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    stalled: str,
+) -> None:
+    """Fails when the preview of a refused release waits past `_HOLD_READ_S` for the
+    hold's read or for the first request of the session that reads it, or when a read
+    that did not answer in time replaces the preview."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    monkeypatch.setattr(cli_holds, "_HOLD_READ_S", 0.5)
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    wire = _Wire((422, refusal))
+    asked: list[str] = []
+
+    async def unanswered() -> httpx.Response:
+        await asyncio.sleep(5)
+        raise AssertionError("the command waited for the hold's read past its bound")
+
+    def server(request: httpx.Request) -> Any:
+        path = request.url.path
+        asked.append(path)
+        if path == _DEFAULT_NAMESPACE:
+            # The release's own session asks first; the session of the read asks second.
+            if stalled == path and asked.count(path) == 2:
+                return unanswered()
+            return httpx.Response(200, json={"org": "acme", "namespace": "legal", "readable": []})
+        return wire(request) if wire.replies else unanswered()
+
+    _wired(monkeypatch, tmp_path, server)
+    _token_of_no_one_org(monkeypatch)
+    code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
+    assert code == 1 and asked[-1] == stalled
+    assert out.splitlines() == [
+        "Releasing H-7 (legal) stops preserving its 32 documents; H-9 still preserves 2 of them.",
+        *cli_holds.run_lines(WAITING),
+        cli_holds._OFF_TERMINAL,
+    ]
+
+
+def test_off_a_terminal_a_release_says_once_which_org_it_acts_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the session that reads the hold repeats the line the release's own
+    session printed about the org a token of no one org acts in."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    wire = _Wire((422, refusal), (200, {"hold": HOLD, "documents": [], "next_cursor": None}))
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _DEFAULT_NAMESPACE:
+            return httpx.Response(200, json={"org": "acme", "namespace": "legal", "readable": []})
+        return wire(request)
+
+    _wired(monkeypatch, tmp_path, server)
+    _token_of_no_one_org(monkeypatch)
+    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal")
+    assert code == 1
+    assert out.splitlines()[0].startswith("Releasing H-7 (legal, Matter 2026-14) stops")
+    assert err.count("this token's") == 1
+    # The read is sent in the org the server named, as the release was.
+    assert [body["org"] for _, body in wire.calls] == ["acme", "acme"]
+
+
+def test_off_a_terminal_a_release_of_a_hold_with_no_matter_prints_a_dash_for_it(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hold that was read and has no matter prints as one that was not read."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    unnamed = {"hold": {**HOLD, "reason": ""}, "documents": [], "next_cursor": None}
+    wired((422, refusal), (200, unnamed))
+    code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
+    assert code == 1 and out.splitlines()[0].startswith("Releasing H-7 (legal, -) stops")
 
 
 def test_at_a_terminal_the_person_types_the_hold_id(
@@ -357,9 +515,11 @@ def test_list_every_namespace_says_when_some_were_left_out(
     assert wire.calls[0][1]["namespaces"] == ["*"]
 
 
-def _signed_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: str) -> _Wire:
-    """A token of org acme whose default namespace the server names as `default` ("" for
-    none), and a server that answers one listing."""
+def _signed_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: str, *, token_org: str = "acme"
+) -> _Wire:
+    """A token of `token_org` whose default namespace the server names in org acme as
+    `default` ("" for none), and a server that answers one listing."""
     listing = (200, {"holds": [HOLD], "next_cursor": None, "placement": "open"})
     wire = _Wire(listing)
 
@@ -369,7 +529,7 @@ def _signed_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: str) ->
         return wire(request)
 
     _wired(monkeypatch, tmp_path, server)
-    claims = base64.urlsafe_b64encode(json.dumps({"org": "acme"}).encode()).decode()
+    claims = base64.urlsafe_b64encode(json.dumps({"org": token_org}).encode()).decode()
     monkeypatch.setenv("LOOM_API_KEY", f"e30.{claims.rstrip('=')}.sig")
     return wire
 
@@ -390,16 +550,65 @@ def test_list_every_namespace_needs_no_namespace(
     )
 
 
+@pytest.mark.parametrize("org", [(), ("--org", "acme"), ("--org", "globex")])
 def test_list_every_namespace_with_no_default_namespace_asks_for_one(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    org: tuple[str, ...],
 ) -> None:
     wire = _signed_in(monkeypatch, tmp_path, "")
-    assert _run(capsys, "list", "--all-namespaces") == (
+    assert _run(capsys, "list", "--all-namespaces", *org) == (
         2,
         "",
         f"loom holds: {cli_holds._NO_DEFAULT}\n",
     )
     assert wire.calls == []
+
+
+@pytest.mark.parametrize("token_org", ["acme", "*"])
+def test_list_every_namespace_of_another_org_asks_for_a_namespace_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    token_org: str,
+) -> None:
+    """Fails when an org-wide listing of an org other than the one of the token's default
+    namespace says the token has no default namespace, or sends a request."""
+    wire = _signed_in(monkeypatch, tmp_path, "legal", token_org=token_org)
+    code, out, err = _run(capsys, "list", "--all-namespaces", "--org", "globex")
+    assert (code, out) == (2, "")
+    assert err == (
+        "loom holds: list --all-namespaces is checked against your admin role on a "
+        "namespace, and this token's default namespace is in org acme, not globex: pass "
+        "--namespace with a namespace of org globex you are an admin of\n"
+    )
+    assert wire.calls == []
+
+
+def test_the_refusal_escapes_each_org_name() -> None:
+    assert cli_holds._why_no_namespace("glo\nbex", "ac\x1bme") == (
+        cli_holds._DEFAULT_ELSEWHERE.format(home="ac\\x1bme", org="glo\\nbex")
+    )
+
+
+def test_list_every_namespace_of_another_org_is_checked_on_the_namespace_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The form the refusal above asks for: the listing names the org and the namespace
+    given, and still every namespace."""
+    wire = _signed_in(monkeypatch, tmp_path, "legal", token_org="*")
+    argv = ("--org", "globex", "--namespace", "ops", "--all-namespaces", "--include-released")
+    code, out, err = _run(capsys, "list", *argv)
+    assert (code, err) == (0, "") and "H-7" in out
+    [(op, body)] = wire.calls
+    assert op == "knowledge.legal_hold.list"
+    assert (body["org"], body["namespace"], body["namespaces"], body["include_released"]) == (
+        "globex",
+        "ops",
+        ["*"],
+        True,
+    )
 
 
 def test_list_of_one_namespace_still_takes_it(
@@ -759,7 +968,7 @@ def test_off_a_terminal_the_preview_prints_no_list_line(
 ) -> None:
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
-    wired((422, refusal))
+    wired((422, refusal), (200, {"hold": HOLD, "documents": [], "next_cursor": None}))
     _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
     assert "List them with" not in out
 
@@ -790,6 +999,16 @@ def test_off_a_terminal_the_preview_prints_no_list_line(
         ),
         ({"rule_matched": 1}, 1, "This document matches an exclusion rule. The hold keeps it"),
         ({"past_retention": 0, "rule_matched": 0}, 3, None),
+        (
+            {"past_retention": 0, "revocation_purge": 2},
+            31,
+            "2 of these documents wait for a credential revocation's purge. The hold keeps them",
+        ),
+        (
+            {"revocation_purge": 1},
+            1,
+            "This document waits for a credential revocation's purge. The hold keeps it",
+        ),
     ],
 )
 def test_a_hold_warns_of_what_it_keeps_past_retention_or_matched_by_a_rule(
@@ -845,6 +1064,29 @@ def test_place_a_repository_sends_its_kind_and_prints_its_count(
         "loom holds place --namespace legal --reason 'Matter 2026-14' --source drive "
         f"--repository {REMOTE_NAMED}"
     )
+
+
+def test_place_and_update_print_the_warnings_of_a_rolling_source(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the warning that a hold covers a rolling source is left unprinted on a
+    dry run, on a placement or on an update that adds targets."""
+    warning = (
+        "Hold H-7 covers rolling source 'notes'. Its copies stay past the terms bound, and "
+        "a credential revocation's purge waits until the hold is released."
+    )
+    placed = {"placed": True, "hold": HOLD, "warnings": [warning]}
+    previewed = {"changed": False, "would_run": WAITING, "hold": HOLD, "warnings": [warning]}
+    updated = {"changed": True, "would_run": NOTHING, "hold": HOLD, "warnings": [warning]}
+    wired((200, placed), (200, placed), (200, previewed), (200, updated))
+    argv = ["place", "--namespace", "legal", "--reason", "Matter 2026-14", "--source", "notes"]
+    for extra in (["--dry-run"], []):
+        code, out, _ = _run(capsys, *argv, *extra)
+        assert code == 0 and warning in out.splitlines()
+    update = ["update", "H-7", "--namespace", "legal", "--add-source", "notes"]
+    for extra in (["--dry-run"], []):
+        code, out, _ = _run(capsys, *update, *extra)
+        assert code == 0 and warning in out.splitlines()
 
 
 def test_show_words_a_repository_target_and_a_mirrored_source(

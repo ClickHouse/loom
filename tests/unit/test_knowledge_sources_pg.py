@@ -140,7 +140,7 @@ def fake_pg(monkeypatch: pytest.MonkeyPatch) -> FakePG:
 def test_every_read_and_write_is_a_postgres_statement(fake_pg: FakePG) -> None:
     """Each call the ClickHouse path pins sends Postgres a statement and no ClickHouse
     statement on the three tables, but the legs that count or reseal the frozen rows."""
-    fake_pg.on("RETURNING 1", 1)
+    fake_pg.on("RETURNING 1", 1).on("count(*) AS sources", {"sources": 0, "failing": 0})
     for label, call in ch_path.CALLS.items():
         # The export's left-behind counts are sorted by kind and scope.
         counted = {"kind": "documents", "org": ORG, "namespace": NS, "n": 0}

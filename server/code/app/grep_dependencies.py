@@ -10,6 +10,7 @@ import re
 import textwrap
 import tokenize
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from typing import Any
 
 from server.code.api.models_grep import CodeGrepInput, GrepDependency, RelatedGrepEvidence
@@ -136,9 +137,10 @@ async def _forwarded_definition(
     counts = Counter(r["symbol_id"] for r in rows)
     by_id = {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1}
     available: dict[tuple[str, str], tuple[GrepDependency, dict[str, Any]]] = {}
+    allowed = _path_filter(input, scope)
     for wrapper, edge in candidates:
         sid = edge["to_symbol_id"]
-        if (row := by_id.get(sid)) is not None and _dependency_span(row, edge, input, scope):
+        if (row := by_id.get(sid)) is not None and _dependency_span(row, edge, allowed):
             available.setdefault((sid, _indexed_commit(edge["indexed_commit"])), (wrapper, row))
     if len(available) != 1:
         return None
@@ -326,25 +328,24 @@ def _member_witness(text: str, receiver: str, member: str) -> bool:
     return at >= 2 and tokens[at - 2 : at] == [receiver, "."] and (at < 3 or tokens[at - 3] != ".")
 
 
-def _allowed(path: str, input: CodeGrepInput, scope: SearchScope) -> bool:
-    return (
-        path.endswith(_PYTHON_PATHS)
-        and path.startswith(input.path_prefix)
-        and path not in input.exclude_unit_ids
-        and (not scope.exact_path or path == scope.exact_path)
-        and (not scope.extensions or path.endswith(scope.extensions))
-        and (
-            not scope.path_globs_re
-            or any(
-                compile_caller_regex(regex, dot_nl=True).search(path)
-                for regex in scope.path_globs_re
-            )
+def _path_filter(input: CodeGrepInput, scope: SearchScope) -> Callable[[str], bool]:
+    """Whether a path is a Python file inside the request's path filters. The scope's
+    globs compile here, once for every path one request holds against them."""
+    included = [compile_caller_regex(regex, dot_nl=True) for regex in scope.path_globs_re]
+    excluded = [compile_caller_regex(regex, dot_nl=True) for regex in scope.exclude_globs_re]
+
+    def allowed(path: str) -> bool:
+        return (
+            path.endswith(_PYTHON_PATHS)
+            and path.startswith(input.path_prefix)
+            and path not in input.exclude_unit_ids
+            and (not scope.exact_path or path == scope.exact_path)
+            and (not scope.extensions or path.endswith(scope.extensions))
+            and (not included or any(glob.search(path) for glob in included))
+            and not any(glob.search(path) for glob in excluded)
         )
-        and not any(
-            compile_caller_regex(regex, dot_nl=True).search(path)
-            for regex in scope.exclude_globs_re
-        )
-    )
+
+    return allowed
 
 
 async def _find_dependencies(
@@ -382,7 +383,8 @@ async def _find_dependencies(
     if root is None:
         return []
     revision = _indexed_commit(root["indexed_commit"])
-    definition = await _load(repo, org, ns, input, scope, root, revision)
+    allowed = _path_filter(input, scope)
+    definition = await _load(repo, org, ns, allowed, root, revision)
     if definition is None:
         return []
     row, source = definition
@@ -390,7 +392,7 @@ async def _find_dependencies(
     helper = await _one_helper(repo, org, ns, row, source, revision)
     if helper is None:
         return [source]
-    extra = await _load(repo, org, ns, input, scope, helper, revision)
+    extra = await _load(repo, org, ns, allowed, helper, revision)
     return [source, extra[1]] if extra is not None else [source]
 
 
@@ -406,8 +408,7 @@ async def _load(
     repo: CodeRepo,
     org: str,
     ns: str,
-    input: CodeGrepInput,
-    scope: SearchScope,
+    allowed: Callable[[str], bool],
     edge: dict[str, Any],
     revision: str,
 ) -> tuple[dict[str, Any], GrepDependency] | None:
@@ -415,20 +416,20 @@ async def _load(
     if len(rows) != 1:
         return None
     row = rows[0]
-    if not _dependency_span(row, edge, input, scope):
+    if not _dependency_span(row, edge, allowed):
         return None
     source = await _dependency_source(repo, org, ns, row, revision)
     return (row, source) if source is not None else None
 
 
 def _dependency_span(
-    row: dict[str, Any], edge: dict[str, Any], input: CodeGrepInput, scope: SearchScope
+    row: dict[str, Any], edge: dict[str, Any], allowed: Callable[[str], bool]
 ) -> bool:
     return (
         row["qualified_name"] == edge["to_qualified_name"]
         and row["kind"] in {"function", "method", "property"}
         and 0 < row["start_line"] <= row["end_line"]
-        and _allowed(row["path"], input, scope)
+        and allowed(row["path"])
     )
 
 

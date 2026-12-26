@@ -6,7 +6,7 @@ reads below run on clickhouse-local against a table written as one part per row,
 orders. The vector-ranked reads keep the bare `ORDER BY distance` the codes-first read
 requires and order the rows at one distance after the read; which rows at the read's
 last distance come back is not fixed. The lexical leg's order runs as SQL in
-test_code_lexical_token_gate_sql.py and is held byte for byte in
+test_code_lexical_lookup_sql.py and is held byte for byte in
 test_code_lexical_statement.py.
 """
 
@@ -218,7 +218,7 @@ def _pr(number: int, merged_at: str) -> str:
 
 _PR_READS: list[tuple[str, _Read]] = [
     ("pr_history_search", lambda r: r.pr_history_search("o", "n", ["merge"], [1.0])),
-    ("prs_linking_issue", lambda r: r.prs_linking_issue("o", "n", [7])),
+    ("prs_among", lambda r: r.prs_among("o", "n", [5, 11, 12])),
 ]
 
 

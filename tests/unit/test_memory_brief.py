@@ -104,3 +104,15 @@ def test_evidence_carries_stage(monkeypatch) -> None:
     res, _ = _brief(monkeypatch, out)
     ev = res.evidence[0]
     assert (ev.said_by, ev.stage, ev.excerpt) == ("assistant", "decided", "Pin exact versions")
+
+
+def test_a_brief_names_the_class_its_answer_took(monkeypatch) -> None:
+    out = MemoryAskOutput(
+        answer="tea", source_class="external", memory_keys=["m1"], results=[_hit("m1", "external")]
+    )
+    res, _ = _brief(monkeypatch, out)
+    assert (res.answer, res.source_class) == ("tea", "external")
+    # an abstention serves no text, so it names no class
+    out = MemoryAskOutput(answer="", abstain=True, source_class="imported", results=[])
+    res, _ = _brief(monkeypatch, out)
+    assert res.source_class == ""

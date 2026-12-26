@@ -2,9 +2,11 @@
 the prefixes Loom sets itself, the lint that refuses text that instructs agents or links
 to another origin and advises on text that does not say what a source holds, the merge of
 an update over a stored card (docs/features/knowledge.md, Source cards), and a card's
-examples: the questions its probe runs, the fields they rely on and when a probe flags the
-card (Card examples and field checks). Pure: the caller passes the origins, the operation
-names and the phrases in force."""
+examples: the questions its probe runs, the read each expects and what its answer shows,
+the fields they rely on and when a probe flags the card (Card examples and field checks,
+Example questions). Pure: the caller passes the origins, the operation
+names and the phrases in force. A card's line for the catalogue index and the `catalog://`
+address of a card (Catalogue hits)."""
 
 from __future__ import annotations
 
@@ -12,18 +14,20 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Annotated, Literal, NamedTuple, Protocol, get_args
-from urllib.parse import urlsplit
+from typing import Annotated, Any, Literal, NamedTuple, Protocol, get_args
+from urllib.parse import quote, unquote, urlsplit
 
-from pydantic import AfterValidator, Field, StringConstraints
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 from pydantic import ValidationError as ModelError
 
 from server.core.content_tag import CONTENT
 from server.core.evidence import Authority
 from server.core.input_bounds import ClosedModel
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
+from server.core.read_envelope import SourceState
+from server.knowledge.domain.linear_address import ADDRESS_PREFIX as TRACKER_PREFIX
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 
 DESCRIPTION_MAX = 500  # not a setting: the card wire contract
@@ -60,25 +64,34 @@ RESERVED_PREFIX_START = "prop-"  # a page property's facet prefix
 # provides, and no example filters by one.
 LOOM_FIELDS = frozenset({"source", "source-kind", "source-id", "repo", "repository"})
 # Item keys whose copies carry the key, so an item's tags reach them.
-TAGGABLE_ITEM_TYPES = ("channel",)
+TAGGABLE_ITEM_TYPES = ("channel", "team")
 CHANNEL_ITEM = "channel:"  # a chat channel's item key: `channel:<id>`
+TEAM_ITEM = "team:"  # a tracker team's item key: `team:<id>`
+# An item row's `confirmation`: read, or a followed channel waiting for its notice.
+CONFIRMED = "confirmed"
+PENDING_NOTICE = "pending_notice"
 
 
-def item_key_of(uri: str) -> str:
-    """The item key a copy's address names: `channel:<id>` for a chat thread or day, in
-    its namespace or its mirrored form, else ''. Read off the address's text alone."""
-    if not uri.startswith(CHAT_PREFIX):
-        return ""
-    parts = uri.removeprefix(CHAT_PREFIX).split("/")
-    channel = parts[1] if len(parts) > 1 else ""
-    return CHANNEL_ITEM + channel if channel else ""
+def item_key_of(uri: str, container: str = "") -> str:
+    """The item key of a copy at `uri` whose metadata names `container`
+    (`source_container`): `channel:<id>` for a chat thread or day and `team:<id>` for a
+    tracker issue, in its namespace or its mirrored form, else ''. Read off the address's
+    text and the container alone; `ITEM_KEY_SQL` is the same rule."""
+    if uri.startswith(CHAT_PREFIX):
+        parts = uri.removeprefix(CHAT_PREFIX).split("/")
+        channel = parts[1] if len(parts) > 1 else ""
+        return CHANNEL_ITEM + channel if channel else ""
+    if container and uri.startswith(TRACKER_PREFIX):
+        parts = uri.removeprefix(TRACKER_PREFIX).split("/")
+        return TEAM_ITEM + container if len(parts) > 1 and parts[1] == "issue" else ""
+    return ""
 
 
 def counted_per_item(key: str) -> bool:
-    """Whether an item's copies are counted under its key: only an item a copy's address
-    names (`item_key_of`), a chat channel. Any other item's copies count toward its source
-    alone, under the key ''."""
-    return key.startswith(CHANNEL_ITEM)
+    """Whether an item's copies are counted under its key: only an item a copy names
+    (`item_key_of`), a chat channel or a tracker team. Any other item's copies count
+    toward its source alone, under the key ''."""
+    return key.startswith((CHANNEL_ITEM, TEAM_ITEM))
 
 
 LintRule = Literal[
@@ -384,6 +397,9 @@ SourceAuthority = Authority
 AUTHORITIES: tuple[SourceAuthority, ...] = get_args(SourceAuthority)
 AUTHORITY_DEFAULT: SourceAuthority = "unrated"
 
+# The days a namespace admin's spend line on a card sums.
+COST_WINDOW_DAYS = 30  # not a setting: the card wire contract
+
 # ---- examples: questions a card says its source answers, and the fields they rely on
 
 EXAMPLES_MAX = 5  # not a setting: the card wire contract
@@ -411,6 +427,99 @@ ExampleField = Annotated[
     str, StringConstraints(min_length=1, max_length=FIELD_MAX), AfterValidator(_field_name)
 ]
 
+# The reads an example's expected call may make: each a plain reader's read of documents.
+ExpectedOp = Literal["search.query", "knowledge.search", "knowledge.get", "knowledge.list"]
+EXPECTED_CALL_OPS: tuple[str, ...] = get_args(ExpectedOp)
+# The arguments the probe sets itself, or that would widen a read past the card's
+# namespace and what its plain readers see.
+RESERVED_ARGUMENTS = frozenset(
+    {
+        "org",
+        "namespace",
+        "namespaces",
+        "namespace_scope",
+        "glossary_namespaces",
+        "agent",
+        "user_id",
+        "session_id",
+        "session_ids",
+        "run_id",
+        "include_scoped",
+        "include_hidden",
+    }
+)
+ARGUMENTS_MAX_KEYS = 16  # not a setting: the card wire contract
+ARGUMENTS_MAX_BYTES = 4096  # not a setting: the card wire contract, as compact JSON
+ARGUMENTS_MAX_DEPTH = 4  # not a setting: the card wire contract, lists and objects in one argument
+ARGUMENT_TEXT_MAX = 300  # not a setting: the card wire contract, one string of the arguments
+EXPECTED_HITS_MAX = 50  # not a setting: the card wire contract
+CONTAINS_MAX = 200  # not a setting: the card wire contract
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
+
+
+def _depth(value: Any) -> int:
+    """How many lists and objects `value` nests, a scalar none, read without recursion."""
+    deepest, pending = 0, [(value, 0)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, Mapping):
+            item = item.values()
+        elif not isinstance(item, list):
+            continue
+        deepest = max(deepest, level + 1)
+        pending += [(inner, level + 1) for inner in item]
+    return deepest
+
+
+class ExpectedCall(ClosedModel):
+    op: ExpectedOp = Field(description="The read an agent makes to answer the question.")
+    arguments: Annotated[dict[str, Any], CONTENT] = Field(
+        default_factory=dict,
+        max_length=ARGUMENTS_MAX_KEYS,
+        description="The op's arguments, at most 16 and 4,096 bytes as JSON, with no org, "
+        "namespace, scope or identity field; query defaults to the example's question.",
+    )
+
+    @model_validator(mode="after")
+    def _bounded(self) -> ExpectedCall:
+        if taken := sorted(RESERVED_ARGUMENTS & self.arguments.keys()):
+            raise ValueError(
+                f"arguments may not set {', '.join(taken)}: the probe reads the card's "
+                "namespace as a plain reader"
+            )
+        # Before the JSON size, whose encoder recurses once a level.
+        depth = max(map(_depth, self.arguments.values()), default=0)
+        if depth > ARGUMENTS_MAX_DEPTH:
+            raise ValueError(
+                f"an argument nests {depth} levels of lists and objects; at most "
+                f"{ARGUMENTS_MAX_DEPTH}"
+            )
+        size = len(_compact(self.arguments).encode())
+        if size > ARGUMENTS_MAX_BYTES:
+            raise ValueError(f"arguments are {size} bytes as JSON; at most {ARGUMENTS_MAX_BYTES}")
+        return self
+
+
+class ExpectedProperty(ClosedModel):
+    min_hits: int = Field(
+        default=1,
+        ge=1,
+        le=EXPECTED_HITS_MAX,
+        description="Hits the answer must hold, 1 to 50.",
+    )
+    from_source: bool = Field(
+        default=True, description="Count only hits from this source, which carry its tag."
+    )
+    contains: Annotated[str | None, CONTENT] = Field(
+        default=None,
+        min_length=1,
+        max_length=CONTAINS_MAX,
+        description="Text one counted hit must hold, compared in any case.",
+    )
+
 
 class CardExample(ClosedModel):
     query: Annotated[str, CONTENT] = Field(
@@ -430,22 +539,82 @@ class CardExample(ClosedModel):
         description="Fields the question relies on, at most 8, each a facet tag's prefix "
         "such as label or state.",
     )
+    expected_call: ExpectedCall | None = Field(
+        default=None,
+        description="The read that answers the question; null runs a search of the "
+        "source's copies for it, kept to its tags.",
+    )
+    expected_property: ExpectedProperty | None = Field(
+        default=None,
+        description="What the answer must show; null asks for one hit from the source.",
+    )
 
 
 _EXAMPLE_KEYS = frozenset(CardExample.model_fields)
+# The keys of each part of an example that is an object of its own.
+_EXAMPLE_PART_KEYS = {
+    "expected_call": frozenset(ExpectedCall.model_fields),
+    "expected_property": frozenset(ExpectedProperty.model_fields),
+}
 
 
 def examples_json(examples: Sequence[CardExample]) -> str:
-    """The stored form of a card's examples: compact JSON."""
-    dumped = [e.model_dump(mode="json") for e in examples]
+    """The stored form of a card's examples: compact JSON, each without the fields it
+    leaves null, so an example that sets no expected call or property keeps the bytes
+    an earlier build wrote."""
+    dumped = [e.model_dump(mode="json", exclude_none=True) for e in examples]
     return json.dumps(dumped, separators=(",", ":"), ensure_ascii=False)
+
+
+def _strings(value: Any, at: str) -> Iterator[tuple[str, str]]:
+    """Each string `value` holds at any depth, with where it sits: a mapping's keys and
+    values at `<at>.<key>`, a list's items at `<at>[<i>]`."""
+    if isinstance(value, str):
+        yield at, value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield f"{at}.{key}", str(key)
+            yield from _strings(item, f"{at}.{key}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from _strings(item, f"{at}[{i}]")
+
+
+def example_texts(example: CardExample, field: str) -> list[tuple[str, str, int]]:
+    """(field, text, bound) of each text an example shows its readers: its question, each
+    string of its expected call's arguments (the op's field names aside, which the op
+    checks) and the text its property looks for. `field` is the example's, such as
+    `examples[2]`."""
+    texts = [(f"{field}.query", example.query, EXAMPLE_QUERY_MAX)]
+    if example.expected_call is not None:
+        at = f"{field}.expected_call.arguments"
+        for name, value in example.expected_call.arguments.items():
+            texts += [(f, t, ARGUMENT_TEXT_MAX) for f, t in _strings(value, f"{at}.{name}")]
+    if example.expected_property is not None and example.expected_property.contains:
+        contains = example.expected_property.contains
+        texts.append((f"{field}.expected_property.contains", contains, CONTAINS_MAX))
+    return texts
+
+
+def _known(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored example over the keys CardExample declares, and its expected call and
+    property each over theirs."""
+    out: dict[str, Any] = {}
+    for key, value in entry.items():
+        if key not in _EXAMPLE_KEYS:
+            continue
+        if (part := _EXAMPLE_PART_KEYS.get(key)) is not None and isinstance(value, dict):
+            value = {k: v for k, v in value.items() if k in part}
+        out[key] = value
+    return out
 
 
 def parse_examples(raw: str) -> list[CardExample]:
     """The examples a stored JSON list holds, at most EXAMPLES_MAX, each read over the keys
-    CardExample declares: a key a later build added is left out, so its example is read as
-    this build's part of it, and an entry that does not validate is skipped. [] for text
-    that is no JSON list."""
+    CardExample, ExpectedCall and ExpectedProperty declare (`_known`): a key a later build
+    added, at the top or inside the expected call or property, is left out, so its example
+    is read as this build's part of it, and an entry that does not validate is skipped. []
+    for text that is no JSON list."""
     try:
         found = json.loads(raw or "[]")
     except ValueError:
@@ -455,7 +624,7 @@ def parse_examples(raw: str) -> list[CardExample]:
         if not isinstance(entry, dict):
             continue
         try:
-            out.append(CardExample(**{k: v for k, v in entry.items() if k in _EXAMPLE_KEYS}))
+            out.append(CardExample(**_known(entry)))
         except ModelError:
             continue
     return out[:EXAMPLES_MAX]
@@ -488,18 +657,19 @@ ProbeOutcome = Literal["ok", "no_hit", "unknown"]
 
 
 def failing(outcomes: Iterable[ProbeOutcome], missing_fields: Sequence[str]) -> bool:
-    """Whether a probe flags its card: an example that found nothing, or a field missing.
-    An example the probe could not run (`unknown`) flags nothing, so an outage of a
-    provider every search needs flags no card."""
+    """Whether a probe flags its card: an example that failed (`no_hit`: its read found
+    nothing, missed its expected property or was refused), or a field missing. An example
+    the probe could not run (`unknown`) flags nothing, so an outage of a provider every
+    search needs flags no card."""
     return any(o == "no_hit" for o in outcomes) or bool(missing_fields)
 
 
 def probe_line(outcomes: Sequence[ProbeOutcome], missing_fields: Sequence[str]) -> str:
     """A failing probe in one line, naming no question and counting no copy: how many
-    examples found nothing, then the missing fields."""
+    examples failed, then the missing fields."""
     parts = []
     if no_hit := sum(o == "no_hit" for o in outcomes):
-        parts.append(f"{no_hit} of {len(outcomes)} examples found nothing")
+        parts.append(f"{no_hit} of {len(outcomes)} examples failed")
     if missing_fields:
         parts.append(f"fields missing: {', '.join(missing_fields)}")
     return "; ".join(parts)
@@ -558,15 +728,37 @@ class Viewer:
     namespace_admin: bool  # a verified admin grant on the namespace; an unverified one is none
     platform_admin: bool
 
+    @property
+    def admin(self) -> bool:
+        """Whether the viewer administers the namespace: a platform admin does too."""
+        return self.namespace_admin or self.platform_admin
 
-def visible_item(item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer) -> Visibility:
+
+def private_item(*, mirrored: bool, private_source: bool, held: bool) -> bool:
+    """Whether some reader of a source's namespace is kept from an item (`visible_item`'s
+    `item_private`): every item of a mirrored source, whose copies each admit their own
+    list, and on a `private_source` each item whose copies it does not keep for the
+    namespace's readers (`held` false): on a source of private channels, a followed channel
+    waiting for its notice, left out by the follow limit before it was read, read by an
+    older source, or stopped; on a tracker source of teams, a private team whose issues it
+    withholds or no longer sees (`linear.team_held`)."""
+    return mirrored or (private_source and not held)
+
+
+def visible_item(
+    item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer, *, pending: bool = False
+) -> Visibility:
     """What a viewer sees of a catalogue item, the one function that decides it. An item
     of a source shown to every reader of its namespace: full. A mirrored item: full to a
     reader its copies' access lists admit (counted from the rows that admit it) and to a
     platform admin (every row counted); name_only to a namespace admin otherwise (its
     name, confirmation, follow state and listing state); hidden to anyone else. A private
     item with no copies, or none counted under it (`counted_per_item`), is admitted to no
-    one."""
+    one. A channel waiting for its notice (`pending`) has no copies yet: a public one is
+    full to every reader, a private one full to a namespace or platform admin and hidden
+    to anyone else."""
+    if pending:
+        return "full" if not item_private or viewer.admin else "hidden"
     if not mirrored and not item_private:
         return "full"
     if (mirrored and admitted) or viewer.platform_admin:
@@ -599,3 +791,134 @@ def rung_text(rung: RungLike) -> str:
     if rung.name == "rolling" and rung.days:
         return f"rolling({rung.days})"
     return rung.name
+
+
+INDEX_LINE_MAX = 300  # not a setting: the characters of one catalogue index line
+CARD_URI_SCHEME = "catalog://"
+# The cards the catalogue index holds a line of: a source, an item of one, a live source's
+# registration and each of its approved operations, which the live provider adds
+# (`catalog.CardProvider.index_lines`), and an approved composite read, which the composite
+# provider adds. A provider of another card type adds its value with a gate on every
+# replica knowing it: a refresh tombstones each line of the namespace that its build did
+# not produce. The live provider's is migration 341
+# (`server.live.domain.cards.CATALOG_LINES_MIGRATION`), the composite provider's 383
+# (`server.knowledge.app.composites.COMPOSITES_MIGRATION`).
+IndexCardType = Literal["source", "item", "registration", "operation", "composite"]
+INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
+# The card type of a namespace's marker row in the index, one a namespace under the key
+# '': each refresh writes it again with the time it started, which orders the governance
+# pass's index lane and decides when the namespace is next due. Written removed, with no
+# line, so no search reads it, and no read takes it as a card; a namespace erasure deletes
+# it with the lines.
+INDEX_MARKER_TYPE = "refresh"
+# The marker's name when its refresh left work for the next one: it raised, or stopped
+# embedding at its bound, or left tombstones past their keep. The next pass takes it again.
+# The `name` column holds it because a marker row stands for no card and has no card name.
+INDEX_INCOMPLETE = "incomplete"
+# The types of a catalogue card: a source's, a repository set's, and a live source's
+# registration and an approved composite read, which registered providers add.
+CardType = Literal["source", "repository_set", "registration", "composite"]
+# The cards a `catalog://` address reads: a source's, addressed bare, and a provider's,
+# addressed under its type, so a source and a live source of one name each keep an address
+# of their own. A repository set's card has none: no reader serves it at an address.
+_ADDRESS_TYPES: dict[str, CardType] = {
+    "": "source",
+    "registration": "registration",
+    "composite": "composite",
+}
+# A card's state: its source's, as a read's coverage names it, or `failed` for a live
+# registration one of whose operations failed its scheduled probe three times in a row.
+CardState = Literal[SourceState, "failed"]
+# A sentence ends at '.', '!' or '?' before white space, or at a line break.
+_SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
+
+
+def clip(text: str, max_chars: int) -> str:
+    """`text` cut to `max_chars` at a word boundary, '…' marking the cut: the cut of every
+    catalogue index line, a live operation's too (`server.live.domain.cards.op_line`)."""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 1:
+        return ""
+    cut = text[: max_chars - 1]
+    if (space := cut.rfind(" ")) > 0:
+        cut = cut[:space]
+    return cut.rstrip() + "…"
+
+
+def first_sentence(text: str, max_chars: int) -> str:
+    """The first sentence of `text`, its white space folded, at most `max_chars`."""
+    sentence = text.strip()
+    end = _SENTENCE_END_RE.search(sentence)
+    if end is not None:
+        sentence = sentence[: end.start()] if end.group() == "\n" else sentence[: end.end()]
+    return clip(" ".join(sentence.split()), max_chars)
+
+
+def _line(head: str, description: str | None) -> str:
+    """`head`, then the first sentence of `description` in the room INDEX_LINE_MAX leaves."""
+    room = INDEX_LINE_MAX - len(head) - 3
+    said = first_sentence(description, room) if description and room > 0 else ""
+    return clip(f"{head} — {said}" if said else head, INDEX_LINE_MAX)
+
+
+def index_line(
+    name: str, kind: str, mode: str | None, tier: str | None, description: str | None
+) -> str:
+    """A source card's index line: `<name> · <kind> · mode <mode> · <tier> — <first
+    sentence of its description>`, at most INDEX_LINE_MAX characters. `mode` is the printed rung
+    (`rung_text`); a part that is None is left out. It takes no count, so the line holds
+    no figure that changes with the copies."""
+    parts = [name, kind, *([f"mode {mode}"] if mode else []), *([tier] if tier else [])]
+    return _line(" · ".join(parts), description)
+
+
+def index_item_line(source: str, item: str, kind: str, description: str | None) -> str:
+    """An item's index line: `<source>/<item> · <kind> item — <first sentence of its
+    description>`, at most INDEX_LINE_MAX characters."""
+    return _line(f"{source}/{item} · {kind} item", description)
+
+
+def index_key(card: str, item_key: str = "") -> str:
+    """The index key of a card's line, `<card>`, or of one of its items' lines,
+    `<card>/<item key>`."""
+    return f"{card}/{item_key}" if item_key else card
+
+
+def card_of_key(card_key: str, item_key: str) -> str:
+    """The card an index key belongs to: the key less `/<item key>` for an item's line."""
+    suffix = f"/{item_key}"
+    return card_key.removesuffix(suffix) if item_key and card_key.endswith(suffix) else card_key
+
+
+class CardAddress(NamedTuple):
+    namespace: str
+    card: str
+    card_type: CardType = "source"
+
+
+def card_uri(namespace: str, card: str, card_type: CardType = "source") -> str:
+    """The address `knowledge.get` reads a catalogue card at: `catalog://<namespace>/<card>`
+    for a source's card, `catalog://<namespace>/<type>/<card>` for a provider's, the
+    namespace and the card percent-encoded whole, so a card name holding '/' keeps it."""
+    typed = "" if card_type == "source" else f"{card_type}/"
+    return f"{CARD_URI_SCHEME}{quote(namespace, safe='')}/{typed}{quote(card, safe='')}"
+
+
+def parse_card_uri(uri: str) -> CardAddress | None:
+    """The card a card address names as `card_uri` writes it; None for any other text, an
+    address in another spelling or of a type no address reads included."""
+    if not uri.startswith(CARD_URI_SCHEME):
+        return None
+    namespace, slash, rest = uri.removeprefix(CARD_URI_SCHEME).partition("/")
+    typed, _, card = rest.rpartition("/")
+    card_type = _ADDRESS_TYPES.get(typed)
+    if not (slash and namespace and card) or card_type is None:
+        return None
+    try:
+        parsed = CardAddress(
+            unquote(namespace, errors="strict"), unquote(card, errors="strict"), card_type
+        )
+    except UnicodeDecodeError:
+        return None
+    return parsed if card_uri(*parsed) == uri else None

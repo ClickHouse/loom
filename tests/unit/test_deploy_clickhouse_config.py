@@ -135,6 +135,8 @@ def _dev_clickhouse_checksum(chart: Path) -> str:
     args += [
         "--set",
         "secrets.jwtSecret=" + "x" * 32,
+        "--set",
+        "secrets.sealingSecret=" + "s" * 32,
         "--show-only",
         "templates/dev-clickhouse.yaml",
     ]

@@ -1,0 +1,102 @@
+# Every message the app posts. Runner.post renders an entry through the platform
+# adapter, and adapters post nothing that does not come from here. Each entry:
+#   id          ^[a-z][a-z0-9_]{0,47}$, unique
+#   trigger     when the app posts it
+#   visibility  thread | private | dm | owner
+#   template    one node per item: text (plain, never parsed), markdown or context (small print);
+#               an adapter shows no node whose text is empty
+#   example     a value for each {var} the template names, and no other key
+# {help} is inventory.help_text(ui.help_pointer) where the note names it, else "".
+- id: answer
+  trigger: A verified answer, once the stream completed with its citations and its completion
+  visibility: thread
+  template:
+    - markdown: "{answer}"
+    - text: "{omitted}"
+    - context: "{sources}"
+  example:
+    answer: "Deploys freeze on Fridays [1]."
+    omitted: ""
+    sources: "[1] Release calendar (Mar 2026)"
+- id: loom_failure
+  trigger: Loom refused or failed the question with a next step for the asker
+  visibility: thread
+  template:
+    - text: "{next_step}{help}"
+    - context: "Request {request_id}"
+  example:
+    next_step: "The assistant is misconfigured; the team has been told."
+    help: " For help: #help."
+    request_id: "chat-0123456789abcdef01234567"
+- id: unavailable
+  trigger: Loom failed the question with no next step, answered with no text, or refused the app's own setup when asked to confirm the asker
+  visibility: thread
+  template:
+    - text: "The assistant is unavailable right now; try again in a minute."
+    - context: "Request {request_id}"
+  example: { request_id: "chat-0123456789abcdef01234567" }
+- id: lost_answer
+  trigger: Loom answered 409 completed for a turn with no answer post, so the replica that ran the answer stopped before it posted
+  visibility: thread
+  template:
+    - text: "I lost this answer while posting it; please ask again. Request {request_id}."
+  example: { request_id: "req-0123456789abcdef" }
+- id: unmapped
+  trigger: The platform has no verified email for the asker in the config's email domains, so Loom cannot act for them
+  visibility: private
+  template:
+    - text: "I can't tell who you are, so I can't answer.{help}"
+  example: { help: " For help: #help." }
+- id: group_dm
+  trigger: The question was asked in a direct conversation of several people with the app
+  visibility: private
+  template:
+    - text: "I answer in direct messages."
+- id: shared_conversation
+  trigger: The question was asked in a conversation shared with, or pending to, another organisation
+  visibility: private
+  template:
+    - text: "I don't answer in conversations shared with other organisations."
+- id: check_failed
+  trigger: The platform did not answer the lookup of the conversation
+  visibility: private
+  template:
+    - text: "I couldn't check this conversation; please try again."
+- id: guest_refused
+  trigger: The asker is a guest of the workspace
+  visibility: private
+  template:
+    - text: "I can't answer guests of this workspace."
+- id: revoked
+  trigger: The platform deactivated the asker, or Loom refuses to act for them
+  visibility: private
+  template:
+    - text: "Your account can't use this app.{help}"
+  example: { help: " For help: #help." }
+- id: no_grant
+  trigger: Loom says the asker holds no grant of their own on a namespace the app answers from
+  visibility: private
+  template:
+    - text: "You don't have access to any source I answer from yet; ask for access.{help}"
+  example: { help: " For help: #help." }
+- id: per_person_notice
+  trigger: The first question past the asker's limit in the window
+  visibility: private
+  template:
+    - text: "You can ask {questions} questions every {window_s} seconds. Ask this one again in a moment."
+  example: { questions: "6", window_s: "60" }
+- id: question_too_long
+  trigger: The question is over the longest the app asks
+  visibility: private
+  template:
+    - text: "Your message is over 20,000 characters; send the relevant part."
+- id: busy
+  trigger: The question waited for an answer slot longer than limits.queue_wait_s
+  visibility: private
+  template:
+    - text: "I'm busy right now; try again in a minute."
+- id: not_set_up
+  trigger: The question was asked outside a direct conversation, where the app has no audience to answer for
+  visibility: private
+  template:
+    - text: "Answers in this conversation aren't set up yet."

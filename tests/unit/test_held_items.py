@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core import leases, sealed_keys
 from server.core.errors import OverloadedError
 from server.core.secrets_at_rest import seal, unseal
 from server.knowledge.app import move, screening
@@ -27,7 +28,6 @@ from server.knowledge.domain import screen
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.screen import SecretSpan
 from server.knowledge.store import held_items
-from server.knowledge.store import hold_key as hold_key_store
 from server.settings import settings
 from tests.unit.schema_ddl import column_names
 
@@ -354,10 +354,11 @@ def key_store(monkeypatch: pytest.MonkeyPatch) -> _KeyStore:
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-secret")
     store = _KeyStore()
 
-    async def sealed_key() -> str | None:
+    async def stored(key: sealed_keys.SealedKey) -> str | None:
+        assert key == screening.HOLD_KEY
         return store.rows[-1] if store.rows else None
 
-    async def insert_key(sealed: str) -> None:
+    async def insert(key: sealed_keys.SealedKey, sealed: str) -> None:
         store.rows.append(sealed)
 
     @contextlib.asynccontextmanager
@@ -365,9 +366,9 @@ def key_store(monkeypatch: pytest.MonkeyPatch) -> _KeyStore:
         store.leases.append(name)
         yield
 
-    monkeypatch.setattr(hold_key_store, "sealed_key", sealed_key)
-    monkeypatch.setattr(hold_key_store, "insert_key", insert_key)
-    monkeypatch.setattr(screening.leases, "cluster_lease", lease)
+    monkeypatch.setattr(sealed_keys, "stored", stored)
+    monkeypatch.setattr(sealed_keys, "insert", insert)
+    monkeypatch.setattr(leases, "cluster_lease", lease)
     monkeypatch.setattr(screening, "_hold_key", None)
     return store
 
@@ -375,8 +376,8 @@ def key_store(monkeypatch: pytest.MonkeyPatch) -> _KeyStore:
 async def test_the_key_is_drawn_once_under_its_lease_and_sealed(key_store: _KeyStore) -> None:
     key = await screening.hold_key()
     assert len(key) == 32 and len(key_store.rows) == 1
-    assert bytes.fromhex(unseal(screening.HOLD_KEY_PURPOSE, key_store.rows[0])) == key
-    assert key_store.leases == [screening.HOLD_KEY_LEASE]
+    assert bytes.fromhex(unseal(screening.HOLD_KEY.purpose, key_store.rows[0])) == key
+    assert key_store.leases == [screening.HOLD_KEY.purpose]
     assert await screening.hold_key() == key  # read once per process
     screening._hold_key = None
     assert await screening.hold_key() == key  # the row is reused, no second draw

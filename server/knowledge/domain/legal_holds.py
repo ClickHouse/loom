@@ -6,8 +6,10 @@ change. A document is held when an active hold of its namespace names one of the
 `source:<name>` tags of its head (the newest row of its address, live or a tombstone in
 its restore window), its address, or the repository whose document set holds it (by its
 `repo-doc:<id>:` address). A namespace's mirror holds no holds of its own: the source
-targets of its namespace's holds keep the mirror's copies. docs/architecture/legal-holds.md
-has the design.
+targets of its namespace's holds keep the mirror's copies. Its derived shadow holds none
+either: every target of its namespace's holds keeps the shadow's documents, which are the
+namespace's own documents stored apart under a label. docs/architecture/legal-holds.md has
+the design.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from server.code.domain.index.remote import repo_id_of, written_ref
 from server.code.domain.index.repo_documents import ADDRESS_ROOT, address_prefix, rid_of
 from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, shadow_targets
 from server.knowledge.domain.sources import normalize_name, source_tag
 from server.memory.domain import trust
 
@@ -69,7 +71,9 @@ def lease_name(org: str, namespace: str) -> str:
 
 _NOT_MOVED = "Loom couldn't check legal holds, so nothing was moved. Try again in a minute."
 # HoldsUnreadableError's message by what the call would have done: `move_over` is a move
-# whose copy replaces a deleted document.
+# whose copy replaces a deleted document; `retire` is a source worker's commit, whose
+# copies past retention may be removed already and whose refusal a hold placed while it
+# ran also answers.
 UNREADABLE: Final[Mapping[str, str]] = MappingProxyType(
     {
         "delete": "Loom couldn't check legal holds, so nothing was deleted. Try again in a minute.",
@@ -77,6 +81,10 @@ UNREADABLE: Final[Mapping[str, str]] = MappingProxyType(
         "move_over": _NOT_MOVED,
         "retag": "Loom couldn't check legal holds, so nothing was written. Try again in a minute.",
         "remove": "Loom couldn't check legal holds, so nothing was removed. Try again in a minute.",
+        "retire": (
+            "A legal hold, or holds Loom couldn't read, kept copies this commit reports gone, "
+            "so its checkpoint was not stored. Try again in a minute."
+        ),
         "erase": (
             "Loom couldn't check legal holds, so the erasure was not started. "
             "Try again in a minute."
@@ -274,7 +282,8 @@ def held_set_of(holds: Iterable[Hold], *, documents: bool = True) -> HeldSet:
 
 def held_set_in(namespace: str, holds: Iterable[Hold]) -> HeldSet:
     """What `holds` cover in `namespace`: in a mirror, which holds none of its own and is
-    read through its namespace's holds, their source targets alone."""
+    read through its namespace's holds, their source targets alone; in a derived shadow,
+    read through its target's holds, every target."""
     return held_set_of(holds, documents=not is_mirror_name(namespace))
 
 
@@ -328,48 +337,64 @@ ACTIVE = "state = 'active'"
 
 
 def held_params(org: str, held_ns: Iterable[str], *, owners: Mapping[str, str]) -> dict[str, Any]:
-    """`{org:String}`, `{held_ns:Array(String)}` and `{held_mirrors:Array(Tuple(String,
-    String))}`: the (mirror, namespace) pair of each mirror of `held_ns` that `owners`
-    (mirror -> namespace, from the mirror registry) names. A mirror holds no holds of its
-    own; its namespace's source targets keep its copies, so a mirror `owners` leaves out
-    reads no hold: `owners` is `{}` only where `held_ns` holds no mirror."""
+    """`{org:String}`, `{held_ns:Array(String)}`, `{held_mirrors:Array(Tuple(String,
+    String))}`, the (mirror, namespace) pair of each mirror of `held_ns` that `owners`
+    (mirror -> namespace, from the mirror registry) names, and `{held_shadows:...}`, the
+    (shadow, target) pair of each derived shadow of `held_ns`, by its name. A mirror holds
+    no holds of its own; its namespace's source targets keep its copies, so a mirror
+    `owners` leaves out reads no hold: `owners` is `{}` only where `held_ns` holds no
+    mirror. A shadow holds none either; every target of its target's holds keeps its
+    documents."""
     names = list(held_ns)
     return {
         "org": org,
         "held_ns": names,
-        "held_mirrors": sorted({(m, owners[m]) for m in names if m in owners}),
+        "held_mirrors": sorted(
+            {(m, owners[m]) for m in names if m in owners and is_mirror_name(m)}
+        ),
+        "held_shadows": sorted(shadow_targets(names).items()),
     }
 
 
 # A target of a kind this build does not know fails the statement: unread is held.
 _KNOWN_KIND = f"throwIf(t.kind NOT IN {_KINDS_SQL}, 'legal hold target of an unknown kind') = 0"
-# The (mirror, namespace) pairs `held_params` binds.
+# The (mirror, namespace) and (shadow, target) pairs `held_params` binds.
 _MIRRORS = "{held_mirrors:Array(Tuple(String, String))}"
+_SHADOWS = "{held_shadows:Array(Tuple(String, String))}"
+
+
+def _copied_targets(pairs: str, where: str, *, sources_only: bool) -> str:
+    """(copy, hold_no, kind, value) of the targets of the holds `where` selects of each
+    owner of `pairs` (copy, owner), under the copy's name."""
+    kinds = " AND t.kind = 'source'" if sources_only else ""
+    return f"""
+SELECT c.copy_ns AS namespace, h.hold_no AS hold_no, h.kind AS kind, h.value AS value
+FROM (
+    SELECT namespace, hold_no, t.kind AS kind, t.value AS value
+    FROM loom.legal_holds FINAL ARRAY JOIN targets AS t
+    WHERE org = {{org:String}} AND ({where})
+      AND has(arrayMap(p -> p.2, {pairs}), namespace)
+      AND {_KNOWN_KIND}{kinds}
+) AS h
+INNER JOIN (
+    SELECT p.1 AS copy_ns, p.2 AS owner FROM (SELECT arrayJoin({pairs}) AS p)
+) AS c ON c.owner = h.namespace"""
 
 
 def held_targets_sql(where: str = ACTIVE) -> str:
-    """(namespace, hold_no, kind, value) of the holds `where` selects, and for each mirror
-    of `held_mirrors` the source targets of its namespace's holds under the mirror's name.
-    The registry names a mirror's namespace (under the Postgres authority, in Postgres),
-    so the caller binds the pairs; a mirror written `deleted` keeps its pair, since its
-    copies may wait for an erasure."""
+    """(namespace, hold_no, kind, value) of the holds `where` selects; for each mirror of
+    `held_mirrors` the source targets of its namespace's holds under the mirror's name;
+    and for each shadow of `held_shadows` every target of its target's holds under the
+    shadow's name. The registry names a mirror's namespace (under the Postgres authority,
+    in Postgres), so the caller binds the pairs; a mirror written `deleted` keeps its
+    pair, since its copies may wait for an erasure."""
     return f"""
 SELECT namespace, hold_no, t.kind AS kind, t.value AS value
 FROM loom.legal_holds FINAL ARRAY JOIN targets AS t
 WHERE org = {{org:String}} AND namespace IN {{held_ns:Array(String)}} AND ({where})
   AND {_KNOWN_KIND}
-UNION ALL
-SELECT m.mirror AS namespace, h.hold_no AS hold_no, h.kind AS kind, h.value AS value
-FROM (
-    SELECT namespace, hold_no, t.kind AS kind, t.value AS value
-    FROM loom.legal_holds FINAL ARRAY JOIN targets AS t
-    WHERE org = {{org:String}} AND ({where})
-      AND has(arrayMap(p -> p.2, {_MIRRORS}), namespace)
-      AND {_KNOWN_KIND} AND t.kind = 'source'
-) AS h
-INNER JOIN (
-    SELECT p.1 AS mirror, p.2 AS owner FROM (SELECT arrayJoin({_MIRRORS}) AS p)
-) AS m ON m.owner = h.namespace
+UNION ALL{_copied_targets(_MIRRORS, where, sources_only=True)}
+UNION ALL{_copied_targets(_SHADOWS, where, sources_only=False)}
 """
 
 
@@ -410,6 +435,25 @@ def covered_sql(where: str = ACTIVE) -> str:
 
 HELD_TARGETS_SQL = held_targets_sql()
 HELD_DOCUMENTS_SQL = held_documents_sql()
+
+
+def originals_sql(*, held: bool, stored: bool = False, among: bool = False) -> str:
+    """The (namespace, sha) of the originals and artifacts of the held namespaces'
+    documents a hold keeps (`held`), else of those it does not keep: those their heads
+    name, or with `stored` those every stored version of them names, as a user's scope
+    reads the kept ones. A hold keeps a document's stored versions, so for a held
+    document whose held head ClickHouse stores, the original of an older version stays
+    while its row does. With `among`, only those of the hashes bound as `{shas}`."""
+    final = "" if stored else " FINAL"
+    return (
+        "SELECT DISTINCT namespace, sha FROM (SELECT namespace, "
+        f"arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents{final} "
+        "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+        f"AND (namespace, source_uri) {'' if held else 'NOT '}IN ({HELD_DOCUMENTS_SQL})"
+        ") WHERE sha != ''" + (" AND sha IN {shas:Array(String)}" if among else "")
+    )
+
+
 # A release or target removal: {h:UInt32} the hold, {gone:Array(String)} the target_key of
 # each target let go (500 x 64 characters fit one parameter).
 LET_GO = (

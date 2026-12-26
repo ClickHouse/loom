@@ -19,7 +19,7 @@ import json
 import unicodedata
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -32,8 +32,15 @@ from pydantic import (
 )
 
 from server.knowledge.domain.sources import (
+    DEFAULT_IDENTITY_KIND,
     DISCOVER_ORG_WIDE,
+    GROUP_EVIDENCE,
+    IDENTITY_KIND,
+    IDENTITY_STREAM,
     NAMESPACE_ACCESS,
+    ORG_IDENTITY,
+    READS_AS,
+    GroupEvidence,
     KnowledgeSource,
     WorkerSourceHistory,
     is_assigned,
@@ -41,6 +48,7 @@ from server.knowledge.domain.sources import (
     mirror_uri_suffix,
     stored_items,
     stored_uri,
+    with_option,
 )
 from server.settings import settings
 
@@ -55,6 +63,20 @@ MAX_ITEM_ID_BYTES = 2048  # not a setting: the assign op's wire contract
 MAX_ASSIGNED_DOCUMENTS = 200_000  # not a setting: where those reads stay in a turn's budget
 DEFAULT_MAX_DOCUMENTS = 2000  # not a setting: the assign op's wire contract
 _MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
+# The readers whose sources hold an owner's data: a table the owner keeps, read by the
+# worker, and documents the owner's own service sends on the worker turn protocol. Only
+# their sources take an owner webhook and the `derived` flag, kept on the source's card.
+TABLE_READER: Final = "table"
+PUSH_READER: Final = "push"
+OWNER_READERS: Final = (TABLE_READER, PUSH_READER)
+# The profile digest every push source is assigned with: the push contract has no spec
+# file, so its version stands for one. A worker that claims push turns lists it.
+PUSH_PROFILE_DIGEST: Final = hashlib.sha256(b"loom push contract 1").hexdigest()
+# The migration that adds a card's `owner_webhook` and `derived`, and before which no
+# webhook takes `source.erasure_notice` and no push source is assigned: an older build
+# would drop both columns on a card write, could not list such a webhook, and would read a
+# push source's incremental turn as a full listing once its last one is old.
+OWNER_WEBHOOK_MIGRATION: Final = 418
 
 
 # The start of every assigned source's addresses.
@@ -73,6 +95,18 @@ def is_copy_address(source_uri: str) -> bool:
     at any other address is no worker's copy; one a member wrote may be at such an
     address, so the row's actor still decides."""
     return source_uri.startswith(_COPY_ADDRESSES)
+
+
+def _copies_sql(params: dict[str, Any]) -> str:
+    """`is_copy_address` as a term over the column `source_uri`, its one value set in
+    `params` under `wh_prefix`, the name every withheld term binds it to."""
+    params["wh_prefix"] = _COPY_ADDRESSES
+    return "startsWith(source_uri, {wh_prefix:String})"
+
+
+def outside_copies_sql(params: dict[str, Any]) -> str:
+    """`not is_copy_address` as a term over the column `source_uri` (`_copies_sql`)."""
+    return f"NOT {_copies_sql(params)}"
 
 
 # A source id as a copy address holds it: a UUID in its canonical text.
@@ -143,21 +177,30 @@ def held_sql(
     )
 
 
-def counted_columns(held: tuple[str, str] | None) -> tuple[str, str]:
-    """What a ranked statement that counts its withheld copies adds, given the two
-    expressions of `held_sql`: the columns `held` and `stale`, and the factor of its
-    LIMIT, so that the held rows cannot crowd out the ones it serves. Both '' for a
-    statement sent as it is (`held` None)."""
+def counted_columns(held: tuple[str, str, str] | None) -> tuple[str, str]:
+    """What a ranked statement that counts its withheld rows adds, given the three
+    expressions of a counted read (`copy_freshness.Withheld.held_sql`: a row held, a
+    copy past its age bound, a row of a namespace the request's audience cut, '' when
+    the audience cut none): the columns `held`, `stale` and, for an audience,
+    `aud_held`, and the factor of its LIMIT, so that the held rows cannot crowd out the
+    ones it serves. Both '' for a statement sent as it is (`held` None)."""
     if held is None:
         return "", ""
-    return f", {held[0]} AS held, {held[1]} AS stale", " * 2"
+    return f", {held[0]} AS held{_why_held(held[1], held[2])}", " * 2"
 
 
-def stale_column(stale: str) -> tuple[str, str]:
-    """What a ranked statement whose WHERE keeps the withheld copies alone adds, given
-    the second expression of `held_sql`, in `counted_columns`' form: the column `stale`
-    and no LIMIT factor, since every row it reads is held."""
-    return f", {stale} AS stale", ""
+def stale_column(stale: str, audience: str) -> tuple[str, str]:
+    """What a ranked statement whose WHERE keeps the held rows alone adds, given the
+    last two expressions of a counted read, in `counted_columns`' form: the columns
+    `stale` and, for an audience, `aud_held`, and no LIMIT factor, since every row it
+    reads is held."""
+    return _why_held(stale, audience), ""
+
+
+def _why_held(stale: str, audience: str) -> str:
+    """The columns that say why a row is held: `stale`, a copy past its age bound, and
+    `aud_held`, a row of a namespace the audience cut, when `audience` is set."""
+    return f", {stale} AS stale" + (f", {audience} AS aud_held" if audience else "")
 
 
 def _held(
@@ -182,8 +225,7 @@ def _held(
         held.append("namespace IN {wh_unread:Array(String)}")
     if not held:
         return ""
-    params["wh_prefix"] = _COPY_ADDRESSES
-    return f"startsWith(source_uri, {{wh_prefix:String}}) AND ({' OR '.join(held)})"
+    return f"{_copies_sql(params)} AND ({' OR '.join(held)})"
 
 
 def assigned_uri(source_id: str, document_id: str) -> str:
@@ -327,6 +369,18 @@ def assigned_config(config_json: str) -> AssignedSourceConfig:
         raise AssignedSourceRefused("assigned source unavailable") from None
 
 
+def holds_owner_data(source: KnowledgeSource) -> bool:
+    """Whether `source`, active or retired, is an assigned source of a reader whose copies
+    the owner keeps in its own system (`OWNER_READERS`)."""
+    history = source.worker_history
+    if history is None or not is_assigned(source):
+        return False
+    try:
+        return assigned_config(history.config_json).reader in OWNER_READERS
+    except AssignedSourceRefused:
+        return False
+
+
 def decode_assigned_source(
     source: KnowledgeSource,
 ) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
@@ -377,12 +431,18 @@ def encode_assigned_source(
     config: AssignedSourceConfig,
     items: tuple[AssignedItem, ...],
     discover_org_wide: bool = False,
+    reads_as: dict[str, tuple[str, ...]] | None = None,
+    identity_stream: bool = False,
+    identity_kind: str = DEFAULT_IDENTITY_KIND,
+    org_identity: bool = False,
+    group_evidence: GroupEvidence | None = None,
 ) -> KnowledgeSource:
     """The registry row of an assignment whose copies `access` places, as the raw history
     columns `decode_assigned_source` reads back; AssignedSourceRefused when it would not
     decode. The config is stored without its unset fields, so a namespace assignment's
     row holds what a build before `permission_lag_bound_s` wrote, and its options hold
-    `discover_org_wide` only when on (`with_discovery`)."""
+    each option only when not its default (`with_options`) and `reads_as` only when it
+    maps a label (`with_reads_as`)."""
     try:
         checked = _checked_items(config, items)
         row = KnowledgeSource(
@@ -408,17 +468,62 @@ def encode_assigned_source(
     except (ValueError, TypeError, RecursionError):
         raise AssignedSourceRefused("assigned source unavailable") from None
     decode_assigned_source(row)
-    return with_discovery(row, discover_org_wide)
+    row = with_options(
+        row,
+        discover_org_wide=discover_org_wide,
+        identity_stream=identity_stream,
+        identity_kind=identity_kind,
+        org_identity=org_identity,
+        group_evidence=group_evidence or GroupEvidence(),
+    )
+    return with_reads_as(row, reads_as or {})
 
 
-def with_discovery(row: KnowledgeSource, on: bool) -> KnowledgeSource:
-    """The assigned row `row` with `discover_org_wide` set to `on`, in its field and in
-    its stored options, which hold that one key when on and nothing otherwise."""
+def with_options(
+    row: KnowledgeSource,
+    *,
+    discover_org_wide: bool | None = None,
+    identity_stream: bool | None = None,
+    identity_kind: str | None = None,
+    org_identity: bool | None = None,
+    group_evidence: GroupEvidence | None = None,
+) -> KnowledgeSource:
+    """The assigned row `row` with the options sent set, in their fields and in its stored
+    options, which hold each key only when not its default, every other key kept as
+    stored; an option sent as None keeps the row's."""
+    row = replace(
+        row,
+        discover_org_wide=row.discover_org_wide if discover_org_wide is None else discover_org_wide,
+        identity_stream=row.identity_stream if identity_stream is None else identity_stream,
+        identity_kind=row.identity_kind if identity_kind is None else identity_kind,
+        org_identity=row.org_identity if org_identity is None else org_identity,
+        group_evidence=row.group_evidence if group_evidence is None else group_evidence,
+    )
+    kind = "" if row.identity_kind == DEFAULT_IDENTITY_KIND else row.identity_kind
+    for key, value in (
+        (DISCOVER_ORG_WIDE, row.discover_org_wide),
+        (IDENTITY_STREAM, row.identity_stream),
+        (IDENTITY_KIND, kind),
+        (ORG_IDENTITY, row.org_identity),
+        (GROUP_EVIDENCE, row.group_evidence.stored()),
+    ):
+        row = _with_option(row, key, value)
+    return row
+
+
+def with_reads_as(row: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> KnowledgeSource:
+    """The assigned row `row` with its `reads_as` mapping set to `mapping`, in its field and
+    in its stored options, which hold the key only when it maps a label. The rest of the
+    history stays as stored: the worker format reads no option."""
+    return replace(_with_option(row, READS_AS, mapping), reads_as=mapping, reads_as_unread=False)
+
+
+def _with_option(row: KnowledgeSource, key: str, value: Any) -> KnowledgeSource:
     history = row.worker_history
     if history is None:
         raise AssignedSourceRefused("assigned source unavailable")
-    options = json.dumps({DISCOVER_ORG_WIDE: True}, separators=(",", ":")) if on else "{}"
-    return replace(row, discover_org_wide=on, worker_history=replace(history, options_json=options))
+    options = with_option(history.options_json, key, value)
+    return replace(row, worker_history=replace(history, options_json=options))
 
 
 __all__ = [
@@ -442,8 +547,11 @@ __all__ = [
     "decode_assigned_source",
     "default_bound_s",
     "encode_assigned_source",
+    "holds_owner_data",
     "is_copy_address",
+    "outside_copies_sql",
     "stated_bound_s",
-    "with_discovery",
+    "with_options",
+    "with_reads_as",
     "withheld_sql",
 ]

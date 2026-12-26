@@ -76,7 +76,7 @@ async def test_an_org_admin_session_of_a_third_party_client_gets_the_member_roll
         session_id="client-session",
     )
 
-    async def mine(org: str, subject: str | None = None) -> list[str]:
+    async def mine(org: str, subject: str | None = None, **_: Any) -> list[str]:
         return ["own-ns"]
 
     monkeypatch.setattr(context, "current_auth", lambda: listed)

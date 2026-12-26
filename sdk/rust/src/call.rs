@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use reqwest::header::HeaderMap;
+use serde_json::Value;
 
-use crate::{Error, RetryPolicy};
+use crate::{session_protection::decode_answer, Error, RetryPolicy};
 
 /// Overrides for one logical call. Unset fields use the client's defaults.
 ///
@@ -106,15 +107,50 @@ pub struct CallMetadata {
     pub degraded: Vec<String>,
     /// The request fields this server served the call without. Empty when it applied them all.
     pub ignored_args: Vec<String>,
+    pub(crate) reply_cut: ReplyCut,
 }
 
-/// The two notes the transport adds to an op's answer; every other key is skipped.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ReplyCut {
+    None,
+    Resumable,
+    Unresumable,
+}
+
+/// The notes the transport adds to an op's answer.
 #[derive(Default, serde::Deserialize)]
 struct Notes {
     #[serde(default)]
     degraded: Vec<String>,
     #[serde(default)]
     ignored_args: Vec<String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct PaginationEnvelope {
+    #[serde(default)]
+    truncated: Value,
+    #[serde(default)]
+    cut: Value,
+    #[serde(default)]
+    next_cursor: Value,
+}
+
+impl PaginationEnvelope {
+    fn reply_cut(&self, op: &str) -> ReplyCut {
+        if self.truncated.as_bool() != Some(true) {
+            return ReplyCut::None;
+        }
+        let next = &self.cut["next"];
+        let resumes = self.next_cursor.as_str().is_some_and(|cursor| {
+            next["op"].as_str() == Some(op) && next["arguments"]["cursor"].as_str() == Some(cursor)
+        });
+        if resumes {
+            ReplyCut::Resumable
+        } else {
+            ReplyCut::Unresumable
+        }
+    }
 }
 
 impl CallMetadata {
@@ -131,6 +167,7 @@ impl CallMetadata {
             hint_code: None,
             degraded: Vec::new(),
             ignored_args: Vec::new(),
+            reply_cut: ReplyCut::None,
         }
     }
 
@@ -147,12 +184,19 @@ impl CallMetadata {
         self.hint_code = text(headers, "x-loom-hint-code");
     }
 
-    /// Reads both notes from a decoded answer's body. A body that holds neither
-    /// list of strings leaves both empty: the typed decode decides the call.
-    pub(crate) fn record_notes(&mut self, body: &[u8]) {
+    /// Reads the answer's notes, defaulting to none if they cannot be decoded.
+    pub(crate) fn record_notes(&mut self, op: &str, body: &[u8]) {
         let notes: Notes = serde_json::from_slice(body).unwrap_or_default();
         self.degraded = notes.degraded;
         self.ignored_args = notes.ignored_args;
+        self.reply_cut = match op {
+            "knowledge.list" | "conversation.list" | "audit.list" => {
+                decode_answer::<PaginationEnvelope>(body)
+                    .unwrap_or_default()
+                    .reply_cut(op)
+            }
+            _ => ReplyCut::None,
+        };
     }
 }
 
@@ -278,7 +322,7 @@ mod tests {
         let mut metadata = CallMetadata::new("sent", 1);
         assert!(metadata.degraded.is_empty() && metadata.ignored_args.is_empty());
         let notes = |metadata: &mut CallMetadata, body: &str| {
-            metadata.record_notes(body.as_bytes());
+            metadata.record_notes("knowledge.list", body.as_bytes());
             (metadata.degraded.clone(), metadata.ignored_args.clone())
         };
         let text = |items: &[&str]| -> Vec<String> {

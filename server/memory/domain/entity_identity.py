@@ -16,9 +16,9 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import lru_cache
 from typing import Final, Literal
 
+from server.core.ttl_cache import memo
 from server.memory.domain.graph_quality import (
     entity_spellings,
     fold_case,
@@ -443,7 +443,7 @@ def _alike(text: str) -> str:
     return _ALIKE.sub(" ", fold_case(text))
 
 
-@lru_cache(maxsize=NAMES_KEPT)
+@memo(maxsize=NAMES_KEPT)
 def _named(name: str) -> re.Pattern[str] | None:
     """`name`'s spellings (`entity_spellings`, else the name itself), case-folded and
     separators alike, as one pattern matched at word boundaries; None when none is left."""

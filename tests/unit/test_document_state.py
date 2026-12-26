@@ -99,7 +99,7 @@ async def test_unread_copy_stamps_fail_the_read_of_a_copy_address(
 ) -> None:
     """Fails when stamps that cannot be read answer a copy address as one that holds
     nothing, which a caller reads as a deleted document, or when addresses that are no
-    copy's read the stamps or fail with them."""
+    copy's fail with them."""
     store = _Store(monkeypatch, unread=True)
     with pytest.raises(copy_freshness.StampsUnread):
         await document_state.head_states(ORG, NS, ["kb/live.md", SERVED_COPY])
@@ -110,7 +110,8 @@ async def test_unread_copy_stamps_fail_the_read_of_a_copy_address(
     assert await document_state.head_states(ORG, NS, ["kb/live.md", "kb/absent.md"]) == {
         "kb/live.md": HeadState(20, SHA, False)
     }
-    assert plain.stamp_reads == 0
+    # The withheld sources are read once: a native source can hold any address.
+    assert plain.stamp_reads == 1
 
 
 async def test_the_addresses_are_read_in_lists_and_a_failed_list_fails_the_read(

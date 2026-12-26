@@ -3,7 +3,8 @@ a pass before an entry whose last run would not fit the time the pass has left, 
 entry runs once a sweep of the others; the sweep's seconds are a gauge. The code entry and
 ingest leases last three write timeouts, 180 s at least, and in Postgres mode the leader's
 tier and ingest passes hold each entry's lease and fence their writes by it;
-ClickHouse-only takes none."""
+ClickHouse-only takes none. A worker's cursor delete enters the housekeeping path for
+settled work."""
 
 from __future__ import annotations
 
@@ -16,16 +17,18 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 import server.core.ch as ch_mod
+from server.code.app import memory_links
 from server.code.app.index import compiler_tier, entry_lock
 from server.code.app.index import ingest_pass as ingest_worker
 from server.code.app.index import pass_budget as ingest_budget
 from server.code.app.index import pass_stream as ingest_stream
 from server.code.app.index import tier_health as tier_health_app
 from server.code.domain.index import tier_health
+from server.code.store.index import base as code_store_base
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import build_row
 from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
-from server.core import leases
+from server.core import governance_journal, leases
 from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
@@ -715,3 +718,38 @@ async def test_a_client_retry_sent_after_the_lease_is_lost_never_reaches_the_ser
         await _WRITES[write](CodeRepoBase(client))
     writes = [sql for sql in fake.sent if sql == "insert" or sql.startswith("DELETE")]
     assert len(writes) == 1
+
+
+# ---------------------------------------------------------------------------
+# a worker's cursor delete and the governance guard
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_workers_cursor_delete_enters_the_settled_work_path(
+    strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The state table holds content, so the guard refuses a delete outside a path. The
+    worker cursor helper enters `store.settled` for the rows it names, a worker's own
+    under org ''; the store's delete alone, which can name any state row, stays refused."""
+    monkeypatch.setattr(governance_journal, "_census", frozenset({"loom.code_index_state"}))
+
+    scopes: list[frozenset[str]] = []
+
+    class Client(_FakeCH):  # hands each statement to the guard, as `CHClient.execute` does
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            governance_journal.observe_statement(sql)
+            scopes.append(governance_journal.scope_tables())
+            await super().execute(sql, params)
+
+    ch = Client()
+    monkeypatch.setattr(code_store_base, "_default_client", lambda: ch)
+    await memory_links.delete_worker_cursors(["k"], namespace="worker_cursors")
+    [sql] = ch.executed
+    assert sql.startswith("DELETE FROM loom.code_index_state ")
+    # that path's tables and no wider scope
+    assert scopes == [governance_journal.REMOVAL_PATHS["store.settled"].tables]
+    assert governance_journal.scope_tables() == frozenset()
+    with pytest.raises(governance_journal.GovernanceBypass):
+        await CodeRepoBase(ch).delete_state_keys("o", "code-a", ["k"])
+    assert len(ch.executed) == 1

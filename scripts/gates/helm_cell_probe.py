@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from scripts.gates.helm_metadata_egress import CHART, EVERYTHING, REQUIRED, loom_pods, sets
+from scripts.gates.helm_metadata_egress import CHART, EVERYTHING, loom_pods, required, sets
 from scripts.gates.helm_postgres import CONFIGURED
 
 PORT_NAME = "cell-probe"
@@ -33,7 +33,7 @@ INGRESS = (
 
 def _template(*args: str, release: str = "loom") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["helm", "template", release, str(CHART), *sets(*REQUIRED), *args],
+        ["helm", "template", release, str(CHART), *required(*args), *args],
         capture_output=True,
         text=True,
         timeout=30,
@@ -393,7 +393,8 @@ def main() -> None:
         ("LOOM_EMBEDDING_BASE_URL", "embedding.*"),
         ("LOOM_EMBEDDING_SEND_DIMENSIONS", "embedding.*"),
         ("LOOM_JWT_SECRET", "secrets.jwtSecret"),
-        ("LOOM_JWT_SECRET_PREVIOUS", "secrets.jwtSecretPrevious"),
+        ("LOOM_SEALING_SECRET", "secrets.sealingSecret"),
+        ("LOOM_SEALING_SECRET_PREVIOUS", "secrets.sealingSecretPrevious"),
     ):
         for source in ("env", "extraEnv", "secrets.extra", "settingsFile"):
             check_existing_embedding_and_root_names_keep_their_config_route_refusal(

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 export interface LastPageFocusOptions {
   /** A Load more read is in flight. */
@@ -16,7 +16,8 @@ export interface LastPageFocusOptions {
  * (`ui/BusyButton` keeps it through the read). Call the returned `mark` with the names
  * shown before the read; once it ends with no page left, focus that fell to the page goes
  * to the first row the page added, else the last row shown, else `fallback`. Only the
- * render where the read ends moves focus.
+ * render where the read ends moves focus. `mark` is the same function on every render, so
+ * a memoised callback can call it.
  */
 export function useLastPageFocus({
   loading,
@@ -35,7 +36,7 @@ export function useLastPageFocus({
     const target = all.find(([name]) => !had.has(name))?.[1] ?? all[all.length - 1]?.[1] ?? fallback();
     target?.focus();
   });
-  return (shown) => {
+  return useCallback((shown: Iterable<string>) => {
     before.current = new Set(shown);
-  };
+  }, []);
 }

@@ -135,7 +135,13 @@ class _Writer:
                 # A pinned key refuses a write that does not pin.
                 value = f"{key} changed by the user at step {step}"
                 out = await handle_memory_set(
-                    MemorySetInput(**ident, session_id=session, memory_key=key, value=value)
+                    MemorySetInput(
+                        **ident,
+                        session_id=session,
+                        memory_key=key,
+                        value=value,
+                        wait_for_verdict=True,
+                    )
                 )
                 self.wrote(key, session, out.version, ("value", value, False))
             elif op == "pin" and head is not None and head["tombstoned_at"] is None:
@@ -462,10 +468,10 @@ async def test_the_resolver_keeps_its_invariants_under_concurrent_writes(
             values=(f"Earlier {old} fact", f"Current {new} fact"),
         )
     # Another user's row, and another tenant's, right next to the first pair.
-    await _set(org, "s9", "office_u2", _SECRET, user="u2")
+    await _set(org, "s9", "office_u2", _SECRET, user="u2", wait_for_verdict=True)
     await _place(ch, org, "s9", "office_u2", _vec((100, 1.0), (101, 0.01)), owed=False, user="u2")
     other = unique_org("resolver-other")
-    await _set(other, "s1", "office_city", _SECRET)
+    await _set(other, "s1", "office_city", _SECRET, wait_for_verdict=True)
     await _place(ch, other, "s1", "office_city", _vec((100, 1.0)), owed=True)
 
     resolving = asyncio.create_task(run_pass())

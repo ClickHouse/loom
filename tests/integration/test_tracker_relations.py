@@ -1,6 +1,6 @@
 """Tracker reads take relation names from the namespace's relation registry: a view that
 writes the documented name and one that writes a registered alias serve the same edges
-under the name, a retired relation's stored edges stay served, one namespace's
+under the name, a hidden seed relation's stored edges stay served, one namespace's
 registration leaves another's answers alone, and a caller of one namespace reads none of
 another's record."""
 
@@ -93,7 +93,9 @@ async def _backports(org: str, namespace: str) -> dict[int, list[int]]:
 
 async def test_edges_read_under_the_namespace_relation_registry(record: TrackerContractDb) -> None:
     from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
+    from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
     from server.identity.app.namespace_ontology import handle_namespace_register_ontology
+    from server.identity.app.ontology_inherited import handle_namespace_set_inherited_ontology
     from server.tracker.app.facts import tracker_facts_for_numbers
     from server.tracker.app.source import tracker_source
     from server.tracker.domain.contract import REL_BACKPORT_OF
@@ -126,10 +128,11 @@ async def test_edges_read_under_the_namespace_relation_registry(record: TrackerC
     assert await _backports(org, t2) == {300: [200], 310: []}
     assert await _backports(org, t1) == {300: [200], 310: [210]}
 
-    # a retired relation keeps its spellings, so its stored edges stay served
-    await handle_namespace_register_ontology(
-        NamespaceRegisterOntologyInput(
-            org=org, namespace=t1, kind="relation_verb", name=REL_BACKPORT_OF, status="tombstoned"
+    # a seed relation is hidden, never retired, and keeps its spellings, so its stored
+    # edges stay served
+    await handle_namespace_set_inherited_ontology(
+        NamespaceSetInheritedOntologyInput(
+            org=org, namespace=t1, kind="relation_verb", name=REL_BACKPORT_OF, action="hide"
         )
     )
     assert await _backports(org, t1) == {300: [200], 310: [210]}

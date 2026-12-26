@@ -39,13 +39,14 @@ Report what in a namespace needs a person and what its sessions start with.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin', 'opinions', 'budget', 'stewardship', 'drafts']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of them. |
 | `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20); the `opinions` section returns that many opinions and that many withheld entries. |
 | `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion or a withheld one, whatever `limit` is. |
 | `candidate_ids` | `list[str]` | *(computed)* | The review candidates the `drafts` section lists, at most 100: those of them that are drafted answers waiting for review. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -58,7 +59,7 @@ Report what in a namespace needs a person and what its sessions start with.
 | `mirrored_source` | `bool` | Whether the namespace has an active mirrored document source, or the registration could not be read. |
 | `mirrored_source_note` | `str` | Which searches count in a namespace with a mirrored source, in words every surface prints as sent; "" when `mirrored_source` is false. |
 | `proposals` | `CuratorProposals \| None` | The proposal queue in counts: how many wait, how long the oldest has waited, and how many were filed and decided in the last 7 days. |
-| `flagged` | `CuratorFlagged \| None` | Accepted facts with an open `incorrect` or `outdated` report, most open reports first, then those with a harm report, most reports first, then those that runs graded `fail` relied on, most failed runs first. |
+| `flagged` | `CuratorFlagged \| None` | Accepted facts with an open `incorrect` or `outdated` report, most open reports first, then those with a harm report, most reports first, then those that runs graded `fail` used, most failed runs first. |
 | `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first, then those whose cited document changed or is gone, newest write first. |
 | `primer` | `CuratorPrimer \| None` | The tokens the guide and the pinned facts spend of the startup context's budgets. |
 | `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, or to at least 3 readers in them: most days first, then most readers. |

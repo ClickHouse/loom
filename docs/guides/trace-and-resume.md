@@ -172,8 +172,8 @@ state to its plane.
 ## Trace what the run did
 
 - `run.begin` / `run.complete` record the run itself: its goal, status, the memories it
-  relied on (`memories_used`) and a reflection. `run.get` returns the run with the keys it
-  recalled, the memories it wrote, its turns and cost ([runs](../features/runs.md)).
+  used (`memories_used`) and a reflection. `run.get` returns the run with the keys it
+  was served, the memories it wrote, its turns and cost ([runs](../features/runs.md)).
 - Memories the run wrote carry its `run_id`; `memory.search(run_id=...)` narrows to them.
 - `conversation.create` and `conversation.append` take a `run_id`, so the run's transcript
   is bound to it ([conversations and sessions](../features/conversations-and-sessions.md)).

@@ -27,6 +27,9 @@ mod network;
 #[path = "call_options/mod.rs"]
 mod call_options;
 
+#[path = "cursor_pages/mod.rs"]
+mod cursor_pages;
+
 #[path = "first_phase/mod.rs"]
 mod first_phase;
 
@@ -1097,6 +1100,34 @@ async fn an_older_server_that_dropped_a_sent_field_is_not_applied() {
         (fields, stored),
         (vec!["expected_revision".to_owned()], true)
     );
+}
+
+#[tokio::test]
+async fn an_audience_an_older_server_ignored_is_not_applied_and_its_echo_returns() {
+    use clickhouse_loom::CallOptions;
+    let asked = json!({"query": "renewal", "audience": "group:g"});
+    // A build before audiences names the field in `ignored_args` and echoes none.
+    let older = json!({"results": [], "ignored_args": ["audience"]});
+    let server = Server::new(vec![response(200, &older, "")]);
+    let failure = server
+        .client()
+        .call::<Value>("search.query", &asked, CallOptions::default())
+        .await
+        .unwrap_err();
+    let Error::NotApplied { fields, stored, .. } = failure.error else {
+        panic!("{}", failure.error);
+    };
+    assert_eq!((fields, stored), (vec!["audience".to_owned()], false));
+    server.request().await;
+
+    let echoed = json!({"results": [], "audience": "group:g"});
+    let server = Server::new(vec![response(200, &echoed, "")]);
+    let served = server
+        .client()
+        .call::<Value>("search.query", &asked, CallOptions::default())
+        .await
+        .unwrap_or_else(|failure| panic!("{failure}"));
+    assert_eq!(served.data, echoed);
 }
 
 #[tokio::test]

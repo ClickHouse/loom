@@ -1,0 +1,62 @@
+{
+  "org": "acme",
+  "namespace": "eng",
+  "records": [
+    {
+      "kind": "person",
+      "origin": "stream:chat",
+      "key": "u-chat-ada",
+      "names": ["Ada Lovelace"],
+      "match_values": { "email": ["ada@example.com"] }
+    },
+    {
+      "kind": "person",
+      "origin": "stream:code-host",
+      "key": "ada-l",
+      "names": ["Ada L."],
+      "match_values": { "email": [" Ada@Example.com "], "code_login": ["ada-l"] }
+    },
+    {
+      "kind": "person",
+      "origin": "stream:chat",
+      "key": "u-chat-build-1",
+      "names": ["Build Bot"],
+      "match_values": { "code_login": ["build-bot"] }
+    },
+    {
+      "kind": "person",
+      "origin": "stream:chat",
+      "key": "u-chat-build-2",
+      "names": ["Build Bot"],
+      "match_values": { "code_login": ["build-bot"] }
+    },
+    {
+      "kind": "person",
+      "origin": "stream:chat",
+      "key": "u-chat-sam",
+      "names": ["Sam Rivera"]
+    },
+    {
+      "kind": "person",
+      "origin": "stream:code-host",
+      "key": "sam-r",
+      "names": ["Sam Rivera"]
+    },
+    {
+      "kind": "instance",
+      "origin": "catalog:inventory/instances",
+      "key": "web-1.eu",
+      "names": ["web-1"],
+      "match_values": { "hostname": ["web-1"] },
+      "attributes": { "partition": "eu", "region": "eu-west" }
+    },
+    {
+      "kind": "instance",
+      "origin": "catalog:inventory/instances",
+      "key": "web-1.us",
+      "names": ["web-1"],
+      "match_values": { "hostname": ["web-1"] },
+      "attributes": { "partition": "us", "region": "us-east" }
+    }
+  ]
+}

@@ -114,7 +114,7 @@ def read_settings_file(path: str, fields: set[str]) -> dict[str, Any]:
     try:
         with open(path, encoding="utf-8") as f:
             doc = _load_yaml(f)
-    except (OSError, yaml.YAMLError) as e:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
         raise SettingsFileError(f"{path}: not readable YAML ({e})") from e
     if not isinstance(doc, dict):
         raise SettingsFileError(f"{path}: expected a mapping with `version` and `settings`")

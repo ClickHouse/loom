@@ -17,10 +17,10 @@ from typing import Any
 
 from server.assistant.api.models import AssistantFeedbackSubmitInput, AssistantFeedbackSubmitOutput
 from server.assistant.app import answer_judge, runtime
-from server.assistant.domain.feedback import AnswerRecord, CitedItem, LabelerKind, audience_admits
+from server.assistant.domain.feedback import AnswerRecord, LabelerKind, audience_admits
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
-from server.auth.context import current_auth
+from server.auth.context import current_auth, process_caller
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind
 from server.core import ch, request_work
@@ -48,7 +48,7 @@ class Labeler:
     key: str
     kind: LabelerKind
     user_id: str  # the folded person; '-' for automation
-    actor: str  # the credential's principal, kind:subject from the token
+    actor: str  # the credential's principal, kind:subject as `writer_actor` gives it
 
 
 def _person_of(auth: AuthInfo) -> str:
@@ -66,12 +66,13 @@ def _person_of(auth: AuthInfo) -> str:
 
 async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
     """Who labels, from the credential alone (never the body). A directory that ties the
-    token to two accounts refuses the subject (403 `subject_refused`), and one that cannot
-    be read refuses (503), as a knowledge report's reporter does: a label is never stored
-    under a spelling that stops matching once it folds. The actor is `auth`'s principal,
-    not the ambient token's, so the auth-off single user's answers and labels name the
-    same actor on every route."""
-    actor = actor_for(auth.subject, is_service_account=auth.is_service_account)
+    token to two accounts refuses (403), and one that cannot be read refuses (503), as a
+    knowledge report's reporter does: a label is never stored under a spelling that stops
+    matching once it folds. The actor is `auth`'s principal as `writer_actor` gives it, a
+    delegation token's a process (`process_caller`), so no check takes a bot for the person
+    it labels for. It is read from `auth`, not the ambient token, so the auth-off single
+    user's answers and labels name the same actor on every route."""
+    actor = actor_for(auth.subject, is_service_account=process_caller(auth))
     person = _person_of(auth)
     if person:
         try:
@@ -79,8 +80,7 @@ async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
         except PersonUnresolved as e:
             if e.tied:
                 raise AuthInsufficientError(
-                    "the directory ties the token to two accounts; a label needs one person",
-                    reason="subject_refused",
+                    "the directory ties the token to two accounts; a label needs one person"
                 ) from e
             raise BackendUnavailableError("the directory could not be read; retry") from e
     if person:
@@ -98,16 +98,6 @@ async def asker_of(auth: AuthInfo, org: str) -> Labeler | None:
         return None
 
 
-def _cited(value: Any) -> CitedItem:
-    """One stored citation tuple, by position, as a `CitedItem`."""
-    kind, namespace, key, version, chunk, verified, doc_id = (
-        value.values() if isinstance(value, dict) else value
-    )
-    return CitedItem(
-        kind, str(namespace), str(key), int(version), int(chunk), bool(verified), str(doc_id)
-    )
-
-
 def _record(org: str, row: dict[str, Any]) -> AnswerRecord:
     return AnswerRecord(
         org=org,
@@ -116,7 +106,6 @@ def _record(org: str, row: dict[str, Any]) -> AnswerRecord:
         answered_at=row["answered_at"],
         answer_sha256=str(row["answer_sha256"]),
         namespaces_read=tuple(str(n) for n in row["namespaces_read"]),
-        citations=tuple(_cited(c) for c in row["citations"]),
         audience=str(row["audience"]),
         user_id=str(row["user_id"]),
         actor=str(row["actor"]),
@@ -150,16 +139,18 @@ async def readable_answer(
     """The run's answer record when the caller may label it: they asked it (by the token's
     principal, or as the same person with any token), they are in its audience, or they
     read its home namespace and every namespace it read as a viewer now. None otherwise,
-    and for a missing run, alike. A refusal that an unread audience or a gate that cannot
-    verify the caller may have caused marks the request the server's
-    (`authz.row_in_scope`)."""
+    and for a missing run, alike. The asker and audience paths need no role on the home
+    namespace now: both facts come from the stored row, so a run id cannot be probed
+    through them (docs/architecture/assistant.md, "Answer feedback"). A refusal that an
+    unread audience or a gate that cannot verify the caller may have caused marks the
+    request the server's (`authz.row_in_scope`)."""
     row = await feedback_store.answer_by_run(
         org, run_id, retention=settings.answer_feedback_retention_days
     )
     if row is None:
         return None
     record = _record(org, row)
-    if labeler.actor and labeler.actor == record.actor:
+    if labeler.actor == record.actor:
         return _filed(record)
     if labeler.kind == "person" and labeler.user_id == record.user_id:
         return _filed(record)
@@ -177,8 +168,9 @@ async def readable_answer(
 async def handle_assistant_feedback_submit(
     input: AssistantFeedbackSubmitInput,
 ) -> AssistantFeedbackSubmitOutput:
-    """Store the caller's label on the run, in place of their earlier one. The note is
-    checked before any read, so a refused note costs no query."""
+    """Label an assistant answer's run: correct, partly_correct, wrong, unsure, or
+    retracted, replacing your earlier label. The note is checked before any read, so a
+    refused note costs no query."""
     auth = runtime.caller(current_auth(), input.org)
     note = input.note.strip()
     if input.label == "retracted" and note:

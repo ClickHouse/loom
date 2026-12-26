@@ -17,6 +17,7 @@ from server.core.repo_base import query_all_sliced
 from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import hit_date_key
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import (
     _build_where,
@@ -36,6 +37,7 @@ from server.memory.domain.search_types import (
     hit_sort_key,
     row_identity,
     row_key_of,
+    row_namespace,
 )
 from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
@@ -83,6 +85,7 @@ async def _recency_backfill(
             e.agent AS agent,
             e.user_id AS user_id,
             e.session_id AS session_id,
+            e.namespace AS namespace,
             e.version AS version,
             e.content_sha256 AS content_sha256,
             e.tags AS tags
@@ -119,6 +122,7 @@ async def _recency_backfill(
                 verified=bool(int(r.get("verified") or 0)),
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
+                row_namespace=row_namespace(r),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 tags=[str(t) for t in (r.get("tags") or []) if t],
@@ -139,15 +143,17 @@ def _is_set_chunk(h: Any) -> bool:
     )
 
 
-def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
+def _folded_fields(row: SearchHit, chunk: SearchHit, *, shared: bool) -> dict[str, Any]:
     """The fields a row takes when a chunk of its value folds onto it: one more folded
-    chunk and, when the chunk out-scored it, the chunk's score, distance and passage."""
+    chunk and, when the chunk out-scored it, the chunk's score, distance and passage, and
+    under shared scope, when the passage was copied, the stricter class of the two and the
+    probation flag (`_fold`)."""
     components = dict(row.score_components or {})
     components["folded_chunks"] = float(components.get("folded_chunks", 0.0)) + 1.0
     if float(chunk.rank_score or 0.0) <= float(row.rank_score or 0.0):
         return {"score_components": components}
     components["folded_lift"] = 1.0
-    return {
+    lifted = {
         "score_components": components,
         "rank_score": float(chunk.rank_score),
         "distance": min(float(row.distance), float(chunk.distance)),
@@ -155,18 +161,31 @@ def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
         # The passage is the chunk's: so is what the Postgres authority checks it by.
         "chunk": _chunk_of(chunk),
     }
+    # A chunk names only a copied class, '' for Loom's own text: the row keeps its own
+    # unless the passage was copied.
+    if shared and chunk.source_class:
+        lifted["source_class"] = copied_of(row.source_class, chunk.source_class)
+        lifted["repeats_unattested_external"] = bool(chunk.repeats_unattested_external) or (
+            row.source_class == "external" and not row.verified
+        )
+    return lifted
 
 
 class SetChunkRow(NamedTuple):
-    """The row a memory.set chunk was cut from, its vector's version and tags."""
+    """The row a memory.set chunk was cut from, its vector's version, tags, class and
+    whether an attestation binds its text."""
 
     identity: RowIdentity
     version: int
     tags: tuple[str, ...]
+    source_class: str
+    verified: bool
 
 
-# the key's promoted row: tags unknown, so alone it fails a hard tag filter
-_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, ())
+# the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class and
+# attestation unread, so a chunk made its hit keeps the chunk's (`_fold`), the wire hit
+# naming a chunk of Loom's own text (`""`) `imported` (`provenance.fenced_class`)
+_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, (), "", False)
 
 
 class ChunkId(NamedTuple):
@@ -188,7 +207,7 @@ def fold_set_chunks(hits: list[SearchHit], rows: Mapping[ChunkId, SetChunkRow]) 
         cid = _chunk_id(h)
         return rows.get(cid) if cid is not None else None
 
-    return _fold(hits, named, _row_place)
+    return _fold(hits, named, _row_place, shared=False)
 
 
 def _row_place(who: RowIdentity | None, key: str) -> tuple[str, ...]:
@@ -197,19 +216,31 @@ def _row_place(who: RowIdentity | None, key: str) -> tuple[str, ...]:
 
 
 def fold_shared_set_chunks(hits: list[SearchHit]) -> list[SearchHit]:
-    """Under shared scope, where the writer's private row is never served, a chunk folds onto
+    """Under shared scope, where the writer's own row is never served, a chunk folds onto
     a pooled fact of its key, or becomes the hit of the key's promoted row."""
-    return _fold(hits, lambda h: _SHARED_SET_CHUNK_ROW, lambda who, key: (key,))
+    return _fold(hits, lambda h: _SHARED_SET_CHUNK_ROW, lambda who, key: (key,), shared=True)
 
 
 def _fold(
     hits: list[SearchHit],
     named: Callable[[SearchHit], SetChunkRow | None],
     place: Callable[[RowIdentity | None, str], tuple[str, ...]],
+    *,
+    shared: bool,
 ) -> list[SearchHit]:
     """Fold each set chunk onto the pooled hit of the row `named` gives it, or add it as
     that row's hit (a chunk `named` gives none is dropped). `place` keys a row, pooled or
-    named, by its identity and key, so a chunk meets its pooled row."""
+    named, by its identity and key, so a chunk meets its pooled row.
+
+    Under shared scope the chunk may be another writer's, cut from a copied value at the
+    same key, and the key's promoted row is not read: a copied passage lifts the stricter
+    class of the two onto the row it folds onto, which is held when the chunk's key holds
+    an `external` row nobody attested or the row is one (`_folded_fields`), and a chunk
+    made its row's hit keeps its own class and flag. Under private scope the chunk is cut
+    from the current value of the row `named` gives (`_set_chunk_rows`), which that row's
+    class and attestation already describe, where the chunk's are read over every writer's
+    rows at the key: the row it folds onto keeps its own, and a chunk made its row's hit
+    takes them."""
     if not hits or not any(_is_set_chunk(h) for h in hits):
         return hits
     out = [h for h in hits if not _is_set_chunk(h)]
@@ -223,7 +254,7 @@ def _fold(
         target = place(row.identity, str(h.parent_memory_key))
         if target in at:
             parent = out[at[target]]
-            out[at[target]] = replace(parent, **_folded_fields(parent, h))
+            out[at[target]] = replace(parent, **_folded_fields(parent, h, shared=shared))
             continue
         index = _chunk_index(h)
         _, _, session = row.identity
@@ -246,6 +277,13 @@ def _fold(
                 "folded_lift": 1.0,
             },
         )
+        if not shared:
+            converted = replace(
+                converted,
+                source_class=row.source_class,
+                verified=row.verified,
+                repeats_unattested_external=None,
+            )
         at[target] = len(out)
         out.append(converted)
     out.sort(key=hit_sort_key)
@@ -295,7 +333,9 @@ async def _set_chunk_rows(
             f"""
             SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                    e.memory_key AS memory_key, max(e.version) AS version,
-                   argMax(e.tags, e.version) AS tags
+                   argMax(e.tags, e.version) AS tags,
+                   argMax(e.source_class, e.version) AS source_class,
+                   argMax(e.verified, e.version) AS verified
             FROM loom.memory_embeddings AS e FINAL
             WHERE e.org = {{org:String}}
               AND {names}
@@ -334,7 +374,16 @@ async def _set_chunk_rows(
         for c in by_writer.get((row.agent, row.user_id, row.memory_key), []):
             if (c.chunk_index, c.sha) in cuts:
                 identity = (row.agent, row.user_id, row.session_id)
-                out.setdefault(c, SetChunkRow(identity, int(r["version"]), tuple(r["tags"])))
+                out.setdefault(
+                    c,
+                    SetChunkRow(
+                        identity,
+                        int(r["version"]),
+                        tuple(r["tags"]),
+                        str(r.get("source_class") or ""),
+                        bool(int(r.get("verified") or 0)),
+                    ),
+                )
     return out
 
 

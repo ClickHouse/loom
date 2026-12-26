@@ -17,6 +17,7 @@ from server.core import ttl_cache
 from server.core.errors import CLASS_BY_CODE, ModelCallRefused, ModelEndpointInsecure
 from server.llm import customer
 from server.llm import endpoint_posture as ep
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.posture_world import (
@@ -167,9 +168,10 @@ async def test_a_knowledge_rerank_is_judged_by_the_namespace_storing_each_hit(re
 
     mirrored = [knowledge_hit("open"), knowledge_hit("open", stored_in=ep.naming.new_mirror_name())]
     with customer.for_org(ORG, namespace="open"):
-        assert await _rerank("lab", "q", mirrored, 2) == (mirrored, 0)
+        hits, reranked, leg, called = await _rerank("lab", "q", mirrored, 2, org=ORG)
+        assert (hits, reranked, leg.reason, called) == (mirrored, [], "unavailable", False)
         assert reranker == []
-        await _rerank("lab", "q", [knowledge_hit("open"), knowledge_hit("open")], 2)
+        await _rerank("lab", "q", [knowledge_hit("open"), knowledge_hit("open")], 2, org=ORG)
     assert len(reranker) == 1  # only the request's own namespace's text went
 
 
@@ -244,10 +246,12 @@ async def test_a_code_search_rerank_is_judged_by_the_namespace_of_each_unit(rera
 
     units = [code_unit("a", "open"), code_unit("b", "secret")]
     with customer.for_org(ORG, namespace="open"):
-        ranked, ordered = await _rerank_stage(("lab", 50, 300, None), "q", units, {}, result())
+        ranked, ordered = await _rerank_stage(
+            ("lab", 50, 300, None), "q", units, {}, result(), org=ORG
+        )
         assert (ranked, ordered) == (units, frozenset()) and reranker == []
         mine = [code_unit("a"), code_unit("b")]
-        await _rerank_stage(("lab", 50, 300, None), "q", mine, {}, result())
+        await _rerank_stage(("lab", 50, 300, None), "q", mine, {}, result(), org=ORG)
     assert len(reranker) == 1
 
 
@@ -264,10 +268,12 @@ async def test_a_code_search_pick_is_judged_by_the_namespace_of_each_unit_it_sen
     plan = ("builtin:pick", rerank._PICK_POOL, 0, WireLLM(sent, '{"confidence": "low"}'))
     with customer.for_org(ORG, namespace="open"):
         units = [*head, same_lines, code_unit("last", "secret")]
-        ranked, ordered = await rerank._rerank_stage(plan, "a crash report", units, {}, result())
+        ranked, ordered = await rerank._rerank_stage(
+            plan, "a crash report", units, {}, result(), org=ORG
+        )
         assert (ranked, ordered, sent) == (units, frozenset(), [])  # held unsent: order kept
         units = [*head, same_lines, code_unit("last")]
-        await rerank._rerank_stage(plan, "a crash report", units, {}, result())
+        await rerank._rerank_stage(plan, "a crash report", units, {}, result(), org=ORG)
     assert len(sent) == 1
 
 
@@ -293,6 +299,7 @@ async def test_a_code_search_cause_is_judged_by_the_namespace_of_each_pick(sent)
 async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
     sent, monkeypatch
 ) -> None:
+    """Held, the answer is the cited evidence's abstain, as for a failed synthesis."""
     from server.code.app import answers
 
     async def no_memory(question: str, asking_org: str) -> answers.MemoryContext:
@@ -302,22 +309,28 @@ async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
         excerpt = answers.MemoryExcerpt("why", "the reason", "why")
         return answers.MemoryContext(org=ORG, namespace="secret", items=(excerpt,))
 
-    async def answer(units: list[object]) -> object:
+    async def answer(units: list[object]) -> tuple[str, list[str]]:
+        """The answer's abstain reason and the notes it took, each cut before a hold's
+        text: a note with another cause shows whole."""
         ctx = SimpleNamespace(repo=None, org="beta", ns="open", question="q", model="m")
         retrieval = SimpleNamespace(units=units, history={}, history_as_caller=False)
-        return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
+        with degradations.unit():
+            answered = await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
+            notes = degradations.current()
+        return answered.abstain_reason, [n.split(" (MODEL_ENDPOINT_INSECURE: ")[0] for n in notes]
+
+    # the cited evidence's abstain, noted with the hold as its cause
+    held = ("synthesis_unavailable", ["llm: synthesis_skipped"])
 
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
     # The code org is beta: `secret` is restricted only in acme, the bound memory's org.
     with customer.for_org("beta", namespace="open"):
-        with pytest.raises(ModelEndpointInsecure):
-            await answer([code_unit("a"), code_unit("b", MIRROR)])
+        assert await answer([code_unit("a"), code_unit("b", MIRROR)]) == held
         monkeypatch.setattr(answers, "_inject_memory_context", bound_memory)
-        with pytest.raises(ModelEndpointInsecure):
-            await answer([code_unit("a")])
+        assert await answer([code_unit("a")]) == held
         assert sent == []
         monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
-        await answer([code_unit("a"), code_unit("b", "secret")])
+        assert await answer([code_unit("a"), code_unit("b", "secret")]) == ("", [])
     assert len(sent) == 1
 
 
@@ -559,7 +572,7 @@ async def test_a_held_tracker_judge_leaves_the_fit_verdict(sent, monkeypatch) ->
     from server.tracker.app import dupcheck_answer
 
     monkeypatch.setattr(settings, "tracker_dupcheck_judge_enabled", True)
-    monkeypatch.setattr(dupcheck_answer, "reads_llm_free", lambda: False)
+    monkeypatch.setattr(dupcheck_answer, "no_llm_call", lambda: False)
     monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda m: WireLLM(sent, "{}"))
 
     class _Tracker:

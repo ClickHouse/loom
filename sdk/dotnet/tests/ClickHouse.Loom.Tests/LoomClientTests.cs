@@ -192,6 +192,74 @@ public class LoomClientTests
     }
 
     [Fact]
+    public async Task APrivateSaveStoredForEveryoneThrowsWithTheAnswer()
+    {
+        // An older build stores the text in the team's namespace and names the field in ignored_args.
+        _stub.Answer(200, """{"memory_id":"m-1","namespace":"team","memory_key":"vpn","merged_into_key":"","ignored_args":["private"]}""");
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().SetAsync(
+            "vpn", "The tests need it.", new Dictionary<string, object?> { ["private"] = true }));
+        Assert.Equal(LoomClient.PrivateNotKept, e.Code);
+        Assert.Equal(
+            "memory.set: not kept private: the text is in the namespace 'team' under 'vpn', for everyone who reads it. "
+                + "Delete it there or tell the person",
+            e.Message);
+        Assert.Equal("dependency", e.Category);
+        Assert.False(e.Retryable);
+        Assert.Equal("m-1", e.Detail.GetProperty("memory_id").GetString());
+        Assert.True(_stub.Seen.Single().Body.GetProperty("private").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("memory.set")]
+    [InlineData("memory.pin")]
+    public async Task APrivateSaveThroughTheGenericCallIsChecked(string op)
+    {
+        // The merge's key wins, and an answer without a namespace is about the request's.
+        _stub.Answer(200, """{"memory_key":"vpn","merged_into_key":"net","private":false}""");
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().CallAsync(
+            op, new Dictionary<string, object?> { ["memory_key"] = "vpn", ["value"] = "x", ["private"] = true }));
+        Assert.Equal(LoomClient.PrivateNotKept, e.Code);
+        Assert.Equal(
+            $"{op}: not kept private: the text is in the namespace 'local' under 'net', for everyone who reads it. "
+                + "Delete it there or tell the person",
+            e.Message);
+        Assert.Single(_stub.Seen);
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("Yes")]
+    [InlineData("1")]
+    [InlineData(1)]
+    public async Task AFlagTheServerReadsAsTrueCountsAsTrue(object yes)
+    {
+        _stub.Answer(200, """{"memory_id":"m-1","namespace":"team"}""");
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().SetAsync(
+            "vpn", "x", new Dictionary<string, object?> { ["private"] = yes }));
+        Assert.Equal(LoomClient.PrivateNotKept, e.Code);
+
+        var dryRun = new Dictionary<string, object?> { ["private"] = true, ["dry_run"] = yes };
+        Assert.Equal("m-1", (await Client().SetAsync("vpn", "x", dryRun)).MemoryId);
+    }
+
+    [Fact]
+    public async Task ASaveThatIsPrivateOrDidNotAskToBeIsReturned()
+    {
+        _stub.Answer(200, """{"memory_id":"m-1","namespace":"personal-ann","private":true}""");
+        Assert.Equal("m-1", (await Client().SetAsync("vpn", "x", new Dictionary<string, object?> { ["private"] = true })).MemoryId);
+
+        _stub.Answer(200, """{"memory_id":"m-2","namespace":"local"}""");
+        Assert.Equal("m-2", (await Client().SetAsync("vpn", "x")).MemoryId);
+        foreach (var no in new object[] { false, "false", 0 })
+        {
+            Assert.Equal("m-2", (await Client().SetAsync("vpn", "x", new Dictionary<string, object?> { ["private"] = no })).MemoryId);
+        }
+        // A dry run stored nothing.
+        var dryRun = new Dictionary<string, object?> { ["private"] = true, ["dry_run"] = true };
+        Assert.Equal("m-2", (await Client().SetAsync("vpn", "x", dryRun)).MemoryId);
+    }
+
+    [Fact]
     public async Task SearchSendsQueryAndTopKAndReadsHitsInOrder()
     {
         _stub.Answer(200, """
@@ -488,19 +556,21 @@ public class LoomClientTests
     // call returned and the answer is `body`. Nothing is thrown.
     private static string Outcome<T>(Func<Task<T>> call, Func<T, JsonElement> raw, string body)
     {
-        try
+        var outcome = "not complete when the call returned";
+        var error = Record.Exception(() =>
         {
             var task = call();
-            if (!task.IsCompleted)
+            if (task.IsCompleted)
             {
-                return "not complete when the call returned";
+                outcome = raw(task.GetAwaiter().GetResult()).GetRawText() == body ? "read" : "another answer";
             }
-            return raw(task.GetAwaiter().GetResult()).GetRawText() == body ? "read" : "another answer";
-        }
-        catch (Exception e)
+        });
+        return error switch
         {
-            return e is LoomException failed ? $"{e.GetType().Name} {failed.Code}" : e.GetType().Name;
-        }
+            null => outcome,
+            LoomException failed => $"{failed.GetType().Name} {failed.Code}",
+            _ => error.GetType().Name,
+        };
     }
 
     // A type of the caller's: each holds the next in its one property.
@@ -713,7 +783,7 @@ public class LoomClientTests
     [Fact]
     public async Task ACallByNameGivesEachSharedOpNameVectorItsOutcome()
     {
-        var file = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "op_name_vectors.json"));
+        var file = await File.ReadAllTextAsync(Path.Join(AppContext.BaseDirectory, "op_name_vectors.json"));
         using var document = JsonDocument.Parse(file);
         var vectors = document.RootElement.GetProperty("vectors").EnumerateArray().ToList();
         var store = new RecordingStore();
@@ -777,15 +847,12 @@ public class LoomClientTests
             }
             return _stub.Seen.Count == before ? null : "was requested";
         }
-        try
+        var error = await Record.ExceptionAsync(() => pending);
+        if (_stub.Seen.Count != before)
         {
-            await pending;
+            return "was sent";
         }
-        catch (Exception e)
-        {
-            return _stub.Seen.Count == before ? $"failed in its task with {e.GetType().Name}" : "was sent";
-        }
-        return _stub.Seen.Count == before ? "returned a task" : "was sent";
+        return error is null ? "returned a task" : $"failed in its task with {error.GetType().Name}";
     }
 
     // A send that needed more stack than a small thread has would end the test process here.

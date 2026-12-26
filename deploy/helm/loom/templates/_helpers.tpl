@@ -168,7 +168,27 @@ emitted: an unquoted 12345 is a YAML integer, and Kubernetes wants a string. */}
 {{- /* Chart-owned settings, as env names.
 A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 {{- define "loom.guardedNames" -}}
-["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
+["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_SEALING_SECRET", "LOOM_SEALING_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
+{{- end -}}
+
+{{- /* The release whose post-upgrade reseal moves stored credentials under the sealing
+root, which this chart's release alone opens them under; install.sh's SEALING_RELEASE
+names the same one. */}}
+{{- define "loom.sealingRelease" -}}1.5.0{{- end -}}
+
+{{- /* What the sealing-check hook prints when a stored value does not open under the
+sealing root (its check exits 1). The hook cannot tell the release it upgrades from, so the
+step through loom.sealingRelease is named for a release older than it. No single quote: the
+hook's shell quotes it in them. */}}
+{{- define "loom.sealingRefusal" -}}
+{{- $release := include "loom.sealingRelease" . -}}
+This release opens stored credentials only under the sealing root, and the values above do not open under it. Enter again each value named above, or: from a release older than Loom {{ $release }}, upgrade to Loom {{ $release }} first with secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it again); from Loom {{ $release }} or later, set the root that sealed them as secrets.sealingSecretPrevious (or LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and its post-upgrade reseal moves them from, or run `loom secrets reseal` in a pod of the running release, which moves those it opens. Then upgrade again. Nothing was changed.
+{{- end -}}
+
+{{- /* What the sealing-check hook prints when its check could not run (any other exit): no
+sealing root, a key manager that did not answer, a store that did not answer. */}}
+{{- define "loom.sealingCheckNotRun" -}}
+The sealing check could not run: see its output above. Fix what it names, then upgrade again. Nothing was changed.
 {{- end -}}
 
 {{- /* "true" when cache.cloneMirrors is false. A release upgraded with --reuse-values
@@ -185,13 +205,13 @@ two differ. A JSON array. */}}
 ["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_JVM_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
 {{- end -}}
 
-{{- /* Where a setting the chart guards is set instead: the root secret and its previous
-value through secrets.* (or the existingSecret, which then holds them, unchecked by the
-chart), the embedding space through embedding.*. Takes (dict "key" <env or
+{{- /* Where a setting the chart guards is set instead: the signing root, the sealing root
+and its previous value through secrets.* (or the existingSecret, which then holds them,
+unchecked by the chart), the embedding space through embedding.*. Takes (dict "key" <env or
 settings-file name> "root" $). */}}
 {{- define "loom.guardedThrough" -}}
 {{- $key := upper .key | trimPrefix "LOOM_" -}}
-{{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "JWT_SECRET_PREVIOUS" "secrets.jwtSecretPrevious" -}}
+{{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "SEALING_SECRET" "secrets.sealingSecret" "SEALING_SECRET_PREVIOUS" "secrets.sealingSecretPrevious" -}}
 {{- if eq $key "CELL_PROBE_PORT" -}}cellProbe.port
 {{- else if not (hasKey $values $key) -}}embedding.*, which the chart guards
 {{- else if include "loom.existingSecret" .root -}}the Secret {{ include "loom.existingSecret" .root }} (secrets.existingSecret)
@@ -311,6 +331,17 @@ too, and an extraEnv entry, appended last, would also win over the web pods' ent
 {{- if hasKey $settingsFile "otel_service_name" }}
 {{- fail "set otel_service_name through otelServiceName, not settingsFile or settingsFileWithPostgres" }}
 {{- end }}
+{{- /* The configuration generation orders replicas' configurations: set anywhere else, it
+would not follow the release. */}}
+{{- $generationName := "LOOM_CONFIG_GENERATION" }}
+{{- if hasKey .Values.env $generationName }}{{ fail (printf "set %s through configGeneration, not env" $generationName) }}{{ end }}
+{{- if hasKey .Values.secrets.extra $generationName }}{{ fail (printf "set %s through configGeneration, not secrets.extra" $generationName) }}{{ end }}
+{{- range .Values.extraEnv }}
+{{- if eq .name $generationName }}{{ fail (printf "set %s through configGeneration, not extraEnv" $generationName) }}{{ end }}
+{{- end }}
+{{- if hasKey $settingsFile "config_generation" }}
+{{- fail "set config_generation through configGeneration, not settingsFile or settingsFileWithPostgres" }}
+{{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
 they need: set anywhere else, the probes would still use HTTP. */}}
 {{- $_ := include "loom.tls" . }}
@@ -347,6 +378,7 @@ LOOM_CODE_SHARD_GROUP_NAMESPACES: {{ include "loom.shardGroupNamespaces" . | quo
 {{- end }}
 LOOM_CELL_PROBE_PORT: {{ include "loom.cellProbePort" . | quote }}
 LOOM_PUBLIC_BASE_URL: {{ required "publicBaseUrl is required" .Values.publicBaseUrl | quote }}
+LOOM_CONFIG_GENERATION: {{ .Values.configGeneration | default (ternary .Release.Revision 0 (and .Values.configGenerationFromRevision .Release.IsUpgrade)) | quote }}
 {{- if not (hasKey .Values.env "LOOM_OAUTH_ISSUER") }}
 LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- end }}
@@ -882,7 +914,10 @@ root secret, so the pod template carries nothing to test a guess of any one
 key against; a root change itself rolls through the publish token. */}}
 {{- define "loom.secretChecksum" -}}
 {{- $s := .Values.secrets -}}
-{{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "previous" $s.jwtSecretPrevious "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
+{{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
+{{- /* Keyed only when set: a key manager's root, or the existing Secret, holds none. */}}
+{{- with $s.sealingSecret }}{{ $_ := set $keys "sealing" . }}{{ end -}}
+{{- with $s.sealingSecretPrevious }}{{ $_ := set $keys "sealingPrevious" . }}{{ end -}}
 {{- printf "%s\n%s" $s.jwtSecret ($keys | toJson) | sha256sum -}}
 {{- end }}
 
@@ -1146,6 +1181,13 @@ for the workers. */}}
 replicas. A group's env takes the code index's settings, the shard ones excepted. */ -}}
 {{- $group := .group | default dict -}}
 {{- $over := dict -}}
+{{- if and .faultProxy (include "loom.faultProxy" $) }}
+{{- /* ClickHouse through the pod's own sidecar, in plain HTTP on its loopback port; the
+sidecar opens TLS to the service. */}}
+{{- $_ := set $over "LOOM_CH_HOST" "127.0.0.1" }}
+{{- $_ := set $over "LOOM_CH_PORT" (toString $.Values.faultProxy.clickhousePort) }}
+{{- $_ := set $over "LOOM_CH_SECURE" "false" }}
+{{- end }}
 {{- if $group.name }}
 {{- $_ := set $over "LOOM_CODE_SHARD_GROUP" $group.name }}
 {{- range $k, $v := $group.env }}
@@ -1273,28 +1315,155 @@ replicas. A group's env takes the code index's settings, the shard ones excepted
 
 {{/* The bundled ClickHouse starts with the release: wait for it rather than
 crash-loop. An external ClickHouse is up already. */}}
-{{- define "loom.waitForDevClickhouse" -}}
+{{- define "loom.devClickhouseWait" -}}
 {{- if .Values.devClickhouse.enabled }}
+- name: wait-for-clickhouse
+  image: {{ include "loom.image" . }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  command:
+    - python
+    - -c
+    - |
+      import time, urllib.request
+      while True:
+          try:
+              urllib.request.urlopen("http://{{ include "loom.chHost" . }}:8123/ping", timeout=3)
+              break
+          except OSError:
+              time.sleep(2)
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { cpu: 100m, memory: 64Mi }
+  securityContext:
+    {{- toYaml .Values.securityContext | nindent 4 }}
+{{- end }}
+{{- end }}
+
+{{- define "loom.waitForDevClickhouse" -}}
+{{- with include "loom.devClickhouseWait" . }}
 initContainers:
-  - name: wait-for-clickhouse
-    image: {{ include "loom.image" . }}
-    imagePullPolicy: {{ .Values.image.pullPolicy }}
-    command:
-      - python
-      - -c
-      - |
-        import time, urllib.request
-        while True:
-            try:
-                urllib.request.urlopen("http://{{ include "loom.chHost" . }}:8123/ping", timeout=3)
-                break
-            except OSError:
-                time.sleep(2)
-    resources:
-      requests: { cpu: 10m, memory: 32Mi }
-      limits: { cpu: 100m, memory: 64Mi }
-    securityContext:
-      {{- toYaml .Values.securityContext | nindent 6 }}
+  {{- . | nindent 2 }}
+{{- end }}
+{{- end }}
+
+{{/* The init containers of a web or workers pod (`sidecars`): the wait for the bundled
+ClickHouse, then the fault proxy sidecars. */}}
+{{- define "loom.initContainers" -}}
+{{- $items := list -}}
+{{- with include "loom.devClickhouseWait" .root }}{{ $items = append $items . }}{{ end -}}
+{{- with include "loom.faultProxySidecars" .root }}{{ $items = append $items . }}{{ end -}}
+{{- if $items }}
+initContainers:
+{{- range $items }}
+  {{- . | trim | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* The faultProxy block, checked: "true" when on, "" when off. A release upgraded with
+--reuse-values from a chart without the block has none, so the values the block's defaults
+give are checked too. */}}
+{{- define "loom.faultProxy" -}}
+{{- $f := .Values.faultProxy | default dict -}}
+{{- if $f.enabled -}}
+{{- if not (dig "image" "repository" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.image.repository: the sidecar image deploy/fault-proxy/Dockerfile builds" }}{{ end -}}
+{{- if not (or (dig "image" "tag" "" $f) (dig "image" "digest" "" $f)) }}{{ fail "faultProxy.enabled needs faultProxy.image.tag or faultProxy.image.digest: the image built at the run's commit" }}{{ end -}}
+{{- if not $f.clickhousePort }}{{ fail "faultProxy.enabled needs faultProxy.clickhousePort: a --reuse-values upgrade from a chart without the block keeps none, so upgrade with --reset-then-reuse-values" }}{{ end -}}
+{{- if not $f.controlUrl }}{{ fail "faultProxy.enabled needs faultProxy.controlUrl: the gate's control endpoint the sidecars poll" }}{{ end -}}
+{{- if not (dig "tokenSecret" "name" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.tokenSecret.name: a sidecar starts only with the token" }}{{ end -}}
+{{- if not (dig "tokenSecret" "key" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.tokenSecret.key: a --reuse-values upgrade from a chart without the block keeps none, so upgrade with --reset-then-reuse-values" }}{{ end -}}
+{{- if not $f.gateServiceAccount }}{{ fail "faultProxy.enabled needs faultProxy.gateServiceAccount: the account the gate's Job runs as" }}{{ end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/* The fault proxy sidecars of a web or workers pod: native sidecars (restartPolicy
+Always) that start before Loom and leave a Job built from the pod template free to end.
+ClickHouse's always, Postgres's with postgres.host set. */}}
+{{- define "loom.faultProxySidecars" -}}
+{{- if include "loom.faultProxy" . }}
+{{- $f := .Values.faultProxy }}
+{{- $dev := .Values.devClickhouse.enabled }}
+{{- $pg := include "loom.postgres" . | fromYaml }}
+{{- $ch := printf "%s:%v" (include "loom.chHost" .) (ternary 8123 .Values.clickhouse.port $dev) }}
+{{- include "loom.faultProxySidecar" (dict "root" . "f" $f "group" "ch" "listen" $f.clickhousePort "upstream" $ch "tls" (ternary false .Values.clickhouse.secure $dev)) }}
+{{- if $pg.host }}
+{{- /* The hosts file maps the Postgres name to the pod itself: the sidecar asks DNS. */}}
+{{- include "loom.faultProxySidecar" (dict "root" . "f" $f "group" "pg" "listen" $pg.port "upstream" (printf "%s:%v" $pg.host $pg.port) "tls" false "resolver" "resolv.conf") }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "loom.faultProxySidecar" -}}
+{{- $ := .root }}
+{{- $f := .f }}
+- name: fault-proxy-{{ .group }}
+  {{- if $f.image.digest }}
+  image: {{ printf "%s@%s" $f.image.repository $f.image.digest }}
+  {{- else }}
+  image: {{ printf "%s:%s" $f.image.repository (toString $f.image.tag) }}
+  {{- end }}
+  imagePullPolicy: IfNotPresent
+  restartPolicy: Always
+  command: [python, -m, scripts.gates.fault_proxy_sidecar]
+  env:
+    - name: FAULT_PROXY_GROUP
+      value: {{ .group | quote }}
+    - name: FAULT_PROXY_LISTEN_PORT
+      value: {{ .listen | toString | quote }}
+    - name: FAULT_PROXY_UPSTREAM
+      value: {{ .upstream | quote }}
+    - name: FAULT_PROXY_TLS
+      value: {{ .tls | toString | quote }}
+    {{- with .resolver }}
+    - name: FAULT_PROXY_RESOLVER
+      value: {{ . | quote }}
+    {{- end }}
+    - name: FAULT_PROXY_POLL_URL
+      value: {{ $f.controlUrl | quote }}
+    - name: FAULT_PROXY_TOKEN_FILE
+      value: /etc/fault-proxy/token
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+  # Loom starts once the sidecar listens. It listens on loopback, which a tcpSocket probe
+  # (the pod's IP) does not reach.
+  startupProbe:
+    exec:
+      command: [python, -c, "import socket; socket.create_connection(('127.0.0.1', {{ .listen }}), 1)"]
+    periodSeconds: 1
+    failureThreshold: 60
+  resources:
+    {{- toYaml $f.resources | nindent 4 }}
+  securityContext:
+    {{- toYaml $.Values.securityContext | nindent 4 }}
+  volumeMounts:
+    - name: fault-proxy-token
+      mountPath: /etc/fault-proxy
+      readOnly: true
+{{- end }}
+
+{{/* With the sidecars, Loom dials Postgres under the provider's name at the pod itself,
+so the certificate check and SNI keep that name. */}}
+{{- define "loom.faultProxyHostAliases" -}}
+{{- $pg := include "loom.postgres" . | fromYaml -}}
+{{- if and (include "loom.faultProxy" .) $pg.host }}
+hostAliases:
+  - ip: 127.0.0.1
+    hostnames: [{{ $pg.host | quote }}]
+{{- end }}
+{{- end }}
+
+{{- define "loom.faultProxyVolume" -}}
+{{- if include "loom.faultProxy" . }}
+{{- $f := .Values.faultProxy }}
+- name: fault-proxy-token
+  secret:
+    secretName: {{ $f.tokenSecret.name | quote }}
+    items:
+      - key: {{ $f.tokenSecret.key | quote }}
+        path: token
 {{- end }}
 {{- end }}
 
@@ -1309,6 +1478,9 @@ automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
 enableServiceLinks: false
 {{- if not .Values.sandbox.hostUsers }}
 hostUsers: false
+# The pause container is PID 1 and reaps the `bwrap` each sandboxed job leaves; the server
+# would not, and a zombie keeps its user namespace.
+shareProcessNamespace: true
 {{- else if eq (dig "procMount" "" .Values.sandbox.securityContext) "Unmasked" }}
 {{- fail "sandbox.securityContext.procMount: Unmasked needs sandbox.hostUsers: false" }}
 {{- end }}

@@ -55,7 +55,7 @@ async def replicas(monkeypatch):
     async def fence(name, **kwargs):
         yield lambda value: None
 
-    monkeypatch.setattr(ch.clickhouse_connect, "get_async_client", connect)
+    monkeypatch.setattr(ch.remote_ch, "driver_client", connect)
     monkeypatch.setattr(ch, "guard_pending_schema", AsyncMock())
     monkeypatch.setattr(app, "fenced", fence)
     monkeypatch.setattr(app, "resealed", lambda *args: None)
@@ -103,7 +103,7 @@ async def test_old_public_observation_cannot_replace_acknowledged_private_revisi
         OWNER,
         TARGET,
         "items",
-        domain.Scan(0, {}, [], None),
+        domain.Scan(0, {}, [], None, True),
         app._Observation(7, False, NOW, ""),
     )
     assert published is False

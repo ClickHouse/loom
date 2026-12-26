@@ -484,7 +484,7 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
 
     from server.core import pg
     from server.core.ch import get_client
-    from server.memory.store import inserts, pg_memory, rows
+    from server.memory.store import pg_memory, pg_publish, rows
 
     assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
     wrote = await store.set(place, "mast", "the mast is thirty metres tall")
@@ -503,30 +503,37 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
 
         await eventually(landed, description="the first write's delivery published")
         from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+        from server.memory.domain.sealed_memory import key_sql
 
+        # A sealed head opens with its content key (`head_row`).
         stored = await conn.fetchrow(
-            f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row FROM loom.memory_current "
+            f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row, {key_sql('c')} AS content_key "
+            "FROM loom.memory_current c "
             "WHERE org = $1 AND namespace = $2 AND memory_key = 'mast'",
             store.org,
             place.namespace,
         )
         head = rows._hydrate(pg_memory.decode_head(dict(stored)))
         assert head.version == int(wrote["version"]), head
-        # A second revision, committed here and left unpublished.
+        # A second revision, committed here and left unpublished, under its writer's
+        # lease, which no lane takes before the hold below: a plain commit is due within
+        # 50 ms, and a lane could publish it first.
         behind = rows.build_memory_version_row(head, version=rows.version_over(head), pinned=1)
-        await inserts.insert_memory_versions([behind], publish_now=False)
+        await pg_publish.commit([behind], follow_ups=True)
+        # Only the writer's own lease is extended: a delivery a lane took fails the hold.
         lease = (
             "UPDATE loom.memory_deliveries SET {} WHERE org = $1 AND namespace = $2 "
-            "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_journal "
-            "WHERE org = $1 AND namespace = $2) RETURNING seq"
+            "AND NOT settled AND lease_token = $3 AND seq = (SELECT max(seq) "
+            "FROM loom.memory_journal WHERE org = $1 AND namespace = $2) RETURNING seq"
         )
         # A writer still publishing: the read waits for it, no longer than its bound.
         held = await conn.fetchval(
             lease.format("lease_until = now() + interval '60 seconds'"),
             store.org,
             place.namespace,
+            pg_memory.FIRST_TOKEN,
         )
-        assert held is not None, "the delivery was published before its lease was held"
+        assert held is not None, "a lane took the delivery before its lease was held"
         key = {**store.key(place, "mast"), "known_as_of": stamp_time(behind["version"])}
         refused = await store.post("memory.get", key)
         assert refused.status_code == 503, refused.text
@@ -536,6 +543,7 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
             lease.format("lease_until = 'infinity', fenced_until = now()"),
             store.org,
             place.namespace,
+            pg_memory.FIRST_TOKEN,
         )
         assert parked == held
         got = await store.ok("memory.get", **key)

@@ -186,7 +186,7 @@ def test_the_runner_covers_every_long_task_and_reads_a_stream(tmp_path: Path) ->
     assert {t["id"] for t in tasks} == {t["id"] for t in listed}  # the list by_task.py reads
     assert all(len(t["base_commit"]) == 40 for t in tasks)
 
-    env = dict(line.split("=", 1) for line in run["settings"]().splitlines())
+    env = dict(line.split("=", 1) for line in run["settings"](tasks).splitlines())
     entries = json.loads(env.pop("LOOM_CODE_REPOS_JSON"))
     assert len({e["namespace"] for e in entries}) == len({e["git_dir"] for e in entries}) == 23
     assert len({e["org"] for e in entries}) == 23  # an org a task: each index is its org's trunk

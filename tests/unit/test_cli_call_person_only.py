@@ -1,9 +1,11 @@
 """`loom call` sends a person's act only from a person's terminal: an agent's shell may
 hold the person's stored session.
 
-A defect these fail on: a protection change, a draft decision or a confirm of a protected
-document or one under Agent drafts sent from a shell without a terminal, by op name or by
-its /v1 path, an ordinary call asked about, a decline that sends the call anyway, or a
+A defect these fail on: a protection change, a mail source's attestation or wide-credential
+acknowledgement, a draft decision, a grant to public or a confirm of a protected document
+or one under Agent drafts, a decision on a change an agent asked for or a change of who
+may change protected memories sent from a shell without a terminal, by op name or by its
+/v1 path, an ordinary call asked about, a decline that sends the call anyway, or a
 decision that does not record the CLI as its channel."""
 
 from __future__ import annotations
@@ -37,6 +39,16 @@ def test_person_only_fields_name_what_the_call_does() -> None:
     assert reason("knowledge.update_metadata", {"hidden_visible": []}) == "it sets hidden_visible"
     assert reason("namespace.register", {"protected_prefixes": []}) == "it sets protected_prefixes"
     assert reason("namespace.register", {"document_review": "off"}) == "it sets document_review"
+    assert reason("namespace.register", {"classification": "restricted"}) == (
+        "it sets classification"
+    )
+    assert reason("namespace.register", {"memory_protection": "off"}) == (
+        "it sets memory_protection"
+    )
+    assert reason("memory.change_request_decide", {"decision": "accept"}) == (
+        "it accepts or rejects an agent's change to a memory"
+    )
+    assert reason("memory.suggest_change", {"action": "text", "value": "x"}) == ""
     assert reason("knowledge.draft_decide", {}) == (
         "it publishes or rejects an agent's document draft"
     )
@@ -45,6 +57,26 @@ def test_person_only_fields_name_what_the_call_does() -> None:
     )
     assert reason("knowledge.update_metadata", {"title": "x", "protected": None}) == ""
     assert reason("knowledge.upsert", {"protected": True}) == ""
+    attestation = {"mailbox_attestations": [{"address": "help@example.com", "withdraw": True}]}
+    for op in ("knowledge.source.update", "knowledge.source.worker_assign"):
+        assert reason(op, attestation) == "it sets mailbox_attestations"
+        assert reason(op, {"mailbox_attestations": []}) == "it sets mailbox_attestations"
+        assert reason(op, {"mailbox_credential_ack": False}) == "it sets mailbox_credential_ack"
+        assert reason(op, {"mailboxes": ["help@example.com"], "description": "x"}) == ""
+    # The preview writes nothing, so any admin may send either field to it.
+    assert reason("knowledge.source.worker_assign_preview", attestation) == ""
+    # A grant to public goes from a terminal under any spelling, its dry run too, which
+    # is asked as a preview; a confirm is never asked as one.
+    previews = "it previews opening a collection to anyone"
+    public, hashed = {"subject": "public"}, {"subject": "public", "preview_sha256": "ab"}
+    assert reason("grants.create", {**public, "dry_run": True}) == previews
+    assert reason("grants.create", public) == previews
+    assert reason("grants.create", {**hashed, "dry_run": True}) == previews
+    opens = "it opens a collection to anyone"
+    assert reason("grants.create", {"subject": " Public ", "preview_sha256": "ab"}) == opens
+    assert reason("grants.create", {**hashed, "dry_run": "false"}) == opens
+    assert reason("grants.create", {"subject": "everyone"}) == ""
+    assert reason("grants.revoke", {"subject": "public"}) == ""
 
 
 async def test_a_confirm_an_agent_would_be_refused_needs_a_terminal() -> None:
@@ -161,3 +193,37 @@ def test_loom_call_sends_a_protection_change_only_from_a_terminal(
     [(method, path, sent)] = wire.seen
     assert (method, path) == ("POST", "/v1/knowledge.update_metadata")
     assert (sent["protected"], sent["client_channel"]) == (False, "cli")
+
+
+_ROW = {
+    "found": True,
+    "namespace": "docs",
+    "owner_email": "ann@example.com",
+    "tags": [],
+    "memory_protection": "people",
+}
+
+
+@pytest.mark.parametrize(
+    ("argv", "read"),
+    [
+        (["call", "memory.change_request_decide", "memory_id=m-1", "decision=accept"], []),
+        (["call", "/v1/memory.change_request_decide", "decision=accept"], []),
+        (["call", "namespace.register", "memory_protection=off"], []),
+        (["namespace", "set", "docs", "memory_protection=off", "--apply"], ["/v1/namespace.get"]),
+    ],
+)
+def test_an_agents_shell_decides_no_change_request_and_turns_no_protection_off(
+    wire: _Wire, monkeypatch: pytest.MonkeyPatch, argv: list[str], read: list[str]
+) -> None:
+    """An agent refused on a protected memory accepts its own request, or lifts the rule,
+    in no shell without a terminal; asking a person for the change needs none."""
+    wire.body = _ROW
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*argv, "--org", "acme"])
+    assert stopped.value.code == 2 and [path for _, path, _ in wire.seen] == read
+    wire.body = {"recorded": True}
+    ask = ["call", "memory.suggest_change", "memory_id=m-1", "action=delete"]
+    assert cli.main([*ask, "--org", "acme", "--namespace", "docs"]) == 0
+    assert wire.seen[-1][1] == "/v1/memory.suggest_change"

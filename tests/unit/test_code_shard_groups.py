@@ -182,3 +182,21 @@ def test_a_list_that_places_a_namespace_twice_or_names_a_bad_group_is_refused(ra
     with pytest.raises(ValidationError):
         Settings(code_shard_group_namespaces=raw)  # type: ignore[call-arg]
     assert Settings(code_shard_group_namespaces='{"heavy": ["code-a"]}')  # type: ignore[call-arg]
+
+
+def test_a_job_claim_takes_the_namespaces_of_the_pods_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Work kept as Postgres jobs (a shipped index's apply) is claimed by any pod of the
+    namespace's group: a named group's pod takes the namespaces listed in it, a
+    default-group pod every namespace no group lists, and a process that is no workers pod
+    every one."""
+    from server.core import jobs
+
+    monkeypatch.setattr(leader, "runs_shards", lambda: True)
+    _on(monkeypatch, HEAVY_PODS[0], "heavy", heavy=["code-b", "code-a"], light=["code-c"])
+    assert shards.claim_scope() == jobs.Namespaces(("code-a", "code-b"), True)
+    _on(monkeypatch, DEFAULT_PODS[0], heavy=["code-b", "code-a"], light=["code-c"])
+    assert shards.claim_scope() == jobs.Namespaces(("code-a", "code-b", "code-c"), False)
+    monkeypatch.setattr(leader, "runs_shards", lambda: False)
+    assert shards.claim_scope() is None

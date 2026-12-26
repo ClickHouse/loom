@@ -11,7 +11,8 @@ from server.clients._http import get_model_client
 from server.core.errors import AssistantUpstreamError, GatewayRequiredError
 from server.core.llm_provider import vertex_route
 from server.llm import customer, gateway, vertex_auth
-from server.llm.agent import ToolCall, Turn, Usage, count, model_stream, sse
+from server.llm.agent import ToolCall, Turn, count, model_stream, sse
+from server.llm.billing import Usage
 from server.observability.provider_health import recording
 from server.settings import settings
 
@@ -71,8 +72,13 @@ def _contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _body(
-    messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    max_tokens: int,
+    *,
+    tools_off: bool = False,
 ) -> dict[str, Any]:
+    """The request; with `tools_off` it keeps the tool list and asks for no function call."""
     body: dict[str, Any] = {
         "systemInstruction": {"parts": [{"text": messages[0]["content"]}]},
         "contents": _contents(messages),
@@ -91,6 +97,8 @@ def _body(
                 ]
             }
         ]
+        if tools_off:
+            body["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
     return body
 
 
@@ -238,7 +246,7 @@ class VertexAgentModel:
         await customer.require()
         if settings.gateway_required() or gateway.keyless():
             raise GatewayRequiredError("Native Vertex cannot bypass the required inference gateway")
-        body = _body(messages, tools, max_tokens)
+        body = _body(messages, tools, max_tokens, tools_off=turn.tools_off)
         if (
             len(json.dumps(body, ensure_ascii=False).encode())
             > settings.assistant_max_context_bytes
@@ -270,6 +278,7 @@ class VertexAgentModel:
                 extensions={"loom_identity_retried": True, "loom_bounded_refusal": True},
             ) as response:
                 response.raise_for_status()
+                turn.streaming()
                 async for frame in sse(response):
                     text = parser.feed(frame)
                     if text:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -306,10 +307,9 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
     assert not restored["cross_promoted_from_memory_id"]
 
 
-def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch) -> None:
-    """Fails when a snapshot an older build took restores a grant under `public`, a row a
-    later build would read as the public principal, or when the restore does not say it
-    left one out."""
+def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], Any]:
+    """A restore of a payload holding `grants` alone: the grant rows it writes, the counts
+    its audit row records, and its answer."""
     import asyncio
     from contextlib import asynccontextmanager
     from datetime import datetime
@@ -334,7 +334,7 @@ def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch
         return None
 
     async def no_memories(*_a, **_k):
-        return [], 0
+        return [], 0, 0
 
     async def insert(rows, **_k):
         inserted.extend(rows)
@@ -353,10 +353,6 @@ def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch
     monkeypatch.setattr(registry, "refuse_taken_name", nothing)
     monkeypatch.setattr(registry, "insert_admin_grant", nothing)
     monkeypatch.setattr(audit, "emit_strict", emit_strict)
-    grants = [
-        {"subject": "Public", "role": "writer", "granted_by": "op"},
-        {"subject": "x@example.com", "role": "viewer", "granted_by": "op"},
-    ]
     payload = NamespaceSnapshotOutput(
         snapshot_id=str(uuid.uuid4()),
         org="o",
@@ -364,7 +360,7 @@ def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch
         created_at=datetime(2026, 1, 1),
         memory_count=0,
         type_count=0,
-        grant_count=2,
+        grant_count=len(grants),
         audit_tail_count=0,
         include_embeddings=False,
         memories=[],
@@ -377,6 +373,49 @@ def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch
             NamespaceRestoreInput(org="o", target_namespace="t", payload=payload)
         )
     )
+    assert recorded == [out.counts]
+    return inserted, recorded, out
+
+
+def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch) -> None:
+    """Fails when a snapshot an older build took restores a grant under `public`, a row a
+    later build would read as the public principal, or when the restore does not say it
+    left one out."""
+    grants = [
+        {"subject": "Public", "role": "writer", "granted_by": "op"},
+        {"subject": "x@example.com", "role": "viewer", "granted_by": "op"},
+    ]
+    inserted, _, out = _restore(monkeypatch, grants)
     assert [(r["subject"], r["role"]) for r in inserted] == [("x@example.com", "viewer")]
     assert out.counts["grants_public_reserved"] == 1 and out.counts["grants"] == 2
-    assert recorded == [out.counts]
+    assert "grants_expired" not in out.counts
+
+
+def test_a_restore_keeps_each_grants_expiry_and_reason(monkeypatch) -> None:
+    """A grant comes back ending when it did and saying why it was given; one past its
+    expiry stays out, counted apart from a grant to `public`."""
+    from datetime import UTC, datetime, timedelta
+
+    ends = (datetime.now(UTC) + timedelta(days=3)).replace(microsecond=0)
+    grants = [
+        {
+            "subject": "ann",
+            "role": "viewer",
+            "granted_by": "op",
+            "expires_at": ends,
+            "reason": "audit",
+        },
+        {"subject": "bo", "role": "writer", "granted_by": "op", "reason": "on call"},
+        {
+            "subject": "cy",
+            "role": "viewer",
+            "granted_by": "op",
+            "expires_at": datetime.now(UTC) - timedelta(seconds=1),
+        },
+    ]
+    inserted, _, out = _restore(monkeypatch, grants)
+    assert [(r["subject"], r["expires_at"], r["reason"]) for r in inserted] == [
+        ("ann", ends.replace(tzinfo=None), "audit"),
+        ("bo", None, "on call"),
+    ]
+    assert out.counts["grants_expired"] == 1 and "grants_public_reserved" not in out.counts

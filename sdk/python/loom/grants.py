@@ -13,6 +13,9 @@ already carrying ADMIN keeps ADMIN regardless of grants.
 
 from __future__ import annotations
 
+import builtins
+from collections.abc import Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
@@ -34,6 +37,9 @@ class GrantsClient:
         *,
         granted_by: str = "admin",
         replace: bool = False,
+        field_classes: Sequence[str] | None = None,
+        expires_at: datetime | None = None,
+        reason: str = "",
         dry_run: bool = False,
         preview_sha256: str = "",
     ) -> dict[str, Any]:
@@ -45,10 +51,16 @@ class GrantsClient:
         on (org, namespace, subject), so the default protects an admin from
         being lowered by an onboarding script that meant to add a viewer.
         `granted_by` is honoured only with auth off; under auth the server
-        stamps the caller.
+        stamps the caller. `field_classes` lists the field classes the subject
+        reads unmasked (``[]`` clears them); None keeps those of its live grant.
 
-        A grant of a collection to ``public`` (viewer only) takes two calls:
-        ``dry_run=True`` answers what it opens as ``preview``, and the same
+        `expires_at` (in the future and before 2100; a naive time is UTC) ends the grant
+        then, and `reason` (at most 500 characters) says why it is given. Over a live grant
+        a create that sends no expiry or no reason keeps the grant's, so a rerun never makes
+        a grant that ends last for good; ``replace=True`` writes them as sent.
+
+        A grant of a collection to ``public`` (viewer only, with no field classes) takes
+        two calls: ``dry_run=True`` answers what it opens as ``preview``, and the same
         call with ``preview_sha256=preview["preview_sha256"]`` grants it.
         """
         body: dict[str, Any] = {
@@ -59,6 +71,12 @@ class GrantsClient:
             "granted_by": granted_by,
             "replace": replace,
         }
+        if field_classes is not None:
+            body["field_classes"] = list(field_classes)
+        if expires_at is not None:
+            body["expires_at"] = expires_at.isoformat()
+        if reason:
+            body["reason"] = reason
         if dry_run:
             body["dry_run"] = True
         if preview_sha256:
@@ -88,6 +106,24 @@ class GrantsClient:
                 raise LoomError("grants.list said more grants follow but gave no next_cursor")
             body = {**body, "cursor": page["next_cursor"]}
         raise LoomError(f"grants.list has more than {max_pages} pages of {limit}; raise max_pages")
+
+    async def resolve(self, subjects: Sequence[str]) -> builtins.list[dict[str, Any]]:
+        """For each of `subjects` (login handles, emails or service-account subjects, 1 to
+        500), the live grant on this namespace that admits the person, named as `list`
+        names them, in the order given. A sync script grants a person whose entry has
+        `subject` None, `status` "pending", or a `role` ranked below the one it wants,
+        and leaves the rest. Raise `TypeError` when `subjects` is one string."""
+        if isinstance(subjects, str):
+            raise TypeError("subjects is a list of spellings, not one string")
+        page = await self._agent.transport.post(
+            "/v1/grants.resolve",
+            {
+                "org": self._agent.org,
+                "namespace": self._agent.namespace,
+                "subjects": builtins.list(subjects),
+            },
+        )
+        return builtins.list(page["rows"])
 
     async def revoke(self, subject: str, *, dry_run: bool = False) -> dict[str, Any]:
         """Revoke `subject`'s grant on this namespace. Idempotent: returns

@@ -12,12 +12,13 @@ from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 InspectSubject = Literal["user", "agent", "session"]
 
 
-class MemoryInspectInput(ReplyChars, AudienceInput):
+class MemoryInspectInput(ReplyResume, PerItemInput, AudienceInput):
     """Inspect one user, agent or session of a namespace, read-only.
 
     `subject` names which identity column `id` is matched against (`user_id`, `agent`,

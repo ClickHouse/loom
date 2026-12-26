@@ -9,15 +9,20 @@ detects truncation.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import pytest
 from pydantic import ValidationError
 
+from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.memory.api.models_apply import MemoryApplyInput
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.apply_ops import handle_memory_apply
@@ -26,8 +31,10 @@ from server.memory.domain.resolved_head import (
     ROW_CHANGED_DETAIL,
     ROW_CHANGED_SINCE_PREVIEW_DETAIL,
 )
-from server.memory.store import MemoryRow, key_write_lock
+from server.memory.store import MemoryRow, key_write_lock, protection_gate
 from server.settings import settings
+from tests.unit.ch_fake import write_attempt
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime(2026, 9, 12, 12, 0, 0)
 _ID = {"org": "test", "namespace": "personal", "agent": "cursor"}
@@ -391,6 +398,7 @@ def _stub(monkeypatch: pytest.MonkeyPatch, rows_by_key: dict[str, MemoryRow], ch
         return rows_by_key.get(key)
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
 
     async def _get_many_by_keys(identity: Any, keys: list[str], **kw: Any) -> list[MemoryRow]:
         ch.bulk_reads.append((identity, list(keys), kw))
@@ -679,6 +687,7 @@ async def test_under_postgres_a_key_another_agent_holds_is_a_noop(
         return other if identity.agent == "*" else None
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
 
     out = await handle_memory_apply(_enforce("delete"))
     assert [(r.status, r.detail) for r in out.rows] == [("noop", "")]
@@ -728,6 +737,7 @@ def _later_head(
         return None if later.tombstoned_at is not None else later
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
 
 
 def _memory_rows(ch: _CH) -> list[dict[str, Any]]:
@@ -922,7 +932,8 @@ async def test_a_failed_row_reports_the_error_kind_not_its_text(
 
     class _Failing(_CH):
         async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
-            raise RuntimeError("Code: 62. SELECT value FROM loom.memory WHERE org = 'other'")
+            with write_attempt():  # a send the client counts, with no answer
+                raise RuntimeError("Code: 62. SELECT value FROM loom.memory WHERE org = 'other'")
 
     ch = _Failing()
     _stub(monkeypatch, {"a": _row("a")}, ch)
@@ -1032,6 +1043,207 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     assert ch2.inserts[0][1][0]["confidence"] == 0.4
     assert ch2.executes == []
     assert reemits[-1] == ("a", {"confidence": 0.4, "version": ch2.inserts[0][1][0]["version"]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "spec", "changed"),
+    [
+        (
+            "label",
+            {"label": {"tags": ["done"], "mode": "add"}},
+            lambda row: row["tags"] == ["q3", "infra", "done"],
+        ),
+        ("demote", {"demote": {"confidence_factor": 0.5}}, lambda row: row["confidence"] == 0.4),
+        # through memory.touch, held to the version the call resolved
+        ("expire", {"expire": {"ttl_seconds": 3600}}, lambda row: row["expires_at"] is not None),
+    ],
+)
+async def test_a_failed_mirror_is_recorded_once_and_the_repair_copies_the_heads(
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    spec: dict[str, Any],
+    changed: Callable[[dict[str, Any]], bool],
+) -> None:
+    """A label, a demote or an expire whose mirror fails leaves search on the old tags,
+    confidence or expiry: the call records its rows' failures once, in one failure, and
+    the repair copies each head's expiry, confidence and tags onto the key's vectors."""
+    from server.memory.app import projection_failures as pf
+    from tests.unit.claims_fake import no_erasure
+
+    down = True
+    reemits: list[tuple[Any, dict[str, Any]]] = []
+
+    async def _reemit(items: Any, **_: Any) -> int:
+        if down:
+            raise ConnectionError("insert refused")
+        reemits.extend(items)
+        return len(items)
+
+    recorded: list[list[dict[str, Any]]] = []
+
+    async def _record(rows: Any, **_: Any) -> None:
+        recorded.append(rows)
+
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", _reemit)
+    monkeypatch.setattr(pf, "insert_projection_failures", _record)
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a"), "b": _row("b")}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID, target=_rows("a", "b"), action=action, reason="r", dry_run=False, **spec
+        )
+    )
+    assert out.applied == 2  # the memory rows landed
+    written = {rows[0]["memory_key"]: rows[0] for _table, rows in ch.inserts}
+    assert all(changed(row) for row in written.values())
+    [[failure]] = recorded
+    assert (failure["projection"], failure["source_operation"], failure["memory_keys"]) == (
+        pf.EXPIRY_MIRROR,
+        "memory.apply",
+        ["a", "b"],
+    )
+    keys = {k: ("test", "personal", "cursor", "-", "-", k) for k in written}
+    assert json.loads(failure["payload"]) == {
+        "items": [[list(keys[k]), written[k]["version"], "demote"] for k in ("a", "b")],
+        "user_id": "-",
+    }
+
+    down = False
+
+    async def _heads(wanted: Any, **_: Any) -> dict[Any, Any]:
+        return {k: SimpleNamespace(**written[k[-1]]) for k in wanted}
+
+    class _Repair:
+        async def execute(self, *_: Any, **__: Any) -> None:
+            return None
+
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _heads)
+    no_erasure(monkeypatch)
+    [result] = await pf.retry_failures([pf._row_from_ch(failure)], ch=_Repair())
+    assert result.resolved
+    assert reemits == [
+        (
+            keys[k],
+            {
+                "expires_at": written[k]["expires_at"],
+                "confidence": written[k]["confidence"],
+                "tags": written[k]["tags"],
+                "version": written[k]["version"] + 1,
+            },
+        )
+        for k in ("a", "b")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_call_cancelled_mid_mirror_still_records_the_failed_mirrors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call cancelled while it mirrors a row still records the failed mirrors of the
+    rows before: anyio cancels again at each await, so the record runs to its end
+    outside the cancelled call rather than at an insert the cancel stops."""
+    from server.memory.app import projection_failures as pf
+
+    scope = anyio.CancelScope()
+
+    async def _reemit(items: Any, **_: Any) -> int:
+        if items[0][0][-1] == "a":
+            raise ConnectionError("insert refused")
+        scope.cancel()  # the caller goes away while b's mirror is in flight
+        await asyncio.sleep(1)
+        return len(items)
+
+    recorded: list[list[dict[str, Any]]] = []
+
+    async def _record(rows: Any, **_: Any) -> None:
+        await asyncio.sleep(0.01)  # the insert waits on the server
+        recorded.append(rows)
+
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", _reemit)
+    monkeypatch.setattr(pf, "insert_projection_failures", _record)
+    ch = _CH()
+    _stub(monkeypatch, {k: _row(k) for k in ("a", "b", "c")}, ch)
+    with scope:
+        await handle_memory_apply(
+            MemoryApplyInput(
+                **_ID,
+                target=_rows("a", "b", "c"),
+                action="demote",
+                reason="r",
+                dry_run=False,
+                demote={"confidence_factor": 0.5},
+            )
+        )
+    assert scope.cancelled_caught
+    written = {rows[0]["memory_key"]: rows[0] for _table, rows in ch.inserts}
+    assert sorted(written) == ["a", "b"]  # cancelled at b's mirror, before c
+    [[failure]] = recorded
+    assert (failure["source_operation"], failure["memory_keys"]) == ("memory.apply", ["a"])
+    key = ["test", "personal", "cursor", "-", "-", "a"]
+    assert json.loads(failure["payload"])["items"] == [[key, written["a"]["version"], "demote"]]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_record_that_is_refused_fails_no_row(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The record of a failed mirror is itself best effort: refused, it is logged and
+    the call answers its rows as applied."""
+    from server.memory.app import projection_failures as pf
+
+    async def _refused(*_: Any, **__: Any) -> int:
+        raise ConnectionError("insert refused")
+
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", _refused)
+    monkeypatch.setattr(pf, "insert_projection_failures", _refused)
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    with caplog.at_level(logging.WARNING, logger="server.memory.app.expiry"):
+        out = await handle_memory_apply(
+            MemoryApplyInput(
+                **_ID,
+                target=_rows("a"),
+                action="demote",
+                reason="r",
+                dry_run=False,
+                demote={"confidence_factor": 0.5},
+            )
+        )
+    assert (out.applied, [r.status for r in out.rows]) == (1, ["applied"])
+    assert [r.getMessage() for r in caplog.records if r.name == "server.memory.app.expiry"] == [
+        "memory.apply: recording 1 search mirror failures failed: insert refused"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "tags", "written"),
+    [
+        ("add", ["done", "clean-up:taken"], ["ops", "done", "private-to:team"]),
+        ("replace", ["done"], ["done", "private-to:team"]),
+        ("remove", ["ops", "private-to:team"], ["private-to:team"]),
+        ("add", ["clean-up:taken"], None),
+        ("remove", ["private-to:team"], None),
+    ],
+)
+async def test_a_label_neither_sets_nor_drops_a_tag_only_the_server_writes(
+    monkeypatch: pytest.MonkeyPatch, mode: str, tags: list[str], written: list[str] | None
+) -> None:
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", tags=["ops", "private-to:team"])}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target=_rows("a"),
+            action="label",
+            reason="close q3",
+            dry_run=False,
+            label={"tags": tags, "mode": mode},
+        )
+    )
+    assert (out.applied, out.noop) == ((0, 1) if written is None else (1, 0))
+    assert [row["tags"] for row in _memory_rows(ch)] == ([] if written is None else [written])
 
 
 class _Searched(_CH):
@@ -1189,6 +1401,74 @@ async def test_an_applied_demote_row_carries_the_confidence_it_replaced_and_the_
     assert written["confidence"] == 0.4
 
 
+# The end of a protected row: a whole second, as the column keeps it.
+_END = to_naive_utc_second(naive_utc_now()) + timedelta(days=10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "applied"])
+@pytest.mark.parametrize(
+    ("action", "block", "enforced"),
+    [
+        ("expire", {"until": _END - timedelta(seconds=1)}, "refused"),
+        ("expire", {"until": _END.replace(tzinfo=UTC)}, "applied"),  # the end it has
+        ("expire", {"ttl_seconds": 11 * 86400}, "applied"),
+        ("demote", {"confidence_factor": 0.5}, "refused"),
+        ("demote", {"confidence_delta": 0.1}, "applied"),
+        ("demote", {"confidence_factor": 1.0}, "noop"),
+    ],
+)
+async def test_an_agents_action_leaves_a_protected_row_only_where_it_weakens_it(
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    block: dict[str, Any],
+    enforced: str,
+    dry_run: bool,
+) -> None:
+    async def people(org: str, namespace: str, **_: Any) -> frozenset[tuple[str, str]]:
+        return frozenset({(org, namespace)})
+
+    monkeypatch.setattr(protection_gate, "of", people)
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", pinned=True, expires_at=_END)}, ch)
+    asked = {"action": action, "reason": "r", "dry_run": dry_run, action: block}
+    out = await handle_memory_apply(MemoryApplyInput(**_ID, target=_rows("a"), **asked))
+    (row,) = out.rows
+    left = enforced == "refused"
+    status = "would_apply" if dry_run and not left else enforced
+    assert (row.status, row.detail) == (status, "memory_protected" if left else "")
+    assert (out.refused, out.skipped_protected) == ((1, 1) if left else (0, 0))
+    written = _memory_rows(ch)
+    assert len(written) == (status == "applied")
+    # No sooner than asked, which the commit would refuse for the end the row has.
+    assert all(to_naive_utc_second(r["expires_at"]) >= _END for r in written)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "enforced"])
+@pytest.mark.parametrize(
+    "block", [{"ttl_seconds": 10**12}, {"until": "9999-12-31T23:59:59-01:00"}], ids=["ttl", "until"]
+)
+async def test_an_end_past_the_last_year_fails_its_row_and_not_the_call(
+    monkeypatch: pytest.MonkeyPatch, block: dict[str, Any], dry_run: bool
+) -> None:
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a"), "b": _row("b")}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target=_rows("a", "b"),
+            action="expire",
+            reason="r",
+            expire=block,
+            dry_run=dry_run,
+        )
+    )
+    assert [r.status for r in out.rows] == ["failed", "failed"]
+    assert out.rows[0].detail.startswith("OverflowError: see the server log")
+    assert (out.failed, _memory_rows(ch)) == (2, [])
+
+
 @pytest.mark.asyncio
 async def test_a_demote_that_changes_nothing_answers_equal_confidences(
     monkeypatch: pytest.MonkeyPatch,
@@ -1247,7 +1527,8 @@ async def test_a_refused_or_failed_demote_row_carries_no_confidence(
 
     class _Failing(_CH):
         async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
-            raise RuntimeError("Code: 62. the insert did not land")
+            with write_attempt():  # a send the client counts, with no answer
+                raise RuntimeError("Code: 62. the insert did not land")
 
     _stub(monkeypatch, {"a": _row("a")}, _Failing())
     failed = await handle_memory_apply(_enforce("demote"))
@@ -1594,7 +1875,8 @@ async def test_one_failing_row_leaves_the_rows_after_it_applied_and_reported(
     class _FailsForB(_CH):
         async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
             if table == "loom.memory" and rows[0]["memory_key"] == "b":
-                raise RuntimeError("Code: 62. the insert of b did not land")
+                with write_attempt():  # a send the client counts, with no answer
+                    raise RuntimeError("Code: 62. the insert of b did not land")
             await super().insert(table, rows, **kw)
 
     ch = _FailsForB()
@@ -1807,6 +2089,7 @@ async def _apply_search(
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     return await handle_memory_apply(
         MemoryApplyInput(

@@ -116,6 +116,7 @@
         "window_start": "2026-03-02T00:00:00Z"
       },
       "gated": true,
+      "goal": false,
       "guarded": true,
       "held_back": {
         "answer_time": {
@@ -615,6 +616,7 @@
         "window_start": "2026-03-02T00:00:00Z"
       },
       "gated": false,
+      "goal": false,
       "guarded": true,
       "held_back": null,
       "lever_caps": {
@@ -1071,6 +1073,7 @@
         "window_start": "2026-03-02T00:00:00Z"
       },
       "gated": false,
+      "goal": false,
       "guarded": false,
       "held_back": null,
       "lever_caps": {
@@ -1287,6 +1290,7 @@
       "verdicts": {}
     }
   ],
+  "decision_fields": null,
   "deployment": {
     "identity_skips": {
       "legs": 200,

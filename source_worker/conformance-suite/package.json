@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "name": "loom-source-worker-conformance",
+  "description": "The MCP conformance suite the source worker's qualify command runs",
+  "devDependencies": {
+    "@modelcontextprotocol/conformance": "0.2.0"
+  }
+}

@@ -219,7 +219,7 @@ async def version_counts(
         """
         SELECT toString(memory_id) AS id, uniqExact(version) AS versions
         FROM loom.memory_versions
-        WHERE org = {org:String} AND /*names*/
+        WHERE org = {org:String} AND /*label*/
           AND memory_id IN {ids:Array(UUID)}
         GROUP BY memory_id
         """,

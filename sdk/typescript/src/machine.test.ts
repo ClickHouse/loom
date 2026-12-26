@@ -1,4 +1,4 @@
-import { generateKeyPairSync, type KeyObject, verify } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, type KeyObject, verify } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +27,7 @@ const ENV = [
   "LOOM_WORKLOAD_TOKEN",
   "LOOM_WORKLOAD_TOKEN_FILE",
   "LOOM_WORKLOAD_AUDIENCE",
+  "LOOM_DPOP",
   "ACTIONS_ID_TOKEN_REQUEST_URL",
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
 ];
@@ -147,6 +148,26 @@ describe("MachineLogin with a key", () => {
     expect(claims).toMatchObject({ iss: "ci-bot", sub: "ci-bot", aud: PUBLIC_ENDPOINT, iat: c.t / 1000 });
     expect(claims.exp).toBe((claims.iat as number) + 120);
     expect(claims.jti).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("signs a person assertion over the person's address with its own header", async () => {
+    const { privatePem, publicKey } = pem("ec");
+    const srv = server();
+    const c = clock();
+    const bot = new MachineLogin({
+      baseUrl: BASE,
+      clientId: "ci-bot",
+      key: { source: "LOOM_CLIENT_KEY", value: privatePem },
+      fetch: srv.fetch,
+      now: c.now,
+    });
+    const { header, claims } = verifyAssertion(await bot.personAssertion("ada@example.com"), publicKey);
+    expect(header).toMatchObject({ alg: "ES256", typ: "loom-person+jwt" });
+    expect(claims).toMatchObject({ iss: "ci-bot", sub: "ada@example.com", aud: PUBLIC_ENDPOINT });
+    expect(claims.exp).toBe((claims.iat as number) + 120);
+    expect(verifyAssertion(await bot.clientAssertion(), publicKey).header.typ).toBe("JWT");
+    const keyless = new MachineLogin({ baseUrl: BASE, clientId: "ci-bot", fetch: srv.fetch });
+    await expect(keyless.personAssertion("ada@example.com")).rejects.toThrow(/needs the bot's key/);
   });
 
   it("caches the token, renews it 5 minutes before expiry, and reads the metadata once", async () => {
@@ -863,5 +884,113 @@ describe("Transport with a token provider", () => {
     expect(readEnv({ baseUrl: BASE, apiKey: "k" }).tokenProvider).toBeUndefined();
     vi.stubEnv("LOOM_API_KEY", "k");
     expect(readEnv({ baseUrl: BASE }).tokenProvider).toBeUndefined();
+  });
+});
+
+describe("a bot with a proof key (DPoP)", () => {
+  const ISSUER = "https://loom.example";
+  const metadata = { status: 200, body: { issuer: `${ISSUER}/`, token_endpoint: PUBLIC_ENDPOINT } };
+  const issued = (n: number, tokenType: string): Answer => ({
+    status: 200,
+    body: { access_token: accessToken(n), token_type: tokenType, expires_in: 3600 },
+  });
+  const headers = (c: { init: RequestInit }) => c.init.headers as Record<string, string>;
+
+  /** A proof's header and claims, its signature verified with the key its header names. */
+  function proved(proof: string): { jwk: Record<string, string>; claims: Record<string, unknown> } {
+    const [h, p, s] = proof.split(".");
+    const header = JSON.parse(Buffer.from(h, "base64url").toString()) as {
+      typ: string;
+      alg: string;
+      jwk: Record<string, string>;
+    };
+    expect([header.typ, header.alg]).toEqual(["dpop+jwt", "ES256"]);
+    expect(Object.keys(header.jwk).sort()).toEqual(["crv", "kty", "x", "y"]); // public members only
+    const key = createPublicKey({ key: header.jwk, format: "jwk" });
+    const ok = verify(
+      "sha256",
+      Buffer.from(`${h}.${p}`),
+      { key, dsaEncoding: "ieee-p1363" },
+      Buffer.from(s, "base64url"),
+    );
+    expect(ok).toBe(true);
+    return { jwk: header.jwk, claims: JSON.parse(Buffer.from(p, "base64url").toString()) as Record<string, unknown> };
+  }
+  const ath = (token: string) => createHash("sha256").update(token).digest("base64url");
+
+  function bot(srv: ReturnType<typeof server>, c = clock()): MachineLogin {
+    vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");
+    return new MachineLogin({ baseUrl: BASE, clientId: "b", dpop: true, fetch: srv.fetch, now: c.now });
+  }
+
+  it("proves a key at the token endpoint, signed for the issuer the metadata names", async () => {
+    const srv = server({ metadata, token: [issued(1, "DPoP")] });
+    const c = clock();
+    await bot(srv, c).token();
+    const { claims } = proved(headers(srv.tokenCalls()[0]).DPoP);
+    expect(claims).toMatchObject({ htm: "POST", htu: `${ISSUER}/oauth/token`, iat: c.t / 1000 });
+    expect(claims.jti).toMatch(/^[0-9a-f]{32}$/);
+    expect(claims).not.toHaveProperty("ath");
+  });
+
+  it("sends a bound token under the DPoP scheme with a fresh proof of the same key, and again after a 401", async () => {
+    const srv = server({
+      metadata,
+      token: [issued(1, "DPoP"), issued(2, "DPoP")],
+      v1: [{ status: 401, body: { detail: { code: "UNAUTHENTICATED" } } }],
+    });
+    const t = new Transport({ baseUrl: BASE, tokenProvider: bot(srv), fetch: srv.fetch, retry: { maxAttempts: 1 } });
+    expect(await t.post("memory.set", { org: "o" })).toEqual({ ok: true });
+    const atToken = proved(headers(srv.tokenCalls()[0]).DPoP).jwk;
+    const sent = srv.calls.filter((x) => x.url.startsWith(`${BASE}/v1/`)).map(headers);
+    expect(sent.map((h) => h.Authorization)).toEqual([`DPoP ${accessToken(1)}`, `DPoP ${accessToken(2)}`]);
+    const proofs = sent.map((h) => proved(h.DPoP));
+    proofs.forEach(({ jwk, claims }, i) => {
+      expect(jwk).toEqual(atToken);
+      expect(claims).toMatchObject({ htm: "POST", htu: `${ISSUER}/v1/memory.set`, ath: ath(accessToken(i + 1)) });
+    });
+  });
+
+  it("sends a Bearer answer as a bearer token with no proof", async () => {
+    const srv = server({ metadata, token: [issued(1, "Bearer")] });
+    const t = new Transport({ baseUrl: BASE, tokenProvider: bot(srv), fetch: srv.fetch });
+    await t.post("memory.set", { org: "o" });
+    const [sent] = srv.calls.filter((x) => x.url.startsWith(`${BASE}/v1/`)).map(headers);
+    expect(sent.Authorization).toBe(`Bearer ${accessToken(1)}`);
+    expect(sent).not.toHaveProperty("DPoP");
+  });
+
+  it("signs each token as it was issued, though a renewal changed the binding since", async () => {
+    const srv = server({ metadata, token: [issued(1, "DPoP"), issued(2, "Bearer")] });
+    const login = bot(srv);
+    const held = await login.token();
+    expect(await login.token(held)).toBe(accessToken(2));
+    const url = `${BASE}/v1/whoami`;
+    const sent = await login.authorization(held, "GET", url);
+    expect(sent?.Authorization).toBe(`DPoP ${held}`);
+    expect(proved(sent?.DPoP ?? "").claims).toMatchObject({ htm: "GET", htu: `${ISSUER}/v1/whoami`, ath: ath(held) });
+    expect(await login.authorization(accessToken(2), "GET", url)).toBeUndefined();
+  });
+
+  it("refuses a DPoP answer to a token request that proved no key", async () => {
+    const srv = server({ token: [issued(1, "DPoP")] });
+    vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");
+    const plain = new MachineLogin({ baseUrl: BASE, clientId: "b", fetch: srv.fetch });
+    await expect(plain.token()).rejects.toThrow(/a DPoP token answered a request without a proof/);
+    expect(headers(srv.tokenCalls()[0])).not.toHaveProperty("DPoP");
+  });
+
+  it.each([
+    ["1", true],
+    ["on", true],
+    ["", false],
+    ["0", false],
+  ])("reads LOOM_DPOP=%s as dpop %s", async (value, on) => {
+    vi.stubEnv("LOOM_CLIENT_ID", "env-bot");
+    vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");
+    vi.stubEnv("LOOM_DPOP", value);
+    const srv = server({ metadata, token: [issued(1, on ? "DPoP" : "Bearer")] });
+    await machineLogin(BASE, { fetch: srv.fetch })?.token();
+    expect("DPoP" in headers(srv.tokenCalls()[0])).toBe(on);
   });
 });

@@ -15,8 +15,9 @@ none of them, so accepting a type draft stores no memory text in `loom.namespace
 A verb draft names a relation as the namespace's triples already store it.
 
 A draft is applied with `namespace.register_ontology` (status `accepted`) and declined
-with the same op (status `tombstoned`), both an admin's write. Nothing is stored until a
-person does one or the other.
+with the same op (status `tombstoned`), both an admin's write. Both are refused once the
+namespace stores an entry of the drafted kind and name. Nothing is stored until a person
+does one or the other.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from server.identity.app.namespace_tune import (
     memories_phrase,
     proposal_id,
 )
-from server.identity.domain import relations
+from server.identity.domain import ontology_hash
 from server.identity.domain.vocabulary import DESCRIPTION_CHARS
 from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import namespace_tune as store
@@ -72,6 +73,11 @@ _TYPE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The exact names each kind's text says in words.
 _VERB_REFS = ["namespace.list_ontology", "memory.set_from_messages"]
 _TYPE_REFS = ["draft_entity_types", "memory.set_from_messages"]
+# What both writes of a draft say of their `if_match_sha256`, in words.
+_GUARD = (
+    "The name must still be unregistered: an entry of this kind and name that the namespace "
+    "stored since the drafts were read, at any status, refuses the write."
+)
 # The budget shape of a call that waited for the model.
 MODEL_SHAPE = "model"
 
@@ -113,6 +119,8 @@ def _register(
         "name": name,
         "description": description,
         "status": status,
+        # A drafted name is one the namespace stores no entry of: the write names that state.
+        "if_match_sha256": ontology_hash.ABSENT,
     }
     if code_refs is not None:
         args["code_refs"] = code_refs
@@ -120,10 +128,7 @@ def _register(
         op="namespace.register_ontology",
         args=args,
         required_role="admin",
-        guard=(
-            "None: registering a name again replaces its entry, including a decision made "
-            "since the drafts were read."
-        ),
+        guard=_GUARD,
     )
 
 
@@ -156,7 +161,7 @@ def ontology_draft(
         ),
         apply=_register(run, kind, name, description, "accepted", code_refs),
         reject=_register(run, kind, name, description, "tombstoned", code_refs),
-        refs=refs,
+        refs=["if_match_sha256", *refs],
         title=title,
         rationale=rationale,
         evidence=evidence,
@@ -177,21 +182,23 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     listed = await run.guarded(
         "ontology",
         lambda: handle_namespace_list_ontology(
-            NamespaceListOntologyInput(
-                org=i.org, namespace=i.namespace, status=None, origin="namespace"
-            )
+            NamespaceListOntologyInput(org=i.org, namespace=i.namespace, status=None)
         ),
         None,
     )
     if listed is None:
         return []
+    # Every origin: a draft of a seed relation's name would make the namespace's row of it,
+    # and a rejected one asks for a hide the register refuses (`inherited_term`).
     taken = {(e.kind, spelled) for e in listed.entries for spelled in _spelled(e.kind, e.name)}
-    # A seed relation's own name: a rejected draft of it would retire the relation for links.
-    taken |= {("relation_verb", d.name) for d in relations.seed()}
-    # The register refuses a new name that folds as an accepted entry's name or alias, of
-    # any kind (`name_taken`, `alias_taken`): such a draft could never be accepted.
+    # The register refuses a new name that folds as the name or alias of a term that
+    # applies, of any kind, a seed relation's included (`name_taken`, `alias_taken`), and a
+    # hidden seed relation's comes back on its show: such a draft could never be accepted.
     accepted_keys = {
-        key_text(n) for e in listed.entries if e.status == "accepted" for n in (e.name, *e.aliases)
+        key_text(n)
+        for e in listed.entries
+        if e.status == "accepted" or e.hidden
+        for n in (e.name, *e.aliases)
     }
     drafts = await _verb_drafts(run, taken, accepted_keys)
     if i.draft_entity_types:
@@ -220,10 +227,10 @@ async def extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
 
 
 def _spelled(kind: str, name: str) -> set[str]:
-    """A registered name in every form a draft can spell it: a verb as written, as a point
-    write stores it and as extraction stores it, which stems it twice (`founded_by` is
-    `found_by` and then `find_by`); a type as its words (`Billing Service` and
-    `billing_service` are both `billing service`)."""
+    """A registered name in every form a draft can spell it: a verb as written, as triples
+    store it (`founded_by` is `found_by`) and stemmed twice (`find_by`), a form stored
+    triples can also hold; a type as its words (`Billing Service` and `billing_service` are
+    both `billing service`)."""
     if kind != "relation_verb":
         return {_words(name)}
     once = lemma_relation(name)
@@ -289,15 +296,30 @@ async def _verb_drafts(
                     "and a verb that is not a plain ASCII name (letters, digits, `_`, `.` "
                     "and `-`) is not drafted, so a verb in another script gets no draft. "
                     "Once the namespace accepts any verb, extraction answers the agents named "
-                    "here with an ontology warning for each verb it uses that is not accepted. "
-                    "It compares a fact's verb, stemmed once, with the accepted names as "
-                    "written, so an accepted verb triples store stemmed twice (`find_by` for "
-                    "`founded by`) still draws one."
+                    "here with an ontology warning for each verb it uses that is not accepted; "
+                    "accepting a verb stemmed twice (`find_by` for `founded by`) does not end "
+                    "the warning for `founded by`." + _stems_again(verb)
                 ),
                 refs=_VERB_REFS,
             )
         )
     return out
+
+
+def _stems_again(verb: str) -> str:
+    """The limit of a drafted form that a register stems again (`found_by` to `find_by`):
+    the entry covers the triples of the second stem, not the ones the draft counts, for
+    what it declares and for the ontology warnings. "" for a form that stems to itself."""
+    again = lemma_relation(verb)
+    if again == verb:
+        return ""
+    return (
+        f" A registered name is stemmed as a stated verb is, and `{verb}` stems again to "
+        f"`{again}`, so this entry covers the triples stored as `{again}`, not the ones "
+        "counted here: a cardinality or a transitive mark on it does not reach them, and "
+        "extraction still warns for them. The verb as the memories state it (the spelling "
+        f"stored as `{verb}`), added as an alias, covers them."
+    )
 
 
 async def _type_drafts(
@@ -308,6 +330,11 @@ async def _type_drafts(
     accepted_keys: set[str],
 ) -> list[TuneProposal]:
     i = run.inp
+    if settings.llm_disabled():
+        run.skipped.append(
+            "ontology.entity_types: LOOM_LLM_PROVIDER=none runs no server-side LLM job"
+        )
+        return []
     if reads_llm_free():
         run.skipped.append("ontology.entity_types: LOOM_READS_LLM_FREE makes reads LLM-free")
         return []

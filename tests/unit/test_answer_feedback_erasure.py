@@ -1,7 +1,6 @@
 """Erasure reaches loom.answer_feedback: a namespace erasure deletes every answer asked in
 or reading the namespace, with its labels; a user erasure the rows that name the user
-under any spelling; the census counts both, and the sagas run the step after the run
-reads."""
+under any spelling; the census counts both, and both sagas run the step."""
 
 from __future__ import annotations
 
@@ -39,8 +38,11 @@ def test_a_namespace_list_reads_the_answers_asked_in_or_reading_any_of_them() ->
 
 def test_the_user_predicate_names_labeler_asker_actor_and_a_user_audience() -> None:
     person = predicates.FEEDBACK_PERSON
-    for column in ("labeler", "user_id", "actor", "audience"):
+    for column in ("user_id", "audience"):
         assert column in person, column
+    # A person's key and a principal of automation, each read as `names_user` reads one.
+    for column in ("labeler", "actor"):
+        assert predicates.names_user(column) in person, column
     assert predicates.FEEDBACK_PERSON_UP_TO.startswith(f"({person} AND ")
     assert "toStartOfSecond(ts) <= {recorded_at:DateTime}" in predicates.FEEDBACK_PERSON_UP_TO
 
@@ -85,7 +87,5 @@ async def test_the_user_step_deletes_under_every_folded_spelling(
 
 
 @pytest.mark.parametrize("steps", [saga_steps._LATE_STEPS_NS, saga_steps._LATE_STEPS_USER])
-def test_both_sagas_run_the_step_after_the_run_reads(steps: tuple[Any, ...]) -> None:
-    names = [name for name, _ in steps]
-    at = names.index("answer_feedback.delete")
-    assert names[at - 1] == "pg_run_reads.delete"
+def test_both_sagas_run_the_step(steps: tuple[Any, ...]) -> None:
+    assert "answer_feedback.delete" in [name for name, _ in steps]

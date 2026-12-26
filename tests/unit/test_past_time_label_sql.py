@@ -5,8 +5,11 @@ A key holds three versions an hour apart, the middle one carrying a removal entr
 reader does not hold. A read at a bound reads all three, so the caller judges the version
 that decides there (`app.past_time.judge`). A change read judges the version each bound
 resolves to: a key whose later version is hidden is not listed, and one whose earlier
-version is hidden compares as a key with no version then. A wildcard read widens to an
-identity whose version at the bound the reader may read. The upstream rule's ladder ends
+version is hidden compares as a key with no version then; a key whose head is hidden is
+neither listed nor counted, and a key whose heads in the namespace and a shadow the reader
+reads are both readable is listed, counted and judged once, by the head a read by key
+serves. A wildcard read widens to an identity whose version at the bound the reader may
+read. The upstream rule's ladder ends
 an identity's list above a hidden version and reads it as cut there. None of them lets a
 hidden version give its time to the version below it (docs/architecture/labels.md).
 """
@@ -19,11 +22,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app.past_time import Window, head_verdict
 from server.memory.store import past_time, upstream_reads
-from server.memory.store.past_time import ChangeQuery
+from server.memory.store.past_time import ChangeQuery, Head
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = [
@@ -56,9 +60,14 @@ def _version(
 
 
 def _history(*versions: str) -> LocalCH:
+    """The `versions` in the history, and each key's head, the newest of them, in
+    `loom.memory` (which `FINAL` reduces to the newest version)."""
+    values = ", ".join(versions)
     return LocalCH(
         ddl("memory_versions"),
-        f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES " + ", ".join(versions),
+        ddl("memory"),
+        f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {values}",
+        f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {values}",
     )
 
 
@@ -126,6 +135,7 @@ def _query(since: int, until: int) -> ChangeQuery:
         session_id=None,
         since_ns=since,
         until_ns=until,
+        now_s=int(START.timestamp()) + 86_400,
     )
 
 
@@ -169,6 +179,179 @@ async def test_a_change_read_judges_the_version_each_bound_resolves_to(
     assert counts == {}
 
 
+async def test_a_change_read_leaves_out_a_key_whose_head_the_reader_may_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key whose versions in the window the reader may read, and whose head it may not,
+    has no entry and is in no count: a read by key would not serve it, and a count of it
+    would tell the reader that a key it cannot read changed. Fails when the change
+    statement judges the versions alone."""
+    ch = _history(_version(V1, "A"), _version(V2, "B"), _version(V3, "C", hidden=True))
+    window = (_between(V1, V2), _between(V2, V3))
+    assert await _changes(*window, ch) == {KEY: ("revised", V1, 1)}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await _changes(*window, ch) == {}
+    assert await past_time.change_counts(_query(*window), scope=WHOLE_NAMESPACE, ch=ch) == {}
+
+
+SHADOW = naming.shadow_of(NS)
+# The label set of the shadow's rows, which the shadowed reader may read.
+SHADOW_SET = 7
+
+
+def _held(
+    namespace: str, version: int, value: str, *, deleted: bool = False, expires: str = "NULL"
+) -> str:
+    """A version of `KEY` in `namespace`, carrying the shadow's label set there."""
+    label_set = SHADOW_SET if namespace == SHADOW else 0
+    deleted_at = "'2026-01-02 00:00:00'" if deleted else "NULL"
+    return (
+        f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}',"
+        f" '00000000-0000-0000-0000-00000000000{label_set}', 'semantic', '{value}',"
+        f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', {deleted_at}, [],"
+        f" {label_set}, {expires})"
+    )
+
+
+def _shadowed(history: tuple[str, ...], heads: tuple[str, ...]) -> LocalCH:
+    """`history` in `loom.memory_versions` and `heads` in `loom.memory`, which `FINAL`
+    reduces to the newest of each namespace."""
+    columns = f"{_COLUMNS}, label_set_id, expires_at"
+    return LocalCH(
+        ddl("memory_versions"),
+        ddl("memory"),
+        ddl("namespaces"),
+        ddl("org_retention"),
+        f"INSERT INTO loom.memory_versions ({columns}) VALUES {', '.join(history)}",
+        f"INSERT INTO loom.memory ({columns}) VALUES {', '.join(heads)}",
+    )
+
+
+@pytest.fixture
+def shadow_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loader whose scope of the namespace reads its shadow's label set too."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (SHADOW_SET,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def _judged_once(ch: LocalCH) -> Head:
+    """The change over the window from between `V1` and `V2` to past `V3`, as the change
+    statement lists and counts it, and the head `bounds_and_heads` returns: the key is
+    listed once as revised from `V1` with two versions in the window, and counted once."""
+    key = ("a", "-", "-", KEY)
+    window = _query(_between(V1, V2), V3 + 1)
+    page = await past_time.changed_keys(
+        window, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
+    )
+    assert page is not None and not page.more
+    assert [(c.key, c.kind, c.version_before, c.versions_in_window) for c in page.keys] == [
+        (key, "revised", V1, 2)
+    ]
+    assert await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch) == {"revised": 1}
+    bounds, heads, _ = await past_time.bounds_and_heads(
+        ORG, NS, [key], V3 + 1, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert bounds[key].newest == V3
+    return heads[key]
+
+
+@pytest.mark.parametrize("newer_in", [NS, SHADOW])
+async def test_a_key_held_in_the_namespace_and_a_shadow_it_reads_is_judged_once(
+    newer_in: str, shadow_read: None
+) -> None:
+    """A key holds a head in the namespace and one in its shadow, both readable, and its
+    history holds the versions of both. The change statement lists it once and counts it
+    once, and `bounds_and_heads` returns the head a read by key serves, the newer, in
+    whichever namespace it is. Fails when the heads leg keeps a row per namespace: the
+    join then names the key twice, and the dict keeps whichever head it read last."""
+    older = SHADOW if newer_in == NS else NS
+    rows = (_held(older, V1, "A"), _held(older, V2, "B"), _held(newer_in, V3, "C"))
+    head = await _judged_once(_shadowed(rows, rows))
+    assert head.version == V3
+
+
+async def test_a_served_shadow_head_is_judged_before_a_newer_one_an_erasure_stamped(
+    shadow_read: None,
+) -> None:
+    """The namespace's head is the key's newest version, stamped deleted by an erasure
+    (its history holds that version live), and the shadow holds an older live head. A
+    read by key serves the shadow's head, a served head before a newer one
+    (`reads.WILDCARD_KEY_ORDER`): the change statement lists and counts the key, and
+    `bounds_and_heads` returns that head. Fails when the heads are ordered by version
+    alone: the stamped head then drops the key."""
+    history = (_held(NS, V1, "A"), _held(SHADOW, V2, "B"), _held(NS, V3, "C"))
+    heads = (*history[:2], _held(NS, V3, "C", deleted=True))
+    head = await _judged_once(_shadowed(history, heads))
+    assert (head.version, head.tombstoned_at) == (V2, None)
+
+
+def _utc(at: object) -> datetime:
+    return datetime.fromisoformat(str(at)).replace(tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("expired_in", "stamped", "judged"),
+    [
+        (NS, True, (V2, "serve")),
+        (SHADOW, True, (V2, "not_retained")),
+        (NS, False, (V3, "not_retained")),
+    ],
+    ids=["stamped_head_expired", "served_shadow_head_expired", "served_newer_head_expired"],
+)
+async def test_a_retention_window_judges_the_head_a_read_by_key_serves(
+    expired_in: str, stamped: bool, judged: tuple[int, str], shadow_read: None
+) -> None:
+    """Under a retention window, the namespace holds the key's newest version and the
+    shadow an older live head, and one of the two is past its own expiry. The change
+    statement lists and counts the key when the head check on the head a read by key
+    serves (`head_verdict`) serves it, and leaves it out when that head answers
+    `not_retained`. Where an erasure stamped the namespace's head deleted, as above, the
+    shadow's head is served: the key is listed when the stamped version expired, and left
+    out when the shadow's did. Where the namespace's head is live, it is served, being
+    the newer: past its expiry, the key is left out. Fails when the window is judged by
+    the history's newest version, or below the pick of one head a key (`LIMIT 1 BY`),
+    which would pass over an expired head to the shadow's."""
+    expired = "'2026-01-01 12:00:00'"
+    in_ns, in_shadow = (expired, "NULL") if expired_in == NS else ("NULL", expired)
+    history = (
+        _held(NS, V1, "A"),
+        _held(SHADOW, V2, "B", expires=in_shadow),
+        _held(NS, V3, "C", expires=in_ns),
+    )
+    heads = (*history[:2], _held(NS, V3, "C", deleted=stamped, expires=in_ns))
+    ch = _shadowed(history, heads)
+    key = ("a", "-", "-", KEY)
+    window = replace(_query(_between(V1, V2), V3 + 1), retention_days=30)
+    bounds, held, _ = await past_time.bounds_and_heads(
+        ORG, NS, [key], V3 + 1, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    head = held[key]
+    # clickhouse-local answers a time as its text.
+    head = replace(
+        head,
+        expires_at=None if head.expires_at is None else _utc(head.expires_at),
+        created_at=_utc(head.created_at),
+    )
+    now = datetime.fromtimestamp(window.now_s, UTC)
+    verdict = head_verdict(head, bounds[key], Window(days=30, may_have_removed=False), now)
+    assert (head.version, verdict) == judged
+    listed = verdict == "serve"
+    page = await past_time.changed_keys(
+        window, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
+    )
+    assert page is not None
+    assert [(c.key, c.kind) for c in page.keys] == ([(key, "revised")] if listed else [])
+    counts = await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch)
+    assert counts == ({"revised": 1} if listed else {})
+
+
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:
     """Fails when the rule's ladder drops a hidden version and lists the one below it, which
     would then stand for its time: the identity's list ends above the hidden version and
@@ -186,6 +369,6 @@ async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> 
     )
     assert versions[KEY] == [] and cut == {key}
     versions, cut = await upstream_reads.ladder_versions(
-        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.plain([NS]), ch=ch
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS), ch=ch
     )
     assert [v.version for v in versions[KEY]] == [V3, V2, V1] and cut == set()

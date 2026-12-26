@@ -90,8 +90,7 @@ export interface SearchHit {
   version?: number;
   version_text?: string;
   /** Server provenance note for the hit ("fact hit from namespace x;
-   *  similarity=0.62; ..."). Rides at k ≤ 15 by default and at any k under
-   * `explain: true`. */
+   *  similarity=0.62; ..."). Rides only under `explain: true`. */
   explanation?: string;
   /** Signed ranking terms (key_match, date_proximity_boost, entity, ...)
    *  beside the base `rank_score`; same gating as `explanation`. */
@@ -100,7 +99,8 @@ export interface SearchHit {
    *  that entity's cluster; absent otherwise. */
   entity_via?: string | null;
   // Only a hit of a search at another time carries the fields below.
-  /** What matched the hit: its stored vector (a text unchanged since) or its words. */
+  /** How the hit's similarity was measured: by the stored vector of a text unchanged
+   *  since (`vector`), or not at all (`words`). */
   matched_on?: "vector" | "words" | null;
   /** When the version served was recorded, and who wrote it. */
   recorded_at?: string | null;
@@ -115,6 +115,8 @@ export interface SearchHit {
   /** On a hit of `taken_up_results`: the recorded writer of its row, "" when the row
    *  names none. */
   author?: string | null;
+  /** The caller's own private note, which `namespace` holds. */
+  private?: boolean;
 }
 
 /** POST /v1/memory.search. `explain: true` adds each hit's ranking terms. */
@@ -139,8 +141,8 @@ export async function searchMemory(
     // chars, a decision or constraint as stored (the Graph panel clamps to two
     // lines); the server default is "full".
     bodies?: "full" | "excerpt" | "none";
-    // Pin the per-hit `explanation` / `score_components` on (or off) at any
-    // k; unset follows the server's k ≤ 15 default.
+    // `true` carries the per-hit `explanation` / `score_components`; unset and
+    // `false` carry neither.
     explain?: boolean;
     // The legs the caller can show. Unset = every leg. The Memories page passes
     // ["memory"]: it renders memory cards and never a session digest, and the
@@ -168,6 +170,9 @@ export async function searchMemory(
    *  took up, each with its `namespace` and `author`. A server one release behind refuses
    *  the scope, so it sends none. */
   taken_up_results?: SearchHit[];
+  /** The reader's own private notes about the namespace that match, at most three, most
+   *  similar first, each with its `namespace`. */
+  private_results?: SearchHit[];
   /** The namespaces read: the addressed one, then each other one whose read completed. */
   namespaces_searched?: string[];
   /** The caller's namespaces the search did not read. */
@@ -236,7 +241,8 @@ export interface SearchTraceLogRow {
   agent: string;
   /** The search wording. Empty when the namespace has not opted into text
    *  capture — the row is still written, so recall and latency stay visible
-   *  without keeping what anyone typed. */
+   *  without keeping what anyone typed — and for a query Loom composed from
+   *  stored records that may hold a rolling source's copy, which is never logged. */
   query: string;
   returned_keys: string[];
   returned_scores: number[];

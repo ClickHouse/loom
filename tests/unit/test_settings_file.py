@@ -96,6 +96,18 @@ def test_a_file_the_build_cannot_use_refuses_to_start(
     assert names in str(e.value)
 
 
+def test_a_file_that_does_not_decode_refuses_naming_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A settings file saved in another encoding (UTF-16 here) is not readable YAML: fails
+    when the decode error escapes the load without the file's name."""
+    path = tmp_path / "loom.yaml"
+    path.write_bytes("version: 1\nsettings: {}\n".encode("utf-16"))
+    monkeypatch.setenv("LOOM_SETTINGS_FILE", str(path))
+    with pytest.raises(SettingsFileError, match=f"^{re.escape(str(path))}: not readable YAML"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
 @pytest.mark.parametrize(
     "text", ["version: 1\n", "version: 1\nsettings:\n", "version: 1\nsettings: {}\n"]
 )
@@ -220,7 +232,8 @@ def test_a_group_a_secret_opens_keeps_its_heading_and_note() -> None:
 
 
 # Names a description may give bare although a sibling setting ends in them: request,
-# row and ClickHouse fields (a request's `top_k`, a row's `on_expire`).
+# row, ClickHouse and JSON entry fields (a request's `top_k`, a row's `on_expire`, a rerank
+# endpoint option's `timeout_s`).
 _WIRE_NAMES = {
     "candidate_min_confidence",
     "co_occur",
@@ -242,6 +255,7 @@ _WIRE_NAMES = {
     "schema_profile",
     "scip_checkout_dir",
     "synth_model",
+    "timeout_s",
     "top_k",
     "world_knowledge",
 }

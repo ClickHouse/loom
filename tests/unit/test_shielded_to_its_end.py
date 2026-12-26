@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import threading
+import time
 
 import anyio
 import pytest
 
 from server.core import shielded as shielded_module
-from server.core.shielded import drain_waits_for, held, shielded, to_its_end
+from server.core.shielded import drain_waits_for, held, shielded, stopped_at_exit, to_its_end
 
 
 async def test_a_shielded_write_ends_after_its_caller_is_cancelled() -> None:
@@ -198,3 +201,34 @@ def test_an_anyio_cancel_waits_for_the_end_without_spinning(
 
     anyio.run(main)
     assert finished == [True] and waits <= 3
+
+
+async def test_a_block_cut_off_stops_its_thread_waits_for_it_and_retrieves_its_error() -> None:
+    """The block is cancelled while its thread works (a lease lost): `stop` turns true, the
+    block ends only once the thread has, and the error the thread ends with, which no
+    caller reads, is retrieved. Fails when the block lets go before the thread ends, or
+    when asyncio reports the step's exception as never retrieved."""
+    stop, started, ended = threading.Event(), threading.Event(), threading.Event()
+    unretrieved: list[dict[str, object]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: unretrieved.append(ctx))
+
+    def work() -> None:
+        started.set()
+        while not stop.is_set():
+            time.sleep(0.01)
+        time.sleep(0.05)  # it takes a moment to stop
+        ended.set()
+        raise RuntimeError("the copy stopped part way")
+
+    async def run() -> None:
+        step = asyncio.ensure_future(asyncio.to_thread(work))
+        async with stopped_at_exit(step, stop):
+            await asyncio.wait({step})
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run)
+        await asyncio.to_thread(started.wait)
+        tg.cancel_scope.cancel()
+    assert stop.is_set() and ended.is_set()
+    gc.collect()
+    assert unretrieved == []

@@ -27,11 +27,12 @@ import { relativeTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
-import { Alert, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
+import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
-import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
+import { takenLine, useNameTaken, type StoredName } from "../lib/memoryProtection";
+import { existedLine, isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
@@ -43,6 +44,7 @@ import {
   formatMcpConfig,
   isClientId,
   pluginInstallLines,
+  setToolset,
   type ClientId,
 } from "../lib/clients";
 import {
@@ -138,10 +140,11 @@ function offersPersonal(whoami: WhoAmI | null): boolean {
   return !isAuthDisabled() && whoami != null && !whoami.is_service_account && !whoami.delegated;
 }
 
-const NEEDS_SIGN_IN = "Sign in with your password or SSO to connect your own agent.";
+const NEEDS_SIGN_IN =
+  "Sign in with single sign-on, or run `loom login`, to connect your own agent; a password sign-in to the dashboard or a token opened from a link cannot make one.";
 
 /** Whether the stored token is no sign-in session of the dashboard or `loom login` (no `sid`
- *  and `fps` claims), such as one opened from a `/me#token=` link, which
+ *  and `fps` claims), such as a password sign-in's or one opened from a `/me#token=` link, which
  *  `me/personal_tokens.create` also refuses. Behind a proxy no token is stored, and blocked
  *  storage reads none: the server decides. */
 function notSignedIn(): boolean {
@@ -176,7 +179,7 @@ const REACH_OPTIONS = [
   {
     value: "everything",
     label: "Everything you belong to",
-    hint: "Every namespace and repository you are a member of, including ones you join later, at your role in each.",
+    hint: "Every namespace and repository you are a member of, including ones you join later. It reads and writes where you do, and administers nothing unless you are an org or platform admin; to let it administer a namespace, pick that namespace with Admin under Only what you choose.",
   },
   {
     value: "listed",
@@ -192,6 +195,26 @@ const CONNECT_KEY = "loom_last_mcp_client_v1";
 function isConnectTarget(v: string | null): v is ConnectTarget {
   return v === "script" || isClientId(v);
 }
+
+/** The MCP listing the setups mount: the client's own default ("", the coding toolset for
+ *  a coding agent, the server's for any other client), or a listing with the read tools. */
+type ToolsetChoice = "" | "context" | "core+context" | "coding+context";
+const TOOLSET_OPTIONS: readonly { value: ToolsetChoice; label: string }[] = [
+  { value: "", label: "Client default" },
+  { value: "context", label: "Read only (context)" },
+  { value: "core+context", label: "Memory and read (core+context)" },
+  { value: "coding+context", label: "Coding and read (coding+context)" },
+];
+const TOOLSET_KEY = "loom_last_mcp_toolset_v1";
+
+function isToolsetChoice(v: string | null): v is ToolsetChoice {
+  return TOOLSET_OPTIONS.some((o) => o.value === v);
+}
+
+/** The plugin exists for its coding tools, so its step takes Client default (coding) or
+ *  Coding and read; any other pick maps to Client default there. */
+const PLUGIN_TOOLSETS: ReadonlySet<ToolsetChoice> = new Set(["", "coding+context"]);
+const pluginToolset = (t: ToolsetChoice): ToolsetChoice => (PLUGIN_TOOLSETS.has(t) ? t : "");
 
 /** The Python quick-start for a token, with the token inline. */
 function scriptSnippet(m: { org: string; namespace: string; baseUrl: string; token: string }): string {
@@ -623,6 +646,9 @@ function TokenForm({
   const [reach, setReach] = useState<Reach>("everything");
   const [type, setType] = useState<CredentialType | "">(defaultType ?? "");
   const capture = isCapture(type);
+  // A "My coding agent" token searches your connected accounts live as you unless turned off.
+  const [liveAccounts, setLiveAccounts] = useState(true);
+  const liveAccountsHelp = useId();
   const [name, setName] = useState("");
   const [ttlDays, setTtlDays] = useState("90");
   const [busy, setBusy] = useState(false);
@@ -640,6 +666,21 @@ function TokenForm({
   const [pickNote, setPickNote] = useState("");
   const [newNs, setNewNs] = useState("");
   const [addingNs, setAddingNs] = useState(false);
+  // Why the typed name is not created: a namespace is stored under it. "" once the name changes.
+  const {
+    taken: newNsTaken,
+    setTaken: setNewNsTaken,
+    field: newNsField,
+    read: readNewNs,
+    forget: forgetNewNs,
+  } = useNameTaken();
+  // The button that held the focus is disabled over the emptied field. A control the person
+  // moved to meanwhile keeps the focus.
+  const focusNewNs = () => {
+    const held = document.activeElement;
+    if (!held || held === document.body || held.matches(":disabled")) newNsField.current?.focus();
+  };
+  const newNsError = useId();
   const touch = useMedia(COARSE_POINTER);
   const [loadFailed, setLoadFailed] = useState(false);
   // The last move of the search order, said to a screen reader (`moveTo`).
@@ -663,8 +704,8 @@ function TokenForm({
   );
 
   // Three groups: namespaces, collections and repositories. A collection is offered only
-  // where you hold a grant on it yourself, the one the mint accepts (not one you read
-  // through a parent, a group or everyone).
+  // where you hold a grant on it yourself (your `namespace.list_mine` rows), not one you
+  // read through a parent, a group or everyone.
   const eligibleNs = useMemo(
     () =>
       (mine ?? []).filter(
@@ -779,18 +820,45 @@ function TokenForm({
     setMoved(`${rowName(ns)} moved to ${to + 1} of ${next.length}`);
   };
 
+  // The create step on a name a namespace is stored under, which writes nothing: a live one
+  // the lists offer is ticked as its checkbox ticks it, where it stands if it is ticked
+  // already; any other is the field's error.
+  const onStoredName = (ns: string, stored: StoredName) => {
+    const offered = [...eligibleNs, ...eligibleCollections, ...eligibleRepos].some((n) => n.namespace === ns);
+    if (stored === "deleted" || !offered) {
+      setNewNsTaken(takenLine(ns, stored));
+      return;
+    }
+    setSelectedNs((prev) => (prev.includes(ns) ? prev : [...prev, ns]));
+    setNsRole((m) => (m[ns] ? m : { ...m, [ns]: grantRoleOf(mine, ns) }));
+    setMoved("");
+    setPickNote("");
+    setNewNs("");
+    focusNewNs();
+    toast(selectedNs.includes(ns) ? `${ns} already exists and is ticked` : `${ns} already exists: ticked it`, "info");
+  };
+
   // A namespace of its own for a bot: register it (the server makes you its admin), then
-  // it is listed and ticked at once.
+  // it is listed and ticked at once. The name is read first (`onStoredName`).
   const onCreateNamespace = async () => {
     const ns = newNs.trim();
     const owner = whoami?.subject;
     if (!ns || !owner) return;
     setAddingNs(true);
+    setNewNsTaken("");
+    // Whether only the read of the name was sent: its failure cannot have saved anything.
+    let read = true;
     try {
-      await registerNamespace(
-        { org: identity.org, namespace: ns },
-        { owner_email: owner, description: "Namespace for a token" },
-      );
+      const place = { org: identity.org, namespace: ns };
+      const stored = await readNewNs(place);
+      // The name was edited during the read: nobody waits for this create.
+      if (stored === "dropped") return;
+      if (stored) {
+        onStoredName(ns, stored);
+        return;
+      }
+      read = false;
+      const answer = await registerNamespace(place, { owner_email: owner, description: "Namespace for a token" });
       // The new admin grant must reach every reader of list_mine at once: the store's
       // copy and the shared cache.
       invalidateShared("mine:");
@@ -801,14 +869,19 @@ function TokenForm({
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: "admin" }));
       setNewNs("");
-      toast(
-        fresh.some((r) => r.namespace === ns && r.role === "admin")
-          ? `Created ${ns}; you are its admin`
-          : `Created ${ns}`,
-        "ok",
-      );
+      focusNewNs();
+      // A name registered since the read, or one the server refused to read and lets the caller
+      // update: its settings were written, which stays until read.
+      if (answer.created === false) toast(existedLine(ns), "info", { stays: true });
+      else
+        toast(
+          fresh.some((r) => r.namespace === ns && r.role === "admin")
+            ? `Created ${ns}; you are its admin`
+            : `Created ${ns}`,
+          "ok",
+        );
     } catch (e) {
-      toastError("Failed to create namespace", e);
+      toastError("Failed to create namespace", e, { read });
     } finally {
       setAddingNs(false);
     }
@@ -856,7 +929,7 @@ function TokenForm({
           ttl_days: ttl,
           ...savesTo,
           ...(isCapture(type) ? { capture_origin: type } : {}),
-          ...(type === "personal" ? { personal: true } : {}),
+          ...(type === "personal" ? { personal: true, live_accounts: liveAccounts } : {}),
         }),
       );
       setName("");
@@ -922,6 +995,20 @@ function TokenForm({
         <p className="m-0 text-xs text-text-muted">
           A capture token needs sign-in enabled, one namespace and writer access. A namespace admin issues it.
         </p>
+      )}
+      {type === "personal" && (
+        <div>
+          <Checkbox
+            label="Search my connected accounts live"
+            checked={liveAccounts}
+            onCheckedChange={(on) => setLiveAccounts(on === true)}
+            aria-describedby={liveAccountsHelp}
+          />
+          <p id={liveAccountsHelp} className="mt-1 mb-0 text-xs text-text-muted">
+            It searches the accounts you connected and the live sources that read as a person, as you. Off, it reads
+            neither.
+          </p>
+        </div>
       )}
 
       {reach === "everything" ? (
@@ -1090,13 +1177,21 @@ function TokenForm({
               A capture token writes to a namespace that exists: create it in Namespace settings first.
             </p>
           ) : (
-            <div className="flex gap-2">
+            // Top-aligned: the button keeps its height when the field's error shows under it.
+            <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
                 <TextField
+                  ref={newNsField}
                   aria-label="New namespace name"
                   value={newNs}
-                  onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
+                  onChange={(value) => {
+                    const name = value.replace(/[^a-zA-Z0-9_-]/g, "");
+                    if (name === newNs) return;
+                    setNewNs(name);
+                    forgetNewNs();
+                  }}
                   placeholder="A namespace of its own, e.g. nightly-bot"
+                  {...fieldError(newNsError, newNsTaken)}
                 />
               </div>
               <Button
@@ -1330,6 +1425,24 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
       /* quota */
     }
   };
+  // The last toolset picked, kept beside the client; it shapes only the setups' URL, so
+  // another pick never needs a new token.
+  const [toolset, setToolsetChoice] = useState<ToolsetChoice>(() => {
+    try {
+      const v = localStorage.getItem(TOOLSET_KEY);
+      return isToolsetChoice(v) ? v : "";
+    } catch {
+      return "";
+    }
+  });
+  const pickToolset = (t: ToolsetChoice) => {
+    setToolsetChoice(t);
+    try {
+      localStorage.setItem(TOOLSET_KEY, t);
+    } catch {
+      /* quota */
+    }
+  };
   return (
     <Modal
       open={created !== null}
@@ -1346,6 +1459,14 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
             size="small"
             text="Copy it now: this is the only time it is shown. The same token works in every tool."
           />
+          {created.personal && created.live_accounts === undefined && (
+            // A replica of the previous build mints a personal token without the claim.
+            <Alert
+              state="info"
+              size="small"
+              text="This token does not search your connected accounts live: the server that made it is still being upgraded. Make another one later to turn it on."
+            />
+          )}
           <div className="text-xs text-text-muted" data-testid="minted-token-scope">
             {createdScope(created, targets, writesAnywhere, label, readsAny)}
           </div>
@@ -1382,7 +1503,26 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
               baseUrl={created.mcp_url.replace(/\/mcp$/, "")}
             />
           ) : (
-            <ClientConnect client={target} token={created.token} mcpUrl={created.mcp_url} />
+            <>
+              <div className="space-y-1">
+                <ChoiceGroup<ToolsetChoice>
+                  label="Toolset"
+                  value={toolset}
+                  onChange={pickToolset}
+                  options={TOOLSET_OPTIONS}
+                />
+                <p className="m-0 text-xs text-text-muted">
+                  Which tools the client lists. Read only lists the read tools and serves only reads over MCP; the
+                  token's grants stay the same.
+                </p>
+              </div>
+              <ClientConnect
+                client={target}
+                token={created.token}
+                mcpUrl={setToolset(created.mcp_url, toolset)}
+                toolset={toolset}
+              />
+            </>
           )}
           {standardForAgent && (
             <div className="text-xs text-text-muted leading-relaxed" data-testid="standard-token-writes-as-itself">
@@ -1398,8 +1538,19 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
   );
 }
 
-function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: string; mcpUrl: string }) {
+function ClientConnect({
+  client,
+  token,
+  mcpUrl,
+  toolset,
+}: {
+  client: ClientId;
+  token: string;
+  mcpUrl: string;
+  toolset: ToolsetChoice;
+}) {
   const cfg = formatMcpConfig({ client, token, mcpUrl });
+  const pluginTools = pluginToolset(toolset);
   const text = configPreviewText(cfg);
   const commandLines = cfg.command ? (cfg.envLines ? `${cfg.command}\n${cfg.envLines}` : cfg.command) : "";
   return (
@@ -1420,8 +1571,14 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
             2. Install the plugin; it mounts the Loom tools itself and reads that file. Leave the token prompt empty.
           </div>
           <pre className="text-xs font-mono bg-surface-2 rounded-lg p-3 overflow-auto whitespace-pre-wrap">
-            {`${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(mcpUrl)}"`}
+            {`${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(setToolset(mcpUrl, pluginTools))}"`}
           </pre>
+          {pluginTools !== toolset && (
+            <div className="text-xs text-text-muted leading-relaxed" data-testid="plugin-keeps-coding-tools">
+              The plugin keeps its coding tools: it takes Client default or Coding and read. Your choice applies to the
+              command below.
+            </div>
+          )}
           <div className="text-xs text-text-muted leading-relaxed pt-1 border-t border-border">
             <span className="font-medium text-text">Tools only, no hooks:</span> register the server below instead. Pick
             one — a user-scope <code>loom</code> entry outranks the plugin's own server.

@@ -1,0 +1,99 @@
+# Three ClickHouse replicas of one shard and three Keeper nodes, for the
+# integration cases marked `replicated_ch` (tests/integration/_replica_shapes.py): a quorum
+# insert waits for a majority of a table's replicas, which on three is two.
+#
+#   docker compose -f dev/docker-compose.ch-replicas-3.yml up -d --wait
+#   pytest tests/integration -m replicated_ch
+#   docker compose -f dev/docker-compose.ch-replicas-3.yml down -v
+#
+# ch-1, ch-2 and ch-3 answer HTTP on 127.0.0.1:28133, 28134 and 28135. LOOM_CLICKHOUSE_IMAGE picks the release,
+# as dev/ci_start_clickhouse.sh does. A dev stack: the password is the dev default.
+name: loom-ch-replicas-3
+
+x-keeper: &keeper
+  image: ${LOOM_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:latest}
+  entrypoint: ["clickhouse-keeper", "--config-file=/etc/clickhouse-keeper/keeper.xml"]
+  volumes:
+    - ./clickhouse-replicas/keeper.xml:/etc/clickhouse-keeper/keeper.xml:ro
+
+x-replica: &replica
+  image: ${LOOM_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:latest}
+  ulimits:
+    nofile:
+      soft: 262144
+      hard: 262144
+  depends_on:
+    keeper-1:
+      condition: service_started
+    keeper-2:
+      condition: service_started
+    keeper-3:
+      condition: service_started
+  healthcheck:
+    test: ["CMD", "clickhouse", "client", "-q", "SELECT 1"]
+    interval: 2s
+    retries: 60
+
+x-replica-env: &replica-env
+  CLICKHOUSE_USER: loom
+  CLICKHOUSE_PASSWORD: loomdev
+  CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+
+x-replica-volumes: &replica-volumes
+  - ../deploy/lemmagen3:/var/lib/clickhouse/lemmagen3:ro
+  - ../deploy/clickhouse-config/lemmatizers.xml:/etc/clickhouse-server/config.d/lemmatizers.xml:ro
+  - ../deploy/clickhouse-config/nlp_user_settings.xml:/etc/clickhouse-server/users.d/nlp_user_settings.xml:ro
+  - ../deploy/clickhouse-config/access_control.xml:/etc/clickhouse-server/config.d/access_control.xml:ro
+  - ../deploy/clickhouse-config/system_logs.xml:/etc/clickhouse-server/config.d/system_logs.xml:ro
+  - ./clickhouse-ci/custom_settings_prefixes.xml:/etc/clickhouse-server/config.d/custom_settings_prefixes.xml:ro
+  - ./clickhouse-replicas/replica.xml:/etc/clickhouse-server/config.d/replica.xml:ro
+  - ./clickhouse-replicas/cluster-3.xml:/etc/clickhouse-server/config.d/cluster.xml:ro
+
+services:
+  keeper-1:
+    <<: *keeper
+    hostname: keeper-1
+    environment:
+      KEEPER_ID: "1"
+
+  keeper-2:
+    <<: *keeper
+    hostname: keeper-2
+    environment:
+      KEEPER_ID: "2"
+
+  keeper-3:
+    <<: *keeper
+    hostname: keeper-3
+    environment:
+      KEEPER_ID: "3"
+
+  ch-1:
+    <<: *replica
+    hostname: ch-1
+    environment:
+      <<: *replica-env
+      REPLICA: ch-1
+    volumes: *replica-volumes
+    ports:
+      - "127.0.0.1:28133:8123"
+
+  ch-2:
+    <<: *replica
+    hostname: ch-2
+    environment:
+      <<: *replica-env
+      REPLICA: ch-2
+    volumes: *replica-volumes
+    ports:
+      - "127.0.0.1:28134:8123"
+
+  ch-3:
+    <<: *replica
+    hostname: ch-3
+    environment:
+      <<: *replica-env
+      REPLICA: ch-3
+    volumes: *replica-volumes
+    ports:
+      - "127.0.0.1:28135:8123"

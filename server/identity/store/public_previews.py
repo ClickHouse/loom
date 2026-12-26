@@ -3,18 +3,16 @@ writes and waits for, which the confirm reads back to learn the counts the perso
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 from typing import Any, Final
 
 from server.core.ch import decision_settings, sequential_reads
 from server.core.repo_base import _CHClient, _default_client
-from server.settings import settings
+from server.observability import audit
 
 # The event of the dry run's audit row.
 PREVIEW_EVENT: Final = "grants.public_preview"
-# The label the root secret is keyed under for `keyed`.
+# The label of `keyed`'s HMAC key (`audit.keyed`).
 _KEY_LABEL: Final = b"loom.public_preview"
 
 # The caller's newest record on the collection within a day that carries the keyed hash,
@@ -34,8 +32,7 @@ def keyed(preview_sha256: str) -> str:
     confirm's op row store it. The plain hash covers the removal entries of the places the
     dry run's caller reads, and every reader of the collection is answered both rows as
     stored: one without the key cannot test a guessed place against the keyed value."""
-    key = hmac.new(settings.jwt_secret.encode(), _KEY_LABEL, hashlib.sha256).digest()
-    return hmac.new(key, preview_sha256.encode(), hashlib.sha256).hexdigest()
+    return audit.keyed(_KEY_LABEL, preview_sha256)
 
 
 async def recorded(

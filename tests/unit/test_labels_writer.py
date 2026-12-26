@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from server.memory.domain.labels import Claims, principal_of, run_key, token_run_key, writer_of
+from server.memory.domain.labels import (
+    Claims,
+    principal_of,
+    run_key,
+    token_run_key,
+    writer_of,
+)
 
 # (claims, rule, kind, family, delegator)
 CASES = [

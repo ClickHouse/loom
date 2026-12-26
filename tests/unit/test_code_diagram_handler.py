@@ -376,7 +376,9 @@ def test_a_stored_reply_this_build_cannot_read_is_drawn_again(env):
 
 
 def test_the_reply_answers_first_and_carries_the_text_after():
-    assert list(CodeDiagramOutput.model_fields)[:6] == [
+    # `audience`, the echo every content read inherits, leads; it is left out unless sent.
+    assert list(CodeDiagramOutput.model_fields)[:7] == [
+        "audience",
         "summary",
         "as_of",
         "tier",

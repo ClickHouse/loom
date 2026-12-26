@@ -114,9 +114,51 @@ tests:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: More than a fifth of delegation exchanges and checks are refused or cannot be judged
-              description: "Bots that read as people are refused: consents revoked or expired (refused), delegation turned off or a bot or person disabled (inactive), or the consent, bot or account reads failing (unavailable)."
+              summary: Delegation refusals are more than a fifth of delegation tokens issued and refused
+              description: "Bots that read as people are refused: consents revoked or expired (refused), members who opted out of a bot's group consents (opted_out), delegation turned off, a bot disabled, a person deactivated, a person who left the group or a member whose group-consent tokens are revoked (inactive), or the consent, bot, account or group reads failing (unavailable)."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdelegationrefusals
+  # Fails when person assertions for people no group consent covers count among the
+  # exchanges: three opt-outs are then under a tenth of 40 a minute.
+  - name: three in ten group-consent exchanges refused for members who opted out
+    interval: 1m
+    input_series:
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="member_issued"}
+        values: 0+7x40
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-2:12",outcome="opted_out"}
+        values: 0+3x40
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="not_member"}
+        values: 0+20x40
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-2:12",outcome="person_unknown"}
+        values: 0+10x40
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomDelegationRefusals
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LoomDelegationRefusals
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Delegation refusals are more than a fifth of delegation tokens issued and refused
+              description: "Bots that read as people are refused: consents revoked or expired (refused), members who opted out of a bot's group consents (opted_out), delegation turned off, a bot disabled, a person deactivated, a person who left the group or a member whose group-consent tokens are revoked (inactive), or the consent, bot, account or group reads failing (unavailable)."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdelegationrefusals
+  # Fails when a bot's first contact with people no group consent covers counts as a
+  # refusal: every one of them then approves a consent link.
+  - name: first contacts no group consent covers fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="issued"}
+        values: 0+7x40
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="not_member"}
+        values: 0+5x40
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-2:12",outcome="person_unknown"}
+        values: 0+5x40
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomDelegationRefusals
+        exp_alerts: []
   - name: one in ten delegation exchanges and checks refused fires nothing
     interval: 1m
     input_series:
@@ -127,4 +169,34 @@ tests:
     alert_rule_test:
       - eval_time: 30m
         alertname: LoomDelegationRefusals
+        exp_alerts: []
+  - name: a security canary round with one failed check, read by two web pods
+    interval: 1m
+    input_series:
+      - series: loom_security_canary_failing_checks{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0x10 1x20
+      - series: loom_security_canary_failing_checks{job="loom/loom.loom",instance="loom-web-2:12"}
+        values: 0x11 1x19
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomSecurityCanaryFailed
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomSecurityCanaryFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The security canary's last round failed 1 checks
+              description: "A refusal the deployment must make did not hold, or a check could not run. loom doctor --security names each check."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsecuritycanaryfailed
+  - name: a security canary whose checks all pass fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_security_canary_failing_checks{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomSecurityCanaryFailed
         exp_alerts: []

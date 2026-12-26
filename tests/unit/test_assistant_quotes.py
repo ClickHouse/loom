@@ -11,11 +11,10 @@ from server.assistant.domain.quotes import (
     QUOTE_MAX_CHARS,
     QUOTE_MIN_CHARS,
     call_text,
-    fold,
     quote_fits,
-    quote_in,
     read_text,
 )
+from server.core.quotes import fold, quote_in
 
 
 def test_fold_removes_markup_keeps_a_link_label_collapses_whitespace_and_casefolds() -> None:

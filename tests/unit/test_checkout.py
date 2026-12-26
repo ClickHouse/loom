@@ -50,10 +50,11 @@ def test_the_canonical_remote_is_the_one_the_server_hashes(url: str) -> None:
     canonical = _checkout.canonical_remote(url)
     assert canonical == "git.example/acme/api" and "made-up" not in canonical
     assert reference_tag(url) == reference_tag(canonical) == "repo:f838eeb29e"
+    assert _checkout.repo_id(url) == "f838eeb29e"
 
 
 def test_a_reference_with_no_host_has_no_canonical_remote() -> None:
-    assert _checkout.canonical_remote("acme/api") == ""
+    assert _checkout.canonical_remote("acme/api") == _checkout.repo_id("acme/api") == ""
 
 
 def test_a_repo_reference_is_sent_without_a_credential() -> None:
@@ -139,6 +140,8 @@ _TABLE = json.loads(_ROWS.read_text(encoding="utf-8"))
 TYPED: list[tuple[str, str]] = [(typed, read) for typed, read in _TABLE["rows"]]
 # A reference and the host/owner/name it names, '' for one that names none.
 IDENTITIES: list[tuple[str, str]] = [(ref, named) for ref, named in _TABLE["identities"]]
+# A git remote and the host/owner/name a client names a checkout of it by, '' for none.
+REMOTES: list[tuple[str, str]] = [(remote, named) for remote, named in _TABLE["remotes"]]
 
 
 def _path_or_backslash(ref: str) -> bool:
@@ -368,9 +371,11 @@ def read_one_release_behind(value: str) -> str:
 # A value a command is given for the server to resolve, and what the command sends for
 # it; None where it sends nothing. The first three are written `host:path` with a `:` in
 # the path: the two builds that serve during an upgrade read each alike as written, and
-# its host and path as two repositories. The last two have a name that ends in `.git`
-# twice: the server cuts one `.git` from a name, so it reads another owner/name in the
-# host and path of each than in the value.
+# its host and path as two repositories. The two that end in `.git` twice have such a
+# name: the server cuts one `.git` from a name, so it reads another owner/name in the
+# host and path of each than in the value. The last two name a host in brackets, with a
+# port and without: every `:` of such a host stands before the first `/`, so the host
+# and path holds none after its host and both builds read it as they read the value.
 SENT: list[tuple[str, str | None]] = [
     ("git.example:acme/api:team", "git.example:acme/api:team"),
     ("git@git.example:acme/api:team", None),
@@ -379,6 +384,8 @@ SENT: list[tuple[str, str | None]] = [
     ("git.example:acme/api", "git.example/acme/api"),
     ("git.example/acme/api.git.git", "git.example/acme/api.git.git"),
     ("git.example/corp/acme/api.git.git", "git.example/corp/acme/api.git.git"),
+    ("[2001:db8::1]:8443/acme/api.git", "[2001:db8::1]/acme/api"),
+    ("git@[2001:db8::1]:acme/api.git", "[2001:db8::1]/acme/api"),
 ]
 # The line a command ends with for a value it sends nothing for.
 NOT_SENT = (
@@ -547,6 +554,7 @@ def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule
         "holds place",
         "holds show",
         "holds update",
+        "ontology try",
         "pr decisions",
         "runs",
         "skill save",
@@ -680,6 +688,64 @@ def test_the_remote_find_reads_holds_no_user_info(tmp_path: Path) -> None:
     git(work, "remote", "set-url", "origin", HELPER)
     found = _checkout.find(str(work))
     assert found is not None and "made-up" not in found.remote
+
+
+@pytest.mark.parametrize(("remote", "named"), REMOTES)
+def test_the_remote_of_a_checkout_names_one_host_owner_name_on_the_server_and_in_the_sdk(
+    remote: str, named: str
+) -> None:
+    """Fails when the server package or the SDK names a checkout by another
+    host/owner/name than its remote's row: none for a remote whose text before its host
+    holds a `/` or a square bracket, written or percent-encoded, in the user info of a
+    URL whose scheme is not `http` or `https`, in the login the reduction drops after
+    that user info, or before the last `@` of a value with no scheme, and the one its
+    reduction names for every other: a URL under `http` or `https` in any letter case
+    and behind a remote-helper prefix, and a login that holds a `?`. The predicate holds
+    exactly for the rows that name none, and the reduction of a reference still names a
+    host, an owner and a name for every remote of the section."""
+    assert _server_reduction(server_remote.checkout_reference(remote)) == named
+    assert _checkout.canonical_remote(_checkout.checkout_reference(remote)) == named
+    assert server_remote.host_in_login(remote) is (named == "")
+    assert _checkout.host_in_login(remote) is (named == "")
+    assert len(identity_parts(remote)) >= 3
+    assert _checkout.canonical_remote(remote) == _server_reduction(remote) != ""
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "ssh://ci%2Fteam@git.example/acme/api.git",
+        "ssh://[2001:db8::1]@git.example:2222/acme/api.git",
+        "[2001:db8::1]@git.example:acme/api.git",
+    ],
+)
+def test_a_checkout_whose_origin_holds_a_slash_or_a_bracket_before_its_host_names_no_repository(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, origin: str
+) -> None:
+    """Fails when a command reads a repository from a checkout whose origin, or whose
+    push URL, holds a `/` or a square bracket in the text before its host: the origin
+    read, the remote of the checkout, what a command sends for it and the remote a
+    branch is pushed to are empty, and the checkout is one with no origin that names a
+    repository. An origin with none there keeps its answers."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    work = _repo(tmp_path)
+    git(work, "config", "branch.main.remote", "origin")
+    git(work, "remote", "set-url", "origin", origin)
+    assert _checkout.origin_repo(str(work)) == ""
+    found = _checkout.find(str(work))
+    assert found is not None and (found.remote, found.origin) == ("", "")
+    assert _checkout.checkout_sent(found) == ""
+    assert _checkout.no_repository(found) == (
+        "pass --repo; this checkout has no origin that names a repository"
+    )
+    assert _checkout.push_remote(str(work), "main") == ""
+    git(work, "remote", "set-url", "origin", "ssh://git@git.example:2222/acme/api.git")
+    assert _checkout.origin_repo(str(work)) == "ssh://git.example:2222/acme/api.git"
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == "git.example/acme/api"
+    assert _checkout.checkout_sent(found) == "git.example/acme/api"
+    assert _checkout.push_remote(str(work), "main") == "git.example/acme/api"
 
 
 @pytest.mark.parametrize(
@@ -999,3 +1065,28 @@ def test_differs_counts_edits_and_local_commits(tmp_path: Path) -> None:
     git(work, "commit", "-am", "local")
     assert _checkout.differs(found, "src/a.py", pushed)
     assert not _checkout.differs(found, "src/a.py", "--output=x")
+
+
+def test_differing_names_each_file_that_differs_and_no_other(tmp_path: Path) -> None:
+    work = _repo(tmp_path)
+    for name in ("src/[id].py", "src/i.py", "src/gone.py", ":(x)y.py"):
+        (work / name).write_text("one\n")
+    git(work, "add", ".")
+    git(work, "commit", "-m", "more")
+    found = _checkout.find(str(work))
+    assert found is not None
+    at = found.head_sha
+    paths = ["src/gone.py", "src/[id].py", "src/a.py", "lib/none.py", ":(x)y.py"]
+    assert _checkout.differing(found, paths, at) == []
+    # `[id]` in a path is no pattern: a change of `i.py` is not one of `[id].py`
+    (work / "src" / "i.py").write_text("two\n")
+    (work / "src" / "gone.py").unlink()
+    (work / "src" / "a.py").write_text("one\nTWO\n")
+    assert _checkout.differing(found, paths, at) == ["src/gone.py", "src/a.py"]
+    (work / "src" / "[id].py").write_text("two\n")
+    (work / ":(x)y.py").write_text("two\n")
+    changed = ["src/gone.py", "src/[id].py", "src/a.py", ":(x)y.py"]
+    assert _checkout.differing(found, paths, at) == changed
+    assert _checkout.differing(found, [], at) == []
+    assert _checkout.differing(found, paths, "f" * 40) == []
+    assert _checkout.differing(found, paths, "--output=x") == []

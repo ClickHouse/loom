@@ -15,7 +15,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractContextManager, asynccontextmanager
 from typing import Annotated, Protocol
-from urllib.parse import quote, quote_plus, urlencode
+from urllib.parse import quote, urlencode
 from uuid import UUID
 
 import httpx
@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from ._mcp_transport import AddressResolutionError, resolve_public_address
+from ._syntax import basic_authorization
 from .credential_store import CredentialRecord, TokenRecord, _Token
 from .direct_backend import ApprovedProfile, Authorization
 from .enrollment import (
@@ -31,7 +32,7 @@ from .enrollment import (
     EnrollmentBinding,
     verify_authorization_grant,
 )
-from .mcp_client import _endpoint_url
+from .mcp_client import endpoint_url
 from .protocol import MAX_GRANT_SECONDS, ConnectionBinding, ReadGrantRefused
 from .read_service import FailureCode, ReadFailure
 from .watch import WatchRegistry
@@ -472,10 +473,9 @@ class AuthorizationService:
             # HTTP Basic over the form-encoded id and secret, which every authorization
             # server accepts.
             secret = self._client_secrets[block.client_secret_file].get_secret_value()
-            pair = f"{quote_plus(block.client_id)}:{quote_plus(secret)}".encode("ascii")
-            headers["Authorization"] = "Basic " + base64.b64encode(pair).decode("ascii")
+            headers["Authorization"] = basic_authorization(block.client_id, secret)
         body = urlencode(form).encode()
-        url = _endpoint_url(block.token_endpoint)
+        url = endpoint_url(block.token_endpoint)
         name = url.raw_host.decode("ascii")
         try:
             address = await self._resolve(name)

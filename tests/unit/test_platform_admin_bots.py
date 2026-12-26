@@ -74,7 +74,9 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Any:
         return state["bots"].get(name)
 
-    async def save(bot: machines.Machine, *, by: str, active: bool = True, ch: Any = None) -> None:
+    async def save(
+        bot: machines.Machine, *, by: str, active: bool = True, ch: Any = None, **_: Any
+    ) -> None:
         state["bots"][bot["name"]] = {**bot, "updated_by": by}
 
     async def listed() -> list[dict[str, Any]]:
@@ -132,6 +134,7 @@ def test_the_admin_api_registers_and_lists_the_flag(registry, monkeypatch) -> No
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
     app = FastAPI()
     app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     c = TestClient(app)
     body = {
         "name": "controlplane",

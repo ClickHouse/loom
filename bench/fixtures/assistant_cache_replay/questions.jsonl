@@ -1,0 +1,20 @@
+{"id": "train-cutoff", "question": "By when must a change be merged to ride this week's release train?", "support": "supported", "refs": ["acme/releases/train.md"]}
+{"id": "freeze-december", "question": "Can a train leave in the last week of December?", "support": "supported", "refs": ["acme/releases/freeze.md"]}
+{"id": "billing-approval", "question": "Who must approve a release that changes billing?", "support": "supported", "refs": ["acme/releases/approvals.md"]}
+{"id": "rollback-trigger", "question": "When is a release rolled back?", "support": "supported", "refs": ["acme/releases/rollback.md"]}
+{"id": "canary-share", "question": "How much traffic does the canary pool take, and for how long?", "support": "supported", "refs": ["acme/releases/canary.md"]}
+{"id": "hotfix-version", "question": "What version number does a hotfix to the week 14 train get?", "support": "supported", "refs": ["acme/releases/versions.md"]}
+{"id": "flag-removal", "question": "When must a feature flag be removed from the code?", "support": "supported", "refs": ["acme/releases/flags.md"]}
+{"id": "hotel-cap", "question": "What is the hotel cap per night in Europe?", "support": "supported", "refs": ["acme/expenses/hotels.md"]}
+{"id": "business-class", "question": "Who approves a business class flight?", "support": "supported", "refs": ["acme/expenses/flights.md"]}
+{"id": "late-receipt", "question": "Is an expense filed 100 days after the purchase reimbursed?", "support": "supported", "refs": ["acme/expenses/receipts.md"]}
+{"id": "mileage-rate", "question": "What is the mileage rate for a private car?", "support": "supported", "refs": ["acme/expenses/mileage.md"]}
+{"id": "large-expense", "question": "Who approves an expense of 800 EUR?", "support": "supported", "refs": ["acme/expenses/approvals.md"]}
+{"id": "conference-carryover", "question": "Does an unused conference budget carry over to next year?", "support": "supported", "refs": ["acme/expenses/conferences.md"]}
+{"id": "secondary-page", "question": "When is the secondary on-call engineer paged?", "support": "supported", "refs": ["acme/oncall/paging.md"]}
+{"id": "sev1-ack", "question": "How fast must a severity 1 alert be acknowledged?", "support": "supported", "refs": ["acme/oncall/acknowledge.md"]}
+{"id": "review-deadline", "question": "How soon is a severity 1 incident review due?", "support": "supported", "refs": ["acme/oncall/reviews.md"]}
+{"id": "oncall-pay", "question": "What does a week of on-call pay?", "support": "supported", "refs": ["acme/oncall/compensation.md"]}
+{"id": "parental-leave", "question": "How many weeks of parental leave does Acme offer?", "support": "none", "refs": []}
+{"id": "office-wifi", "question": "What is the guest wifi password at the office?", "support": "none", "refs": []}
+{"id": "stock-options", "question": "When do stock options vest?", "support": "none", "refs": []}

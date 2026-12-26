@@ -1,7 +1,7 @@
 """Loom as AG2 memory: a recall policy and Loom's agent verbs as tools.
 
-An AG2 1.3 agent gets context through assembly policies, which run before
-each model call, and acts through tools. ``LoomRecallPolicy`` is a policy: it
+An AG2 agent gets context through assembly policies, which run before each
+model call, and acts through tools. ``LoomRecallPolicy`` is a policy: it
 searches Loom with the latest user message and adds the matching memories to
 the prompt. ``loom_tools`` returns Loom's agent verbs (``loom_remember``,
 ``loom_recall``, ``loom_ask``, ``loom_offload``, ``loom_read_parked``,
@@ -50,7 +50,7 @@ except ImportError as e:  # the framework is an optional extra
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
 from loom.sync import SyncAgent
-from loom.tools import AgentTools
+from loom.tools import ToolSource, framework_tools
 
 if TYPE_CHECKING:
     from ag2.context import ConversationContext
@@ -115,8 +115,8 @@ class LoomRecallPolicy:
                 user_id=self._user_id,
                 # Read the namespace this policy is bound to, whatever the deployment's default.
                 namespace_scope="this",
-                # Unpinned, a large top_k serves excerpts (above 15 by default)
-                # and drops each hit's explanation.
+                # Pinned: the stored clip with no ranking terms, whatever the namespace's
+                # search defaults, and from a server a release behind too.
                 bodies="full",
                 explain=False,
             )
@@ -142,21 +142,25 @@ def loom_tools(
     session_id: str | None = None,
     run_id: str | None = None,
     only: Iterable[str] | None = None,
-    max_result_chars: int = 8_000,
+    max_result_chars: int | None = None,
+    tools: ToolSource | None = None,
 ) -> list[FunctionTool]:
     """Loom's agent verbs as AG2 tools, bound to one scope.
 
     ``only`` keeps a subset by name, e.g. ``["loom_remember", "loom_recall"]``;
-    ``max_result_chars`` caps the string each call returns to the model
+    ``max_result_chars`` (8,000 by default) caps the string each call returns to the model
     (``loom_recall`` leaves out its lowest-ranked memories whole to fit, counted
-    in ``omitted``). A call Loom refuses is a tool error whose text is
-    ``<tool> failed: <message>``, in place of the traceback AG2 sends for an
-    exception; the run goes on.
+    in ``omitted``). ``tools`` replaces the verbs with tools built elsewhere, such
+    as a loaded ``agent.tools(toolset="context")``, which carries its own scope and
+    limits: the scope, ``only`` or ``max_result_chars`` beside it raises. A call Loom
+    refuses is a tool error whose text is ``<tool> failed: <message>``, in place of the
+    traceback AG2 sends for an exception; the run goes on.
     """
     if isinstance(agent, SyncAgent):
         raise TypeError("loom_tools needs a loom.Agent: its tools await the agent's calls")
-    tools = AgentTools(
+    tools = framework_tools(
         agent,
+        tools,
         user_id=user_id,
         session_id=session_id,
         run_id=run_id,
@@ -190,8 +194,14 @@ async def _loom_error_text(
     return result
 
 
-def _runner(tools: AgentTools, name: str) -> Callable[..., Awaitable[str]]:
+# The keyword AG2 passes its conversation context under, beside the model's arguments.
+_AG2_CONTEXT = "__ctx__"
+
+
+def _runner(tools: ToolSource, name: str) -> Callable[..., Awaitable[str]]:
     async def run(**arguments: Any) -> str:
+        # A toolset's tool sends its arguments as they are, so the context stays out.
+        arguments.pop(_AG2_CONTEXT, None)
         return await tools.execute(name, arguments)
 
     return run

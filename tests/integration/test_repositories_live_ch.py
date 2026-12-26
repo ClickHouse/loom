@@ -239,25 +239,32 @@ async def test_audit_repo_list_by_request_id(ch: Any, isolated_id: str) -> None:
     org = "itest-org"
     ns = isolated_id
 
+    # One request id on a row of the namespace, of another organization's namespace of
+    # the same name, and of another namespace of the same organization: a request id is
+    # its caller's to choose, so the read takes the rows of the namespace it names alone.
     request_id = str(uuid.uuid4())
+    places = [(org, ns), (f"{org}-other", ns), (org, f"{ns}-other")]
     await ch.insert(
         "loom.audit_log",
         [
             {
                 "ts": datetime.now(UTC).replace(tzinfo=None),
                 "event_type": "itest.event",
-                "org": org,
-                "namespace": ns,
+                "org": row_org,
+                "namespace": row_ns,
                 "actor": "itest",
                 "subject": "{}",
                 "request_id": request_id,
             }
+            for row_org, row_ns in places
         ],
     )
 
-    by_id = await audit_repo.list_by_request_id(request_id, ch=ch, limit=10)
-    assert len(by_id) >= 1
-    assert by_id[0].request_id == request_id
+    by_id = await audit_repo.list_by_request_id(org, ns, request_id, ch=ch, limit=10)
+    assert [(r.org, r.namespace, r.request_id) for r in by_id] == [(org, ns, request_id)]
+    for row_org, row_ns in places[1:]:
+        [other] = await audit_repo.list_by_request_id(row_org, row_ns, request_id, ch=ch)
+        assert (other.org, other.namespace) == (row_org, row_ns)
 
 
 @pytest.mark.asyncio
@@ -492,6 +499,8 @@ async def test_grants_repo_insert_list_find(
             "granted_at": now,
             "granted_by": "itest",
             "revoked_at": None,
+            "expires_at": None,
+            "reason": "",
             "version": 1,
         },
         ch=ch,

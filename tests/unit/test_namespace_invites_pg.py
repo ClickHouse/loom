@@ -310,7 +310,7 @@ async def test_a_write_postgres_cannot_store_is_refused_and_such_a_read_finds_no
     def refuse(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("a statement for text Postgres cannot store")
 
-    for name in ("fetch", "fetchrow", "execute"):
+    for name in ("fetch", "fetchrow", "execute", "execute_in_transaction"):
         monkeypatch.setattr(pg, name, refuse)
     with pytest.raises(ValidationError):
         await pg_invites.put(_invite(email="m\x00@example.com"))
@@ -333,7 +333,7 @@ async def test_the_postgres_statements_bind_every_value(
         return "INSERT 0 1"
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "execute_in_transaction", execute)
     await pg_invites.put(_invite())
     await pg_invites.open_on("acme", "team", 1_700_000_000, 20, after=(MADE, "a" * 64))
     await pg_invites.made_by("acme", "user:ann")

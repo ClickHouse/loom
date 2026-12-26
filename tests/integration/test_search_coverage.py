@@ -7,7 +7,10 @@ of no source in a namespace it cannot read.
 
 The server keeps a namespace's sources and states for
 `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`, so a case that changes a state waits for the
-answer that shows it (`wait_until`), never for a fixed time.
+answer that shows it (`wait_until`), never for a fixed time. A copy's stamp is kept for
+`STAMP_CACHE_SECONDS` by each process, and an answer does not name the process that gave
+it, so the withheld case waits out that life after it left the source unverified
+(`stamps_adopted`), then reads its answers.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from typing import Any
 import pytest
 
 from server.core.read_envelope import ABSENCE_SENTENCE, SUMMARY_VIEW_MAX_CHARS
-from tests.integration._eventually import wait_until, within_cache_life
+from tests.integration._eventually import stamps_adopted, wait_until
 from tests.integration._resources import unique_org
 from tests.integration._source_states import rewrite_detail
 from tests.integration._sources import seed_source
@@ -214,12 +217,7 @@ async def test_a_copy_left_out_for_its_state_is_counted_withheld(
     assert fresh["coverage"]["complete"] is True
 
     _left(ch_client, org, "notes", "ok", TWO_DAYS)
-
-    def withheld() -> bool:
-        answer = _post(control_plane_url, reader, "knowledge.search", body).json()
-        return bool(answer["coverage"]["withheld"])
-
-    assert await within_cache_life(withheld)
+    await stamps_adopted()
     answer = _post(control_plane_url, reader, "knowledge.search", body).json()
     coverage = answer["coverage"]
     assert answer["results"] == []

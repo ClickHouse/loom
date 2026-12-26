@@ -53,6 +53,25 @@ async def create_database(admin_dsn: str, *, locale: str = "") -> tuple[str, str
     return name, with_database(admin_dsn, name)
 
 
+async def copy_database(admin_dsn: str, name: str) -> tuple[str, str]:
+    """A new database copied from `name` as its template, once every backend still on
+    `name` is ended, since a template takes none: the copy's name and its DSN."""
+    import asyncpg
+
+    copy = f"loom_it_{uuid.uuid4().hex[:10]}"
+    admin = await asyncpg.connect(admin_dsn)
+    try:
+        await admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            " WHERE datname = $1 AND pid <> pg_backend_pid()",
+            name,
+        )
+        await admin.execute(f'CREATE DATABASE "{copy}" TEMPLATE "{name}"')
+    finally:
+        await admin.close()
+    return copy, with_database(admin_dsn, copy)
+
+
 async def drop_database(admin_dsn: str, name: str, *, force: bool = True) -> None:
     """Drop `name`; without `force`, an open backend refuses the drop instead."""
     import asyncpg
@@ -66,17 +85,32 @@ async def drop_database(admin_dsn: str, name: str, *, force: bool = True) -> Non
         await admin.close()
 
 
+async def _admin_execute(admin_dsn: str, *statements: str) -> None:
+    import asyncpg
+
+    admin = await asyncpg.connect(admin_dsn)
+    try:
+        for statement in statements:
+            await admin.execute(statement)
+    finally:
+        await admin.close()
+
+
 async def _journal_partitions(conn: Any) -> None:
-    """The memory journal's partitions of this hour and the next, which a commit writes
-    into and a server's boot adds (`pg_journal.prepare`)."""
+    """The partitions of this hour and the next of the memory journal and the published
+    document copies, which a commit and a publication write into and a server's boot adds
+    (`hourly_partitions.prepare`)."""
+    from server.core import hourly_partitions
+    from server.knowledge.store.pg_documents import PUBLISHED
     from server.memory.store import pg_journal
 
-    for hour in pg_journal.hours_ahead(await conn.fetchval("SELECT now()"))[:2]:
-        await conn.execute(
-            f"CREATE TABLE loom.{pg_journal.partition_name(hour)} PARTITION OF "
-            f"loom.memory_journal FOR VALUES FROM ('{hour.isoformat()}') "
-            f"TO ('{(hour + timedelta(hours=1)).isoformat()}')"
-        )
+    for table in (pg_journal.TABLE, PUBLISHED):
+        for hour in hourly_partitions.hours_ahead(await conn.fetchval("SELECT now()"))[:2]:
+            await conn.execute(
+                f"CREATE TABLE loom.{hourly_partitions.partition_name(table, hour)} "
+                f"PARTITION OF loom.{table} FOR VALUES FROM ('{hour.isoformat()}') "
+                f"TO ('{(hour + timedelta(hours=1)).isoformat()}')"
+            )
 
 
 @contextlib.asynccontextmanager
@@ -85,17 +119,34 @@ async def own_database(
     journal: bool = True,
     threads_copied: bool = True,
     saved_copied: bool = True,
+    steps_passed: bool = False,
     locale: str = "",
+    owner: bool = False,
 ) -> AsyncIterator[str]:
     """The DSN of a new database holding every Postgres migration and, with `journal`, the
-    journal partitions a commit needs, of `locale` when given. With `threads_copied` it
-    records the copy of ClickHouse's thread rows as ended, as a booted deployment's database
-    does, so erasure steps on the thread heads run, and with `saved_copied` the copy of the
-    saved messages, so a CLI saga runs."""
+    partitions of the journal and the published copies that a commit and its publication
+    need, of `locale` when given. With `threads_copied` it records the copy of ClickHouse's
+    thread rows as ended, as a booted deployment's database does, so erasure steps on the
+    thread heads run, and with `saved_copied` the copy of the saved messages, so a CLI saga
+    runs. With `steps_passed` it records every one-time step of a boot (`boot.MODE_STEPS`)
+    as passed, so a user erasure's steps on a table a boot copied run. With `owner`, a role
+    that is no superuser owns the database and runs the migrations, as on a managed service,
+    and the DSN is that role's."""
     dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     import asyncpg
 
-    name, target = await create_database(dsn, locale=locale)
+    if not owner:
+        name, target = await create_database(dsn, locale=locale)
+    else:
+        name = f"loom_it_{uuid.uuid4().hex[:10]}"
+        await _admin_execute(
+            dsn,
+            f"CREATE ROLE \"{name}\" LOGIN PASSWORD '{name}' NOSUPERUSER",
+            f'CREATE DATABASE "{name}" OWNER "{name}"',
+        )
+        parts = urlsplit(with_database(dsn, name))
+        host = parts.netloc.rsplit("@", 1)[-1]
+        target = urlunsplit(parts._replace(netloc=f"{name}:{name}@{host}"))
     try:
 
         @contextlib.asynccontextmanager
@@ -121,9 +172,20 @@ async def own_database(
                     "INSERT INTO loom.saved_states_backfill (id, copied_through) "
                     "VALUES (true, now())"
                 )
+        if steps_passed:
+            from server import boot
+
+            async with _connect() as conn:
+                await conn.execute(
+                    "INSERT INTO loom.mode_step_passes (step, passed_at) "
+                    "SELECT unnest($1::text[]), now()",
+                    list(boot.MODE_STEPS),
+                )
         yield target
     finally:
         await drop_database(dsn, name)
+        if owner:
+            await _admin_execute(dsn, f'DROP ROLE IF EXISTS "{name}"')
 
 
 @contextlib.asynccontextmanager

@@ -8,9 +8,8 @@ not help a substring predicate; the n-gram index over `lower(content)` does, whe
 carries the `LIKE` guard `grep_plan.content_predicate` emits.
 
 Bytes consequence, stated once here: a whole-namespace content predicate
-reads every granule's `content` under the identity prefix (on the order
-of the lexemes the lexical leg already reads), and the dense leg then
-reads `embedding` only for the granules that hold a match. Selective
+reads every granule's `content` under the identity prefix, and the dense
+leg then reads `embedding` only for the granules that hold a match. Selective
 patterns (a few percent of files) cut the vector bytes to a few granules;
 a common pattern ADDS a content scan to the vector leg and buys nothing,
 so the pool is capped by matched-file count (`code_search_pattern_max_files`)
@@ -31,6 +30,7 @@ from typing import Any
 from server.code.domain.index.grep_plan import content_predicate
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
+from server.core.ttl_cache import memo
 
 MAX_GLOBS = 8
 MAX_LANGS = 8
@@ -280,6 +280,18 @@ class SearchScope:
 _EMPTY = SearchScope()
 
 
+@memo(maxsize=256)
+def check_regex(pattern: str, case_sensitive: bool) -> None:
+    """ValidationError (422) for a pattern RE2 refuses, in `compile_caller_regex`'s words.
+    ClickHouse's `match()` runs the pattern, so the compiled program is dropped and the
+    verdict kept: a search over several namespaces or a repository group builds its scope
+    once for each member, and a presence grep asks once for each namespace. A handler
+    asks, after the role check, and an entry is a pattern's text, at most 1,000
+    characters (`code.grep`'s bound; a search's is `PATTERN_MAX`), with no compiled
+    program. A refusal is not kept, so a refused pattern is refused at each call."""
+    compile_caller_regex(pattern, case_sensitive=case_sensitive)
+
+
 def build_scope(
     *,
     pattern: str = "",
@@ -296,7 +308,7 @@ def build_scope(
         raise ValidationError(f"pattern must be {PATTERN_MIN}-{PATTERN_MAX} chars")
     if pat and regex:
         # RE2, the engine ClickHouse's match() runs it with
-        compile_caller_regex(pat, case_sensitive=case_sensitive)
+        check_regex(pat, bool(case_sensitive))
     globs = [g for g in (path_globs or []) if g and g.strip()]
     excl = [g for g in (exclude_globs or []) if g and g.strip()]
     if len(globs) > MAX_GLOBS:

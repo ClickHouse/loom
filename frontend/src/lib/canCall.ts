@@ -46,8 +46,6 @@ export const OP_MIN_ROLE = {
   "cost.budget_status": VIEWER,
   "agents.connected": VIEWER,
   "audit.list": VIEWER,
-  // Holds and erasures' list of holds, and the hold facts a badge's tooltip reads.
-  "knowledge.legal_hold.list": ADMIN,
   // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
   // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
   // load from a viewer token with no memory namespace. The blacklist ops are
@@ -64,7 +62,7 @@ export const OP_MIN_ROLE = {
   // Out of date chip read it on open for a role that reaches it.
   "memory.health": VIEWER,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
-  // and every verb on a document source, its retention included; the Library's Sources section (`canCall`) and its
+  // and the verbs on a document source; the Library's Sources section (`canCall`) and its
   // writes (`needsLine`).
   "knowledge.add": WRITER,
   "knowledge.delete": WRITER,
@@ -73,7 +71,6 @@ export const OP_MIN_ROLE = {
   "knowledge.source.rotate": ADMIN,
   "knowledge.source.remove": WRITER,
   "knowledge.source.sync_now": WRITER,
-  "knowledge.source.set_retention": ADMIN,
   "knowledge.source.set_rules": ADMIN,
   // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
   "code.repo.set_documents": ADMIN,
@@ -87,11 +84,6 @@ export const OP_MIN_ROLE = {
   // A writer decides the session memories it wrote in a namespace that is its own; an
   // administrator decides the rest, and acceptance needs a human one.
   "memory.proposal_decide": WRITER,
-  // A skill's page offers Publish and Send back on a draft to this role.
-  "skill.decide": ADMIN,
-  // The Library's draft review and the queue's Document drafts tab offer the decision to a
-  // role that publishes drafts.
-  "knowledge.draft_decide": WRITER,
   // The assistant's draft of a namespace guide opens the guide editor.
   "namespace.guide_set": WRITER,
   // The header bell polls `task.counts` only for a known role.

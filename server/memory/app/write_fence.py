@@ -15,7 +15,8 @@ under it.
 memory.delete_version names a version, so a write after it stays whichever lands first.
 A plain write takes no key lock, so a delete_version can tombstone the key after the
 fence read and before the insert. Right after the insert, a row that sits under such a
-tombstone (one aimed at an older version) is written again above it.
+tombstone (one aimed at an older version, a delete's or a withdrawal's) is written again
+above it.
 
 A copy of the row the write replaces is passed over the same way, before the insert and
 after it. memory.apply's label and demotion and the other writes that carry a row's
@@ -116,7 +117,7 @@ def _kind(
 
 async def _committed_above(
     org: str, namespace: str, memory_rows: list[dict[str, Any]], ch: Any
-) -> dict[Key, list[tuple[int, bool, int, str]]] | None:
+) -> dict[Key, list[tuple[int, bool, int, str, bool]]] | None:
     """`versions_above` for the rows, or None (and a noted degradation) when it fails: the
     fence must not fail the write it guards."""
     import server.memory.store as memory_repo
@@ -134,7 +135,7 @@ async def _copy_hashes(
     namespace: str,
     by_key: dict[Key, list[dict[str, Any]]],
     replaced: dict[Key, MemoryRow | None],
-    committed: dict[Key, list[tuple[int, bool, int, str]]],
+    committed: dict[Key, list[tuple[int, bool, int, str, bool]]],
     ch: Any,
 ) -> Hashes | None:
     """`copy_hashes` of each version above a key's rows that holds the content hash of the
@@ -148,7 +149,7 @@ async def _copy_hashes(
             continue
         sha = hash_text(row.content_sha256)
         lowest = min(int(r["version"]) for r in by_key[key])
-        same = [v for v, _d, _t, s in committed.get(key, []) if v > lowest and s == sha]
+        same = [v for v, _d, _t, s, _w in committed.get(key, []) if v > lowest and s == sha]
         if same:
             wanted += [(*key, v) for v in (*same, int(row.version))]
     if not wanted:
@@ -224,7 +225,7 @@ async def lift_before_insert(
         lowest = min(int(r["version"]) for r in rows)
         above = [
             (v, _kind(key, v, d, sha, replaced[key], hashes))
-            for v, d, _t, sha in committed.get(key, [])
+            for v, d, _t, sha, _w in committed.get(key, [])
             if v > lowest
         ]
         kinds = {kind for _v, kind in above}
@@ -275,7 +276,7 @@ async def lift_after_insert(
         above = [a for a in committed.get(key, []) if a[0] > lowest and a[0] not in own]
         if above and all(
             (d and 0 < t < lowest) or _kind(key, v, d, sha, replaced[key], hashes) == "copy"
-            for v, d, t, sha in above
+            for v, d, t, sha, _w in above
         ):
             _lift(rows, embedding_rows, above[0][0], lifted)
     if not lifted:

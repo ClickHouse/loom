@@ -12,9 +12,9 @@ from typing import Any
 import pytest
 
 from server.core.errors import BadConfigError, OverloadedError
-from server.erasure.domain.person_hash import person_hash
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import sources as app
+from server.knowledge.app.removal_audit import requester_hmac
 from server.knowledge.domain import sources as domain
 from server.memory.app.provenance import writer_actor
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -161,16 +161,14 @@ def test_a_removal_for_good_waits_for_the_fleet_and_writes_nothing(
     assert not fake.rows[(ORG, NS, NAME)].active and fake.changes == []
 
 
-def test_the_audit_row_names_a_principal_and_only_the_hash_of_an_address() -> None:
+def test_the_audit_row_names_a_principal_and_only_the_keyed_hash_of_an_address() -> None:
     answer = {"name": NAME, "documents_pending": 3, "documents_on_hold": 1, "change_id": "pc_7"}
     kept = app.source_remove_audit_subject(_remove(), answer)
     assert kept == {"org": ORG, "namespace": NS, "name": NAME, "delete_documents": False}
     by_mail = app.source_remove_audit_subject(
         _remove(delete_documents=True, requester="Ada@Example.com"), answer
     )
-    assert "requester" not in by_mail and by_mail["requester_person_sha256"] == (
-        person_hash(ORG, "email", "ada@example.com")
-    )
+    assert by_mail["requester"] == {"hmac": requester_hmac(ORG, NS, "ada@example.com")}
     assert by_mail["reason"] == "privacy" and by_mail["change_id"] == "pc_7"
     assert by_mail["documents_pending"] == 3 and by_mail["documents_on_hold"] == 1
     by_principal = app.source_remove_audit_subject(
@@ -182,7 +180,7 @@ def test_the_audit_row_names_a_principal_and_only_the_hash_of_an_address() -> No
     # None sent: the caller asked, whom the row names as its actor, as on set_rules and
     # exclude.
     by_caller = app.source_remove_audit_subject(_remove(delete_documents=True), answer)
-    assert "requester" not in by_caller and "requester_person_sha256" not in by_caller
+    assert "requester" not in by_caller
 
 
 @pytest.mark.parametrize(
@@ -209,7 +207,7 @@ def test_a_removal_for_good_is_refused_over_mcp_and_names_where_a_person_makes_i
     # op an agent could call to the same end.
     op = OPERATIONS_BY_NAME[op_name]
     given = op.input_model(org=ORG, namespace=NS, **body)
-    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
     assert refused is not None
     shown = refused["result"]["structuredContent"]
     assert shown["code"] == "OP_NOT_ON_MCP" and shown["fields"] == [field]
@@ -218,8 +216,10 @@ def test_a_removal_for_good_is_refused_over_mcp_and_names_where_a_person_makes_i
     # The same call without the field is served.
     plain = {k: v for k, v in body.items() if k not in ("delete_documents", "mode")}
     assert (
-        mcp_call._person_field_refusal(
-            1, op, op.input_model(org=ORG, namespace=NS, **plain), {}, "r"
+        asyncio.run(
+            mcp_call._person_field_refusal(
+                1, op, op.input_model(org=ORG, namespace=NS, **plain), {}, "r"
+            )
         )
         is None
     )

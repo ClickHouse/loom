@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 import server.auth.bearer as bearer_mod
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, LoomServerError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.restricted_directory import RESTRICTED, RestrictedDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -192,7 +193,9 @@ def test_a_strict_caller_acts_for_a_person_within_its_own_roles(
     )
 
 
-def test_an_attribution_caller_acts_for_a_person_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_attribution_caller_acts_for_a_person_with_its_own_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.auth import gateway
     from server.transport import http as http_mod
 
@@ -213,6 +216,52 @@ def test_a_strict_caller_acts_for_nobody_with_a_delegated_token(
         gateway.effective_auth(_strict(creator="bob"), "alice@example.com")
     # Without the header a strict caller is itself.
     assert gateway.effective_auth(_strict(creator="bob"), "").subject == "sa:gateway"
+
+
+@pytest.mark.parametrize(("acting_for", "admin"), [("strict", False), ("attribution", True)])
+def test_a_strict_caller_never_administers_a_restricted_namespace_for_its_admin(
+    monkeypatch: pytest.MonkeyPatch, acting_for: str, admin: bool
+) -> None:
+    """Fails when a strict caller at `admin` on a restricted namespace, acting for a person
+    who holds a direct admin grant there, passes the real gate at admin: it carries the
+    person as its creator, so its own role there counts as `writer` at most
+    (`authz.restricted_own_role`). A caller that is not strict gets no creator from the
+    header and keeps the role its operator gave it, so it administers there."""
+    from dataclasses import replace
+
+    from server.auth import authz, delegation, gateway
+    from server.auth.bot_flags import BotFlags
+    from server.auth.jwt import Role
+    from server.transport import http as http_mod
+
+    async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
+        return Role.ADMIN if (org, ns, subject) == ("clickhouse", RESTRICTED, "alice") else None
+
+    async def active(org: str, creator: str) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(authz, "directory", lambda: RestrictedDirectory())
+    monkeypatch.setattr(delegation, "creator_account_active", active)
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    bot = replace(
+        _auth(),
+        namespaces=(RESTRICTED,),
+        roles=(Role.ADMIN,),
+        bot_flags=BotFlags(acting_for=acting_for),
+    )
+    acting = gateway.effective_auth(bot, "alice")
+    assert acting.creator == ("alice" if acting_for == "strict" else "")
+
+    async def admitted(role: Role) -> bool:
+        try:
+            await authz.check_authorized(acting, role, "clickhouse", RESTRICTED)
+        except PermissionError:
+            return False
+        return True
+
+    assert asyncio.run(admitted(Role.ADMIN)) is admin
+    assert asyncio.run(admitted(Role.WRITER))
 
 
 def test_agent_event_carries_impersonated_by() -> None:
@@ -480,19 +529,26 @@ def test_an_email_scim_deactivated_is_not_acted_for_where_it_has_no_account(
         asyncio.run(authz.check_acted_for(_acting("Alice@corp.com", "*"), "acme"))
 
 
+_UNREAD = "the account state behind this token could not be read; retry shortly"
+
+
+@pytest.mark.parametrize("subject", ["alice@corp.com", "alice"], ids=["named", "held"])
 @pytest.mark.parametrize(
     ("cause", "kept"),
     [(BackendTimeoutError("scim users timed out"), True), (RuntimeError("Code: 60"), False)],
     ids=["loom-error-kept", "server-error-wrapped"],
 )
 def test_an_unread_scim_deactivation_refuses(
-    monkeypatch: pytest.MonkeyPatch, cause: Exception, kept: bool
+    monkeypatch: pytest.MonkeyPatch, cause: Exception, kept: bool, subject: str
 ) -> None:
+    """An address the token names is read first, and one the acted-for subject only holds
+    a grant under after it. A failed read of either refuses: a Loom error as itself, any
+    other in one text that names no feature the install may not have."""
     from server.auth import authz, login, scim
     from server.core import grant_cache
 
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
-        return grant_cache.GrantMap(ranks={}, held=(subject,))
+        return grant_cache.GrantMap(ranks={}, held=(subject, "alice@corp.com"))
 
     async def unreadable(email: str, *, org: str = "") -> bool:
         raise login.SignInUnavailable from cause
@@ -501,11 +557,12 @@ def test_an_unread_scim_deactivation_refuses(
     monkeypatch.setattr(scim, "deactivated", unreadable)
     authz._ENDED.clear()
     with pytest.raises(LoomServerError) as refused:
-        asyncio.run(authz.check_acted_for(_acting("alice@corp.com"), "acme"))
+        asyncio.run(authz.check_acted_for(_acting(subject), "acme"))
     if kept:
         assert refused.value is cause
     else:
         assert type(refused.value) is BackendUnavailableError
+        assert str(refused.value) == _UNREAD
 
 
 def test_a_refreshed_snapshot_folds_a_revocation_written_in_another_case(
@@ -716,7 +773,7 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
 
         async def query_one(self, sql: str, params: dict[str, Any], **k: Any) -> dict[str, Any]:
             held = [params["sub"], *pairs[params["sub"]]]  # the subject, then its pair
-            return {"grants": [("team-x", 2)], "spellings": held, "held": held}
+            return {"grants": [("team-x", 2, [])], "spellings": held, "held": held}
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key, "lee@corp.com"}))

@@ -80,9 +80,13 @@ def _memory_row(agent: str, memory_type: str, version: int) -> dict[str, Any]:
 
 
 def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -> list[Any]:
-    """memory.set reduced to its `if_match_sha256` precondition (the real one) and its
-    insert: the row lands under the input's identity with its value, above any version
-    written so far. `before`, if given, runs first on each call. Returns the inputs."""
+    """memory.set reduced to its `if_match_sha256` precondition (the real one, over the
+    version the request is served, read strongly as memory.set reads it) and its insert:
+    the row lands under the input's identity with its value, above any version written so
+    far. `before`, if given, runs first on each call. Returns the inputs."""
+    from server.identity.app.request_scope import request_scope
+    from server.memory import store as memory_repo
+    from server.memory.app import labels
     from server.memory.app.write import _set_check_if_match
 
     seen: list[Any] = []
@@ -91,7 +95,15 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
         seen.append(inp)
         if before is not None:
             await before(len(seen))
-        await _set_check_if_match(SimpleNamespace(input=inp, existing=None))
+        identity = memory_repo.Identity(
+            org=inp.org,
+            namespace=inp.namespace,
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
+        pair = await labels.key_pair(identity, inp.memory_key, scope=request_scope())
+        await _set_check_if_match(SimpleNamespace(input=inp, existing=pair.served))
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(
             memory_key=inp.memory_key,
@@ -1073,9 +1085,9 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
     # The record write's own read of the active record answers with another writer's
     # record (a lagging replica, or a concurrent decision.record). The revision is built
     # from the writer's record alone, so none of the other record's fields reach it.
-    import server.memory.app.records as hrec
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
+    from server.memory.store import records as records_store
 
     await ensure_kind_schema("o", "n", KINDS["decision"])
     await _write_decision_rows(local, "claude")
@@ -1084,11 +1096,17 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
     async def _other_record(*_a: Any, **_k: Any) -> Any:
         from server.memory.store import ActiveRecord
 
-        return ActiveRecord(
-            "00000000-0000-0000-0000-0000000000e1", None, json.dumps(other), datetime(2026, 1, 1)
-        )
+        return [
+            ActiveRecord(
+                "00000000-0000-0000-0000-0000000000e1",
+                None,
+                json.dumps(other),
+                datetime(2026, 1, 1),
+                namespace="n",
+            )
+        ]
 
-    monkeypatch.setattr(hrec, "active_record", _other_record)
+    monkeypatch.setattr(records_store, "active_records_of_key", _other_record)
     _set_into(local, monkeypatch)
     await h.handle_decision_outcome(
         DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
@@ -1195,10 +1213,12 @@ async def test_a_delete_the_write_fence_catches_answers_not_found(
 
 
 def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
-    """memory.set reduced to its real pin guard against the caller's live row, and its insert."""
+    """memory.set reduced to its real pin guard against the caller's live row and the pinned
+    row that holds the key, and its insert."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory import store as memory_repo
     from server.memory.app.write import _guard_existing_row
+    from server.memory.store import conflict_candidates
 
     async def _set(inp: Any) -> Any:
         identity = memory_repo.Identity(
@@ -1211,7 +1231,10 @@ def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
         existing = await memory_repo.get_by_key(
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
-        _guard_existing_row(existing, inp, "")
+        held = await conflict_candidates.pinned_key_holders(
+            ch, identity, [] if inp.pinned else [inp.memory_key], ["everywhere"]
+        )
+        await _guard_existing_row(existing, inp, "", held.get((inp.memory_key, "everywhere")))
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(pinned=inp.pinned, value=json.dumps(inp.value), memory_key=inp.memory_key)
         await ch.insert("loom.memory", [row])
@@ -1222,10 +1245,14 @@ def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _pin_claudes_row(ch: KeptCH, version: int) -> None:
     pinned_row = _memory_row("claude", "decision", version + 1)
-    pinned_row["pinned"] = True
+    (live,) = await ch.query_all(
+        "SELECT toString(memory_id) AS id FROM loom.memory FINAL WHERE agent = 'claude'"
+    )
+    pinned_row.update(pinned=True, memory_id=live["id"])
     await ch.insert("loom.memory", [pinned_row])
 
 
+@pytest.mark.pinned_holders
 @pytest.mark.asyncio
 async def test_an_outcome_on_a_pinned_decision_keeps_the_pin(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
@@ -1251,8 +1278,9 @@ async def test_an_outcome_on_a_pinned_decision_keeps_the_pin(
     assert seed is not None and seed.realized_outcome == "ok"
 
 
+@pytest.mark.pinned_holders
 @pytest.mark.asyncio
-async def test_a_pinned_decision_refuses_its_writer_and_names_memory_unpin(
+async def test_a_pinned_decision_refuses_its_writer_and_teaches_no_way_round(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from fastapi import HTTPException
@@ -1273,39 +1301,59 @@ async def test_a_pinned_decision_refuses_its_writer_and_names_memory_unpin(
         await h.handle_decision_record(again)
     assert refused.value.status_code == 409
     assert refused.value.detail["code"] == "PINNED_CONFLICT"
-    assert "memory.unpin" in refused.value.detail["message"]
-    assert "memory.update" not in refused.value.detail["message"]
+    assert "memory." not in refused.value.detail["message"]
     assert (await _seed_decision()).outcome == "rollback"
     assert await _history() == ["active"]
 
 
+@pytest.mark.pinned_holders
 @pytest.mark.asyncio
-async def test_another_identitys_decision_supersedes_a_pinned_one(
+async def test_a_pinned_decision_refuses_another_identity_too(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A pin guards its writer's row, not the record: another identity's decision on the
-    # same scenario is the record's new writer, and the pinned row stays as it was.
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory import store as memory_repo
+    from fastapi import HTTPException
+
     from server.memory.app import decision as h
 
     await ensure_kind_schema("o", "n", KINDS["decision"])
     await _pin_claudes_row(local, await _write_decision_rows(local, "claude"))
     _set_with_pin_guard(local, monkeypatch)
-    await h.handle_decision_record(
-        record_input(
-            agent="maintainer",
-            category="deploy",
-            scenario="Roll back or hotfix the image?",
-            outcome="hotfix",
-            caused_by=[],
-            influenced_by=[],
+    with pytest.raises(HTTPException) as refused:
+        await h.handle_decision_record(
+            record_input(
+                agent="maintainer",
+                category="deploy",
+                scenario="Roll back or hotfix the image?",
+                outcome="hotfix",
+                caused_by=[],
+                influenced_by=[],
+            )
         )
-    )
-    assert (await _seed_decision()).outcome == "hotfix"
-    identity = memory_repo.Identity(org="o", namespace="n", agent="claude")
-    row = await memory_repo.get_by_key(identity, _KEY, strong=True, scope=WHOLE_NAMESPACE)
-    assert row is not None and row.pinned is True
+    assert refused.value.detail["code"] == "PINNED_CONFLICT"
+    assert (await _seed_decision()).outcome == "rollback"
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.asyncio
+async def test_an_outcome_beside_another_identitys_pin_is_refused_for_that_pin(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Calling again would meet the same pin, so the outcome does not ask for it.
+    from fastapi import HTTPException
+
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    version = await _write_decision_rows(local, "claude")
+    pinned = {**_memory_row("maintainer", "decision", version), "pinned": True}
+    await local.insert("loom.memory", [pinned])
+    _set_with_pin_guard(local, monkeypatch)
+    with pytest.raises(HTTPException) as refused:
+        await h.handle_decision_outcome(
+            DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
+        )
+    assert refused.value.detail["pinned_blocker_id"] == str(pinned["memory_id"])
 
 
 @pytest.mark.asyncio
@@ -1330,7 +1378,7 @@ async def test_an_outcome_meeting_a_pin_after_its_read_asks_for_another_call(
         existing = await memory_repo.get_by_key(
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
-        _guard_existing_row(existing, inp, "")
+        await _guard_existing_row(existing, inp, "")
         raise AssertionError("the pin guard let an unpinned write through")
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _pin_then_set)

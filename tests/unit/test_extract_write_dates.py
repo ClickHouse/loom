@@ -221,6 +221,7 @@ def _schema_mode_entries(monkeypatch: pytest.MonkeyPatch) -> list[_BulkSetEntry]
     entries: list[_BulkSetEntry] = []
 
     async def _fake_bulk(bulk_input):
+        assert bulk_input._extracted  # the caller vouches for no text of the model's
         entries.extend(bulk_input.entries)
 
         class _Out:

@@ -154,7 +154,9 @@ def test_cited_items_read_the_version_and_the_node_of_a_quoted_marker():
     text = (
         f'Done [memory:a@b.org@v12 | "{REFUND}"] and [doc:guides/refunds.md § Setup | "{REFUND}"].'
     )
-    items = evidence.cited_items(text, [memory, other, holding], home="support")
+    read = [memory, other, holding]
+    verified = {c.text for c in citations_of(text, read) if c.verified}
+    items = evidence.cited_items(text, read, home="support", verified=verified)
     assert [(i.kind, i.item_key, i.version, i.chunk_idx) for i in items] == [
         ("memory", "a@b.org", 12, -1),
         ("document", "guides/refunds.md", 0, 7),
@@ -168,7 +170,7 @@ def test_a_check_lists_failures_and_counts_each_quote_by_result(monkeypatch):
     counted: list[str] = []
     monkeypatch.setattr(metrics, "record_quote_check", counted.append)
 
-    async def no_unknown(_text: str) -> list[str]:
+    async def no_unknown(_text: str, _receipts: object) -> list[str]:
         return []
 
     monkeypatch.setattr(evidence.citation_names, "unknown_names", no_unknown)

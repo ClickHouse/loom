@@ -101,7 +101,6 @@ def _wire(
     monkeypatch.setattr(rr, "RoundReads", _Reads)
     monkeypatch.setattr(ingest_commit, "_ingest_round_files", round_files)
     monkeypatch.setattr(ingest_commit, "_prefetch_round_models", nothing)
-    monkeypatch.setattr(ingest_commit, "resolve_dependents", nothing)
     monkeypatch.setattr(ingest_commit, "_refresh_unit_risk", nothing)
     monkeypatch.setattr(ingest_commit, "time", clock)
     monkeypatch.setattr(ingest, "time", clock)
@@ -112,6 +111,8 @@ def _wire(
     monkeypatch.setattr(dl, "load_denylist", load_denylist)
     monkeypatch.setattr(cs, "emit_worker_cost_event_for", lambda **kw: None)
     monkeypatch.setattr(settings, "code_context_description_enabled", False)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
     monkeypatch.setattr(settings, "code_ingest_round_files", 25)
     monkeypatch.setattr(settings, "code_ingest_max_files_per_commit", 500)
 
@@ -216,8 +217,7 @@ def _fenced(state: dict[str, str]) -> bool:
             return {(o, ns): {k: {"value": v} for k, v in rows[ns].items()} for o, ns in keys}
 
     both: Any = _Both()
-    _, publishing = asyncio.run(_published_heads(both, "o", ["code-feat", "code-trunk"]))
-    return publishing
+    return asyncio.run(_published_heads(both, "o", ["code-feat", "code-trunk"])).busy
 
 
 def test_a_one_round_commit_is_fenced_from_its_first_write_until_git_head_moves(
@@ -240,8 +240,19 @@ def test_a_one_round_commit_is_fenced_from_its_first_write_until_git_head_moves(
     async def dependents(*a: Any, **k: Any) -> None:
         seen.append(dict(repo.state))
 
+    async def no_record(*a: Any, **k: Any) -> tuple[dict[str, Any], str]:
+        return {}, ""
+
+    async def owe(
+        repo_: Any, org: str, ns: str, owed: dict[str, Any], paths: list[str], **_k: Any
+    ) -> None:
+        owed.update(dict.fromkeys(paths, []))
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr("server.code.app.index.dependents.read_owed_record", no_record)
+    monkeypatch.setattr("server.code.app.index.reconcile.owe_symbols", owe)
     monkeypatch.setattr(ingest_commit, "_ingest_round_files", first_write)
-    monkeypatch.setattr(ingest_commit, "resolve_dependents", dependents)
+    monkeypatch.setattr(ingest_commit, "_resolve_owed", dependents)
     _pass(clock, [_plan("code-feat", repo, ["s"])])
     assert len(seen) == 2 and all(s["git_head"] == "w0" for s in seen)
     assert all(_fenced(s) for s in seen), "the commit's rows sit under the old head"

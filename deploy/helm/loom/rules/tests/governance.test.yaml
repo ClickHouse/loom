@@ -1,0 +1,50 @@
+# promtool tests for rules/governance.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: a row waiting past a minute fires
+    interval: 1m
+    input_series:
+      - series: loom_governance_outbox_oldest_undrained_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 61x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomGovernanceJournalFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: loom/loom.loom
+            exp_annotations:
+              summary: A governance outbox row has waited 1m 1s for the journal
+              description: "Changes are served and kept in the outbox, but the journal store has not taken them. Check readiness's governance_journal reason and loom doctor."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomgovernancejournalfailing
+  - name: rows drained within a minute fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_governance_outbox_oldest_undrained_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0 30 59 0 30 59
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomGovernanceJournalFailing
+        exp_alerts: []
+  - name: no journal store exports no series and fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 10x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomGovernanceJournalFailing
+        exp_alerts: []
+  - name: another release's waiting row fires nothing here
+    interval: 1m
+    input_series:
+      - series: loom_governance_outbox_oldest_undrained_seconds{job="loom/other",instance="loom-workers-0:7"}
+        values: 600x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomGovernanceJournalFailing
+        exp_alerts: []

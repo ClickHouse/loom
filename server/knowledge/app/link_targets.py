@@ -8,9 +8,9 @@ draft's publish marks replaced, and `readable` decides what a read names and whi
 sources a confirm may name. A list longer than its setting (`knowledge_derived_from_max`,
 `knowledge_replaces_max`) is refused before any read. A source that is missing,
 unreadable, named at a revision above its live one, the page itself or named twice is
-refused with one text, and so is a replaced document that is missing, in a namespace the
-writer cannot write, deleted where `usable_target` says no, malformed, the document itself
-or named twice: the answer never says which.
+refused with one text, and so is a replaced document that is missing, a live source's
+schema card, in a namespace the writer cannot write, deleted where `usable_target` says
+no, malformed, the document itself or named twice: the answer never says which.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from server.knowledge.domain.document_links import (
 from server.knowledge.domain.mark_notes import refusal_text
 from server.knowledge.store import document_links, document_parses, documents
 from server.knowledge.store.document_links import BOTH_KINDS
+from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.observability.invocation import call_transport
 from server.settings import settings
 
@@ -168,7 +169,7 @@ async def _not_withheld(org: str, targets: Iterable[Address]) -> set[Address]:
 
 async def readable(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
     """The targets the current caller may know of: it reads their namespace and the
-    address is not a copy withheld from reads. A refusal that could not be verified counts
+    address is not a document withheld from reads. A refusal that could not be verified counts
     as unreadable, or with `verified` raises a retryable 503 (a confirm, whose 403 would
     be a final answer)."""
     wanted = set(targets)
@@ -250,8 +251,10 @@ def usable_target(
     live replaces edge of the declaring document names it, and only the replacer's drop
     or delete ends a link) or in the declaring document's namespace and held by no one
     user (a rename that deleted it first; a user erasure deletes the links to the user's
-    documents, which are never linked again)."""
-    if head is None:
+    documents, which are never linked again). A live source's schema card never is: its
+    replacer would take its place in what a read serves, and its text changes only through
+    the live source's approved spec (`require_live_card_writer`)."""
+    if head is None or target[1].startswith(LIVE_CARD_ROOT):
         return False
     if not head.deleted or linked:
         return True
@@ -384,6 +387,18 @@ async def resolve_many(
     return await _resolve(org, namespace, entries, bulk=True)
 
 
+def check_lengths(entries: Sequence[LinkEntry], *, bulk: bool) -> None:
+    """Refuse a `derived_from` or `replaces` list longer than its setting, every entry's in
+    order, before anything is read."""
+    derived_max, replaces_max = settings.knowledge_derived_from_max, settings.knowledge_replaces_max
+    for i, e in enumerate(entries):
+        at = i if bulk else None
+        if e.derived_from is not None and len(e.derived_from) > derived_max:
+            raise _over_limit("derived_from", len(e.derived_from), derived_max, at)
+        if e.replaces is not None and len(e.replaces) > replaces_max:
+            raise _over_limit("replaces", len(e.replaces), replaces_max, at)
+
+
 async def _resolve(
     org: str, namespace: str, entries: Sequence[LinkEntry], *, bulk: bool
 ) -> list[LinkPlan | None]:
@@ -393,13 +408,7 @@ async def _resolve(
     per form field's worth of its addresses; a parse-record read per form field's worth of
     the targets found (`heads`); the declaring pages' live edges. A list longer than its
     setting is refused first, every entry's before any entry's address."""
-    derived_max, replaces_max = settings.knowledge_derived_from_max, settings.knowledge_replaces_max
-    for i, e in enumerate(entries):
-        at = i if bulk else None
-        if e.derived_from is not None and len(e.derived_from) > derived_max:
-            raise _over_limit("derived_from", len(e.derived_from), derived_max, at)
-        if e.replaces is not None and len(e.replaces) > replaces_max:
-            raise _over_limit("replaces", len(e.replaces), replaces_max, at)
+    check_lengths(entries, bulk=bulk)
     sources: list[list[Address]] = []
     replaced: list[list[Address]] = []
     for i, e in enumerate(entries):  # both lists of an entry before the next entry's
@@ -512,7 +521,13 @@ async def frontmatter_targets(
 
 
 async def declared_of(key: Address, tags: Sequence[str], text: str) -> Declared:
-    """The frontmatter replaces of `text`, written at `key` with `tags`."""
+    """The frontmatter replaces of `text`, written at `key` with `tags`, for a review
+    (`document_rules.judge`, a batch's `writes._judged`) or a draft's publish. No passage
+    is blanked: a draft holds no hidden spans, and a review judges the text a write sends
+    before `writes._marks` settles which passages its row hides (its extraction's, the
+    screen's, its head's for the same text). An entry in such a passage only makes the
+    verdict stricter; the parse of the stored row links nothing from it
+    (`anchoring._Setting`)."""
     return Declared(key, tags, (await frontmatter_reads.read(text)).links)
 
 

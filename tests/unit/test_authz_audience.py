@@ -1,13 +1,13 @@
 """The gate under an audience: a namespace the caller reads and the audience does not is
-refused in the words of one that does not exist, the cached gate agrees, an authority
-Loom keeps for an owner (`claims_reach`) is decided for the owner alone, and a repository
-branch that takes its trunk's readers is decided for the audience as for the caller, on
-its trunk. Pure unit: no grant is held, nothing is restricted, and ClickHouse is
-unreachable."""
+refused in the words of one that does not exist, the cached gate agrees, a check by
+`claims_reach` is decided without the audience, and a repository branch that takes its
+trunk's readers is decided for the audience as for the caller, on its trunk, while an
+org-readable entry a directory row restricts reaches no audience. Pure unit: no grant is
+held, the gate's own restricted check passes, and ClickHouse is unreachable."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterable, Iterator
 from typing import Any
 
 import pytest
@@ -16,8 +16,10 @@ import server.auth.authz as authz
 from server.auth import aliases, reach, sharing
 from server.auth.jwt import AuthInfo
 from server.core.grant_cache import GrantMap
+from server.identity.app.directory import IdentityDirectory
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.code_fixtures import repo_config
 
 ORG = "acme"
 READ = "team-notes"
@@ -127,7 +129,7 @@ async def test_the_cached_gate_agrees_with_the_gate(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
-async def test_a_kept_authority_is_decided_for_its_owner_alone() -> None:
+async def test_claims_reach_is_decided_without_the_audience() -> None:
     owner = _scoped(READ, CUT)
     with reach.bound(_group()):
         assert await authz.claims_reach(owner, ORG, CUT) is True
@@ -158,28 +160,45 @@ OPEN, OPEN_BRANCH = "code-docs", "code-docs-next"
 STRICT = "code-api-secret"
 
 
-class _Directory:
+class _Directory(IdentityDirectory):
     """TRUNK and the org-readable entry OPEN, each with a branch that takes its readers,
-    and STRICT, a branch of TRUNK that does not."""
+    and STRICT, a branch of TRUNK that does not. It subclasses the real directory on
+    purpose: OPEN is org-readable through the real `org_readable_code_namespaces`, run
+    over the `config_entries` and `restricted_set` the `repositories` fixture patches;
+    that method reads no instance state."""
 
     trunks = {BRANCH: TRUNK, OPEN_BRANCH: OPEN}
 
     async def trunk_of(self, org: str, namespace: str) -> str:
         return self.trunks.get(namespace, "")
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-        return tuple(b for b, t in self.trunks.items() if t == trunk)
+    def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        taking = {t: tuple(b for b, of in self.trunks.items() if of == t) for t in trunks}
+        return {trunk: branches for trunk, branches in taking.items() if branches}
 
-    def org_readable_code_namespaces(self, org: str) -> set[str]:
-        return {OPEN}
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        """TRUNK's audience grants name the group `h`."""
+        return frozenset({TRUNK} if "group:h" in grants else ())
 
 
 @pytest.fixture
-def repositories(monkeypatch: pytest.MonkeyPatch) -> None:
+def repositories(monkeypatch: pytest.MonkeyPatch) -> dict[str, frozenset[str]]:
     """The caller reads TRUNK, OPEN and STRICT on their own checks, and a branch through
-    its trunk (`_check_caller`); the person `pat` holds a direct grant on TRUNK alone."""
+    its trunk (`_check_caller`); the person `pat` holds a direct grant on TRUNK alone.
+    `restricted`: the namespaces the directory rows restrict, none at first."""
+    from server.code.domain.index import repos
     from server.core import grant_cache
+    from server.identity.app import namespace_classification
 
+    rows = {"restricted": frozenset[str]()}
+
+    async def _restricted(org: str) -> frozenset[str]:
+        return rows["restricted"]
+
+    monkeypatch.setattr(
+        repos, "config_entries", lambda: [repo_config(org=ORG, namespace=OPEN, org_readable=True)]
+    )
+    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
     found = _Directory()
     monkeypatch.setattr(authz, "directory", lambda: found)
     monkeypatch.setattr("server.auth.directory.directory", lambda: found)
@@ -206,6 +225,7 @@ def repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sharing, "groups_of", _no_groups)
     monkeypatch.setattr(aliases, "verified_spellings", _spellings)
     monkeypatch.setattr(grant_cache, "grant_map", _map)
+    return rows
 
 
 async def _admitted(audience: reach.Audience, namespace: str) -> bool:
@@ -224,9 +244,18 @@ async def _admitted(audience: reach.Audience, namespace: str) -> bool:
     [
         (reach.Audience("user", name="pat", sent="user:pat"), {TRUNK, BRANCH, OPEN, OPEN_BRANCH}),
         (reach.Audience("group", name="g", sent="group:g"), {OPEN, OPEN_BRANCH}),
+        (
+            reach.Audience("group", name="h", sent="group:h"),
+            {TRUNK, BRANCH, OPEN, OPEN_BRANCH},
+        ),
         (reach.SELF, {TRUNK, BRANCH, OPEN, OPEN_BRANCH, STRICT}),
     ],
-    ids=["a person with a grant on the trunk", "a group", "the caller alone"],
+    ids=[
+        "a person with a grant on the trunk",
+        "a group",
+        "a group the trunk's audience grants name",
+        "the caller alone",
+    ],
 )
 @pytest.mark.usefixtures("repositories")
 async def test_a_branch_is_decided_for_the_audience_on_its_trunk(
@@ -241,3 +270,23 @@ async def test_a_branch_is_decided_for_the_audience_on_its_trunk(
     assert admitted == reads
     assert (BRANCH in admitted) == (TRUNK in admitted)
     assert (OPEN_BRANCH in admitted) == (OPEN in admitted)
+
+
+@pytest.mark.parametrize(
+    "audience",
+    [
+        reach.Audience("user", name="pat", sent="user:pat"),
+        reach.Audience("group", name="g", sent="group:g"),
+        reach.Audience("everyone", sent="everyone"),
+    ],
+    ids=["a person with no grant on it", "a group", "everyone"],
+)
+async def test_an_org_readable_entry_its_directory_row_restricts_is_withheld(
+    repositories: dict[str, frozenset[str]], audience: reach.Audience
+) -> None:
+    """The gate asks the directory row before the entry's flag: once the row restricts
+    OPEN, a caller who still reads it serves neither it nor its branch to an audience."""
+    repositories["restricted"] = frozenset({OPEN})
+    assert not await _admitted(audience, OPEN)
+    assert not await _admitted(audience, OPEN_BRANCH)
+    assert await _admitted(reach.SELF, OPEN)

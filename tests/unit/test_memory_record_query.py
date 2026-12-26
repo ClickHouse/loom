@@ -150,6 +150,21 @@ def test_bad_predicate_field_name_rejected() -> None:
         _build_record_query(_inp(predicates=[RecordPredicate(field="1bad", number=1)]))
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"filters": {"amount\n": "1"}},
+        {"predicates": [RecordPredicate(field="amount\n", number=1)]},
+    ],
+)
+def test_a_field_name_with_a_final_newline_is_refused(named: dict) -> None:
+    # `$` alone matches before a final newline.
+    with pytest.raises(HTTPException) as exc:
+        _build_record_query(_inp(**named))
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "BAD_FIELD_NAME"
+
+
 def test_the_builder_with_no_time_field_reads_the_current_records() -> None:
     """A time field is the other builder's: this one reads `loom.memory_records` and
     binds no instant, whatever the input carries."""

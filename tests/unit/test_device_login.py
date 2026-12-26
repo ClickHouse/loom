@@ -4,12 +4,15 @@ SSO-only paths: every grant and every refusal, against the in-memory store."""
 from __future__ import annotations
 
 import asyncio
+import html
+import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import jwt as pyjwt
@@ -31,10 +34,22 @@ from server.auth import (
 )
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
+from server.core import org_names, org_registry
+from server.core.errors import (
+    BackendUnavailableError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+    register_exception_handler,
+)
 from server.identity.app import password_link
 from tests.unit import org_connection_fake
 from tests.unit.clock_fake import ManualClock
-from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
+from tests.unit.oauth_store_fake import (
+    ANOTHER_ROOT,
+    MemoryOAuthStore,
+    oauth_app,
+    sealed_under_another_root,
+)
 from tests.unit.security_headers import assert_security_headers
 
 pytestmark = pytest.mark.usefixtures("auth_attempts")
@@ -986,6 +1001,44 @@ def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, mon
     assert revoked == ["idp-r1"]
 
 
+@pytest.mark.parametrize(
+    ("refused", "reason"),
+    [
+        (OrgSuspendedError("corp", "suspended"), "org not active"),
+        (OrgNotFoundError("corp"), "org not registered"),
+    ],
+)
+def test_declining_while_jit_refuses_the_org_is_denied_and_ends_the_grant(
+    bobs_password_account, _world, monkeypatch, refused, reason
+) -> None:
+    """Fails when JIT refusing its org on the link page answers the 503 'start again' page
+    and leaves the device grant pending, rather than the denied page with the org's message,
+    the IdP token revoked, the grant ended and the reason the org check records."""
+    from server.settings import settings
+
+    revoked: list[str] = []
+
+    async def org_refused(email: str, **kw: Any) -> None:
+        raise refused
+
+    async def revoke(token: str, **kw: Any) -> bool:
+        revoked.append(token)
+        return True
+
+    monkeypatch.setattr(settings, "oidc_jit_org", "corp")
+    monkeypatch.setattr(jit, "jit_provision_for_email", org_refused)
+    monkeypatch.setattr(oidc, "revoke", revoke)
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    r = c.post("/oauth/link", data={"ticket": _ticket(page.text), "decision": "not_mine"})
+    assert r.status_code == 403 and html.escape(refused.message) in r.text
+    assert revoked == ["idp-r1"]
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    denied = [kw["subject"] for n, kw in _world["events"] if n == "auth.signin_denied"]
+    assert denied == [{"provider": "oidc", "reason": reason}]
+
+
 def test_linked_accounts_that_disagree_make_no_new_one(sso, monkeypatch) -> None:
     # The email's linked accounts resolve to nobody (two owners): JIT must not
     # add a third beside them.
@@ -1191,6 +1244,306 @@ def test_a_revoked_person_gets_no_dashboard_token(sso, _world, monkeypatch) -> N
     back = c.get("/oauth/callback", params={"code": "c", "state": state}, follow_redirects=False)
     assert back.status_code == 403 and "revoked" in back.text and "#token=" not in back.text
     assert [n for n, _ in _world["events"]] == ["auth.signin_denied"]
+
+
+# An account an older build let take the login handle `public`, which no token carries now.
+_RESERVED = ("public", "acme", ["public"], ["writer"])
+
+
+def _signs_in_as_public(monkeypatch) -> None:
+    async def credentials(identifier: str, password: str, **kw: Any) -> Any:
+        return _RESERVED
+
+    monkeypatch.setattr(login, "resolve_user_credentials", credentials)
+
+
+def test_a_password_sign_in_of_a_handle_no_token_carries_is_refused(monkeypatch) -> None:
+    """Fails when the account is answered 500 (the mint's error) rather than told why it
+    signs in to nothing."""
+    from fastapi import FastAPI
+
+    _signs_in_as_public(monkeypatch)
+    app = FastAPI()
+    app.include_router(login.router)
+    r = TestClient(app).post(
+        "/v1/auth/login", json={"identifier": "x@example.com", "password": "p"}
+    )
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("AUTH_INSUFFICIENT", "public_reserved")
+    assert detail["message"] == login.RESERVED_HANDLE
+
+
+def test_an_sso_or_device_sign_in_of_a_handle_no_token_carries_is_denied(
+    _world, monkeypatch
+) -> None:
+    """Fails when the dashboard's SSO sign-in or a device sign-in of the account fails on
+    the mint, or ends in anything but a denied page that says why and ends the grant."""
+    signed_in = asyncio.run(oauth._dashboard_signed_in(_RESERVED, {"kind": "dashboard"}))
+    assert signed_in.status_code == 403 and "#token=" not in signed_in.headers.get("location", "")
+    assert "signs in to nothing" in bytes(signed_in.body).decode()
+    _signs_in_as_public(monkeypatch)
+    c = _client()
+    grant = _start(c)
+    page = _sign_in(c, grant["user_code"])
+    assert page.status_code == 403 and "signs in to nothing" in page.text
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    assert [n for n, _ in _world["events"]] == ["auth.signin_denied"] * 2
+
+
+def test_no_token_is_issued_on_a_grant_saved_for_a_handle_no_token_carries(_world) -> None:
+    """Fails when a code or a refresh token an older build saved for the account fails on
+    the mint, which the token endpoint answers as its own failure, rather than ending."""
+    grant: Any = {
+        "subject": "public",
+        "org": "acme",
+        "namespaces": ["public"],
+        "roles": ["writer"],
+        "upstream_refresh": "",
+        "family": "fam-public",
+    }
+    with pytest.raises(oauth.OAuthError) as refused:
+        asyncio.run(oauth.issue_tokens(grant, "some-mcp-client", since=0))
+    assert (refused.value.error, refused.value.description) == (
+        "invalid_grant",
+        login.RESERVED_HANDLE,
+    )
+
+
+# ── an org that is not active ───────────────────────────────────────────────
+
+
+@pytest.fixture(params=["no router", "cell"])
+def acme_state(request, monkeypatch) -> Iterator[dict[str, str]]:
+    """acme's state as the op gate reads it: from the deployment's own directory with no
+    router under the ClickHouse authority, or from a cell's loaded registry map."""
+    states = {"acme": "active"}
+    org_registry._reset_for_tests()
+    if request.param == "cell":
+        monkeypatch.setattr(oauth.settings, "cell", "eu-1")
+        monkeypatch.setattr(org_registry, "_loaded", True)
+        monkeypatch.setattr(org_registry, "_orgs", states)
+    else:
+
+        async def read() -> dict[str, str]:
+            return {org: s for org, s in states.items() if s != "active"}
+
+        monkeypatch.setattr(type(oauth.settings), "auth_actually_required", lambda self: True)
+        monkeypatch.setattr(oauth.settings, "cell", "")
+        monkeypatch.setattr(oauth.settings, "storage_authority", "clickhouse")
+        monkeypatch.setattr(org_registry._local, "_read", read)
+    yield states
+    org_registry._reset_for_tests()
+
+
+def _login_client() -> TestClient:
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    register_exception_handler(app)
+    app.include_router(login.router)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("state", ["suspended", org_names.DELETING])
+def test_a_password_sign_in_to_an_org_that_is_not_active_mints_nothing(
+    acme_state, monkeypatch, state
+) -> None:
+    """Fails when the sign-in answers a token that every call then refuses with 403
+    ORG_SUSPENDED, rather than that refusal."""
+    minted: list[str] = []
+
+    def mint(**kw: Any) -> str:
+        minted.append(kw["subject"])
+        return mint_token(**kw)
+
+    monkeypatch.setattr(login, "mint_token", mint)
+    acme_state["acme"] = state
+    body = {"identifier": "alice@example.com", "password": "pw"}
+    r = _login_client().post("/v1/auth/login", json=body)
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "ORG_SUSPENDED" and detail["state"] == state
+    assert detail["message"] == OrgSuspendedError("acme", state).message
+    assert minted == []
+    acme_state["acme"] = "active"
+    org_registry.note_local_change()
+    r = _login_client().post("/v1/auth/login", json=body)
+    assert r.status_code == 200 and minted == ["alice@example.com"]
+
+
+@pytest.mark.parametrize("state", ["suspended", org_names.DELETING])
+def test_an_sso_or_device_sign_in_to_an_org_that_is_not_active_is_denied(
+    _world, acme_state, state
+) -> None:
+    """Fails when the dashboard's SSO sign-in mints a token for the org, or a device sign-in
+    asks for an approval the token endpoint then refuses, rather than a denied page that
+    says why and ends the grant."""
+    acme_state["acme"] = state
+    said = html.escape(OrgSuspendedError("acme", state).message)
+    signed_in = asyncio.run(oauth._dashboard_signed_in(_USER, {"kind": "dashboard"}))
+    assert signed_in.status_code == 403 and "#token=" not in signed_in.headers.get("location", "")
+    assert said in bytes(signed_in.body).decode()
+    c = _client()
+    grant = _start(c)
+    page = _sign_in(c, grant["user_code"])
+    assert page.status_code == 403 and said in page.text and 'name="ticket"' not in page.text
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    assert [n for n, _ in _world["events"]] == ["auth.signin_denied"] * 2
+
+
+def _authorize_by_password(c: TestClient) -> httpx.Response:
+    """An MCP client's password form, posted for alice."""
+    return c.post(
+        "/oauth/authorize",
+        data={
+            "client_id": _register(c),
+            "redirect_uri": "http://127.0.0.1:9/cb",
+            "code_challenge": "x" * 43,
+            "code_challenge_method": "S256",
+            "identifier": "alice@example.com",
+            "password": "pw",
+        },
+        follow_redirects=False,
+    )
+
+
+@pytest.mark.parametrize("state", ["suspended", org_names.DELETING])
+def test_an_mcp_password_sign_in_to_an_org_that_is_not_active_gets_no_code(
+    _world, acme_state, state
+) -> None:
+    """Fails when the MCP client's password form sends the browser back with a code that
+    the token endpoint then refuses, rather than refusing with the message a call gets."""
+    acme_state["acme"] = state
+    c = _client()
+    r = _authorize_by_password(c)
+    assert (r.status_code, _error(r)) == (403, "access_denied")
+    assert r.json()["error_description"] == OrgSuspendedError("acme", state).message
+    assert _world["store"].records("code") == {}
+    acme_state["acme"] = "active"
+    org_registry.note_local_change()
+    assert "code=" in _authorize_by_password(c).headers["location"]
+
+
+_JIT_PROVISION = jit.jit_provision_for_email  # the sso fixture stubs it
+
+
+@pytest.mark.parametrize("account", ["new", "unfinished"])
+def test_jit_writes_nothing_in_an_org_that_is_not_active_and_says_why(
+    sso, _world, acme_state, monkeypatch, caplog, account
+) -> None:
+    """Fails when an IdP sign-in that would make a JIT account in a suspended org, or write
+    the owner grant of one whose provisioning stopped short, writes it, or answers 'start
+    again in a minute' and logs an error, rather than the denied page with the org's
+    message."""
+    from server.auth import org_connections, self_signup
+    from tests.unit.claims_fake import memory_claims
+
+    memory_claims(monkeypatch)
+    monkeypatch.setattr(oauth.settings, "oidc_jit_provision", True)
+    monkeypatch.setattr(oauth.settings, "oidc_jit_org", "acme")
+    monkeypatch.setattr(oauth.settings, "oidc_jit_email_domains", "")
+    monkeypatch.setattr(jit, "jit_provision_for_email", _JIT_PROVISION)
+    monkeypatch.setattr(org_connections, "closed_orgs", AsyncMock(return_value=frozenset()))
+    unfinished = {
+        "namespace": "u-alice",
+        "owner": "u-alice",
+        "active": True,
+        "sso": True,
+        "tags": [jit.JIT_TAG],
+    }
+    accounts = [unfinished] if account == "unfinished" else []
+    monkeypatch.setattr(jit, "accounts_naming", AsyncMock(return_value=accounts))
+    monkeypatch.setattr(jit, "_ever_granted", AsyncMock(return_value=False))
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
+    monkeypatch.setattr(jit, "free_name", AsyncMock(return_value=(jit.Name.FREE, "u-alice")))
+    written = AsyncMock()
+    monkeypatch.setattr(self_signup, "insert_owner_grant", written)
+    monkeypatch.setattr(self_signup, "provision_account", written)
+    if account == "new":
+        monkeypatch.setattr(login, "resolve_identity_for_email", AsyncMock(return_value=None))
+    revoked: list[str] = []
+
+    async def idp_revoke(token: str, **kw: Any) -> bool:
+        revoked.append(token)
+        return True
+
+    monkeypatch.setattr(oidc, "revoke", idp_revoke)
+    acme_state["acme"] = "suspended"
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    assert page.status_code == 403, page.text
+    assert html.escape(OrgSuspendedError("acme", "suspended").message) in page.text
+    written.assert_not_awaited()
+    assert revoked == ["idp-r1"]
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    # The reason the org check records, whether or not JIT ran.
+    denied = [("auth.signin_denied", {"provider": "oidc", "reason": "org not active"})]
+    assert [(n, kw["subject"]) for n, kw in _world["events"]] == denied
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def _org_state_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """acme's state cannot be read: the directory's copy was never read and its read fails,
+    or the cell has no map loaded and its registry read fails."""
+
+    async def away() -> dict[str, str]:
+        raise ConnectionError("ClickHouse is away")
+
+    async def row_away(org: str) -> org_registry.RegistryAnswer:
+        raise BackendUnavailableError("Postgres is away", operation="org_registry")
+
+    if oauth.settings.cell:
+        monkeypatch.setattr(org_registry, "_loaded", False)
+        monkeypatch.setattr(org_registry, "_read_row", row_away)
+    else:
+        org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=0)
+        monkeypatch.setattr(org_registry._local, "_read", away)
+
+
+def test_a_sign_in_while_the_org_state_is_unread_is_retried_with_the_grant_kept(
+    sso, _world, acme_state, monkeypatch
+) -> None:
+    """Fails when a sign-in mints while acme's state cannot be read, or when an IdP sign-in
+    lets the 503 escape with the IdP's token still live, rather than a 503: the restart
+    page, with that token revoked and the device grant still pending."""
+    revoked: list[str] = []
+
+    async def idp_revoke(token: str, **kw: Any) -> bool:
+        revoked.append(token)
+        return True
+
+    monkeypatch.setattr(oidc, "revoke", idp_revoke)
+    _org_state_unread(monkeypatch)
+    # The password sign-ins first: SSO closes them.
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
+    body = {"identifier": "alice@example.com", "password": "pw"}
+    r = _login_client().post("/v1/auth/login", json=body)
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
+    app = oauth_app()
+    register_exception_handler(app)
+    r = _authorize_by_password(TestClient(app))
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
+    assert _world["store"].records("code") == {}
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "oidc")
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    assert page.status_code == 503, page.text
+    assert "/oauth/device?user_code=" in page.text
+    assert revoked == ["idp-r1"]
+    assert _error(_poll(c, grant["device_code"])) == "authorization_pending"
+    assert _world["events"] == []
+
+
+def test_a_sign_in_to_an_org_with_no_registry_row_is_audited_as_such(monkeypatch) -> None:
+    """Fails when the audit row of a sign-in refused for a missing registry row says the
+    org is not active."""
+    missing = org_registry.RegistryAnswer(None, required=True)
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=missing))
+    refusal = asyncio.run(oauth._sign_in_refusal("alice@example.com", "acme", ""))
+    assert refusal == ("org not registered", OrgNotFoundError("acme").message)
 
 
 def test_password_login_is_closed_under_sso(monkeypatch) -> None:
@@ -2435,14 +2788,14 @@ def _the_row_outlasts(token: str, world: dict[str, Any]) -> None:
     its session's revocation row lapses, and the row names its session."""
     claims = pyjwt.decode(token, options={"verify_signature": False})
     (row_end,) = world["expiries"]
-    leeway = oauth._setting_cap("jwt_leeway_seconds")
+    leeway = oauth.setting_cap("jwt_leeway_seconds")
     assert claims["exp"] + leeway + revocation.CLOCK_SKEW_S <= row_end.timestamp()
     assert revocation.is_revoked(claims.get("sid") or claims["parents"][0])
 
 
 def _access_tokens_at_the_ttl_cap(monkeypatch) -> None:
     ttl = "oauth_access_token_ttl_seconds"
-    monkeypatch.setattr(oauth.settings, ttl, oauth._setting_cap(ttl))
+    monkeypatch.setattr(oauth.settings, ttl, oauth.setting_cap(ttl))
 
 
 def _no_idp_refresh_token(sso: dict[str, Any], monkeypatch) -> None:
@@ -2530,7 +2883,7 @@ def test_tokens_minted_just_before_a_logout_are_refused_until_they_expire(
         org="acme",
         namespaces=["alice"],
         roles=["viewer"],
-        ttl_seconds=oauth._setting_cap("assistant_answer_ttl_s"),
+        ttl_seconds=oauth.setting_cap("assistant_answer_ttl_s"),
         parents=[sid],
     )
     data = {"token": tokens["refresh_token"], "client_id": device.DEVICE_CLIENT_ID}
@@ -2720,3 +3073,352 @@ def test_past_its_cap_a_recently_polled_device_is_still_slowed_down(monkeypatch)
     assert [device._polled_too_soon(d) for d in ("a", "b", "c")] == [False] * 3
     assert device._polled_too_soon("c") and device._polled_too_soon("b")
     assert not device._polled_too_soon("a")  # the cap dropped the least recent poll
+
+
+# ── an identity provider token that does not open ───────────────────────────
+
+
+class _RowStore(MemoryOAuthStore):
+    """The in-memory store with its refresh grants kept as the rows the real store writes
+    (`_refresh_row`) and read through its parser (`_grant`): the IdP token sealed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: dict[str, dict[str, Any]] = {}
+
+    async def _save_refresh_grant(self, rid: str, g: oauth_store.Grant) -> None:
+        self.rows[rid] = oauth_store._refresh_row(rid, g, 0)
+
+    async def refresh_grant(self, rid: str) -> oauth_store.Grant | None:
+        row = self.rows.get(rid)
+        return oauth_store._grant(row) if row else None
+
+
+@pytest.fixture
+def rows(_world, monkeypatch) -> _RowStore:
+    store = _RowStore()
+    monkeypatch.setattr(oauth, "store", store)
+    return store
+
+
+def _rotate_the_root_secret(monkeypatch, *, previous: str = "") -> None:
+    """The deployment runs under another sealing root. With no `previous` one, what the
+    root before it sealed does not open."""
+    monkeypatch.setattr(oauth.settings, "sealing_secret", ANOTHER_ROOT)
+    monkeypatch.setattr(oauth.settings, "sealing_secret_previous", previous)
+
+
+def _idp_asked(monkeypatch) -> list[str]:
+    """The IdP refresh tokens a refresh sends to the identity provider."""
+    asked: list[str] = []
+
+    async def refresh(token: str, **kw: Any) -> oidc.Refreshed:
+        asked.append(token)
+        return oidc.Refreshed(token + "+", "", "")
+
+    monkeypatch.setattr(oidc, "refresh", refresh)
+    return asked
+
+
+def _refused_and_retired(
+    c: TestClient, store: _RowStore, refresh_token: str, why: str = "sign in again"
+) -> None:
+    """The refresh is refused for good, saying `why`: its token is retired, no token
+    replaces it, and its stored row is as it was."""
+    rid = oauth.token_id(refresh_token)
+    before = dict(store.rows[rid])
+    r = _refresh(c, refresh_token)
+    assert store.rows == {rid: before}
+    assert r.status_code == 400, r.text
+    assert (_error(r), r.json()["error_description"]) == ("invalid_grant", why)
+    assert store.keeper[f"family:{before['family']}"] == "1:ended"
+    again = _refresh(c, refresh_token)
+    assert again.json()["error_description"] == "this session has ended; sign in again"
+    assert store.rows == {rid: before}
+
+
+def test_each_reader_marks_a_stored_idp_token_that_does_not_open(monkeypatch) -> None:
+    grant: Any = {
+        "id": "d",
+        "client_id": "loom-cli",
+        "redirect_uri": "",
+        "code_challenge": "",
+        "subject": "alice@example.com",
+        "org": "acme",
+        "namespaces": ["alice"],
+        "roles": ["writer"],
+        "exp": 2_000_000_000,
+        "since": 1_900_000_000,
+        "family": "f",
+        "user_code": "u",
+        "status": "approved",
+        "address": "",
+        "ticket": "",
+    }
+    read = {
+        "refresh": oauth_store._grant,
+        "code": oauth_store._code,
+        "device": oauth_store._device,
+    }
+
+    def stored(upstream: str) -> dict[str, dict[str, Any]]:
+        g = {**grant, "upstream_refresh": upstream}
+        return {
+            "refresh": oauth_store._refresh_row("rid", g, 1),
+            "code": oauth_store._record(g, oauth_store._CODE_FIELDS, spent=False),
+            "device": oauth_store._record(g, oauth_store._DEVICE_FIELDS, spent=False),
+        }
+
+    sealed_under = str(oauth.settings.sealing_secret)
+    held, none = stored("idp-r1"), stored("")
+    for kind, reader in read.items():
+        assert reader(held[kind])["upstream_refresh"] == "idp-r1"
+        assert not reader(held[kind])["upstream_lost"]
+    _rotate_the_root_secret(monkeypatch)
+    for kind, reader in read.items():
+        lost = reader(held[kind])
+        assert (lost["upstream_refresh"], lost["upstream_lost"]) == ("", True), kind
+        never = reader(none[kind])
+        assert (never["upstream_refresh"], never["upstream_lost"]) == ("", False), kind
+    # The root that sealed it, held as the previous secret, opens it: no mark.
+    _rotate_the_root_secret(monkeypatch, previous=sealed_under)
+    for kind, reader in read.items():
+        opened = reader(held[kind])
+        assert (opened["upstream_refresh"], opened["upstream_lost"]) == ("idp-r1", False), kind
+
+
+@pytest.mark.parametrize("provider_now", ["password", "oidc"])
+def test_a_session_whose_idp_token_does_not_open_signs_in_again(
+    sso, rows, monkeypatch, provider_now: str
+) -> None:
+    c = _client()
+    tokens = _sso_tokens(c)
+    asked = _idp_asked(monkeypatch)
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", provider_now)
+    _rotate_the_root_secret(monkeypatch)
+    _refused_and_retired(c, rows, tokens["refresh_token"])
+    assert asked == []
+
+
+def test_a_connection_session_whose_idp_token_does_not_open_signs_in_again(
+    rows, monkeypatch
+) -> None:
+    from server.auth import org_connections
+
+    acme = org_connection_fake.connection("acme")
+    org_connection_fake.serve(monkeypatch, acme)
+    c = _client()
+    grant = _start(c)
+    user_code = device.normalize_user_code(grant["user_code"])
+    via = org_connections.Via.from_connection(acme)
+    page = asyncio.run(device.signed_in(user_code, _USER, "acme-idp-r1", via=via))
+    _approve(c, grant["user_code"], page.body.decode())
+    tokens = _poll(c, grant["device_code"]).json()
+    asked = _idp_asked(monkeypatch)
+    _rotate_the_root_secret(monkeypatch)
+    # The connection's own client secret is sealed under the root the deployment runs on.
+    org_connection_fake.serve(monkeypatch, org_connection_fake.connection("acme"))
+    _refused_and_retired(c, rows, tokens["refresh_token"])
+    assert asked == []
+
+
+def test_no_failed_refresh_writes_back_a_session_whose_idp_token_does_not_open(
+    sso, rows, monkeypatch
+) -> None:
+    c = _client()
+    tokens = _sso_tokens(c)
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
+    _rotate_the_root_secret(monkeypatch)
+    stored = rows.revocation_stored
+
+    async def away(family: str) -> bool:
+        raise RuntimeError("ClickHouse away")
+
+    monkeypatch.setattr(rows, "revocation_stored", away)  # the refresh's first read
+    rid = oauth.token_id(tokens["refresh_token"])
+    sealed = rows.rows[rid]["upstream_refresh"]
+    r = _refresh(c, tokens["refresh_token"])
+    # The row still says the session held a token: nothing was put back over it.
+    assert sealed and rows.rows[rid]["upstream_refresh"] == sealed
+    assert r.status_code == 400 and _error(r) == "invalid_grant", r.text
+    monkeypatch.setattr(rows, "revocation_stored", stored)
+    assert _error(_refresh(c, tokens["refresh_token"])) == "invalid_grant"
+    assert list(rows.rows) == [rid]
+
+
+def test_a_session_that_never_held_an_idp_token_refreshes_under_another_root(
+    rows, monkeypatch
+) -> None:
+    c = _client()
+    tokens = _signed_in_tokens(c)
+    _rotate_the_root_secret(monkeypatch)
+    r = _refresh(c, tokens["refresh_token"])
+    assert r.status_code == 200, r.text
+    assert r.json()["refresh_token"] != tokens["refresh_token"]
+    assert [row["upstream_refresh"] for row in rows.rows.values()] == ["", ""]
+
+
+def test_a_session_whose_idp_token_opens_with_the_previous_root_secret_refreshes(
+    sso, rows, monkeypatch
+) -> None:
+    c = _client()
+    tokens = _sso_tokens(c)
+    asked = _idp_asked(monkeypatch)
+    _rotate_the_root_secret(monkeypatch, previous=str(oauth.settings.sealing_secret))
+    r = _refresh(c, tokens["refresh_token"])
+    assert r.status_code == 200, r.text
+    assert asked == ["idp-r1"]  # the token the sign-in stored went to the IdP
+    # The next row holds the IdP's rotated token under the sealing root alone.
+    monkeypatch.setattr(oauth.settings, "sealing_secret_previous", "")
+    kept = oauth_store._grant(rows.rows[oauth.token_id(r.json()["refresh_token"])])
+    assert (kept["upstream_refresh"], kept["upstream_lost"]) == ("idp-r1+", False)
+
+
+_SSO_IS_OFF = "single sign-on is off here; sign in again"
+
+
+def test_an_sso_session_whose_row_holds_no_idp_token_ends_at_its_refresh_with_sso_off(
+    sso, rows, monkeypatch
+) -> None:
+    c = _client()
+    tokens = _sso_tokens(c)
+    rid = oauth.token_id(tokens["refresh_token"])
+    # The row names the email the IdP verified and holds none of the IdP's tokens.
+    rows.rows[rid]["upstream_refresh"] = ""
+    assert rows.rows[rid]["verified_email"] == "alice@example.com"
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
+    _refused_and_retired(c, rows, tokens["refresh_token"], _SSO_IS_OFF)
+
+
+def test_an_sso_sign_in_redeemed_with_sso_off_ends_at_its_first_refresh(
+    sso, rows, monkeypatch
+) -> None:
+    sso["refresh"] = ""  # the IdP issues no refresh token
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
+    tokens = _poll(c, grant["device_code"]).json()
+    _refused_and_retired(c, rows, tokens["refresh_token"], _SSO_IS_OFF)
+
+
+@pytest.mark.parametrize("provider_now", ["password", "oidc"])
+def test_a_device_grant_whose_idp_token_does_not_open_mints_nothing(
+    sso, _world, monkeypatch, provider_now: str
+) -> None:
+    store = _world["store"]
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    (approved,) = store.records("device").values()
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", provider_now)
+    _rotate_the_root_secret(monkeypatch)
+    r = _poll(c, grant["device_code"])
+    assert r.status_code == 400, r.text
+    assert (_error(r), r.json()["error_description"]) == ("invalid_grant", "sign in again")
+    assert not store.refresh
+    # Spent, and not put back: its record holds the token as the sign-in sealed it.
+    (spent,) = store.records("device").values()
+    assert spent["spent"] and spent["upstream_refresh"] == approved["upstream_refresh"]
+
+
+def _sso_code(c: TestClient) -> tuple[str, str, str]:
+    """(client_id, code, verifier) for one MCP connect approved through SSO."""
+    import base64
+    import hashlib
+
+    client_id = _register(c)
+    verifier = "v" * 43
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    )
+    r = c.get(
+        "/oauth/authorize",
+        params={
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": "http://127.0.0.1:9/cb",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "mcp-state",
+        },
+        follow_redirects=False,
+    )
+    state = r.headers["location"].split("state=")[1]
+    page = c.get("/oauth/callback", params={"code": "c", "state": state}, follow_redirects=False)
+    r = c.post(
+        "/oauth/authorize/approve",
+        data={"ticket": _ticket(page.text), "decision": "approve"},
+        follow_redirects=False,
+    )
+    code = r.headers["location"].split("code=")[1].split("&")[0]
+    return client_id, code, verifier
+
+
+@pytest.mark.parametrize("provider_now", ["password", "oidc"])
+def test_a_code_whose_idp_token_does_not_open_mints_nothing(
+    sso, _world, monkeypatch, provider_now: str
+) -> None:
+    store = _world["store"]
+    c = _client()
+    client_id, code, verifier = _sso_code(c)
+    (minted,) = store.records("code").values()
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", provider_now)
+    _rotate_the_root_secret(monkeypatch)
+    r = _exchange(c, client_id, code, verifier)
+    assert r.status_code == 400, r.text
+    assert (_error(r), r.json()["error_description"]) == ("invalid_grant", "sign in again")
+    assert not store.refresh
+    (spent,) = store.records("code").values()
+    assert spent["spent"] and spent["upstream_refresh"] == minted["upstream_refresh"]
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+def test_a_connect_approval_whose_idp_token_does_not_open_mints_no_code(
+    sso, _world, monkeypatch, decision: str
+) -> None:
+    c = _client()
+    ticket = _ticket(_connect_through_sso(c).text)
+    _rotate_the_root_secret(monkeypatch)
+    r = c.post(
+        "/oauth/authorize/approve",
+        data={"ticket": ticket, "decision": decision},
+        follow_redirects=False,
+    )
+    assert not _world["store"].records("code")
+    if decision == "approve":
+        assert r.status_code == 400 and "expired" in r.text
+    else:  # a denial needs no token
+        assert r.status_code == 302 and "error=access_denied" in r.headers["location"]
+    again = c.post("/oauth/authorize/approve", data={"ticket": ticket, "decision": "approve"})
+    assert again.status_code == 400 and not _world["store"].records("code")
+
+
+def test_a_link_whose_idp_token_does_not_open_starts_again(
+    bobs_password_account, _world, monkeypatch
+) -> None:
+    c = _client()
+    page = _connect_through_sso(c)
+    assert page.status_code == 200 and "Link your Loom account" in page.text
+    _rotate_the_root_secret(monkeypatch)
+    r = _link(c, page.text, "bobpw")
+    assert r.status_code == 400 and "expired" in r.text
+    assert not bobs_password_account  # nothing was linked
+    kinds = [p["data"]["kind"] for p in _world["store"].records("pending").values()]
+    assert kinds == ["link"]  # no approval waits for a client
+
+
+def test_a_device_approval_whose_idp_token_does_not_open_is_a_denial(
+    sso, _world, monkeypatch
+) -> None:
+    store = _world["store"]
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    store.change("device", upstream_refresh=sealed_under_another_root(monkeypatch, "idp-r1"))
+    r = _approve(c, grant["user_code"], page.text)
+    assert r.status_code == 200 and "<h2>Denied</h2>" in r.text
+    (denied,) = store.records("device").values()
+    assert (denied["status"], denied["family"]) == ("denied", "")
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    assert not store.refresh

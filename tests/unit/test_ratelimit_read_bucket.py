@@ -236,6 +236,8 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
+            "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
         ):

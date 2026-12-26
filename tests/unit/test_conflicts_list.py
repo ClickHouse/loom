@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops
@@ -45,6 +46,38 @@ async def _listed(
     return await conflicts_ops.handle_conflicts_list(
         ConflictsListInput(org="o", namespace="n", limit=limit)
     )
+
+
+@pytest.mark.asyncio
+async def test_conflict_revisions_one_apart_keep_their_exact_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    version = 1_790_000_000_000_000_000
+    out = await _listed(
+        monkeypatch, [_located(version + 1, '"new"'), _located(version, '"old"')], 2
+    )
+    assert [row.version_text for row in out.rows] == [str(version + 1), str(version)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_fresh_conflict_pages_read_after_a_decision(
+    monkeypatch: pytest.MonkeyPatch, fresh: bool
+) -> None:
+    monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
+    reads: list[bool] = []
+
+    async def list_conflicted(*_args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        assert kwargs["before_version"] == 100
+        reads.append(sequential_reads_active())
+        return []
+
+    monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
+    await conflicts_ops.handle_conflicts_list(
+        ConflictsListInput(org="o", namespace="n", before_version=100, fresh=fresh)
+    )
+    assert reads == [fresh]
+    assert not sequential_reads_active()
 
 
 @pytest.mark.asyncio
@@ -117,6 +150,20 @@ async def test_the_cursor_is_the_last_located_version_whichever_rows_are_served(
     )
     assert [r.version for r in out.rows] == served
     assert out.next_before_version == 20
+    assert out.next_version_cursor == "20"
+
+
+@pytest.mark.asyncio
+async def test_conflict_cursor_preserves_adjacent_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    version = 1780000000000000050
+    out = await _listed(
+        monkeypatch, [_located(version, '"a"'), _located(version - 1, '"b"')], limit=1
+    )
+    assert out.next_version_cursor == str(version)
+    request = ConflictsListInput.model_validate(
+        {"org": "org", "namespace": "ns", "before_version": out.next_version_cursor}
+    )
+    assert request.before_version == version
 
 
 @pytest.mark.asyncio

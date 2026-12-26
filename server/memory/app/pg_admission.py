@@ -28,17 +28,17 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import unconfirmed
+from server.core import label_scope, naming, unconfirmed
 from server.core.ch import shared_context
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
+from server.core.listed_names import quoted_name
 from server.core.single_flight import SingleFlight
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.memory.store import embeddings, pg_memory, visibility
 from server.memory.store.rows import IdentityKey, KeyInNamespace, identity_key, key_in_namespace
 from server.settings import settings
@@ -50,9 +50,9 @@ log = logging.getLogger(__name__)
 # not a setting: it defines what loom.cache.evictions counts for these vectors
 _CHECK_S = 60.0
 # The vectors this process's writes committed, by (key, version); the least recently read
-# goes past the setting's bound.
+# goes past the setting's bound, and none outlives the server caches' erasure bound.
 _recent: TtlCache[tuple[*IdentityKey, int], list[float]] = TtlCache(
-    math.inf,
+    ENTRY_LIFE_MAX_S,
     name="memory.admission_vectors",
     maxsize=lambda: settings.pg_admission_recent_vectors,
     fresh_s=_CHECK_S,
@@ -153,7 +153,8 @@ async def wait_searchable(
             return
         if time.monotonic() >= deadline:
             raise ProjectionBehindError(
-                f"earlier writes to {namespace!r} have not reached search yet"
+                f"Earlier writes to {quoted_name(naming.target_of(namespace))} are still being "
+                "published. Try again shortly."
             )
         await asyncio.sleep(pause)
         pause = min(pause * 2, 0.05)
@@ -394,11 +395,12 @@ async def absorb(
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each key
     the gap committed replaces what `peers` held for it, and joins them when it is a peer
-    (same type, another key, not the key a move renames, within `max_distance` on the stored
-    copy). None when the write must read its peers anew: a policy change, a long gap, or a
-    peer dropped from a full list (a farther row may take its place). A key to measure whose
-    vectors are neither staged nor published at the write's admission `deadline` raises
-    ProjectionBehindError (`_measure`)."""
+    (same type, another key, not the key a move renames, one the request's label scope
+    admits, within `max_distance` on the stored copy). None when the write must read its
+    peers anew: a policy change, a long gap, or a peer dropped from a full list (a farther
+    row may take its place). A key to measure whose vectors are neither staged nor
+    published at the write's admission `deadline` raises ProjectionBehindError
+    (`_measure`)."""
     from server.memory.app.conflicts import _own_keys, could_be_peer, peer_row, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
@@ -413,12 +415,14 @@ async def absorb(
     kept = [p for p in peers if key_in_namespace(p) not in newest]
     if len(peers) >= PEER_LIMIT and len(kept) < len(peers):
         return None
+    label = await label_scope.scope(org, [namespace])
     candidates = [
         r
         for r in newest.values()
         if r["memory_type"] == memory_type
         and r["memory_key"] not in own
         and could_be_peer(r, user_id, write_scope)
+        and label_scope.admits(r, label)
     ]
     local = distances([_local_vector(r) for r in candidates], embedding)
     candidates = [

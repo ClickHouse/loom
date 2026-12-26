@@ -17,6 +17,9 @@ The coding agent's own spend (loom.agent_turn_usage) over a date window — the 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `from_date` | `date` | required | Inclusive lower bound of the window, compared against each turn's UTC day. |
@@ -42,6 +45,9 @@ This namespace's daily upstream spend against its cap.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `user_id` | `str \| None` | `None` | Named end user's daily budget within namespace; omitted returns namespace totals. |
@@ -75,6 +81,9 @@ The coding agent's own spend for one session, a batch of turns per call.
 | `session_id` | `str` | required | The session or conversation the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | The calling integration's tag, recorded on the ledger row. |
 | `turns` | `list[TurnUsage]` | required | The turns to record, 1 to 200 per call; a turn re-sent with the same `message_id` replaces its earlier row. |
+| `plugin_version` | `str` | `''` | Version of the client's plugin, at most 32 letters, digits, `.`, `+` or `-`; a malformed one is stored as '', never refused. |
+| `recall_mode` | `str` | `''` | When the client recalled memory by itself: `first`, `topic`, `on` or `off`; any other word is stored as ''. |
+| `recall_arm` | `str` | `''` | Arm of the client's recall holdout: `on` or `holdout`; any other word is stored as ''. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -94,6 +103,9 @@ Cost rollup over a date window.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `from_date` | `date` | required | Inclusive lower bound of the window, compared against each event's UTC day. |
@@ -102,14 +114,14 @@ Cost rollup over a date window.
 | `agent` | `str \| None` | `None` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `operation` | `str \| None` | `None` | Only this op name (for example 'memory.ask'); None counts every op. |
 | `user_id` | `str \| None` | `None` | One end user only (forces an events scan); None or "-" = every user. |
-| `traffic_class` | `str \| None` | `None` | One class only (production \| interactive \| bench); forces an events scan like `user_id`. |
+| `traffic_class` | `str \| None` | `None` | One class only (production \| interactive \| bench \| background); forces an events scan like `user_id`. |
 | `instance_label` | `str \| None` | `None` | One launcher's processes (`deploy:web:blue`, `iso:w6m1:7864`, …); forces an events scan like `user_id`. |
 | `include_cache` | `bool` | `True` | Read the exact-prompt response cache's totals off the ledger (`out_llm_cache_hits` / `out_llm_cache_saved_usd` on memory.ask rows). |
 | `measures` | `list[Literal['storage', 'index_memory', 'compute']]` | *(computed)* | Measures read beside the ledger sums: `storage` (bytes on disk) and `index_memory` (loaded vector index bytes) on rows grouped by namespace alone or the ungrouped total, `compute` (ClickHouse CPU seconds) on every row. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first (by turn, run or session, the undeclared group first, then the most recently started), at most 5,000; empty when the caller can read no namespace in the org. |
+| `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first (by turn, run or session: the undeclared group, then those with a call, latest started first), at most 5,000; empty when the caller can read no namespace in the org. |
 | `total_ops` | `int` | Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under its costliest model; grouped by `idp_group`, each op counts once over the scope. |
 | `total_errors` | `int` | Sum of `errors` (ops that failed) over the returned rows; grouped by `model` or `idp_group`, each failed op counts once, as in `total_ops`. |
 | `total_unpriced_ops` | `int` | Sum of `unpriced_ops` over the returned rows; grouped by `model` or `idp_group`, each op counts once, as in `total_ops`. |

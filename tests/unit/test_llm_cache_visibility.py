@@ -32,9 +32,9 @@ def test_the_pin_rides_the_args_side_and_only_when_sent() -> None:
     body = MemoryAskInput(org="o", namespace="n", query="q", llm_cache=False).model_dump(
         exclude_none=True
     )
-    out = project_args(body)
+    out = project_args(body, None)
     assert out["llm_cache"] == "false"
-    assert "llm_cache" not in project_args({"org": "o", "namespace": "n", "query": "q"}), (
+    assert "llm_cache" not in project_args({"org": "o", "namespace": "n", "query": "q"}, None), (
         "unset pin = no key; the applied value is on the result side"
     )
     # memory.ask's whole argument surface still fits the args budget.

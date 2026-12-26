@@ -23,15 +23,27 @@ from server.cli._paths import write_private
 _UNIT = "loom-lite.service"
 _TIMEOUT = int(lite._STOP_S) + 5
 _MANUAL = "Run clickhouse-loom-lite in a terminal to serve in the foreground."
-# `loom lite` flags of a start in the foreground, or of no start at all.
-_FOREGROUND_FLAGS = (
-    "open",
-    "apply",
-    "restore_cleanup",
-    "ephemeral",
-    "ready_file",
-    "stop_on_stdin_close",
-)
+# The `loom lite` flags a service refuses, by argparse name: those of a start in the
+# foreground, and those of a run that serves nothing (a restore cleanup, a move, an export).
+_SERVICE_REFUSES = {
+    "open": "--open",
+    "apply": "--apply",
+    "restore_cleanup": "--restore-cleanup",
+    "ephemeral": "--ephemeral",
+    "ready_file": "--ready-file",
+    "stop_on_stdin_close": "--stop-on-stdin-close",
+    "local_llm": "--local-llm",
+    "move": "--move",
+    "to_clickhouse": "--to-clickhouse",
+    "to_postgres": "--to-postgres",
+    "forget_deleted_orgs": "--forget-deleted-orgs",
+    "release_source": "--release-source",
+    "abandon": "--abandon",
+    "export": "--export",
+    "out": "--out",
+    "orgs": "--org",
+    "namespaces": "--namespace",
+}
 
 
 class ServiceError(Exception):
@@ -40,13 +52,16 @@ class ServiceError(Exception):
 
 def _executable() -> list[str]:
     # Keep the invoking environment even when the login PATH has no pipx or uv.
+    # -P keeps the directory the service manager starts the unit in (the home directory
+    # under systemd --user) off the supervisor's module path on macOS and Linux. Windows
+    # stores the command and never runs it: there -P keeps it the one form `arguments` reads.
     if sys.platform == "win32":
-        return [sys.executable, "-m", "server.cli", "lite"]
+        return [sys.executable, "-P", "-m", "server.cli", "lite"]
     entry = Path(sys.argv[0])
     if entry.name in {"clickhouse-loom-lite", "loom"}:
         path = Path(shutil.which(sys.argv[0]) or entry).absolute()
         return [str(path)] if entry.name == "clickhouse-loom-lite" else [str(path), "lite"]
-    return [sys.executable, "-m", "server.cli", "lite"]
+    return [sys.executable, "-P", "-m", "server.cli", "lite"]
 
 
 @dataclass(frozen=True)
@@ -264,7 +279,7 @@ def _installed(manager: _Manager, *, interpreter: Path | None = None) -> _Config
                 if (
                     (Path(exe).name == "clickhouse-loom-lite" and not prefix)
                     or (Path(exe).name == "loom" and prefix == ["lite"])
-                    or prefix == ["-m", "server.cli", "lite"]
+                    or prefix == ["-P", "-m", "server.cli", "lite"]
                 ):
                     return _Config(Path(data), int(port))
         raise ValueError("unexpected arguments")
@@ -367,9 +382,9 @@ def _manage(manager: _Manager, args: argparse.Namespace) -> int | _Config:
 
 def run(args: argparse.Namespace) -> int:
     lite._configure_output()
-    if any(getattr(args, flag) for flag in _FOREGROUND_FLAGS):
-        named = ", ".join(f"--{flag.replace('_', '-')}" for flag in _FOREGROUND_FLAGS)
-        print(f"Run service without {named}", file=sys.stderr)
+    given = [flag for name, flag in _SERVICE_REFUSES.items() if getattr(args, name)]
+    if given:
+        print(f"Run service without {', '.join(given)}", file=sys.stderr)
         return 2
     try:
         manager = _manager()

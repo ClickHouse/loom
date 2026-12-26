@@ -159,3 +159,24 @@ async def test_the_restricted_verdict_of_a_branch_is_its_trunks(
     assert await authz.restricted_verdict(_auth(), Role.VIEWER, ORG, BRANCH) is False
     directory.down = True
     assert await authz.restricted_verdict(_auth(), Role.VIEWER, ORG, BRANCH) is None
+
+
+async def test_a_member_write_never_rests_on_the_trunks_readers(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """A token that names only the trunk reads a branch that takes the trunk's readers, but
+    a grant on the branch makes its holder a member, who writes team rows there, only where
+    the branch itself admits the token."""
+    from server.code.app import member_writes
+
+    async def grant(org: str, namespace: str, subject: str) -> Role:
+        return Role.VIEWER
+
+    gate = _gate(monkeypatch, TRUNK)
+    monkeypatch.setattr(authz, "_is_code_namespace", lambda org, namespace: True)
+    monkeypatch.setattr(authz, "_lookup_grant", grant)
+    await authz.check_authorized(_auth(), Role.VIEWER, ORG, BRANCH)
+    assert [ns for ns, _ in gate.checked] == [BRANCH, TRUNK]
+    gate.checked.clear()
+    assert not await member_writes.is_member(_auth(), ORG, BRANCH)
+    assert [ns for ns, _ in gate.checked] == [BRANCH]

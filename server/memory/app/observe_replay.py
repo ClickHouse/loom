@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from server.core.errors import LLMDisabledError
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
 
 _PAYLOAD_LINE = re.compile(r"^(input|output):\s*(.*)$", re.S)
@@ -142,11 +143,15 @@ def replay_instructions() -> str:
 
 async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_date: str) -> int:
     """Run the replayed turns through extraction; 0 when there are none — a
-    session of successful reads alone has nothing to extract."""
+    session of successful reads alone has nothing to extract. Raises LLMDisabledError when
+    the extract step skipped extraction for LOOM_LLM_PROVIDER=none (`skips_watched`): read
+    from what the step did, since the setting may have changed either way by the time the
+    replay returns. A queued replay runs no step, so it records no skip."""
     if not msgs:
         return 0
     from server.memory.app.chunk_projection import suppress_chunk_layer
     from server.memory.app.extract.handler import handle_memory_set_from_messages
+    from server.memory.app.pipeline import skips_watched
 
     extract_in = MemorySetFromMessagesInput(
         org=session["org"],
@@ -162,6 +167,8 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     )
     # Facts, not verbatim chunks — the replayed lines are
     # already stored as the episodic observations themselves.
-    with suppress_chunk_layer():
+    with suppress_chunk_layer(), skips_watched() as skipped:
         out = await handle_memory_set_from_messages(extract_in)
+    if skipped:
+        raise LLMDisabledError("LOOM_LLM_PROVIDER=none: the replay's turns were not extracted")
     return len(out.written)

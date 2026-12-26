@@ -126,8 +126,16 @@ for (const width of [1400, 375]) {
       await expect(chat).toContainText("schedule.py 3.");
       await expect(chat).toContainText('<img src="https://evil.example/x.png">');
       expect(await chat.locator("img").count()).toBe(0);
-      expect(await chat.locator("a:not([href^='#'])").count()).toBe(0);
+      // The answer's text links nothing but its citation numbers: the one other link is the
+      // cited document's, in its Sources, to the document in the Library.
       const sources = chat.getByRole("list", { name: "Sources" });
+      expect(await chat.locator("a:not([href^='#'])").count()).toBe(1);
+      await expect(
+        sources.getByRole("link", { name: "https://example.com/specs/billing.pdf § Retries" }),
+      ).toHaveAttribute(
+        "href",
+        `/library?namespace=${NAMESPACE}&doc=${encodeURIComponent("https://example.com/specs/billing.pdf")}`,
+      );
       await expect(sources.getByRole("listitem")).toHaveCount(4);
       await expect(sources.getByRole("listitem").first()).toHaveText("1. billing/invoices");
       const one = chat.getByRole("link", { name: "Source 1" });
@@ -159,8 +167,8 @@ test("each turn sends the whole conversation", async ({ page }) => {
   expect(bodies[1]).toEqual({
     stream: true,
     messages: [
-      { role: "user", content: `${ON_MEMORIES}Who owns billing?` },
-      { role: "assistant", content: "Answer 1." },
+      { role: "user", content: `${ON_MEMORIES}Who owns billing?`, speaker: "asker" },
+      { role: "assistant", content: "Answer 1.", speaker: "assistant" },
       { role: "user", content: `${ON_MEMORIES}Since when?` },
     ],
   });

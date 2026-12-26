@@ -84,12 +84,22 @@ async def submit_label(
 
 
 def rows_of(ch_client: Any, org: str, run_id: str) -> list[dict[str, Any]]:
-    """The run's rows as merged, answer row first, then labels by labeler."""
+    """The run's rows as merged, answer row first, then labels by labeler: every column
+    a row builder sets, the two times as milliseconds since the epoch, so the server's
+    time zone does not change them, and each citation as its stored tuple."""
     result = ch_client.query(
-        "SELECT kind, labeler, labeler_kind, label, note, answer_sha256, fingerprint,"
-        " namespaces_read, length(citations) AS cited, audience, namespace, user_id, actor,"
-        f" source_class, retention_days FROM {feedback_store.TABLE} FINAL"
+        "SELECT toUnixTimestamp64Milli(answered_at) AS answered_ms, kind, labeler,"
+        " labeler_kind, label, criteria, note, answer_sha256, fingerprint, namespaces_read,"
+        " citations, audience, toUnixTimestamp64Milli(closed_at) AS closed_ms, agent,"
+        " namespace, user_id, session_id, actor, source_class, retention_days"
+        f" FROM {feedback_store.TABLE} FINAL"
         " WHERE org = {org:String} AND run_id = {run_id:String} ORDER BY kind, labeler",
         parameters={"org": org, "run_id": run_id},
     )
-    return [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    for row in rows:
+        # A named tuple reads as a dict of its fields, in the column's order.
+        row["citations"] = [
+            tuple(c.values() if isinstance(c, dict) else c) for c in row["citations"]
+        ]
+    return rows

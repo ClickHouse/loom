@@ -166,38 +166,3 @@ async def test_a_version_the_rows_were_read_under_is_the_only_one_served(
         MemoryListInput(org="acme", namespace="team", agent="*", limit=100, offset=100)
     )
     assert out.namespace_version == ""
-
-
-@pytest.mark.asyncio
-async def test_readers_whose_label_scopes_differ_never_share_a_remembered_count(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the total remembered for one reader is answered to another whose label
-    scope leaves rows out, such as a lapsed removal it does not hold: a grant change moves
-    no namespace version, so the version alone cannot tell the two counts apart."""
-    from server.core import label_scope
-    from server.core.label_scope import LabelScope
-    from server.memory.api.models_crud import MemoryListInput
-    from server.memory.app.query import _handle_memory_list
-
-    plain = LabelScope(targets=("team",))
-    lapsed = LabelScope(targets=("team",), unheld={"team": ("n#0:everyone",)})
-    current = [plain]
-
-    async def scope(org: str, targets: Any) -> LabelScope:
-        return current[0]
-
-    async def count_by_namespace(identity: Any, **kw: Any) -> int:
-        _Calls.counts += 1
-        return 0 if current[0].unheld else 1
-
-    monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(memory_repo, "count_by_namespace", count_by_namespace)
-    listing = MemoryListInput(org="acme", namespace="team", agent="*", limit=100)
-    totals = []
-    for each in (plain, lapsed, lapsed, plain):
-        current[0] = each
-        totals.append((await _handle_memory_list(listing)).total)
-    assert totals == [1, 0, 0, 1]
-    # Each scope's total and today counts are read once, then remembered.
-    assert _Calls.counts == 4

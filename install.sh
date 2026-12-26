@@ -24,6 +24,9 @@ main() {
   # The release build writes its own version here; this file in the repository
   # installs the latest release.
   RELEASE_VERSION=latest
+  # The release whose installer sets LOOM_SEALING_SECRET and reseals stored credentials
+  # under it; the releases after it open them under that root alone.
+  SEALING_RELEASE=1.5.0
   REPOSITORY=${LOOM_REPOSITORY:-ClickHouse/loom}
   # Where the release files are served; a rehearsal serves its own.
   RELEASES_URL=${LOOM_RELEASES_URL:-"https://github.com/$REPOSITORY/releases"}
@@ -351,6 +354,49 @@ main() {
     [ "$below" = 0 ] || fail "Loom $installed is installed and this installer installs the older $version: to downgrade, pin LOOM_CLICKHOUSE_IMAGE in .env first (the upgrades guide, Downgrading an installer install), then set LOOM_VERSION=$version"
   fi
 
+  # The installed release's files until the bundle is copied below, this one's after.
+  compose() {
+    docker compose --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" \
+      -f "$INSTALL_DIR/compose.yaml" "$@"
+  }
+
+  # The releases after SEALING_RELEASE open stored credentials only under the sealing root,
+  # and only SEALING_RELEASE's own installer gives a kept .env that root and reseals under
+  # it: this one does neither. Refused here, before any file changes: SEALING_RELEASE or a
+  # later release over an older install, and an upgrade past SEALING_RELEASE while .env
+  # names no sealing root or while the installed release's check finds a value no sealing
+  # root opens. Going back to SEALING_RELEASE from there is a downgrade, so those refusals
+  # name another way.
+  if [ -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/VERSION" ]; then
+    installed=$(sed -n '1p' "$INSTALL_DIR/VERSION")
+    older=$(version_below "$installed" "$SEALING_RELEASE") || fail "could not compare the installed Loom $installed with $SEALING_RELEASE"
+    early=$(version_below "$version" "$SEALING_RELEASE") || fail "could not compare Loom $version with $SEALING_RELEASE"
+    past=$(version_below "$SEALING_RELEASE" "$version") || fail "could not compare Loom $version with $SEALING_RELEASE"
+    # The version and directory are named: the environment of this run may name another.
+    [ "$older" = 0 ] || [ "$early" = 1 ] || fail "Install Loom $SEALING_RELEASE with its own installer first: curl -fsSL $RELEASES_URL/download/v$SEALING_RELEASE/install.sh -o loom-install-$SEALING_RELEASE.sh && LOOM_VERSION=$SEALING_RELEASE LOOM_INSTALL_DIR=$INSTALL_DIR sh loom-install-$SEALING_RELEASE.sh. It sets LOOM_SEALING_SECRET and reseals stored credentials under it, which this installer does not, and the releases after $SEALING_RELEASE open them only under that root. Then run this installer again. Nothing was changed."
+    if [ "$past" = 1 ]; then
+      [ -n "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ] \
+        || fail "$INSTALL_DIR/.env names no sealing root, and Loom $installed seals stored credentials under one: put the deployment's LOOM_SEALING_SECRET (or LOOM_SEALING_KMS_KEY) back in .env, then run this installer again. Nothing was changed."
+      if [ "$SKIP_START" = 1 ]; then
+        # The files below replace the installed release's, so the check named is this
+        # release's own, which reads the stores as the installed one left them.
+        printf 'Not checked with LOOM_SKIP_START=1. Before this release starts, run\n  docker compose --project-directory %s run --rm loom loom secrets reseal --check-open\nIf it does not exit 0, go back to Loom %s before anything starts: run the install command again with LOOM_VERSION=%s LOOM_SKIP_START=1 in front of `sh loom-install.sh`.\n' "$INSTALL_DIR" "$installed" "$installed"
+      else
+        checked="$tmp_dir/check-open.out"
+        check_status=0
+        compose run --rm loom loom secrets reseal --check-open >"$checked" 2>&1 || check_status=$?
+        if [ "$check_status" != 0 ]; then
+          # Its output carries what it says of each value, the sessions' refresh grants
+          # included. Only its own line says a value does not open: any other failure, its
+          # refusal to run (exit 2) or Compose's own (exit 1), is the check not having run.
+          cat "$checked" >&2
+          grep -q 'stored values remain that do not open' "$checked" || fail "The installed Loom's \`loom secrets reseal --check-open\` could not run: see its output above. Fix what it names, then run this installer again. Nothing was changed."
+          fail "This release opens stored credentials only under the sealing root, and the values above do not open under it. Run \`docker compose --project-directory $INSTALL_DIR run --rm loom loom secrets reseal\`, which moves those the installed Loom opens, or enter again each value named above. Then run this installer again. Nothing was changed."
+        fi
+      fi
+    fi
+  fi
+
   mkdir -p "$INSTALL_DIR"
   cp "$bundle/compose.yaml" "$INSTALL_DIR/compose.yaml"
   cp "$bundle/VERSION" "$INSTALL_DIR/VERSION"
@@ -378,12 +424,14 @@ main() {
   umask 077
   if [ ! -f "$INSTALL_DIR/.env" ]; then
     secret=$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    sealing=$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
     extractor_token=$(LC_ALL=C od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
     project="loom-local-$(LC_ALL=C od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
     sed \
       -e "s/__COMPOSE_PROJECT_NAME__/$project/" \
       -e "s/__LOOM_VERSION__/$version/" \
       -e "s/__LOOM_JWT_SECRET__/$secret/" \
+      -e "s/__LOOM_SEALING_SECRET__/$sealing/" \
       -e "s/__LOOM_DOCUMENT_EXTRACTOR_TOKEN__/$extractor_token/" \
       "$bundle/env.example" >"$INSTALL_DIR/.env"
     printf 'Created %s/.env\n' "$INSTALL_DIR"
@@ -460,8 +508,12 @@ main() {
   esac
   # A model server on this machine (Ollama) for Loom's model jobs, no key:
   # offered on a new install when Ollama answers here. An install already set up keeps
-  # its models (the dashboard's Models & keys does not show in .env).
-  local_model=qwen2.5:3b
+  # its models (the dashboard's Models & keys does not show in .env). Loom Lite writes
+  # the same lines but for the base URL and the endpoint allowance below, and says the
+  # same sentences but for the allowance override and Docker Engine ones
+  # (server/cli/local_llm_preset.py); tests/unit/test_install_script.py holds this copy
+  # to that one.
+  local_model=qwen3:4b-instruct-2507-q4_K_M
   use_local=
   if [ "${LOOM_LOCAL_MODELS:-}" = ollama ]; then
     use_local=1
@@ -481,10 +533,11 @@ main() {
     # hosted model's judgment: both off rather than on the small model.
     set_env LOOM_MEMORY_EXTRACT_VERIFY_MODELS ""
     set_env LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED false
-    # A CPU reads a long prompt for minutes; the hosted default would cut it short. An
-    # attempt that long outlasts the retry budget, so a call that timed out is not tried
-    # again, and the extraction queue's pass (its lease follows) outlasts several calls.
-    set_env LOOM_LLM_REQUEST_TIMEOUT_S 900
+    # A CPU can take many minutes to read Loom's extraction prompt; the hosted default
+    # would cut it short. An attempt that long outlasts the retry budget, so a call that
+    # timed out is not tried again, and the extraction queue's pass (its lease follows)
+    # holds one call at the timeout and a shorter second one.
+    set_env LOOM_LLM_REQUEST_TIMEOUT_S 1800
     set_env LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS 1
     set_env LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS 3600
     # A replay too long for this machine fails on its second try rather than hold the
@@ -501,7 +554,9 @@ main() {
     printf 'Loom will run its model jobs on Ollama (%s)\n' "$local_model"
     printf 'The capture verifier and the conflict resolver are off (their thresholds were set on hosted models), and entity tagging too (its pass would run out of time on a local model)\n'
     [ -z "${had_env:-}" ] \
-      || printf 'A configuration saved in Models & keys wins over .env: choose Use environment configuration there after the restart\n'
+      || printf 'A configuration saved in Models & keys wins over .env, and so does an Admin → Settings override of LOOM_LOCAL_LLM_BASE_URL, LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS or LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS: after the restart, choose Use environment configuration in Models & keys and reset each override in Admin → Settings\n'
+    [ -z "${had_env:-}" ] \
+      || printf 'An Admin → Settings override of LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED wins over .env too: restricted content goes to the model only while that override names host.docker.internal\n'
     curl -fsS --noproxy '*' --max-time 3 http://localhost:11434/api/tags 2>/dev/null \
       | grep -q "\"$local_model\"" \
       || printf 'Pull the model before the first extraction: `ollama pull %s`\n' "$local_model"
@@ -547,11 +602,6 @@ main() {
     esac
     exit 0
   fi
-
-  compose() {
-    docker compose --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" \
-      -f "$INSTALL_DIR/compose.yaml" "$@"
-  }
 
   port=$(get_env LOOM_PORT)
   port=${port:-7777}

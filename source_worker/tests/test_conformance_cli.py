@@ -1,24 +1,36 @@
-"""`loom-source-sync qualify`: its exit codes, its report, and that it prints no
-fixture text."""
+"""`loom-source-sync qualify`: its exit codes, its report, that it prints no fixture
+text, and the MCP conformance suite check it runs through the relay."""
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import logging
 import os
+import stat
 import sys
-from collections.abc import Iterator
+import tempfile
+from collections.abc import AsyncIterator, Iterator
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import httpx
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, profile_document
 from loom_source_worker import sync_main
-from loom_source_worker.conformance import cli
+from loom_source_worker.conformance import cli, mcp_relay
 from loom_source_worker.conformance.fixtures import fixtures_digest
+from loom_source_worker.conformance.harness import CheckResult
+from loom_source_worker.conformance.mcp_suite import LIVE_SCENARIOS
 from loom_source_worker.mapping import digest, load
+from loom_source_worker.readers.http_mapped import HttpSite
+from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
+from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.spec_check import BUDGET
 from loom_source_worker.sync_types import SyncDocument
+from mapped_fakes import HTTP_MAPPING, ORIGIN, Origin, PagesApi
 from table_fakes import secret
 from test_host_backend import _EXAMPLE, _PAGE_COUNT, _claiming, _recording
 
@@ -104,7 +116,32 @@ def test_a_table_profile_is_qualified_as_the_source_its_assignment_names(
     )
     breaks = str(profiles["breaks"])
     assert _qualify(monkeypatch, "--offline", "--profile", breaks, "--namespace", "team") == 1
-    assert f"{'listing':<22} failed duplicate_id  (fixtures)" in capsys.readouterr().out
+    # Its table holds an id twice, which the turn's check refuses before the listing.
+    assert f"{'listing':<22} failed reader:protocol  (fixtures)" in capsys.readouterr().out
+
+
+def test_a_per_document_table_profile_is_qualified_as_a_mirrored_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a table profile whose rows carry their own access lists is qualified
+    as a namespace source, which its reader refuses before any request, or one without
+    them as a mirrored source."""
+    password = secret(tmp_path / "password", "table-password")
+    bound: list[Any] = []
+
+    def plan(backend: Any, binding: Any) -> None:
+        bound.append(binding)
+
+    monkeypatch.setattr(cli.ServiceBackend, "qualification_plan", plan)
+    for access in ("namespace", "per_document"):
+        document = profile_document(TABLE_PAIRS / "meets", password_file=password)
+        if access == "per_document":
+            columns = {**document["columns"], **{name: name for name in ACCESS_COLUMNS}}
+            document.update(access=access, permission_lag_s=3600, columns=columns)
+        path = tmp_path / f"{access}.json"
+        path.write_text(json.dumps(document))
+        assert _qualify(monkeypatch, "--offline", "--profile", str(path), "--namespace", "team")
+    assert [binding.access for binding in bound] == ["namespace", "mirrored"]
 
 
 def test_a_spec_that_cannot_be_qualified_exits_2(
@@ -174,8 +211,9 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
 ) -> None:
     """Fails when a mapping over the complexity budget or refused by the format is
     qualified, or its refusal is not the finding `spec-check` prints or echoes a value of
-    the file; or when a mapping is qualified live here, or with a feature this worker
-    does not run."""
+    the file; or when a mapping is qualified live here, with an HTTP request, which a
+    host's channel does not send, or with tool calls and HTTP requests, which no reader
+    runs."""
     raw = _claiming(_recording(tmp_path, {"ids": ["doc-0001"]}), ["listing"])
     path = _mapping_file(tmp_path, raw)
     error = "loom-source-sync qualify: error: "
@@ -203,11 +241,21 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     assert _qualify(monkeypatch, "--live", "--mapping", str(path)) == 2
     assert capsys.readouterr().err == f"{error}a read mapping qualifies live on its host's turn\n"
 
-    call = {"tool": "get", "definition_sha256": raw["fetch"]["definition_sha256"]}
-    follow_ups = {**raw["fetch"], "follow_ups": [{"name": "comments", "call": call}]}
-    path = _mapping_file(tmp_path, {**raw, "fetch": follow_ups})
+    path = _mapping_file(tmp_path, HTTP_MAPPING)
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
-    assert capsys.readouterr().err == f"{error}this worker does not run follow_ups\n"
+    expected = f"{error}a mapping with an HTTP request is qualified through its profile\n"
+    assert capsys.readouterr().err == expected
+
+    fetch = {
+        key: value
+        for key, value in raw["fetch"].items()
+        if key not in ("tool", "definition_sha256", "arguments")
+    }
+    fetch["http"] = {"path": ["pages", {"$value": "document_id"}]}
+    path = _mapping_file(tmp_path, {**raw, "version": 2, "fetch": fetch})
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    mixes = "every call of a mapping is a tool call, or every one an HTTP request"
+    assert capsys.readouterr().err == f"{refused}$: {mixes} (invalid)\n"
 
 
 def test_a_mapping_with_no_conformance_block_loads_and_exits_0(
@@ -303,9 +351,9 @@ def test_a_live_report_shows_no_record_leaving_the_worker(
     report: that preview follows the offline report alone."""
     real = cli.qualified
 
-    async def recorded(subject: Any, *, stage: Any, deadline: float, now: Any) -> Any:
+    async def recorded(subject: Any, *, stage: Any, **rest: Any) -> Any:
         # The live stage would call the upstream: its recording stands in.
-        return await real(subject, stage="offline", deadline=deadline, now=now)
+        return await real(subject, stage="offline", **rest)
 
     async def shown(*_: object) -> list[str]:
         return ["Leaving the worker"]
@@ -317,6 +365,64 @@ def test_a_live_report_shows_no_record_leaving_the_worker(
     assert capsys.readouterr().out.splitlines()[-1] == "Leaving the worker"
     assert _qualify(monkeypatch, "--live", "--profile", profile) == 0
     assert "Leaving the worker" not in capsys.readouterr().out
+
+
+def _paged_recording(tmp_path: Path, api: PagesApi) -> Path:
+    """The listing of `api`, two pages, as the one epoch of a fixture set."""
+    fixtures = tmp_path / "fixtures"
+    epoch = fixtures / "e0"
+    epoch.mkdir(parents=True)
+    for n, query in enumerate(({}, {"token": "2"})):
+        answer = api(httpx.Request("GET", ORIGIN + "/v1/pages", params=query))
+        exchange = {
+            "request": {"method": "GET", "path": "/v1/pages", "query": query},
+            "response": {"status": 200, "body": answer.text},
+        }
+        (epoch / f"list-{n}.json").write_text(json.dumps(exchange))
+    manifest = {
+        "version": 1,
+        "transport": "http",
+        "epochs": ["e0"],
+        "expect": {"ids": list(api.pages)},
+    }
+    (fixtures / "manifest.json").write_text(json.dumps(manifest))
+    return fixtures
+
+
+def test_a_live_check_the_pace_leaves_no_time_fails_by_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `qualify --live --profile` fails a live check whose next request the
+    profile's pacing allows only past the check's deadline as `reader:timeout`, which
+    reads as an upstream that timed out: the upstream was not asked."""
+    api = PagesApi(["a", "b", "c"])
+    fixtures = _paged_recording(tmp_path, api)
+    # One request every 1,000 s, longer than a qualification, and a full listing as the
+    # source an assignment names reads.
+    mapping = copy.deepcopy(HTTP_MAPPING)
+    mapping["pacing"] = {"requests_per_second": 0.001}
+    mapping["list"]["changed_since"] = False
+    mapping["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
+    block = {
+        "words": ["listing"],
+        "fixtures": str(fixtures),
+        "fixtures_sha256": fixtures_digest(fixtures),
+    }
+    path = tmp_path / "profile.json"
+    path.write_text(
+        json.dumps(
+            {"reader": "http_mapped", "origin": ORIGIN, "mapping": mapping, "conformance": block}
+        )
+    )
+    site = Origin(api)
+    sites = {"http_mapped": partial(HttpSite, **site.options())}
+    monkeypatch.setattr(cli, "ServiceBackend", partial(ServiceBackend, readers=sites))
+
+    assert _qualify(monkeypatch, "--live", "--profile", str(path), "--item", "space") == 1
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"{'listing':<22} failed live:deadline  (fixtures)"
+    ]
+    assert site.targets() == ["/v1/pages"]
 
 
 def test_the_record_leaving_the_worker_is_printed_with_its_controls_escaped(
@@ -381,3 +487,139 @@ def _profiled(tmp_path: Path, record: dict[str, Any], *, text: str = "") -> dict
         "redact": {"contact.email": "domain"},
     }
     return raw
+
+
+_Outcome = Literal["passed", "failed", "not_run"]
+
+
+class _Suite:
+    """`run_suite` and `relay` stand-ins: the relay yields a loopback URL and keeps the
+    endpoint and token it was given; the suite answers `outcome` and keeps its call."""
+
+    RELAYED = "http://127.0.0.1:9/mcp"
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, outcome: _Outcome, reason: str = ""
+    ) -> None:
+        self.result = CheckResult("mcp_conformance", outcome, reason)
+        self.relayed: list[tuple[str, str]] = []
+        self.runs: list[dict[str, Any]] = []
+        monkeypatch.setattr(cli, "run_suite", self.run_suite)
+        monkeypatch.setattr(mcp_relay, "relay", self.relay)
+
+    @contextlib.asynccontextmanager
+    async def relay(self, url: str, token: str = "") -> AsyncIterator[str]:
+        self.relayed.append((url, token))
+        yield self.RELAYED
+
+    async def run_suite(self, url: str, **chosen: Any) -> CheckResult:
+        self.runs.append({"url": url, **chosen})
+        return self.result
+
+
+def test_the_suite_runs_its_live_scenarios_through_the_relay(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suite = _Suite(monkeypatch, "passed")
+    token = secret(tmp_path / "token", f"{_CANARY}\n")
+    arguments = ["--mcp-conformance", str(tmp_path), "--url", "https://mcp.example.com/mcp"]
+    assert _qualify(monkeypatch, *arguments, "--credential-file", str(token)) == 0
+    assert suite.relayed == [("https://mcp.example.com/mcp", _CANARY)]
+    assert suite.runs == [
+        {
+            "url": _Suite.RELAYED,
+            "suite_dir": tmp_path,
+            "scenarios": LIVE_SCENARIOS,
+            "baseline": None,
+            "output": None,
+        }
+    ]
+    assert capsys.readouterr().out == "mcp_conformance passed\n"
+
+    # With --json, what the suite prints is kept in a new file only its owner reads.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    assert _qualify(monkeypatch, *arguments, "--json") == 0
+    assert suite.relayed[-1] == ("https://mcp.example.com/mcp", "")
+    out = capsys.readouterr().out
+    printed = json.loads(out)
+    output = Path(printed.pop("output"))
+    assert printed == {"name": "mcp_conformance", "outcome": "passed", "reason": ""}
+    assert suite.runs[-1]["output"] == output
+    assert output.parent == tmp_path and stat.S_IMODE(output.stat().st_mode) == 0o600
+    assert _CANARY not in out
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason", "code"), [("failed", "exit_1", 1), ("not_run", "node_missing", 2)]
+)
+def test_a_suite_that_fails_or_cannot_run_exits_nonzero(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    outcome: _Outcome,
+    reason: str,
+    code: int,
+) -> None:
+    _Suite(monkeypatch, outcome, reason)
+    arguments = ["--mcp-conformance", str(tmp_path), "--url", "https://mcp.example.com/mcp"]
+    assert _qualify(monkeypatch, *arguments) == code
+    assert capsys.readouterr().out == f"mcp_conformance {outcome} {reason}\n"
+
+
+def test_a_relay_that_cannot_listen_leaves_the_suite_not_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suite = _Suite(monkeypatch, "passed")
+
+    @contextlib.asynccontextmanager
+    async def unbound(url: str, token: str = "") -> AsyncIterator[str]:
+        raise OSError("no address to listen on")
+        yield url
+
+    monkeypatch.setattr(mcp_relay, "relay", unbound)
+    arguments = ["--mcp-conformance", str(tmp_path), "--url", "https://mcp.example.com/mcp"]
+    assert _qualify(monkeypatch, *arguments) == 2
+    assert capsys.readouterr().out == "mcp_conformance not_run not_started\n"
+    assert suite.runs == []
+
+
+def test_the_suite_check_refuses_what_it_cannot_run_against(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suite = _Suite(monkeypatch, "passed")
+    profile = _profile(tmp_path, "listing", "meets")
+    suite_dir = str(tmp_path)
+    for arguments in (
+        ["--mcp-conformance", suite_dir],
+        ["--mcp-conformance", suite_dir, "--url", "http://mcp.example.com/mcp"],
+        ["--mcp-conformance", suite_dir, "--url", "https://user@mcp.example.com/mcp"],
+        [
+            "--mcp-conformance",
+            suite_dir,
+            "--url",
+            "https://mcp.example.com/mcp",
+            "--profile",
+            str(profile),
+        ],
+        [
+            "--mcp-conformance",
+            suite_dir,
+            "--url",
+            "https://mcp.example.com/mcp",
+            "--credential-file",
+            str(tmp_path / "absent"),
+        ],
+        ["--mcp-conformance", suite_dir, "--url", "https://mcp.example.com/mcp", "--item", "a"],
+        [
+            "--mcp-conformance",
+            suite_dir,
+            "--url",
+            "https://mcp.example.com/mcp",
+            "--namespace",
+            "acme",
+        ],
+        ["--offline", "--profile", str(profile), "--url", "https://mcp.example.com/mcp"],
+    ):
+        assert _qualify(monkeypatch, *arguments) == 2, arguments
+    assert suite.relayed == [] and suite.runs == []
+    assert capsys.readouterr().out == ""

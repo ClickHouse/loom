@@ -19,6 +19,7 @@ import {
   installContext,
   installMode,
   installNative,
+  installNoRecallAgents,
   installPointers,
   installRecall,
   installServerUrl,
@@ -454,6 +455,7 @@ test("saved install options keep the endpoint mode and prompt pointers independe
   try {
     assert.equal(installPointers(state), undefined);
     assert.equal(installRecall(state), "", "no session saved an install");
+    assert.equal(installNoRecallAgents(state), "");
     assert.equal(installNative(state), "");
     saveInstall(env, state);
     assert.equal(installPointers(state), "auto");
@@ -470,17 +472,23 @@ test("saved install options keep the endpoint mode and prompt pointers independe
         ...enabled,
         LOOM_PROMPT_PACK: "off",
         CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always",
+        CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS: "code-reviewer, Verifier",
         CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: "both",
       },
       state,
     );
     assert.equal(installPointers(state), "off");
     assert.equal(installRecall(state), "always");
+    assert.equal(installNoRecallAgents(state), "code-reviewer, Verifier", "as written");
     assert.equal(installNative(state), "both");
     assert.equal(installMode({}, state), "code");
 
-    saveInstall({ ...enabled, LOOM_PROMPT_RECALL: "on", LOOM_NATIVE_MEMORY: "both" }, state);
+    saveInstall(
+      { ...enabled, LOOM_PROMPT_RECALL: "on", LOOM_NO_RECALL_AGENTS: "all", LOOM_NATIVE_MEMORY: "both" },
+      state,
+    );
     assert.equal(installRecall(state), "");
+    assert.equal(installNoRecallAgents(state), "");
     assert.equal(installNative(state), "", "the option, not the variable");
     assert.throws(() => saveInstall({ ...enabled, CLAUDE_PLUGIN_OPTION_SERVER_URL: "not an endpoint" }, state), {
       name: "EndpointError",
@@ -801,6 +809,31 @@ test("the manifest declares capture review's option, off, with the switches that
       'offered to you and left for 14 days are dropped. Saying "hold Loom memories" or "stop holding Loom memories" ' +
       "in a session overrides this, and LOOM_CAPTURE_REVIEW overrides both.",
   );
+});
+
+test("the manifest declares the vocabulary option beside prompt_context, naming the sends it still makes", () => {
+  const m = JSON.parse(fs.readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
+  const keys = Object.keys(m.userConfig);
+  assert.equal(keys.indexOf("vocabulary"), keys.indexOf("prompt_context") + 1);
+  const option = m.userConfig.vocabulary;
+  assert.deepEqual([option.type, option.title, option.default], ["boolean", "Team vocabulary", true]);
+  const sends =
+    "Sent to Loom to match terms (the first 2,000 characters, secrets removed): with prompt_recall off, each " +
+    "subagent's task; and, when this session's term list is too large to hold locally or its start could not read " +
+    "it, each prompt whose memory recall did not match its terms, which under the default first is every prompt " +
+    "after the first.";
+  assert.ok(
+    option.description.replaceAll("`", "").endsWith(`Prompts are matched to terms on this machine. ${sends}`),
+    option.description,
+  );
+  assert.match(option.description, /LOOM_VOCABULARY=off does the same for one session/);
+  assert.match(m.userConfig.prompt_context.description, /no memory recall and no team vocabulary/);
+  // The README's row discloses the same sends.
+  const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const row = readme.split("\n").find((line) => /^\| `vocabulary` +\| `LOOM_VOCABULARY` +\|/.test(line));
+  assert.ok(row?.replaceAll("`", "").includes(sends), row);
+  // And that a term matched on this machine is in no list of the dashboard.
+  assert.match(row, /A term matched on this machine is not reported to Loom/);
 });
 
 test("captureReviewEnv: the shell's option, else the one the last session saved", () => {

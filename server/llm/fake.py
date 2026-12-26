@@ -10,10 +10,10 @@ from __future__ import annotations
 import ast
 import json
 import re
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from server.llm import customer
-from server.llm.client import LLMResult
+from server.llm.client import LLMKeyMissing, LLMResult
 
 _EXTRACTION_ANCHOR = "evidence-bound memory extractor"
 # The assistant-rules block (server.memory.domain.extraction_prompts).
@@ -58,9 +58,17 @@ _SECTION_RE = re.compile(
     r"^\[section: (?P<name>[^\]]*)\]\n\n(?P<body>.*?)(?=\n\n\[section: |\Z)", re.M | re.S
 )
 _CAMEL_RE = re.compile(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b")
-# server.memory.app.consolidate's merge prompt, and one entry line of its user text.
+# A transcript or chat line's speaker ("Ana Ruiz: ..."), and a capitalised word.
+_SPEAKER_RE = re.compile(r"^([A-Z][a-z]+(?: [A-Z][a-z]+)?): ")
+_CAPITALISED_RE = re.compile(r"\b[A-Z][a-z]+\b")
+# server.memory.app.consolidate's merge prompt, and one entry of its user text: the key
+# line, then the value inside its memory fence.
 _MERGE_ANCHOR = "You merge several memories about the same subject"
-_MERGE_ENTRY_RE = re.compile(r"^\s*\[\d+\] key=(?P<key>.+?), value=(?P<value>.+)$", re.M)
+_MERGE_ENTRY_RE = re.compile(
+    r"^\s*\[\d+\] key=(?P<key>.+?), value:\n<<memory \S+ (?P<nonce>[0-9a-f]+)>>\n"
+    r"(?P<value>.*?)\n<</memory (?P=nonce)>>$",
+    re.M | re.S,
+)
 
 
 def _merged(user: str) -> dict[str, str]:
@@ -71,20 +79,31 @@ def _merged(user: str) -> dict[str, str]:
     values: list[str] = []
     for m in _MERGE_ENTRY_RE.finditer(user):
         try:
-            key, value = ast.literal_eval(m["key"]), ast.literal_eval(m["value"])
+            key = ast.literal_eval(m["key"])
         except (ValueError, SyntaxError):
             continue  # not an entry line
         keys.append(str(key))
-        if str(value) not in values:
-            values.append(str(value))
+        if m["value"] not in values:
+            values.append(m["value"])
     if not keys:
         return {}
     return {"canonical_key": "merged_" + keys[0], "canonical_value": " ".join(values)}
 
 
+def _named(line: str) -> list[str]:
+    """The fake's entities of one line: its speaker, then each capitalised word after the
+    first word of what was said. "Ben: We ship the export on Friday." names Ben and Friday;
+    a line of prose with no name after its first word names none."""
+    speaker = _SPEAKER_RE.match(line)
+    said = line[speaker.end() :] if speaker else line
+    _first, _, rest = said.partition(" ")
+    return ([speaker[1]] if speaker else []) + _CAPITALISED_RE.findall(rest)
+
+
 def _decisions_from_sections(user: str) -> dict[str, object]:
     """One decision per section of two sentences or lines or more: the first sentence or
-    line as the outcome and its quote, the next as the reason and its quote."""
+    line as the outcome and its quote, the next as the reason and its quote, and the names
+    of both lines as its entities."""
     out: list[dict[str, object]] = []
     for m in _SECTION_RE.finditer(user):
         body = m["body"].strip()
@@ -103,6 +122,7 @@ def _decisions_from_sections(user: str) -> dict[str, object]:
                 "is_constraint": False,
                 "stage": "decided",
                 "mentions": _CAMEL_RE.findall(f"{first} {second}"),
+                "entities": _named(first) + _named(second),
             }
         )
     return {"decisions": out}
@@ -367,3 +387,23 @@ class FakeLLMClient:
             provider=self.provider,
             model=self.model,
         )
+
+
+class KeylessLLMClient(FakeLLMClient):
+    """A model whose provider has no key while the main model has its own: each call is
+    refused and nothing is sent. A fake by type and provider, so a job that skips the fake
+    skips this model too; `model` is the model's own name, which the response cache keys
+    on, so no echo stored under a fake's label is served for it."""
+
+    usage_reporter: ClassVar[str] = ""
+
+    def __init__(self, provider: str, model: str) -> None:
+        super().__init__(model)
+        self._key_provider = provider
+
+    def refusal(self) -> LLMKeyMissing:
+        return LLMKeyMissing(self._key_provider, self.model)
+
+    async def complete(self, *_args: Any, **_kwargs: Any) -> LLMResult:
+        await customer.require()
+        raise self.refusal()

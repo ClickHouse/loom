@@ -243,6 +243,60 @@ the inbox.
 """
 
 
+def _review_parser(actions: Any) -> None:
+    review = actions.add_parser(
+        "run", help="preview a team review or apply the changes you selected"
+    )
+    review.add_argument("--namespace", required=True, help="a shared memory namespace")
+    scope = review.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--prefix",
+        metavar="KEY",
+        help="review only proposals and expiry candidates whose keys start with KEY",
+    )
+    scope.add_argument(
+        "--merges-only",
+        metavar="AGENT",
+        help="check this agent's merge groups only (may call the model)",
+    )
+    scope.add_argument(
+        "--weekly",
+        metavar="AGENT",
+        help="also preview this agent's duplicate groups (may call the model)",
+    )
+    review.add_argument(
+        "--questions", action="store_true", help="include available question text in the local JSON"
+    )
+    review.add_argument(
+        "--post",
+        action="store_true",
+        help="post counts to LOOM_CURATOR_WEBHOOK_URL, even on a preview",
+    )
+    review.add_argument(
+        "--json", action="store_true", help="print a review plan or receipt. Keep this file private"
+    )
+    files = review.add_mutually_exclusive_group()
+    files.add_argument(
+        "--choose",
+        action="store_true",
+        help="read the guide and each change in the terminal and choose which to include",
+    )
+    files.add_argument(
+        "--plan", metavar="FILE", help="review the selected changes from a JSON preview"
+    )
+    files.add_argument(
+        "--recover",
+        metavar="FILE",
+        help="reopen rejections and cancel pending expiries from a receipt",
+    )
+    add_apply_flags(
+        review,
+        sends="apply the selected changes or recovery",
+        dry_run="show changes without writing to Loom",
+    )
+    _session_options(review)
+
+
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "curator",
@@ -254,6 +308,7 @@ def add_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     actions = p.add_subparsers(dest="action", required=True)
+    _review_parser(actions)
     status = actions.add_parser(
         "status",
         help="the proposal queue, the facts that need a second look and the startup budget",
@@ -1240,9 +1295,28 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom curator <action>`: prints its text, and after it, on standard error,
     what the answer says the server did not apply or could not read; a request that
     fails raises, as every command's does."""
+    import asyncio
+
+    if args.action == "run":
+        from loom.curator_run import command
+
+        async def review() -> int:
+            async with _session(args, base_url) as agent:
+                return await command(agent, args)
+
+        try:
+            return asyncio.run(review())
+        except (ValueError, OSError) as error:
+            print(f"curator run: {error}", file=sys.stderr)
+            return 2
+        except (KeyError, TypeError, AttributeError, IndexError):
+            print(
+                "curator run: incomplete plan or server reply. Check the queue and preview again.",
+                file=sys.stderr,
+            )
+            return 2
     if args.action != "status":
         return _printed(args, base_url)
-    import asyncio
 
     answer = asyncio.run(status(args, base_url))
     if args.json:

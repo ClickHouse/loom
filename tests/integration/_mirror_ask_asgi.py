@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +40,9 @@ def _environment() -> dict[str, str]:
         LOOM_AUTH_REQUIRED="true",
         LOOM_IDENTITY_PROVIDER="",
         LOOM_JWT_SECRET=settings.jwt_secret,
+        # The suite's root, so this app opens what the suite's server sealed in the shared
+        # stores.
+        LOOM_SEALING_SECRET=settings.sealing_secret or secrets.token_hex(32),
         LOOM_JWT_ISSUER=settings.jwt_issuer,
         LOOM_JWT_AUDIENCE=settings.jwt_audience,
         LOOM_STORAGE_AUTHORITY=settings.storage_authority,

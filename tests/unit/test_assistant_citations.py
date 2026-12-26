@@ -1,6 +1,8 @@
 """Citation parsing preserves complete source keys and section names, a knowledge.grep
-line verifies a citation of its document alone, and a live citation verifies against the
-one call of the answer whose receipt digest it starts."""
+line verifies a citation of its document alone, a `search.query` hit verifies the citation
+of its own section's item, a sql citation binds to the one `insights.query` call whose
+statement it quotes, and a live citation verifies against the one call of the answer whose
+receipt digest it starts."""
 
 from __future__ import annotations
 
@@ -11,6 +13,10 @@ from typing import Any
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import live_cites
 from server.assistant.domain.citations import parse
+from server.assistant.domain.corrections import REASON_TEXT
+from server.insights.domain.doc_sets import statement_of
+from server.live.domain.model import Operation
+from server.observability.event_args import text_digest
 from tests.unit._assistant_script import citations_of
 
 SQL = "SELECT agent, count() FROM memory GROUP BY agent"
@@ -65,6 +71,148 @@ def test_a_grep_line_does_not_verify_a_citation_that_names_a_section_or_a_revisi
     assert [c.verified for c in cited] == [False, False]
 
 
+# ---- the hits of one search of memory and documents
+
+RUNBOOK_HIT = {
+    "source_uri": "handbook/deploy-runbook.md",
+    "section": "Deploy runbook > Canary",
+    "revision": 3,
+    "snippet": "Roll back as [doc:handbook/rollback.md] says.",
+    "content": "Hosting terms: [doc:contracts/hosting.txt].",
+}
+FREEZE_HIT = {"memory_key": "policy/deploy/freeze", "version": 12, "value": "Fridays"}
+CITED = "[doc:handbook/deploy-runbook.md § Deploy runbook > Canary, revision 3] " + (
+    "[memory:policy/deploy/freeze@v12]"
+)
+
+
+def _search(op: str = "search.query", **sections: list[dict[str, object]]) -> Receipt:
+    result = {name: {"results": hits} for name, hits in sections.items()}
+    return Receipt(op, {"query": "freeze"}, result, "model_tool", 1)
+
+
+def test_a_search_hit_verifies_the_citation_that_names_it() -> None:
+    receipts = [_search(memory=[FREEZE_HIT], knowledge=[RUNBOOK_HIT])]
+    assert [c.verified for c in citations_of(CITED, receipts)] == [True, True]
+
+
+def test_a_search_hit_of_another_revision_or_version_verifies_nothing() -> None:
+    receipts = [_search(memory=[FREEZE_HIT], knowledge=[RUNBOOK_HIT])]
+    cited = citations_of(
+        "[doc:handbook/deploy-runbook.md, revision 2] [memory:policy/deploy/freeze@v11]",
+        receipts,
+    )
+    assert [c.verified for c in cited] == [False, False]
+
+
+def test_a_document_named_only_inside_a_hit_text_verifies_nothing() -> None:
+    receipts = [_search(memory=[], knowledge=[RUNBOOK_HIT])]
+    cited = citations_of("[doc:handbook/rollback.md] [doc:contracts/hosting.txt]", receipts)
+    assert [c.verified for c in cited] == [False, False]
+
+
+def test_a_hit_verifies_only_from_its_own_section_and_op() -> None:
+    # A hit in the other section, or a search section in another op's result, names no
+    # hit of this answer.
+    swapped = _search(memory=[RUNBOOK_HIT], knowledge=[FREEZE_HIT])
+    elsewhere = _search("insights.catalog", memory=[FREEZE_HIT], knowledge=[RUNBOOK_HIT])
+    for receipt in (swapped, elsewhere):
+        assert [c.verified for c in citations_of(CITED, [receipt])] == [False, False]
+
+
+# ---- statements over document sets
+
+COUNT = "SELECT count() FROM docs_a"
+
+
+def _run(
+    sets: dict[str, dict[str, object]] | None, sql: str = COUNT, documents: int = 3
+) -> Receipt:
+    """An `insights.query` receipt as the op answers it: the statement headed by one
+    comment line per set, its digest, and each set's report; a call with no set returns
+    no statement, and its digest is the SQL's."""
+    statement = statement_of(sql, sets or {})
+    result = {
+        "columns": [{"name": "count()", "type": "UInt64"}],
+        "rows": [[documents]],
+        "sql_digest": text_digest(statement),
+        "doc_sets": [{"name": n, "documents": documents} for n in sorted(sets or {})],
+        "statement": statement if sets else "",
+    }
+    arguments: dict[str, object] = {"sql": sql, **({"doc_sets": sets} if sets else {})}
+    return Receipt("insights.query", arguments, result, "model_tool", 1)
+
+
+def _fenced(text: str) -> str:
+    return f"```sql\n{text}\n```"
+
+
+def test_a_statement_cited_from_either_of_two_runs_verifies_against_its_own_run() -> None:
+    x, y = _run({"a": {"contains": "x"}}, documents=4), _run({"a": {"contains": "y"}}, documents=9)
+    assert x.result["statement"] != y.result["statement"]
+    cited = citations_of(
+        f"{_fenced(x.result['statement'])} and {_fenced(y.result['statement'])}", [x, y]
+    )
+    assert [c.verified for c in cited] == [True, True]
+    for citation, run, predicate, documents in ((cited[0], x, "x", 4), (cited[1], y, "y", 9)):
+        assert citation.sql_digest == run.result["sql_digest"]
+        (doc_set,) = citation.doc_sets
+        assert (doc_set.name, doc_set.predicate, doc_set.documents) == ("a", predicate, documents)
+    assert cited[0].sql_digest != cited[1].sql_digest
+
+
+def test_the_bare_sql_of_two_runs_with_different_sets_is_ambiguous() -> None:
+    runs = [_run({"a": {"contains": "x"}}), _run({"a": {"contains": "y"}})]
+    (cited,) = citations_of(_fenced(COUNT), runs)
+    assert not cited.verified and cited.reason == REASON_TEXT["sql_ambiguous"]
+    assert cited.sql_digest == "" and cited.doc_sets == []
+
+
+def test_the_bare_sql_of_one_run_verifies_with_that_run_s_digest() -> None:
+    run = _run({"a": {"contains": "x"}})
+    (cited,) = citations_of(_fenced(COUNT), [run])
+    assert cited.verified and cited.sql_digest == run.result["sql_digest"]
+    assert [s.name for s in cited.doc_sets] == ["a"]
+
+
+def test_the_bare_sql_of_runs_with_the_same_sets_verifies() -> None:
+    runs = [_run({"a": {"contains": "x"}}), _run({"a": {"contains": "x"}})]
+    (cited,) = citations_of(_fenced(COUNT), runs)
+    assert cited.verified and cited.sql_digest == runs[0].result["sql_digest"]
+
+
+def test_a_run_with_no_set_verifies_the_sql_it_sent() -> None:
+    sql = "SELECT count() FROM memory"
+    (cited,) = citations_of(_fenced(sql), [_run(None, sql)])
+    assert cited.verified and cited.sql_digest == text_digest(sql) and cited.doc_sets == []
+
+
+def test_the_bare_sql_with_no_run_that_read_is_unread() -> None:
+    """A refused call leaves no receipt, so a statement whose only call was refused has no
+    run to bind."""
+    (cited,) = citations_of(_fenced(COUNT), [])
+    assert not cited.verified and cited.reason == REASON_TEXT["not_read"]
+    assert cited.sql_digest == "" and cited.doc_sets == []
+
+
+def test_a_statement_with_a_changed_literal_is_unread() -> None:
+    run = _run({"a": {"contains": "x"}})
+    changed = run.result["statement"].replace('"x"', '"z"')
+    (cited,) = citations_of(_fenced(changed), [run])
+    assert not cited.verified and cited.reason == REASON_TEXT["not_read"]
+
+
+def test_a_statement_with_its_comment_lines_reordered_is_unread() -> None:
+    run = _run(
+        {"a": {"contains": "x"}, "b": {"tags": ["incident"]}},
+        "SELECT (SELECT count() FROM docs_a), (SELECT count() FROM docs_b)",
+    )
+    first, second, sql = run.result["statement"].split("\n")
+    assert first.startswith("-- doc_set a:") and second.startswith("-- doc_set b:")
+    (cited,) = citations_of(_fenced(f"{second}\n{first}\n{sql}"), [run])
+    assert not cited.verified and cited.reason == REASON_TEXT["not_read"]
+
+
 def test_a_live_marker_of_12_to_64_hex_digits_parses_and_a_shorter_one_does_not() -> None:
     (live,) = parse("Seven open [live:0123456789ab], not [live:abc] nor [live:0123456789AB].")
     assert (live.kind, live.digest, live.text) == ("live", "0123456789ab", "[live:0123456789ab]")
@@ -94,13 +242,20 @@ def _live_call(status: str, digest: str | None, **extra: Any) -> dict[str, Any]:
 
 def test_a_live_citation_verifies_against_the_one_call_it_names_and_carries_its_facts() -> None:
     digest = "0123456789ab" + "c" * 52
-    (cited,) = citations_of("[live:0123456789ab]", [_live_receipt(_live_call("partial", digest))])
+    status = Operation(id="status", kind="query", title="Ticket\n status", description="d")
+    (cited,) = citations_of(
+        "[live:0123456789ab]",
+        [_live_receipt(_live_call("partial", digest))],
+        live_operations={"acme-handbook/tickets/status": status},
+    )
     assert cited.model_dump(include=set(_LIVE_FIELDS)) == {
         "kind": "live",
         "verified": True,
         "reason": "",
         "ref": "acme-handbook/tickets/status",
         "operation": "acme-handbook/tickets/status",
+        # The offered operation's title, on one line.
+        "operation_title": "Ticket status",
         "namespace": "acme-handbook",
         "parameter_digest": "9f2c",
         "fetched_at": datetime(2026, 3, 2, 9, 30, tzinfo=UTC),
@@ -109,8 +264,9 @@ def test_a_live_citation_verifies_against_the_one_call_it_names_and_carries_its_
         # A partial call answered some rows, not every one.
         "complete": False,
     }
+    # An operation the answer did not offer has no title.
     (whole,) = citations_of("[live:0123456789ab]", [_live_receipt(_live_call("ok", digest))])
-    assert whole.complete is True
+    assert (whole.complete, whole.operation_title) == (True, "")
 
 
 _LIVE_FIELDS = (
@@ -119,6 +275,7 @@ _LIVE_FIELDS = (
     "reason",
     "ref",
     "operation",
+    "operation_title",
     "namespace",
     "parameter_digest",
     "fetched_at",
@@ -144,6 +301,19 @@ def test_a_live_citation_no_one_call_answered_is_not_verified_and_says_why() -> 
     # The full digest tells the two calls apart.
     (full,) = citations_of(f"[live:{second}]", [shared])
     assert full.verified
+
+
+def test_a_live_citation_of_a_call_run_in_two_requests_verifies_with_the_first() -> None:
+    # The same operation and parameters answered the same rows twice: one receipt digest.
+    digest = "0123456789ab" + "c" * 52
+    first = _live_receipt(_live_call("ok", digest))
+    again = _live_receipt(
+        _live_call("ok", digest, as_of="2026-03-02T09:31:00Z"),
+        _live_call("ok", "f" * 64, op="acme-handbook/tickets/open"),
+    )
+    (cited,) = citations_of("[live:0123456789ab]", [first, again])
+    assert (cited.verified, cited.reason) == (True, "")
+    assert cited.fetched_at == datetime(2026, 3, 2, 9, 30, tzinfo=UTC)
 
 
 QUOTE = "Deploys freeze from Friday noon until Monday morning."

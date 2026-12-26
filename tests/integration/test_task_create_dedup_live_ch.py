@@ -701,7 +701,7 @@ async def test_a_create_cancelled_mid_insert_and_retried_logs_one_creation(
     release.set()
     await landing
 
-    history = await repo.task_history(org, retry.task.task_id, consistent=True)
+    history = await repo.task_history(org, retry.task.task_id, inbox="bot", consistent=True)
     assert [e["event"] for e in history] == ["created"]
     assert (
         await repo.events_since(

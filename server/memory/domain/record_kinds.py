@@ -51,8 +51,14 @@ NOTE_CHARS: Final = 300
 # A writer owns a family whole or prefix by prefix (`state_writer`); no prefix starts another.
 STATUS_FAMILY: Final = (STATUS, STATUS_BY, STATUS_ON)
 SET_ASIDE_FAMILY: Final = (SET_ASIDE, SET_ASIDE_ON, SET_ASIDE_NOTE)
+# The team a person's private note, kept in their own namespace, is about.
+PRIVATE_TO: Final = "private-to:"
+# A memory the automatic clean-up expired once (`server.memory.app.clean_up_pass`), which it
+# never takes again.
+CLEAN_UP: Final = "clean-up:"
+CLEAN_UP_TAKEN: Final = f"{CLEAN_UP}taken"
 # The decision people tags (`decision:owner:`, `decision:maker:`) are reserved too.
-RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY, *PEOPLE_FAMILY)
+RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY, *PEOPLE_FAMILY, PRIVATE_TO, CLEAN_UP)
 
 # The migration that adds `operator_edges.declared_at`. A build that runs it carries reserved
 # tags through every write, so nothing writes one until every live replica runs it.
@@ -234,6 +240,9 @@ class KindHead:
     version: int
     sensitivity: str
     text: str  # the decoded value, at most 400 characters
+    # Where its text came from, as stored (`ifc`); no default, which would read as trusted.
+    source_class: str
+    reach_removed: tuple[str, ...] = ()  # the removal entries it carries (`assesses`)
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -412,6 +421,16 @@ def reaches(evidence: tuple[str, str], target: tuple[str, str]) -> bool:
     return user == "-" or (evidence[0] == user and (session == "-" or evidence[1] == session))
 
 
+def assesses(experiment: KindHead, row: KindHead) -> bool:
+    """Whether the `experiment` row counts for the hypothesis `row` of its namespace:
+    every reader of the row can read it, by user and session (`reaches`) and by label,
+    since it carries only removal entries the row carries too. Neither depends on who
+    asks."""
+    return reaches(
+        (experiment.user_id, experiment.session_id), (row.user_id, row.session_id)
+    ) and set(experiment.reach_removed) <= set(row.reach_removed)
+
+
 def slug(name: str) -> str:
     """`name` as a key: its ASCII letters and digits in lower case, each run joined by `-`,
     cut at a `-` to at most SLUG_CHARS characters; '' when it holds none."""
@@ -544,6 +563,17 @@ def not_current_sql(alias: str = "") -> str:
 
 
 NOT_CURRENT_SQL: Final = not_current_sql()
+
+
+def private_where(asked: str | None, params: dict[str, Any], column: str = "tags") -> list[str]:
+    """What a statement asks of a row's private-note tag (`PRIVATE_TO`): nothing for None,
+    that it holds none for "", and else that it holds the tag `asked`, which it binds."""
+    if asked is None:
+        return []
+    if not asked:
+        return [f"NOT arrayExists(t -> startsWith(t, '{PRIVATE_TO}'), {column})"]
+    params["private_tag"] = asked
+    return [f"has({column}, {{private_tag:String}})"]
 
 
 def reserved_sql(alias: str = "") -> str:

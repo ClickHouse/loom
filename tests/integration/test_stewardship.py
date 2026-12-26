@@ -67,7 +67,9 @@ class _Team:
         """A row whose text no other row shares: a duplicate is not served, so it is no
         target."""
         value = f"{key} is defined by note {uuid.uuid4().hex}."
-        self.call("memory.set", agent=AGENT, memory_key=key, value=value, **fields)
+        # Waiting stores its search document before a search that follows.
+        body = {"memory_key": key, "value": value, "wait_for_verdict": True}
+        self.call("memory.set", agent=AGENT, **body, **fields)
 
     def grant(self, subject: str, role: str = "writer") -> None:
         self.call("grants.create", subject=subject, role=role)
@@ -235,6 +237,55 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
             "stewardship.assign", **team.target("glossary/sla"), steward="nobody@example.com"
         ).text
     )
+
+
+def test_a_dry_run_answers_as_the_write_would_and_stores_no_row(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A dry run of an assignment passes the checks of the write: it answers the write's
+    refusal for a steward without a grant and for a missing memory, else the item the
+    write then answers, and the table holds no row until the write."""
+    team = _Team(control_plane_url, mint_test_token, "steward-dry")
+    team.remember("glossary/sla")
+    team.grant("ana@example.com")
+    target = team.target("glossary/sla")
+    assigned = {"steward": "Ana@Example.com", "review_every_days": 90}
+
+    ungranted = team.refused(
+        "stewardship.assign",
+        **target,
+        steward="nobody@example.com",
+        review_every_days=90,
+        dry_run=True,
+    )
+    assert ungranted.status_code == 422 and "grants.create" in ungranted.text
+    absent = team.refused(
+        "stewardship.assign", **team.target("notes/absent"), **assigned, dry_run=True
+    )
+    assert absent.status_code == 404
+
+    judged = team.assign("glossary/sla", **assigned, dry_run=True)
+    assert (judged["changed"], judged["dry_run"]) == (True, True)
+    assert _rows(ch_client, team.org) == []
+    assert team.call("stewardship.get", **target)["found"] is False
+    assert team.call("stewardship.list")["items"] == []
+
+    written = team.assign("glossary/sla", **assigned)
+    assert (written["changed"], written["dry_run"]) == (True, False)
+    # The two items differ in the time of the row alone.
+    for answer in (judged, written):
+        answer["item"].pop("assigned_at")
+    assert judged["item"] == written["item"]
+    assert judged["item"]["steward"] == "ana@example.com"
+
+    same = team.assign("glossary/sla", steward="ana@example.com", dry_run=True)
+    assert (same["changed"], same["dry_run"]) == (False, True)
+    ended = team.assign("glossary/sla", review_every_days=0, dry_run=True)
+    assert (ended["changed"], ended["item"]["review_every_days"]) == (True, 0)
+    assert [(r[2], r[4], r[5]) for r in _rows(ch_client, team.org)] == [
+        ("glossary/sla", "ana@example.com", 90)
+    ]
+    assert team.item("glossary/sla")["review_every_days"] == 90
 
 
 def test_a_revoked_grant_lists_the_steward_as_a_problem(
@@ -650,6 +701,88 @@ def _review_rows(ch_client: Any, org: str) -> list[tuple[Any, ...]]:
     )
 
 
+async def test_mcp_keeps_a_blank_writer_from_assignment_through_the_first_review(
+    control_plane_url: str, mint_test_token
+) -> None:
+    from tests.integration.test_mcp import _op
+
+    team = _Team(control_plane_url, mint_test_token, "steward-mcp")
+    team.grant("ana@example.com")
+    key = "policy/returns"
+    target = {"target_kind": "memory", "target_key": key, "agent": ""}
+    team.call("memory.set", agent="", memory_key=key, value="Return unopened items in 30 days.")
+    selected = team.call("memory.get", agent="", memory_key=key)
+    session = uuid.uuid4().hex
+    person = team.person("lead", "admin")
+    async with httpx.AsyncClient(base_url=team.url, timeout=30) as client:
+
+        async def call(op: str, **fields: Any) -> dict[str, Any]:
+            return await _op(client, person, session, op, namespace=team.ns, **fields)
+
+        own = await call("memory.set", memory_key=key, value="The store accepts returns by post.")
+        assigned = await call(
+            "stewardship.assign", **target, steward="ana@example.com", review_every_days=90
+        )
+        assert assigned["item"]["agent"] == ""
+        (listed,) = (await call("stewardship.list"))["items"]
+        assert listed["agent"] == ""
+        address = {field: listed[field] for field in target}
+        assert (await call("stewardship.get", **address))["item"]["agent"] == ""
+        read = await call("memory.get", memory_key=key, agent=listed["agent"])
+        assert (read["agent"], read["memory_id"]) == ("", selected["memory_id"])
+        projected = await call(
+            "memory.get",
+            memory_key=key,
+            agent=listed["agent"],
+            fields=["agent", "value", "content_sha256"],
+        )
+        assert "memory_id" not in projected
+        assert (projected["agent"], projected["value"]) == ("", selected["value"])
+        reviewed = await call(
+            "stewardship.review",
+            target_kind=address["target_kind"],
+            target_key=address["target_key"],
+            agent=projected["agent"],
+            result="confirmed",
+            if_match_sha256=projected["content_sha256"],
+        )
+        assert reviewed["item"]["agent"] == ""
+        assert reviewed["item"]["state"] == "current"
+        default = await call("memory.get", memory_key=key)
+        assert default["memory_id"] == own["memory_id"]
+        assert default["verification"] == "none"
+
+
+def test_review_verifies_only_the_selected_writer_when_the_agent_is_blank(
+    control_plane_url: str, mint_test_token
+) -> None:
+    team = _Team(control_plane_url, mint_test_token, "steward-blank")
+    key = "policy/returns"
+    for agent, days in (("-", 14), ("", 30)):
+        team.call(
+            "memory.set", agent=agent, memory_key=key, value=f"Returns close after {days} days."
+        )
+    team.grant("ana@example.com")
+    target = {"target_kind": "memory", "target_key": key, "agent": ""}
+    team.call("stewardship.assign", **target, steward="ana@example.com", review_every_days=90)
+    before = team.call("memory.get", agent="-", memory_key=key)
+    selected = team.call("memory.get", agent="", memory_key=key)
+    team.call(
+        "stewardship.review",
+        team.person("ana@example.com"),
+        **target,
+        result="confirmed",
+        if_match_sha256=selected["content_sha256"],
+    )
+    attested = team.call("memory.get", agent="", memory_key=key)
+    untouched = team.call("memory.get", agent="-", memory_key=key)
+    assert attested["verified_by"] == "human:ana@example.com"
+    review = team.call("stewardship.get", **target)["item"]["last_review"]
+    assert review["target_version_text"] == attested["version_text"]
+    assert untouched["version_text"] == before["version_text"]
+    assert untouched["verification"] == "none"
+
+
 def test_review_round_trip_and_an_edit_outdates_it(
     control_plane_url: str, mint_test_token, ch_client
 ) -> None:
@@ -753,6 +886,7 @@ def test_an_overdue_item_keeps_its_status_pin_expiry_and_rank(
     key = "glossary/sla"
     team.call(
         "memory.pin",
+        team.person("lead", "admin"),
         agent=AGENT,
         memory_key=key,
         value=f"The SLA for premium support is four hours, note {uuid.uuid4().hex}.",
@@ -999,6 +1133,68 @@ def test_a_document_takes_a_steward_and_a_review_of_its_stored_hash(
     gone = library.review(ana, uri, edited["content_sha256"])
     assert gone.status_code == 422 and f"{uri} is unavailable for review" in gone.text
     assert len(_review_rows(ch_client, team.org)) == 2
+
+
+def test_a_dry_run_of_a_document_and_of_the_fallback_steward_stores_no_row(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A dry run of a document's assignment and of the namespace's fallback steward
+    passes the checks of the write: it answers the write's refusal for a document that
+    does not exist and for a group named the fallback, else the item the write then
+    answers and the reads serve, and the table holds no row until the write."""
+    team = _Team(control_plane_url, mint_test_token, "steward-dry-kinds")
+    library = _Library(team)
+    uri = "handbook/refunds.md"
+    library.write(uri, "Refunds", f"A refund is paid within 30 days. Case note {uuid.uuid4().hex}.")
+    team.grant("ana@example.com")
+
+    absent = library.assign("handbook/absent.md", dry_run=True)
+    assert absent.status_code == 404, absent.text
+    judged = library.assign(uri, dry_run=True)
+    assert judged.status_code == 200, judged.text
+    assert (judged.json()["changed"], judged.json()["dry_run"]) == (True, True)
+    assert _rows(ch_client, team.org) == []
+    assert team.call("stewardship.get", **library.target(uri))["found"] is False
+    written = library.assign(uri)
+    assert written.status_code == 200, written.text
+    assert (written.json()["changed"], written.json()["dry_run"]) == (True, False)
+    item = written.json()["item"]
+    assert (item["target_kind"], item["target_key"], item["agent"]) == ("document", uri, "-")
+    assert (item["steward"], item["review_every_days"]) == ("ana@example.com", 90)
+    # The two items differ in the time of the row alone, and the list serves the write's.
+    stamp = {"assigned_at": item["assigned_at"]}
+    assert {**judged.json()["item"], **stamp} == item
+    assert library.item(uri) == item
+
+    fallback = {"target_kind": "namespace"}
+    group = team.refused("stewardship.assign", **fallback, steward="group:platform", dry_run=True)
+    assert group.status_code == 422 and "the fallback steward is a person" in group.text
+    judged_fallback = team.call(
+        "stewardship.assign", **fallback, steward="Ana@Example.com", dry_run=True
+    )
+    assert (judged_fallback["changed"], judged_fallback["dry_run"]) == (True, True)
+    assert team.call("stewardship.get", **fallback)["found"] is False
+    assert team.call("stewardship.list")["fallback_steward"] == ""
+    named = team.call("stewardship.assign", **fallback, steward="ana@example.com")
+    assert (named["changed"], named["dry_run"]) == (True, False)
+    assert (named["item"]["target_kind"], named["item"]["steward"]) == (
+        "namespace",
+        "ana@example.com",
+    )
+    stamp = {"assigned_at": named["item"]["assigned_at"]}
+    assert {**judged_fallback["item"], **stamp} == named["item"]
+    assert team.call("stewardship.get", **fallback)["item"] == named["item"]
+    assert team.call("stewardship.list")["fallback_steward"] == "ana@example.com"
+
+    # A dry run of each stored assignment writes nothing, and one row a write stands.
+    same = library.assign(uri, dry_run=True)
+    assert (same.json()["changed"], same.json()["dry_run"]) == (False, True)
+    ended = library.assign(uri, steward=None, review_every_days=0, dry_run=True)
+    assert (ended.json()["changed"], ended.json()["item"]["review_every_days"]) == (True, 0)
+    assert [(r[1], r[2], r[4], r[5]) for r in _rows(ch_client, team.org)] == [
+        ("document", uri, "ana@example.com", 90),
+        ("namespace", "", "ana@example.com", 0),
+    ]
 
 
 def test_a_users_document_answers_as_a_missing_one(

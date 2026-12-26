@@ -55,6 +55,7 @@ from server.memory.domain.lineage import (
     parse_citation,
     pick_cited,
 )
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.quote_turns import (
     flag_quote,
     precision_of,
@@ -113,6 +114,7 @@ _FACT_COLUMNS: Final = (
     "verified_by",
     "verified_sha256",
     "verified_at",
+    "confirmed_at",
 )
 # Which of a row's own edges speaks for it: live, else kept, else refused, else the first.
 _EDGE_RANK: Final = {"live": 0, "kept": 1, "refused": 2}
@@ -492,6 +494,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
         verified_by=str(_field(row, "verified_by") or ""),
         verified_sha256=str(_field(row, "verified_sha256") or ""),
         verified_at=as_aware_utc(verified_at) if verified_at is not None else None,
+        verified_via=str(_field(row, "verified_via") or ""),
         updated_at=as_aware_utc(updated_at) if updated_at is not None else None,
         rejection_reason=str(_field(row, "rejection_reason") or ""),
     )
@@ -755,9 +758,12 @@ async def _apply_reviews(
         )
         ns = str(_field(r, "namespace"))
         if with_reviews:
-            texts = await review_versions(org, r, _correction_hashes(records))
+            found = await review_versions(org, r, _correction_hashes(records))
             writer = ns in reviews.writable
-            t.reviews = [ReviewEntry.of(rec, writer=writer, texts=texts) for rec in records]
+            t.reviews = [
+                ReviewEntry.of(rec, writer=writer, texts=found.texts, copied=found.copied)
+                for rec in records
+            ]
         if (
             row_docs is not None
             and reviews.roles_read
@@ -808,14 +814,26 @@ def _correction_hashes(records: Sequence[ReviewRecord]) -> list[str]:
     )
 
 
-async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> dict[str, str | None]:
+class ReviewTexts(NamedTuple):
+    """What a decision's review records name by content hash: the decision's statement
+    text at each (`texts`), and the class of each version copied from outside Loom, or
+    `imported` for one that names no class (`copied`, `provenance.copied_of`), which a
+    record of a decision rewritten in Loom since names, so its texts are fenced as that
+    version's."""
+
+    texts: dict[str, str | None]
+    copied: dict[str, str]
+
+
+async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> ReviewTexts:
     """content hash -> the decision's statement text at that hash, as memory.history
     serves that version: None for a version no longer there or that the history guards
-    hide, and every text None when the row or any of the versions reads `high`. A failed
-    read answers every text None, named in `degraded`."""
+    hide, and every text None when the row or any of the versions reads `high`; and the
+    class of each served version that was copied. A failed read answers every text None,
+    named in `degraded`."""
     if not hashes:
-        return {}
-    unread: dict[str, str | None] = dict.fromkeys(hashes)
+        return ReviewTexts({}, {})
+    unread = ReviewTexts(dict.fromkeys(hashes), {})
     if _field(row, "sensitivity") == "high":
         return unread
     from server.memory.app.curation import history_row
@@ -833,13 +851,15 @@ async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> dict[str
         return unread
     if any(v.sensitivity == "high" for v in found.values()):
         return unread
-    texts = dict(unread)
+    texts, copied = dict(unread.texts), {}
     for sha, version in found.items():
         if guard.hides(version):
             continue
-        value = history_row(version, guard).value
+        value = history_row(version, guard, readable=set()).value
         texts[sha] = value if isinstance(value, str) or value is None else json.dumps(value)
-    return texts
+        if cls := copied_of(version.source_class):
+            copied[sha] = cls
+    return ReviewTexts(texts, copied)
 
 
 async def _read_round(
@@ -1150,6 +1170,7 @@ __all__ = [
     "CitedDocs",
     "ReviewChoice",
     "ReviewOffer",
+    "ReviewTexts",
     "RowTrust",
     "TrustFields",
     "apply_head_trust",

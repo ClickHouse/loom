@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.read_envelope import LEG_REASONS
@@ -73,10 +74,13 @@ NO_SUCH_COLUMN_IN_TABLE: Final = 16
 UNKNOWN_FUNCTION: Final = 46
 UNKNOWN_IDENTIFIER: Final = 47
 UNKNOWN_TABLE: Final = 60
+SYNTAX_ERROR: Final = 62
 UNKNOWN_DATABASE: Final = 81
 TOO_MANY_ROWS: Final = 158  # not a setting: ClickHouse's error code
 TIMEOUT_EXCEEDED: Final = 159  # not a setting: ClickHouse's error code
 READONLY: Final = 164
+TOO_DEEP_AST: Final = 167
+TOO_BIG_AST: Final = 168
 QUOTA_EXCEEDED: Final = 201
 TOO_MANY_SIMULTANEOUS_QUERIES: Final = 202
 SOCKET_TIMEOUT: Final = 209  # not a setting: ClickHouse's error code
@@ -168,6 +172,16 @@ REGISTRATION_REFUSED: Final = (
     "spec is not approved. A namespace admin sees why in the Live tab under Library → "
     "Sources."
 )
+TIER_MISMATCH: Final = (
+    "Live source {name} is not serving: its environment tier does not match this "
+    "deployment's. A namespace admin sets its tier, or records an override reason, in the "
+    "Live tab under Library → Sources."
+)
+CREDENTIAL_UNREADABLE: Final = (
+    "Live source {name} is not serving: its stored key could not be read. A namespace "
+    "admin removes the source and adds it again, which makes a new key, then pins its new "
+    "public key and its new audience upstream."
+)
 TIME_FORMATS: Final = (
     "Times are now, now-1h (s, m, h, d or w) or an ISO 8601 time with Z or an offset."
 )
@@ -177,7 +191,21 @@ UNKNOWN_OPERATION: Final = "No operation {op} that you can read."
 CLOSE_MATCHES: Final = " Close matches: {ops}."
 # Suggestions come from the first registrations by namespace and name; the rest are counted.
 NOT_SEARCHED: Final = " {n} more live sources you can read were not searched for close matches."
-_JSON_VALUE: Final = " Send it as a JSON number or boolean, not as a string."
+# The same for a handle that names nothing and one another caller stored.
+HANDLE_NOT_FOUND: Final = (
+    "This result handle is unknown or belongs to another caller; run the live.query call "
+    "that made it again."
+)
+HANDLE_EXPIRED: Final = (
+    "This result handle expired at {expired_at}; run the live.query call that made it again."
+)
+REPLY_BUDGET_TOO_SMALL: Final = (
+    "The first row of this call needs {min_reply_chars} characters, more than the reply "
+    "budget allows ({bound_by}). Ask for fewer fields, or a larger reply_chars when the "
+    "bound is the call's."
+)
+# What a refusal of a number or boolean sent as a string adds.
+JSON_VALUE_HINT: Final = " Send it as a JSON number or boolean, not as a string."
 # The longest parameter name and identifier a sentence repeats.
 _NAME_CHARS: Final = 64
 _IDENTIFIER_CHARS: Final = 128
@@ -257,7 +285,7 @@ def param_invalid_text(
     if schema["type"] == "datetime":
         text += f" {TIME_FORMATS}"
     elif schema["type"] in ("int", "float", "bool") and isinstance(value, str):
-        text += _JSON_VALUE
+        text += JSON_VALUE_HINT
     return text
 
 
@@ -272,12 +300,14 @@ def human_span(seconds: float) -> str:
     return f"{n // size} {unit}"
 
 
-def rough_span(seconds: float) -> str:
+def rough_span(seconds: float, *, down: bool = False) -> str:
     """A span rounded to the largest of days, hours and minutes it holds at least two of,
-    else to seconds, with "about" when rounding changed it ("25 h", "about 21 d")."""
+    else to seconds, with "about" when rounding changed it ("25 h", "about 21 d"); with
+    `down`, rounded down and never "about", for a bound a sentence offers: "at most 45 h"
+    of 45 h 49 min 45 s holds whatever it admits."""
     unit, size = next(((u, s) for u, s in _SPAN_UNITS if seconds >= 2 * s), ("s", 1))
-    n = round(seconds / size)
-    return f"{n} {unit}" if n * size == seconds else f"about {n} {unit}"
+    n = math.floor(seconds / size) if down else round(seconds / size)
+    return f"{n} {unit}" if down or n * size == seconds else f"about {n} {unit}"
 
 
 def range_text(param: str, pair: str, max_range_s: float, requested_s: float | None) -> str:
@@ -305,17 +335,20 @@ def _names(params: Sequence[str]) -> str:
     return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
 
 
-def estimate_text(rows: int | None, ceiling: int, params: Sequence[str]) -> str:
+def estimate_text(
+    rows: int | None, ceiling: int, params: Sequence[str], *, of: str = "this operation"
+) -> str:
     """The sentence of an `estimate_over_budget` refusal, naming the parameters that narrow
-    the call; `rows` None when the counts are withheld, so the sentence names none."""
+    the call and whose ceiling it is (`of`); `rows` None when the counts are withheld, so
+    the sentence names none."""
     narrow = _names(params)
     if rows is None:
         return (
-            f"This call would read more rows than this operation's ceiling of {ceiling:,}. "
+            f"This call would read more rows than {of}'s ceiling of {ceiling:,}. "
             f"Narrow {narrow} and call again."
         )
     return (
-        f"This call would read about {rows:,} rows, over this operation's ceiling of "
+        f"This call would read about {rows:,} rows, over {of}'s ceiling of "
         f"{ceiling:,}. Narrow {narrow} and call again."
     )
 
@@ -330,3 +363,282 @@ def field_invalid_text(field: str, columns: Sequence[str]) -> str:
     return (
         f"{field[:_NAME_CHARS]} is not a column of this operation; it answers {', '.join(columns)}."
     )
+
+
+# ---- the sentences of a refused reduction: what to change in the plan, each name cut to
+# `_NAME_CHARS`; the result's full column names are in the refusal beside it.
+
+REDUCE_NOTHING: Final = "Send group_by, aggregates or both."
+REDUCE_UNSTORED: Final = (
+    "Loom could not store this result to reduce it right now; retry after {retry_after_s} s."
+)
+REDUCE_ROUTED: Final = "A {name} operation does not reduce its rows; drop reduce."
+
+
+def reduce_unknown_text(name: str, columns: Sequence[str]) -> str:
+    listed = ", ".join(c[:_NAME_CHARS] for c in columns)
+    return f"{name[:_NAME_CHARS]} is not a column of this result. Its columns: {listed}."
+
+
+def reduce_needs_column_text(fn: str) -> str:
+    return f"{fn} needs a column."
+
+
+def reduce_not_served_text(fn: str, column: str, column_type: str, served: Sequence[str]) -> str:
+    """The sentence of `fn` over a column whose type serves only the functions `served`."""
+    listed = ", ".join(served[:-1]) + " and " + served[-1]
+    return f"{fn} is not served over {column[:_NAME_CHARS]} ({column_type}); {listed} are."
+
+
+def reduce_twice_text(name: str) -> str:
+    return f"{name[:_NAME_CHARS]} appears twice in the reduced result; drop one of them."
+
+
+def reduce_order_text(name: str) -> str:
+    return f"order names {name[:_NAME_CHARS]}, which is not a group_by column or an aggregate."
+
+
+def reduce_whole_text(field: str) -> str:
+    """The sentence of a reduce call that also sends `field`, which bounds its rows."""
+    return f"reduce works on the whole result; drop {field}."
+
+
+# ---- ad hoc SQL: why a statement was refused, and the sentence that says so
+
+# The rule an ad hoc statement broke: one the statement's text shows (the first seven and
+# `syntax`, and a table function, by-name lookup, connection detail, subquery or Postgres
+# name the text holds), or one the target's plan of it shows.
+GuardRule = Literal[
+    "multiple_statements",
+    "leading_keyword",
+    "pg_leading_keyword",
+    "show_target",
+    "settings_clause",
+    "format_clause",
+    "parameter",
+    "syntax",
+    "table_function",
+    "by_name_lookup",
+    "connection_detail",
+    "subquery",
+    "pg_refused_name",
+    "table_not_allowed",
+    "table_not_attested",
+    "required_filter",
+    "unparsed",
+    "too_complex",
+    "unknown_identifier",
+    "access_denied",
+]
+
+GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
+    "multiple_statements": (
+        "Send one statement per call; this text holds more than one. Split it into separate calls."
+    ),
+    "leading_keyword": (
+        "Ad hoc SQL runs SELECT, WITH … SELECT, DESCRIBE, SHOW TABLES, SHOW DATABASES, SHOW "
+        "COLUMNS, SHOW CREATE and EXPLAIN ESTIMATE only. This statement starts with {subject}."
+    ),
+    "pg_leading_keyword": (
+        "Ad hoc SQL on a Postgres source runs SELECT, WITH, VALUES and TABLE only. This "
+        "statement starts with {subject}."
+    ),
+    "show_target": (
+        "DESCRIBE, SHOW COLUMNS and SHOW CREATE TABLE take one allowed table name here."
+    ),
+    "settings_clause": (
+        "Remove the SETTINGS clause: Loom sets the statement's settings. Quote an identifier "
+        "named settings."
+    ),
+    "format_clause": (
+        "Remove the FORMAT clause: choose the reply format with the call's format field."
+    ),
+    "parameter": (
+        "Ad hoc SQL takes no parameters; write the value in the statement, or use a named "
+        "operation."
+    ),
+    "syntax": (
+        "The statement could not be read: {subject} at character {pos}. Fix it and call again."
+    ),
+    "table_function": (
+        "Table functions are not run here; {subject}(…) was found. Use one of the operations "
+        "below, or query an allowed table."
+    ),
+    "by_name_lookup": (
+        "{subject} looks up a table, dictionary or setting by name and is not run here. Join "
+        "the allowed table instead."
+    ),
+    "connection_detail": (
+        "{subject} answers this live source's login, host or port, which only its admins "
+        "see, and is not run here. Leave it out of the statement."
+    ),
+    "subquery": (
+        "A scalar or EXISTS subquery, or an EXPLAIN in brackets, runs while the source plans "
+        "the statement, before its plan is checked, so it is not sent. Put a subquery right "
+        "after FROM, JOIN or IN, or name it in WITH name AS (…)."
+    ),
+    "pg_refused_name": (
+        "{subject} is not run on a Postgres source: it shows or ends sessions of the "
+        "source's role, which other callers share, or runs a query written in a string. "
+        "Query an allowed table instead."
+    ),
+    "table_not_allowed": "{subject} is not one of this live source's tables. Allowed: {allowed}.",
+    "table_not_attested": (
+        "EXPLAIN ESTIMATE is answered only for tables an admin attested; {subject} is not. "
+        "Send the query itself with estimate_only instead."
+    ),
+    "required_filter": (
+        "Reads of {subject} must filter on {column} in WHERE, PREWHERE or the join condition "
+        "of the query that reads it. Add a condition on {column} and call again."
+    ),
+    "unparsed": "The statement's plan could not be checked. Simplify it and call again.",
+    "too_complex": "The statement's plan is too large to check. Split it into smaller statements.",
+    "unknown_identifier": (
+        "{subject} is not known to the source. The schema of the allowed tables is below."
+    ),
+    "access_denied": (
+        "The source's user may not read what this statement reads. The allowed tables are below."
+    ),
+}
+SQL_DISABLED: Final = (
+    "This live source runs named operations only; ad hoc SQL is off. Use one of the "
+    "operations below."
+)
+PROMQL_DISABLED: Final = (
+    "This live source runs named operations only; ad hoc PromQL is off. Use one of the "
+    "operations below."
+)
+# Added to an SQL refusal whose operations the caller's audience leaves none of.
+NO_OPERATION_OPEN: Final = " No named operation of this live source is open to you."
+# The subject of an `unknown_identifier` refusal whose name the source does not declare.
+UNDECLARED_NAME: Final = "A name in the statement"
+# The rule a target's error code names for an ad hoc statement's plan (`guard_rule`).
+GUARD_RULE_BY_CODE: Final[Mapping[int, GuardRule]] = {
+    **dict.fromkeys((TOO_MANY_ROWS_OR_BYTES, TOO_DEEP_AST, TOO_BIG_AST), "too_complex"),
+    **dict.fromkeys(
+        (
+            NO_SUCH_COLUMN_IN_TABLE,
+            UNKNOWN_FUNCTION,
+            UNKNOWN_IDENTIFIER,
+            UNKNOWN_TABLE,
+            UNKNOWN_DATABASE,
+        ),
+        "unknown_identifier",
+    ),
+    ACCESS_DENIED: "access_denied",
+    SYNTAX_ERROR: "syntax",
+}
+# The tables a `table_not_allowed` sentence lists, at most.
+_ALLOWED_SHOWN: Final = 10
+# The statement's own text a sentence repeats, at most.
+_SUBJECT_CHARS: Final = 128
+
+
+def guard_rule(code: int | None) -> GuardRule | None:
+    """The rule a target's error with `code` refuses an ad hoc statement's plan with: the
+    code's own (`GUARD_RULE_BY_CODE`), or `unparsed` for a code of no upstream class, the
+    statement's own error. None for no code, or for a limit, a denial or a timeout, which
+    the leg answers as its `upstream_error`."""
+    if code is None:
+        return None
+    if (rule := GUARD_RULE_BY_CODE.get(code)) is not None:
+        return rule
+    return None if code in _CLASS_BY_CODE else "unparsed"
+
+
+def guard_text(
+    rule: GuardRule,
+    *,
+    subject: str = "",
+    pos: int = 0,
+    column: str = "",
+    allowed: Sequence[str] = (),
+) -> str:
+    """The sentence of an SQL refusal for `rule`: `subject` is the name it concerns, `pos`
+    a `syntax` refusal's character, `column` a required filter's and `allowed` the live
+    source's tables, ten at most, then how many more."""
+    shown = ", ".join(allowed[:_ALLOWED_SHOWN]) or "none"
+    if len(allowed) > _ALLOWED_SHOWN:
+        shown += f" and {len(allowed) - _ALLOWED_SHOWN} more"
+    return GUARD_SENTENCES[rule].format(
+        subject=subject[:_SUBJECT_CHARS],
+        pos=pos,
+        column=column[:_NAME_CHARS],
+        allowed=shown,
+    )
+
+
+def adhoc_field_text(field: str) -> str:
+    """The sentence of a `param_invalid` refusal of an ad hoc call that sent `params`,
+    `fields` or `reduce`."""
+    write = "the grouping" if field == "reduce" else "the values and columns"
+    return f"Ad hoc SQL takes no {field}: write {write} in the statement, or use a named operation."
+
+
+# ---- the sentences of a PromQL call's refusals
+
+# Text in which the live source's enforced matchers cannot be placed, and text too long
+# once they are, by the rule a refusal names.
+PROMQL_UNREADABLE: Final[Mapping[str, str]] = {
+    "unreadable": "The query could not be read to add the live source's matchers.",
+    "too_long": (
+        "The query is too long once the live source's matchers are added to each "
+        "selector; name fewer selectors."
+    ),
+}
+
+
+def seconds_text(seconds: float, *, grouped: bool = True) -> str:
+    """Seconds as a sentence writes them: never in exponent form, with no fraction when
+    whole, thousands separated when `grouped`, and to the millisecond a request sends,
+    or in full under a millisecond, which that would print as 0."""
+    if 0 < seconds < 0.001:
+        return format(Decimal(repr(seconds)), "f")
+    return f"{seconds:{',' if grouped else ''}.3f}".rstrip("0").rstrip(".")
+
+
+def points_text(
+    range_s: float, step_s: float, points: int, cap: int, min_step_s: float, max_range_s: float
+) -> str:
+    """The sentence of a PromQL call refused for its points per series: the points the
+    range and step make, the cap, and the smallest step and the widest range it allows,
+    the step a whole count rounded up and the range rounded down, so either fix fits."""
+    return (
+        f"{rough_span(range_s)} at {seconds_text(step_s)} s is {points:,} points per series; "
+        f"the cap is {cap:,}. Use a step of at least {math.ceil(min_step_s):,} s, or a range "
+        f"of at most {rough_span(max_range_s, down=True)}."
+    )
+
+
+def query_range_text(range_s: float, max_range_s: float) -> str:
+    """The sentence of a PromQL call whose query reads a range wider than the live source
+    allows."""
+    return (
+        f"A range in the query spans {rough_span(range_s)}, wider than this live source's "
+        f"limit of {human_span(max_range_s)}. Narrow it and call again."
+    )
+
+
+def resolution_text(resolution_s: float, min_step_s: float) -> str:
+    """The sentence of a PromQL call whose subquery steps finer than the live source
+    allows."""
+    return (
+        f"A subquery in the query steps every {seconds_text(resolution_s)} s, finer than this "
+        f"live source's finest step of {seconds_text(min_step_s)} s. Use a coarser resolution."
+    )
+
+
+def promql_field_text(field: str) -> str:
+    """The sentence of a `param_invalid` refusal of an ad hoc PromQL call that sent
+    `fields` or `reduce`."""
+    return (
+        f"Ad hoc PromQL takes no {field}: its result has fixed columns; use a named "
+        "operation to reduce it."
+    )
+
+
+def engine_text(field: str, engine: str, takes: str) -> str:
+    """The sentence of a `param_invalid` refusal of ad hoc text for another engine, such
+    as SQL sent to a PromQL source: `field` the call sent, `takes` the one the engine
+    reads."""
+    return f"This live source is a {engine} source and takes no {field}; send {takes}."

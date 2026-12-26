@@ -16,14 +16,15 @@ Accept a triaged task into the inbox's backlog (owner side), optionally setting 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `triage` task to accept; its poster may not accept it (403). |
 | `priority` | `int \| None` | `None` | Optional edits the approver makes while accepting. |
-| `constraints` | `str \| None` | `None` | Text stored in the brief as `constraints`, replacing any there; None leaves the brief alone. |
+| `constraints` | `str \| None` | `None` | Text stored in the brief as `constraints`, replacing any there, refused (422) when it takes the brief past 256 KiB; None leaves the brief alone. |
 | `note` | `str` | `''` | Free text stored on the `accepted` event. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -39,7 +40,7 @@ Mark a task blocked, releasing its lease, with the reason and what it is blocked
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -47,6 +48,7 @@ Mark a task blocked, releasing its lease, with the reason and what it is blocked
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `reason` | `str` | required | Why the task cannot proceed; stored on the row and the event. |
 | `blocked_on` | `Literal['sender', 'human', 'external']` | `'human'` | Who must act: `sender` (the poster may then unblock it), `human` or `external`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -62,13 +64,14 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task to move: an unfinished one, or a failed, wont_do or cancelled one for `task.reopen`. |
 | `reason` | `str` | required | Why; stored on the row and the event. |
 | `fence` | `int \| None` | `None` | The claim's fence, checked against an `in_progress` task when given; None skips the check. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -84,12 +87,13 @@ Claim a todo task under a lease; the returned fence guards every later progress,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `todo` task to claim; one whose `not_before` is still ahead answers 409. |
 | `lease_seconds` | `int \| None` | `None` | Lease length; None uses the inbox's `default_lease_seconds`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -105,14 +109,15 @@ WHAT: Finish a task you claimed: pass the fence from task.pull and an outcome (l
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `in_progress` task this owner write addresses. |
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
-| `outcome` | `dict[str, Any]` | *(computed)* | The result as a JSON object, stored on the task. |
+| `outcome` | `dict[str, Any]` | *(computed)* | The result as a JSON object of at most 256 KiB, stored on the task. |
 | `note` | `str` | `''` | Free text stored on the `done` event. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -129,11 +134,15 @@ Count tasks by status for one inbox or every inbox of a namespace.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `inbox` | `str \| None` | `None` | Count one inbox; None counts every inbox owned by `namespace`. |
 | `question_namespaces` | `list[str]` | *(computed)* | Also count the open questions of these namespaces, at most 20, in one read; a namespace you cannot read is left out. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -149,14 +158,14 @@ Count tasks by status for one inbox or every inbox of a namespace.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `inbox` | `str` | required | The target inbox; one the caller may neither post to nor read answers 404. |
 | `kind` | `str` | required | The task type, chosen by the poster; policies and pull filters match on it. |
 | `title` | `str` | required | One-line summary shown in lists. |
-| `brief` | `dict[str, Any]` | *(computed)* | The task body as a JSON object; every `require_evidence` path of the matching policy must be non-empty here (else 422). |
+| `brief` | `dict[str, Any]` | *(computed)* | The task body as a JSON object of at most 256 KiB; every `require_evidence` path of the matching policy must be non-empty here (else 422). |
 | `priority` | `int` | `3` | 1 (most urgent) to 4; pulls take lower numbers first, then the oldest. |
 | `disclosure` | `Literal['confidential', 'internal', 'public_ok']` | `'internal'` | How sensitive the brief is: `confidential`, `internal` or `public_ok`; the inbox must list it in `accept_disclosure`. |
 | `not_before` | `datetime \| None` | `None` | Pulls and claims skip the task until this time (naive = UTC); None makes it available at once. |
@@ -165,6 +174,7 @@ Count tasks by status for one inbox or every inbox of a namespace.
 | `parent_task_id` | `str \| None` | `None` | The task this one follows from (a task id); None for a top-level task. |
 | `idempotency_key` | `str` | `''` | A retry by the same poster with the same key into the same inbox returns the first task with `created=false`; another poster's same key stores its own task; "" never deduplicates. |
 | `from_subject` | `str` | `''` | Dev mode only (no token): who is posting. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -182,7 +192,7 @@ WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the qu
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -190,6 +200,7 @@ WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the qu
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `reason` | `str` | required | Why the task is parked; stored on the row and the event. |
 | `resume_at` | `datetime \| None` | `None` | When the sweeper returns it to `todo`; None parks it until `task.resume`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -205,14 +216,15 @@ WHAT: Mark a claimed task failed with a reason; the owner side may reopen it, an
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `in_progress` task this owner write addresses. |
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `reason` | `str` | required | Why it failed; stored on the row and the event. |
-| `outcome` | `dict[str, Any]` | *(computed)* | Any partial result as a JSON object, stored on the task. |
+| `outcome` | `dict[str, Any]` | *(computed)* | Any partial result as a JSON object of at most 256 KiB, stored on the task. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -228,12 +240,16 @@ One task by `task_id`: its state, lease, poster, result and history.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task to read. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -249,13 +265,14 @@ WHAT: Renew the lease on a task you claimed (fence from task.pull) and optionall
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `in_progress` task this owner write addresses. |
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `lease_seconds` | `int \| None` | `None` | Extend the lease this many seconds from now; None uses the inbox default. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -271,19 +288,25 @@ Return a task's event history (posted, accepted, claimed, progress, finished, ..
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task whose events to read. |
+| `since_seq` | `int` | `0` | Return the events stored after this seq: pass the last seq of the previous page (0 starts at the task's first event), and follow a running task with `task.updates`, since a page can pass over an event still landing. |
 | `limit` | `int` | `200` | At most this many events, 1-1000, oldest first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the task does not exist or the caller may not read it. |
 | `events` | `list[TaskEventPayload]` | The task's events in seq order. |
+| `truncated` | `bool` | True when the task has events after the last one listed: pass its seq as `since_seq` to read them. |
 
 ## `task.list`
 
@@ -293,8 +316,11 @@ Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks the caller 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -308,6 +334,7 @@ Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks the caller 
 | `fields` | `list[str]` | *(computed)* | Columns to return per row (identity columns always ride along, unknown names are dropped); empty returns full task payloads. |
 | `newest_first` | `bool` | `False` | Newest first instead of the work-queue order. |
 | `for_me` | `bool` | `False` | Only tasks for you: questions addressed to you or to nobody, and every task of another kind. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -323,13 +350,14 @@ Record a progress note on a claimed task without extending its lease.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `in_progress` task this owner write addresses. |
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `note` | `str` | required | Progress text recorded on a `progress` event; the lease is not extended. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -345,7 +373,7 @@ Record a progress note on a claimed task without extending its lease.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -355,6 +383,7 @@ Record a progress note on a claimed task without extending its lease.
 | `wait_seconds` | `int` | `0` | Seconds to long-poll while nothing is available, up to 30; 0 returns at once. |
 | `lease_seconds` | `int \| None` | `None` | Lease length of each claim; None uses the inbox's `default_lease_seconds`. |
 | `status` | `Literal['todo', 'triage']` | `'todo'` | `todo` claims tasks under a lease; `triage` lists review items without claiming. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -372,13 +401,14 @@ Owner side: cancel here, re-post into another inbox as a child task (the destina
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The unfinished task to move; it is cancelled in its current inbox. |
 | `to_inbox` | `str` | required | The destination; the caller must be able to post to it (as for task.create), it must accept the task's disclosure, and its policy for the original poster decides `todo` or `triage`. |
 | `reason` | `str` | required | Why; stored on both the cancelled task and the replacement. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -394,13 +424,14 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task to move: an unfinished one, or a failed, wont_do or cancelled one for `task.reopen`. |
 | `reason` | `str` | required | Why; stored on the row and the event. |
 | `fence` | `int \| None` | `None` | The claim's fence, checked against an `in_progress` task when given; None skips the check. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -416,12 +447,13 @@ A deferred task back to ``todo`` now, ahead of its ``resume_at``.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `deferred` task to return to `todo`. |
 | `note` | `str` | `''` | Free text stored on the `resumed` event. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -437,12 +469,13 @@ Move a blocked task back to todo; the inbox's owner side, or the poster when the
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `blocked` task to return to `todo`. |
 | `note` | `str` | `''` | Free text stored on the `unblocked` event. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -458,20 +491,21 @@ Edit the brief.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task to edit; allowed while it is `triage`, `todo`, `blocked` or `deferred`. |
 | `if_match_version` | `int` | required | The task `version` the edit is based on; a mismatch answers 409 with the current row. |
 | `title` | `str \| None` | `None` | New title; None keeps it. |
-| `brief` | `dict[str, Any] \| None` | `None` | Replaces the whole brief; None keeps it. |
+| `brief` | `dict[str, Any] \| None` | `None` | Replaces the whole brief with a JSON object of at most 256 KiB; None keeps it. |
 | `priority` | `int \| None` | `None` | New priority, 1-4; None keeps it. |
 | `deadline` | `datetime \| None` | `None` | New deadline; None keeps it (see `clear_deadline`). |
 | `not_before` | `datetime \| None` | `None` | New earliest start; None keeps it (see `clear_not_before`). |
 | `clear_deadline` | `bool` | `False` | True removes the deadline; wins over `deadline`. |
 | `clear_not_before` | `bool` | `False` | True removes `not_before`; wins over `not_before`. |
 | `note` | `str` | `''` | Free text stored on the `updated` event; a note alone is a valid update. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -488,8 +522,11 @@ The sender's cursor: events on tasks this caller posted (or, with ``inbox``, eve
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -498,6 +535,7 @@ The sender's cursor: events on tasks this caller posted (or, with ``inbox``, eve
 | `limit` | `int` | `200` | At most this many events per call, 1-1000. |
 | `wait_seconds` | `int` | `0` | Seconds to long-poll while no event is available, up to 30; 0 returns at once. |
 | `from_subject` | `str` | `''` | Dev mode only (no token): whose posts to follow; a token's subject wins. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -514,13 +552,14 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task to move: an unfinished one, or a failed, wont_do or cancelled one for `task.reopen`. |
 | `reason` | `str` | required | Why; stored on the row and the event. |
 | `fence` | `int \| None` | `None` | The claim's fence, checked against an `in_progress` task when given; None skips the check. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

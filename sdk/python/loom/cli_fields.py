@@ -269,7 +269,9 @@ def _apply(op: str, body: dict[str, Any], token: str, given: set[str], stdin_tak
     if raw.startswith("@"):
         if raw == "@-":
             if stdin_taken:
-                raise FieldError("standard input can be read once: by --data - or by one field")
+                raise FieldError(
+                    "standard input can be read once: by one option given - or by one field"
+                )
             stdin_taken = True
         raw, source = _read(name, raw[1:])
     if as_json:
@@ -320,6 +322,17 @@ def with_flags(flags: Mapping[str, Any], token_fields: Mapping[str, Any]) -> dic
         if name in token_fields:
             raise FieldError(f"{name} is set by a flag and by a field; give it once")
     return {**flags, **token_fields}
+
+
+def token(name: str, value: Any) -> str:
+    """The token that sends `value` as `name` when printed in a command: `name=text` for a
+    text a terminal shows as written, else `name:=json`. A text that starts with `@`,
+    which `name=@file` reads as a file, or holds a character a printed command escapes, is
+    sent as JSON too, and its JSON is ASCII where the text itself would not print."""
+    if isinstance(value, str) and value.isprintable() and not value.startswith("@"):
+        return f"{name}={value}"
+    sent = json.dumps(value, ensure_ascii=False)
+    return f"{name}:={sent if sent.isprintable() else json.dumps(value)}"
 
 
 def forms(op: str) -> list[FieldForm]:

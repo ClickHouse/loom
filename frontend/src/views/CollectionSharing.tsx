@@ -6,8 +6,9 @@ import { type CollectionEntry, isAuthDisabled } from "../api";
 import { distinctTitle } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
-import { andList, fmtInt } from "../lib/format";
-import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
+import { andList, fmtCount, fmtInt } from "../lib/format";
+import { grantSpellings, mySpellings, namesMe } from "../lib/grantSubject";
+import { isAgentSubject, subjectLabel } from "../lib/subjectLabel";
 import { allGrants, type GrantsAt } from "../lib/grantPages";
 import { PUBLIC_LABEL, PUBLIC_SUBJECT } from "../lib/publicGrantWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -35,10 +36,6 @@ export interface WhoCanSee {
   how: string;
   /** No one but the person: drawn with a lock. */
   onlyYou: boolean;
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${fmtInt(n)} ${n === 1 ? one : many}`;
 }
 
 /** Who can see a collection, in words, from the active grants on it and on the parents the
@@ -99,7 +96,7 @@ export function whoCanSee({
   ];
   const ownNs = grants[0]?.namespace ?? "";
   // A grant to the public opens its own collection alone, never one under it.
-  if (from.has(PUBLIC_SUBJECT) && from.get(PUBLIC_SUBJECT) !== ownNs) from.delete(PUBLIC_SUBJECT);
+  if (from.get(PUBLIC_SUBJECT) !== ownNs) from.delete(PUBLIC_SUBJECT);
   const fromTitles = [...new Set([...from.values()].filter((ns) => ns !== ownNs))].map(titleOf);
   const subjects = [...from.keys()];
   const others = subjects.filter((s) => s !== "");
@@ -155,9 +152,9 @@ export function whoCanSee({
   const herePeople = hereSubjects.length - hereGroups - hereAgents;
   const counts = andList(
     [
-      herePeople > 0 ? plural(herePeople, "person", "people") : "",
-      hereGroups > 0 ? plural(hereGroups, "group", "groups") : "",
-      hereAgents > 0 ? plural(hereAgents, "agent", "agents") : "",
+      herePeople > 0 ? fmtCount(herePeople, "person", "people") : "",
+      hereGroups > 0 ? fmtCount(hereGroups, "group") : "",
+      hereAgents > 0 ? fmtCount(hereAgents, "agent") : "",
     ].filter(Boolean),
   );
   const counted = counts ? `${counts} granted here${grants[0]?.cut ? ", or more" : ""}` : "";

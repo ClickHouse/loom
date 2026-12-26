@@ -24,11 +24,12 @@ from server.core.pg_registry import folded_or_wide
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
 from server.erasure.store.predicates import PRINCIPAL_KINDS, names_user
+from server.memory.domain.trust import PROCESS_PREFIX
 
 # The `process:` actor of every token in the org made by one of the spellings, directly or
 # below a token of theirs (`service_accounts._MADE_BY`, lower-cased).
 _TOKENS_MADE = (
-    "SELECT lowerUTF8(concat('process:', sa_subject)) FROM loom.service_accounts FINAL"
+    "SELECT lowerUTF8(concat('process:', sa_subject)) AS actor FROM loom.service_accounts FINAL"
     " WHERE org = {org:String} AND (lowerUTF8(created_by) IN {spellings:Array(String)}"
     " OR arrayExists(s -> has({spellings:Array(String)}, lowerUTF8(s)), lineage))"
 )
@@ -113,12 +114,29 @@ async def _pg_counts(
     ]
 
 
-async def _pg_tokens_made(org: str, spellings: list[str]) -> list[str]:
+async def tokens_made(
+    org: str, spellings: list[str], *, ch: _CHClient | None = None, conn: Any = None
+) -> list[str]:
+    """The `process:` actors, lower-cased, of the tokens of `org` that one of `spellings`
+    (lower-cased) made, directly or below a token of theirs, revoked or expired ones too,
+    as `memories_written_left` matches them: under the Postgres authority read on `conn`,
+    or on a connection of the pool, by the spellings it can store."""
+    if pg.enabled():
+        held = [w for w in spellings if not pg.unstorable(w)]
+        return [f"{PROCESS_PREFIX}{s}".lower() for s in await _pg_tokens_made(org, held, conn)]
+    rows = await (ch or _default_client()).query_all(
+        _TOKENS_MADE, params={"org": org, "spellings": spellings}
+    )
+    return [str(r["actor"]) for r in rows]
+
+
+async def _pg_tokens_made(org: str, spellings: list[str], conn: Any = None) -> list[str]:
     """The subjects of the tokens of `org` that one of `spellings` (lower-cased) made,
-    directly or below a token of theirs, revoked or expired ones too."""
+    directly or below a token of theirs, revoked or expired ones too, read on `conn` or on
+    a connection of the pool."""
     if not spellings:
         return []
-    rows = await pg.fetch(_PG_TOKENS_MADE, org, spellings)
+    rows = await (pg if conn is None else conn).fetch(_PG_TOKENS_MADE, org, spellings)
     wanted = set(spellings)
     return [str(r["sa_subject"]) for r in rows if _made_by(r, wanted)]
 

@@ -111,7 +111,7 @@ def packaged_encoder() -> Path:
         platform.system() != "Linux"
         or platform.machine() != "x86_64"
         or importlib.metadata.version("imageio-ffmpeg") != "0.6.0"
-        or importlib.metadata.version("Pillow") != "13.0.0"
+        or importlib.metadata.version("Pillow") != "13.1.0.dev0"
     ):
         raise ValueError("encoder_dependency_unqualified")
     path = Path(str(importlib.resources.files("imageio_ffmpeg").joinpath("binaries", ENCODER_FILE)))

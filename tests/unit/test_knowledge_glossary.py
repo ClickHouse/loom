@@ -433,7 +433,8 @@ async def test_the_pass_reuses_the_query_vector(monkeypatch: pytest.MonkeyPatch)
     async def resolve(input: KnowledgeSearchInput) -> Any:
         return knowledge_search.SearchRequest(input=input, namespaces=("n",), skipped=())
 
-    async def prepare(org: str, namespaces: list[str]) -> Any:
+    async def prepare(org: str, namespaces: list[str], *, counts_left_out: bool = False) -> Any:
+        assert counts_left_out  # the pass's hits are served in the search's answer
         return None
 
     async def run(request: Any, plan: Any) -> Any:
@@ -445,6 +446,161 @@ async def test_the_pass_reuses_the_query_vector(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(glossary_search, "run_checked_search", run)
     await glossary_search._added(_input(query="ARR"), _page(), ["annual"], 1)
     assert asked[0].query_vec == (0.1, 0.2) and asked[0].gaps is False
+
+
+def _pass_finds(monkeypatch: pytest.MonkeyPatch, *hits: Any) -> None:
+    """The glossary's pass over the names finds `hits`."""
+    from server.knowledge.app import knowledge_search
+
+    class Checked:
+        output, proofs = _page(*hits), None
+
+        def discard(self) -> None:
+            pass
+
+    async def resolve(input: KnowledgeSearchInput) -> Any:
+        return knowledge_search.SearchRequest(input=input, namespaces=("n",), skipped=())
+
+    async def prepare(org: str, namespaces: list[str], *, counts_left_out: bool = False) -> Any:
+        return None
+
+    async def run(request: Any, plan: Any) -> Any:
+        return Checked()
+
+    monkeypatch.setattr(glossary_search, "resolve_search", resolve)
+    monkeypatch.setattr(glossary_search, "prepare", prepare)
+    monkeypatch.setattr(glossary_search, "run_checked_search", run)
+
+
+async def test_the_pass_adds_no_copy_of_a_served_hit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the pass, which folds copies in its own head, adds a hit a served hit
+    lists as a copy, or one that lists such a copy: the answer would serve its text
+    twice."""
+    from server.core.evidence import Alternate
+
+    def hit(uri: str, *copies: str) -> Any:
+        found = _hit(f"{uri} annual")
+        found.ref = uri
+        found.alternates = [
+            Alternate(ref=c, namespace="n", source_uri=c, chunk_idx=0, why="same_text")
+            for c in copies
+        ]
+        return found
+
+    _pass_finds(monkeypatch, hit("copy"), hit("lists-copy", "copy"), hit("new"))
+    served = _page(hit("served", "copy"))
+    added, _ = await glossary_search._added(_input(dedupe=True), served, ["annual"], 3)
+    assert [h.ref for h in added] == ["new"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "added"),
+    [
+        ({}, ["same-text", "same-link", "chunk-2", "new"]),
+        ({"dedupe": True}, ["chunk-2", "new"]),
+        ({"collapse_documents": True}, ["same-text", "same-link", "new"]),
+    ],
+    ids=["plain", "dedupe", "collapse_documents"],
+)
+async def test_the_pass_adds_no_passage_the_answer_serves_already(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], added: list[str]
+) -> None:
+    """Fails when, with `dedupe`, the pass adds a passage of a served hit's text or link
+    that neither lists, as when the two searches' heads ranked them apart, or when,
+    under `collapse_documents`, it adds another passage of a served hit's document: the
+    answer would serve the text, or the document, twice."""
+
+    def hit(ref: str, uri: str, text: str, *, chunk: int = 0, link: str | None = None) -> Any:
+        found = _hit(uri)
+        found.ref, found.content, found.chunk_idx, found.source_link = ref, text, chunk, link
+        return found
+
+    link = "https://wiki.example.com/arr"
+    _pass_finds(
+        monkeypatch,
+        hit("same-text", "copy", "The annual  figure."),
+        hit("same-link", "mirror", "The annual figure, as synced.", link=link + "/"),
+        hit("chunk-2", "served", "More annual detail.", chunk=2),
+        hit("new", "new", "Another annual note."),
+    )
+    served = _page(hit("served", "served", "The annual figure.", link=link))
+    found, _ = await glossary_search._added(_input(**fields), served, ["annual"], 4)
+    assert [h.ref for h in found] == added
+
+
+async def test_the_pass_adds_no_copy_of_a_hit_the_search_left_out_as_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, with `dedupe`, the pass adds a passage holding the text of an excluded
+    hit the ordinary search found and left out: a caller who read one copy would be
+    served another."""
+    from server.knowledge.app import hit_copies
+
+    def hit(ref: str, text: str) -> Any:
+        found = _hit(ref)
+        found.ref, found.content = ref, text
+        return found
+
+    seen = hit("seen", "The annual figure.")
+    _pass_finds(monkeypatch, hit("copy", "The annual  figure."), hit("new", "Another annual note."))
+    served = _page(hit("served", "Unrelated."))
+    asked = _input(dedupe=True, exclude=["seen"])
+    served._seen_copies = hit_copies.seen_copies(asked, [seen])
+    found, _ = await glossary_search._added(asked, served, ["annual"], 2)
+    assert [h.ref for h in found] == ["new"]
+
+
+_TERM = "annual recurring revenue"  # ARR's term
+
+
+def _cut(found: Any, *, query: str, contains: str | None = None) -> Any:
+    """`found` cut to 40 characters as a search of `query` under `snippet_chars` cuts it."""
+    from server.knowledge.app import hit_evidence, knowledge_search
+
+    terms = knowledge_search.query_words(_input(query=query))
+    hit_evidence.place_snippets([found], chars=40, contains=contains, whole=False, terms=terms)
+    hit_evidence.snip([found])
+    assert found.snippet_truncated
+    return found
+
+
+async def test_a_passage_whose_snippet_leaves_out_the_name_is_added(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass looks for the name in the text a snippet cut: the window, held
+    by the literal, leaves the name out, and the passage the same call without
+    `snippet_chars` adds is dropped."""
+    found = _hit("far")
+    found.content = "The ledger closes monthly. " + "Filler words. " * 12 + f"Our {_TERM} rose."
+    _cut(found, query=_TERM, contains="ledger")
+    assert "annual" not in found.content
+    _pass_finds(monkeypatch, found)
+    asked = _input(snippet_chars=40, contains="ledger")
+    added, _ = await glossary_search._added(asked, _page(), [_TERM], 1)
+    assert [(h.source_uri, h.glossary_name) for h in added] == [("far", _TERM)]
+
+
+async def test_a_copy_is_told_by_its_whole_passage_under_a_snippet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, with `dedupe` and `snippet_chars`, a copy is told by the text a snippet
+    cut: the served hit's window, placed by the query's words, and the pass's, placed by
+    the names', differ, and the answer serves the passage twice."""
+    text = "The quarterly ledger closes monthly. " + "Filler words. " * 12 + f"Our {_TERM} rose."
+
+    def hit(ref: str, query: str) -> Any:
+        found = _hit(ref)
+        found.ref, found.content = ref, text
+        return _cut(found, query=query)
+
+    served, copy = hit("served", "quarterly ledger"), hit("copy", _TERM)
+    assert served.content != copy.content
+    new = _hit("new")
+    new.ref, new.content = "new", f"Another {_TERM} note."
+    _pass_finds(monkeypatch, copy, new)
+    asked = _input(dedupe=True, snippet_chars=40)
+    added, _ = await glossary_search._added(asked, _page(served), [_TERM], 2)
+    assert [h.ref for h in added] == ["new"]
 
 
 async def test_a_search_given_a_vector_does_not_embed(monkeypatch: pytest.MonkeyPatch) -> None:

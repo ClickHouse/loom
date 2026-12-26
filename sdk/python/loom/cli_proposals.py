@@ -132,11 +132,13 @@ leaves out.
 
 `review-policy` reads the namespace with `namespace.get` and prints its review rule:
 `off`, `independent`, or a word a newer server stored, which reads as on. With the rule
-on, new shared facts from the writers it covers are stored as proposals. Shared-memory
-writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own
-pipelines wait for a person. An agent signed in as a person writes as that person and is
-not covered. While it is off, an admin also accepts their own proposals and publishes
-their own skill drafts, recorded as their own. With `off` or `independent` the command
+on, new shared facts from the writers it covers are stored as proposals. Turn this on to
+require a different admin to accept a proposal or publish a skill draft. It also sends new
+facts from service accounts and pipelines to Proposals. Leave it off if admins should be
+able to approve their own work. A namespace may also require proposals from writers
+with `writer_proposals`, even when independent review is off.
+
+With `off` or `independent` the command
 prints the `namespace.register` row that sets the rule: the stored owner and tags, and
 the rule. Every other setting keeps its stored value. `--apply`
 sends that row once. The server takes the change only from a signed-in person who
@@ -190,10 +192,9 @@ REGISTER_OP = "namespace.register"
 REVIEW_POLICIES = ("off", "independent")
 # Which writers the rule covers, as the dashboard's control says it.
 REVIEW_COVERS = (
-    "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by "
-    "Loom's own pipelines wait for a person. An agent signed in as a person writes as that "
-    "person and is not covered. While it is off, an admin also accepts their own proposals "
-    "and publishes their own skill drafts, recorded as their own."
+    "Turn this on to require a different admin to accept a proposal or publish a skill draft. "
+    "It also sends new facts from service accounts and pipelines to Proposals. "
+    "Leave it off if admins should be able to approve their own work."
 )
 # Which hash `--sha256` names. An accept or a reject sends the hash of a read; no
 # operation reads a rejected proposal, so a reopen sends the hash its rejection sent.
@@ -1002,7 +1003,7 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
     try:
         answer = asyncio.run(_send(args, base_url, body))
     except AuthInsufficient as e:
-        cli_output.report("proposals", e)
+        cli_output.report("proposals", e, args)
         if _ROLE_GATE_REFUSAL in str(e):
             print(f"loom proposals {args.action}: {_DECIDERS}", file=sys.stderr)
         return 1
@@ -1045,6 +1046,8 @@ async def _review_policy(args: argparse.Namespace, base_url: str | None) -> int:
                 print(json.dumps(stored, indent=2, default=str))
             else:
                 print(f"{_rule_line(stored)}\n{REVIEW_COVERS}")
+                if stored.get("writer_proposals") == "required":
+                    print("Writers and agents must submit new shared facts as proposals here.")
                 print_notes(stored)
             return 0
         row = {

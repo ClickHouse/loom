@@ -1,5 +1,5 @@
 """memory.stack: the layered, token-budgeted recall bundle (profile, pinned,
-recent recall, procedures, knowledge) one call assembles."""
+most used and newest, procedures, knowledge) one call assembles."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import server.memory.store as memory_repo
 from server.core import label_scope, scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
+from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
@@ -34,18 +35,30 @@ from server.memory.app.decision_trust import (
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
+from server.memory.app.search import dispute_mark
 from server.memory.app.serve_line import current_serve_line, line_scope_label
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.upstream import row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import fact_scope, memory_stage, record_kinds, served_label
+from server.memory.domain import (
+    fact_scope,
+    memory_stage,
+    memory_types,
+    record_kinds,
+    served_label,
+    usage_score,
+)
 from server.memory.domain.event_refs import EventFlag
+from server.memory.domain.excerpt import readable_json
+from server.memory.domain.provenance import fenced_class
+from server.memory.domain.request_repo import current_request_repos
+from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.domain.use_guidance import (
     UseGuidance,
     document_guidance,
     guidance_for_row,
 )
-from server.memory.store.sql import FILE_LISTING_VISIBLE, PINNED_KEYS_CAP
+from server.memory.store.sql import FILE_LISTING_VISIBLE, INDEX_SET_CAP
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -69,9 +82,10 @@ def _value_str(v: Any) -> str:
 
 
 def _served_value(v: Any) -> str:
-    """A stored value as a stack entry prints it (`_value_str`), without the hedge an idea
-    was stored with while nobody had decided it (`memory_stage.decided_value`)."""
-    return served_label.served_json(_value_str(v), memory_stage.decided_value)
+    """A stored value as a stack entry prints it (`_value_str`), its non-ASCII characters as
+    themselves (`readable_json`), without the hedge an idea was stored with while nobody had
+    decided it (`memory_stage.decided_value`)."""
+    return served_label.served_json(readable_json(_value_str(v)), memory_stage.decided_value)
 
 
 def _est_tokens(s: str) -> int:
@@ -99,11 +113,14 @@ class RecallGuidance(NamedTuple):
     trust: list[TrustFields | None]
 
 
-async def recall_guidance_with_events(org: str, rows: list[dict[str, Any]]) -> RecallGuidance:
+async def recall_guidance_with_events(
+    org: str, rows: list[dict[str, Any]], *, namespace: str = ""
+) -> RecallGuidance:
     """`recall_guidance_for_rows`, the event flag of each row that is out of date
     (`guidance_event_flags`), the newest change of each row a memory it rests on changed
     (`upstream.row_flags`), and each decision's trust fields, read beside them, which
-    its guidance is decided with and its listed line serves."""
+    its guidance is decided with and its listed line serves. `namespace` is the one a
+    listing addresses: a definition saved for the whole of it reads its dispute too."""
     return await _recall_guidance(
         org,
         rows,
@@ -111,6 +128,7 @@ async def recall_guidance_with_events(org: str, rows: list[dict[str, Any]]) -> R
         guidance_event_flags(org, rows),
         row_flags(org, rows, op="memory.stack"),
         trust_fields(org, rows, want=GUIDANCE_WIRE),
+        namespace,
     )
 
 
@@ -126,13 +144,18 @@ async def _recall_guidance(
     event_read: Awaitable[list[EventFlag | None]],
     upstream_read: Awaitable[list[tuple[str, UpstreamFlag | None]] | list[None]],
     trust_read: Awaitable[dict[str, TrustFields]],
+    namespace: str = "",
 ) -> RecallGuidance:
-    code_states, source_states, flags, upstream, trust = await asyncio.gather(
+    """`namespace`: the one the listing addresses, whose definitions saved for the whole
+    of it read their dispute beside the other reads (`dispute_mark.row_marks`); with
+    none, a definition reads `unknown`."""
+    code_states, source_states, flags, upstream, trust, marks = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         event_read,
         upstream_read,
         trust_read,
+        dispute_mark.row_marks(org, namespace, rows),
     )
     statuses = (
         procedure_statuses
@@ -142,20 +165,23 @@ async def _recall_guidance(
     notes = [u or ("not_applicable", None) for u in upstream]
     trusted = [trust.get(str(row.get("memory_id") or "")) for row in rows]
     guidance = [
-        guidance_for_row(
-            row,
-            code_state=code,
-            source_state=source,
-            procedure_status=status,
-            event_state="closed" if flag else "not_applicable",
-            upstream_state=note[0],
-            pursuit=record_kinds.state_value(
-                str(row.get("memory_type") or ""), row.get("tags") or ()
+        dispute_mark.marked(
+            guidance_for_row(
+                row,
+                code_state=code,
+                source_state=source,
+                procedure_status=status,
+                event_state="closed" if flag else "not_applicable",
+                upstream_state=note[0],
+                pursuit=record_kinds.state_value(
+                    str(row.get("memory_type") or ""), row.get("tags") or ()
+                ),
+                discussion=facts_of(t),
             ),
-            discussion=facts_of(t),
+            mark,
         )
-        for row, code, source, status, flag, note, t in zip(
-            rows, code_states, source_states, statuses, flags, notes, trusted, strict=True
+        for row, code, source, status, flag, note, t, mark in zip(
+            rows, code_states, source_states, statuses, flags, notes, trusted, marks, strict=True
         )
     ]
     return RecallGuidance(guidance, flags, [note[1] for note in notes], trusted)
@@ -250,6 +276,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         "uid": input.user_id or "-",
         "sid": input.session_id or "-",
         "lim": int(input.pinned_limit),
+        "repo_tags": list(current_request_repos()),
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
@@ -258,9 +285,9 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         f"""
         SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
-               verified_at, content_sha256, source_resource_id, source_trace, conflict_with,
-               memory_id, namespace, tags, files, user_id, agent, session_id, version,
-               redacted_at
+               verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
+               conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
+               version, redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {label_scope.namespaces_sql(label, params)}
@@ -285,10 +312,11 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           -- context: it stays findable by search
           AND NOT {record_kinds.NOT_CURRENT_SQL}
           AND {fact_scope.in_line_sql()}
+          AND {fact_scope.SAME_REPOSITORY_SQL}
           {scope}
         ORDER BY version DESC
         LIMIT {{lim:UInt32}}
-        {PINNED_KEYS_CAP}
+        {INDEX_SET_CAP}
         """,
         params=params,
     )
@@ -319,6 +347,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
+            source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -328,16 +357,15 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
-    """Section 3: recent recall (excludes pinned, already returned, and undecided, refuted
-    or set-aside rows, which are standing context in no mode). Returns the most recent
-    recalled excerpt, the knowledge section's fallback query."""
+    """Section 3, `recent_recall` on the wire: the most used memories, then the newest
+    (excludes pinned, already returned, and undecided, refuted or set-aside rows, which are
+    standing context in no mode, and another repository's). Returns the first excerpt it
+    serves, the knowledge section's fallback query."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
-    # Recent recall is query-independent: it replays whatever was recalled
-    # lately into every pack. A `medium` row (a contact detail) recalled by an
-    # earlier question is collateral here, not context: unfiltered, a plain question's stack
-    # carries a neighbour's contact detail, more with every contact question asked before it.
-    # Admit `medium` only when this pack's own query asks how to reach
-    # someone; `high` never rides the stack.
+    # The section is query-independent: it puts the same rows into every pack. A `medium`
+    # row (a contact detail) is collateral here, not context: unfiltered, a plain
+    # question's stack carries a neighbour's contact detail. Admit `medium` only when this
+    # pack's own query asks how to reach someone; `high` never rides the stack.
     medium_ok = recent_recall_admits_medium(str(getattr(input, "seed_query", "") or ""))
     params: dict[str, Any] = {
         "org": input.org,
@@ -347,22 +375,24 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "sid": input.session_id or "-",
         "lim": int(input.recent_limit),
         "medium_ok": 1 if medium_ok else 0,
+        "unsearched": memory_types.excluded_from_unfiltered_search(),
+        "repo_tags": list(current_request_repos()),
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
     names = await label_scope.where(params, org=input.org, targets=[input.namespace])
-    # The WHERE and the ORDER BY read the counters as last folded, from this writer's
-    # rows of the fold's table (by `ns`: it holds no label column); the rows served are
-    # raised to their usage totals.
+    # The ORDER BY reads the score as last folded, from this writer's rows of the fold's
+    # table (by `ns`: it holds no label column); the rows served are raised to their usage
+    # totals.
     usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
     recent_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, recall_count, evidence_count,
                last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
-               verified_at, content_sha256, source_resource_id, source_trace, conflict_with,
-               memory_id, namespace, tags, files, user_id, agent, session_id, version,
-               redacted_at
+               verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
+               conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
+               version, redacted_at
         FROM loom.memory FINAL
         {usage}
         WHERE org = {{org:String}}
@@ -377,10 +407,13 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND NOT {memory_stage.UNDECIDED_SQL}
           AND NOT {record_kinds.NOT_CURRENT_SQL}
           AND {fact_scope.in_line_sql()}
-          AND {usage_counters.RECALL_COUNT} > 0
+          AND {fact_scope.SAME_REPOSITORY_SQL}
+          -- what an unfiltered search never returns, and a raw tool transcript, which the
+          -- newest rows of a recorded session are, is no standing context either
+          AND memory_type NOT IN {{unsearched:Array(String)}}
+          AND NOT {TRANSCRIPT_ROW_SQL}
           {scope}
-        ORDER BY ({usage_counters.RECALL_COUNT} + {usage_counters.EVIDENCE_COUNT} * 0.5) DESC,
-                 coalesce({usage_counters.LAST_RECALLED_AT}, created_at) DESC
+        ORDER BY {usage_score.helped_sql()} DESC, updated_at DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -414,6 +447,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
+            source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -421,6 +455,22 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         apply_trust(entry, t)
         fill.add(entry, r)
     return most_recent_excerpt
+
+
+async def _mark_definitions(input: MemoryStackInput, fill: _StackFill) -> None:
+    """Decide again, with its dispute, the guidance of each definition among the pinned
+    and recent rows the stack serves that is saved for the whole of its namespace. One
+    comparison for both sections: the stack locates the namespace's definitions once
+    and carries the bodies one comparison may. A stack whose recent section withholds
+    `medium` rows lists no other claim labelled `medium`. Under a pack's deadline the
+    comparison takes at most half of what the section has left (`dispute_mark.row_marks`):
+    a late one reads `unknown` and leaves the reads after it the other half."""
+    marks = await dispute_mark.row_marks(input.org, input.namespace, [row for _, row in fill.rows])
+    if not recent_recall_admits_medium(str(getattr(input, "seed_query", "") or "")):
+        marks = [dispute_mark.without_medium_claims(mark) for mark in marks]
+    for (entry, _row), mark in zip(fill.rows, marks, strict=True):
+        if entry.use_guidance is not None:
+            entry.use_guidance = dispute_mark.marked(entry.use_guidance, mark)
 
 
 async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
@@ -444,6 +494,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
             top_k=int(input.procedure_limit),
         )
         match_input._serve_line = await current_serve_line(input.org, input.namespace)
+        match_input._repo_tags = current_request_repos()
         pm_out = await handle_procedure_match(match_input)
         for m in own_procedures(list(pm_out.matches)):
             steps_text = "\n".join(m.steps) if m.steps else ""
@@ -453,6 +504,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
             cost = _est_tokens(val)
             if not fill.fits(cost):
                 break
+            guidance = getattr(m, "use_guidance", None)
             fill.add(
                 _StackEntry(
                     section="procedure",
@@ -463,7 +515,10 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
                     actor=m.actor,
                     # a procedure can be matched in another of the caller's namespaces
                     namespace=m.namespace if m.namespace != input.namespace else "",
-                    use_guidance=getattr(m, "use_guidance", None),
+                    use_guidance=guidance,
+                    source_class=copied_class(
+                        fenced_class(guidance.source_class if guidance else "")
+                    ),
                 )
             )
     except Exception as e:  # noqa: BLE001 — a failed procedure section must not fail the stack
@@ -482,9 +537,13 @@ async def _stack_knowledge(
     from server.memory.app import stack_knowledge
 
     try:
-        return await stack_knowledge.collect(
-            input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
-        )
+        # Under a pack's plan the passages count what the request's per-item scope leaves
+        # out, as a search does, so the pack's answer carries the entry, with no number
+        # when they fail (`ReadPlan.counting`).
+        with plan.counting():
+            return await stack_knowledge.collect(
+                input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
+            )
     except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
         degradations.partial("memory.stack", "knowledge_dropped", e)
         log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
@@ -507,15 +566,16 @@ def _render(
             break
         address = str(getattr(hit, "source_uri", "") or "")
         stored = getattr(hit, "stored_at", None) or (str(getattr(hit, "namespace", "")), address)
+        source_class = str(getattr(hit, "source_class", "") or "")
         entry = _StackEntry(
             section="knowledge",
             memory_key=address,
             memory_type="knowledge",
             value=value,
             tokens=cost,
-            use_guidance=document_guidance(
-                str(getattr(hit, "source_class", "") or ""), states.get(stored, "")
-            ),
+            use_guidance=document_guidance(source_class, states.get(stored, "")),
+            # The hit names the class its text is read by (`search._provenance`).
+            source_class=copied_class(source_class),
         )
         # The stack's hits come from its own search, which notes nothing: the entry is
         # where a hit is known to be shown, so its receipt and its revision start here.
@@ -598,6 +658,8 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             await _stack_profile(input, fill)
             await _stack_pinned(ch, input, fill)
             most_recent_excerpt = await _stack_recent(ch, input, fill)
+            # With the listing's own reads, outside the claim on the org's scan slots.
+            await _mark_definitions(input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
             # The procedures fill the stack and the knowledge is rendered after them; the
             # two read nothing of each other, so they are collected together. Both search:

@@ -44,7 +44,7 @@ def test_the_fields_ride_the_ledger_row_as_identifiers() -> None:
         build="31bc74135",
         cold=False,
     ).model_dump()
-    args = project_args(body)
+    args = project_args(body, None)
     assert args["route"] == "admin/usage" and args["lcp_ms"] == "476"
     assert args["long_task_ms"] == "110" and args["dom_nodes"] == "526"
     assert args["inp_ms"] == "88"
@@ -55,7 +55,7 @@ def test_the_fields_ride_the_ledger_row_as_identifiers() -> None:
 
 def test_a_navigation_carries_no_lcp() -> None:
     args = project_args(
-        UiVitalsInput(org="o", namespace="n", route="runs", cold=False).model_dump()
+        UiVitalsInput(org="o", namespace="n", route="runs", cold=False).model_dump(), None
     )
     assert "lcp_ms" not in args  # None is not an identifier
 

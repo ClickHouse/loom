@@ -70,26 +70,63 @@ def test_auth_off_has_no_reader_even_with_a_primary_session(
     assert reader_subject(_caller(session_id="sid")) == ""
 
 
-@pytest.mark.parametrize("personal", [False, True])
-def test_signed_reader_claim_roundtrip(personal: bool) -> None:
-    token = tokens.mint_token(
-        "sa:personal", "o", ["a"], ["viewer"], creator="alice", reads_as_creator=personal
-    )
-    assert tokens.verify_token(token).reads_as_creator is personal
+READER_CLAIMS = ("reads_as_creator", "reads_as_bot")
+
+
+@pytest.mark.parametrize("claim", READER_CLAIMS)
+@pytest.mark.parametrize("on", [False, True])
+def test_signed_reader_claim_roundtrip(claim: str, on: bool) -> None:
+    token = tokens.mint_token("sa:personal", "o", ["a"], ["viewer"], creator="alice", **{claim: on})
+    assert getattr(tokens.verify_token(token), claim) is on
     decoded = jwt.decode(token, options={"verify_signature": False})
-    assert ("reads_as_creator" in decoded) is personal
+    assert (claim in decoded) is on
 
 
+@pytest.mark.parametrize("claim", READER_CLAIMS)
 @pytest.mark.parametrize("value", ["true", "false", 0, 1, None, [], {}])
-def test_malformed_reader_claim_is_refused(value: Any) -> None:
+def test_malformed_reader_claim_is_refused(claim: str, value: Any) -> None:
     token = tokens.mint_token("alice", "o", ["a"], ["viewer"])
     decoded = jwt.decode(token, options={"verify_signature": False})
-    decoded["reads_as_creator"] = value
+    decoded[claim] = value
     from server.auth import keyring
 
     key = keyring.signing_key()
     forged = jwt.encode(decoded, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
-    with pytest.raises(tokens.TokenError, match="reads_as_creator"):
+    with pytest.raises(tokens.TokenError, match=claim):
+        tokens.verify_token(forged)
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_signed_live_accounts_claim_roundtrip(on: bool) -> None:
+    token = tokens.mint_token(
+        "sa:personal",
+        "o",
+        ["a"],
+        ["viewer"],
+        creator="alice",
+        reads_as_creator=True,
+        live_accounts=on,
+    )
+    assert tokens.verify_token(token).live_accounts is on
+    decoded = jwt.decode(token, options={"verify_signature": False})
+    assert ("live_accounts" in decoded) is on
+
+
+def test_live_accounts_is_never_minted_without_the_reader_claim() -> None:
+    with pytest.raises(ValueError, match="reads_as_creator"):
+        tokens.mint_token("sa:ci", "o", ["a"], ["viewer"], creator="alice", live_accounts=True)
+
+
+@pytest.mark.parametrize("value", ["true", "false", 0, 1, None, [], {}])
+def test_malformed_live_accounts_claim_is_refused(value: Any) -> None:
+    token = tokens.mint_token("sa:p", "o", ["a"], ["viewer"], creator="a", reads_as_creator=True)
+    decoded = jwt.decode(token, options={"verify_signature": False})
+    decoded["live_accounts"] = value
+    from server.auth import keyring
+
+    key = keyring.signing_key()
+    forged = jwt.encode(decoded, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
+    with pytest.raises(tokens.TokenError, match="live_accounts"):
         tokens.verify_token(forged)
 
 
@@ -123,16 +160,56 @@ async def test_service_account_mint_never_takes_a_reader_claim_from_the_body(
         _caller(session_id="sid", first_party=True),
         personal=False,
         reads_as_creator=True,
+        live_accounts=True,
     )
     token = tokens.verify_token(response["token"])
-    assert not token.reads_as_creator
+    assert not token.reads_as_creator and not token.live_accounts
+    assert response["live_accounts"] is False
     assert saved[0]["kind"] == "service_account"
+
+
+@pytest.mark.parametrize(
+    ("asked", "signed"),
+    [
+        ({}, True),
+        ({"live_accounts": None}, True),
+        ({"live_accounts": True}, True),
+        ({"live_accounts": False}, False),
+    ],
+    ids=["default", "null", "on", "off"],
+)
+async def test_a_personal_mint_reads_live_accounts_unless_the_person_turns_it_off(
+    monkeypatch: pytest.MonkeyPatch, grants: Any, asked: dict[str, Any], signed: bool
+) -> None:
+    response = await _mint(
+        monkeypatch, _caller(session_id="sid", first_party=True), personal=True, **asked
+    )
+    token = tokens.verify_token(response["token"])
+    assert token.reads_as_creator and token.live_accounts is signed
+    assert response["live_accounts"] is signed
+    decoded = jwt.decode(response["token"], options={"verify_signature": False})
+    assert ("live_accounts" in decoded) is signed
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, [], {}])
+async def test_a_live_accounts_that_is_no_boolean_is_a_422_and_mints_nothing(
+    monkeypatch: pytest.MonkeyPatch, grants: Any, value: Any
+) -> None:
+    with pytest.raises(HTTPException) as failure:
+        await _mint(
+            monkeypatch,
+            _caller(session_id="sid", first_party=True),
+            personal=True,
+            live_accounts=value,
+        )
+    assert failure.value.status_code == 422 and saved == []
+    assert "live_accounts must be true or false" in failure.value.detail["message"]
 
 
 @pytest.mark.parametrize(
     "claims",
     [
-        {},
+        {},  # a password sign-in to the dashboard: no sign-in session
         {"session_id": "sid", "first_party": False},
         {"session_id": "sid", "first_party": True, "is_service_account": True},
         {"session_id": "sid", "first_party": True, "creator": "alice"},
@@ -150,7 +227,8 @@ async def test_personal_mint_refuses_nonprimary_sessions_before_writing(
     # The refusal names the step that makes one, not a role the caller lacks, and says so
     # in `reason`, which the dashboard words as the session's refusal.
     assert failure.value.detail["message"].startswith(
-        "sign in with your password or SSO to connect your own agent"
+        "sign in to the dashboard with single sign-on, or with `loom login`, to connect your"
+        " own agent"
     )
     assert failure.value.detail["reason"] == "sign_in_required"
     assert saved == []
@@ -182,7 +260,7 @@ async def test_delegation_never_copies_a_personal_reader_claim(
 ) -> None:
     response = await _mint(monkeypatch, _caller(session_id="sid", first_party=True), personal=True)
     parent = tokens.verify_token(response["token"])
-    assert parent.reads_as_creator
+    assert parent.reads_as_creator and parent.live_accounts
     child = await delegation.delegate(
         parent,
         org="o",
@@ -192,7 +270,8 @@ async def test_delegation_never_copies_a_personal_reader_claim(
         is_service_account=True,
     )
     assert not child.as_auth("sa:child").reads_as_creator
-    assert not tokens.verify_token(child.mint("sa:child")).reads_as_creator
+    minted = tokens.verify_token(child.mint("sa:child"))
+    assert not minted.reads_as_creator and not minted.live_accounts
 
 
 @pytest.mark.parametrize(
@@ -230,6 +309,68 @@ async def test_answer_token_explicitly_reads_as_the_callers_person_and_its_child
 
     with pytest.raises(AssistantSelfCallError):
         runtime.refuse_self_call(child_auth)
+
+
+@pytest.mark.parametrize(
+    ("claims", "live"),
+    [
+        (
+            {
+                "subject": "sa:personal",
+                "creator": "alice",
+                "reads_as_creator": True,
+                "live_accounts": True,
+                "is_service_account": True,
+            },
+            True,
+        ),
+        (
+            {
+                "subject": "sa:personal",
+                "creator": "alice",
+                "reads_as_creator": True,
+                "is_service_account": True,
+            },
+            False,
+        ),
+        (
+            {
+                "subject": "sa:personal",
+                "creator": "alice",
+                "reads_as_creator": True,
+                "live_accounts": True,
+                "is_service_account": True,
+                "impersonated_by": "trusted-ui",
+            },
+            False,
+        ),
+        ({"session_id": "sid", "first_party": True}, False),
+        ({"subject": "sa:ci", "creator": "alice", "is_service_account": True}, False),
+    ],
+    ids=["personal_token", "personal_token_off", "on_behalf_of", "sign_in", "standard_token"],
+)
+async def test_an_answer_token_reads_live_accounts_only_where_its_caller_does(
+    monkeypatch: pytest.MonkeyPatch, grants: Any, claims: dict[str, Any], live: bool
+) -> None:
+    """The answer token keeps `live_accounts` exactly where it keeps `reads_as_creator`
+    and its caller's token carries the claim; a token it delegates never does."""
+    from server.assistant.app import runtime
+    from server.auth.reader_identity import live_accounts_subject
+
+    token = tokens.verify_token(
+        (await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", ("a",), ["a"]))[0]
+    )
+    assert token.live_accounts is live
+    assert live_accounts_subject(token) == ("alice" if live else "")
+    child = await delegation.delegate(
+        token,
+        org="o",
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=30,
+        is_service_account=True,
+    )
+    assert not tokens.verify_token(child.mint("sa:answer-child")).live_accounts
 
 
 async def test_personal_kind_survives_listing_and_revocation(

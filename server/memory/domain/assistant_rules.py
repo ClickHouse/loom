@@ -2,7 +2,8 @@
 
 Pure: the candidate's id, the assistant turns a rule cites and the bounded
 quotes one supporter's conversation gives, the rationale a reviewer reads, and
-which agent's reads a promoted rule serves (serves_agent, hits_to_ask).
+which agent's reads a promoted rule serves (serves_agent, serves_every_agent,
+hits_to_ask).
 """
 
 from __future__ import annotations
@@ -10,10 +11,11 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.memory.domain.sensitivity import reads_high
+from server.settings import settings
 
 SOURCE_KIND = "assistant_turn"
+_HEADROOM = 4  # not a setting: headroom for dropped hits
 
 # A supporter row keeps this much of the assistant quote as said and of the user turn
 # before it.
@@ -26,17 +28,29 @@ def serves_agent(tags: list[str], agent: str) -> bool:
     tagged `agent:<bot>`, serves only that bot and a namespace-wide read (`*`),
     which spans every agent as memory reads do; every other document, a rule for
     every agent included, serves every agent."""
-    if f"source-kind:{SOURCE_KIND}" not in tags:
-        return True
-    bots = [tag.removeprefix("agent:") for tag in tags if tag.startswith("agent:")]
+    bots = _bots(tags)
     return not bots or agent == "*" or agent in bots
+
+
+def serves_every_agent(tags: list[str]) -> bool:
+    """Whether a knowledge document reaches every agent's reads (`serves_agent`): any
+    but a bot's promoted rule."""
+    return not _bots(tags)
+
+
+def _bots(tags: list[str]) -> list[str]:
+    """The bots a promoted rule tagged with `tags` serves alone; none for a rule for
+    every agent and for any other document."""
+    if f"source-kind:{SOURCE_KIND}" not in tags:
+        return []
+    return [tag.removeprefix("agent:") for tag in tags if tag.startswith("agent:")]
 
 
 def hits_to_ask(top_k: int) -> int:
     """How many knowledge hits a read asks for again when hits were dropped from its
     first `top_k` (another bot's rule, a noise section), so that `top_k` remain, within
-    knowledge.search's cap."""
-    return min(top_k * 4, MAX_SEARCH_TOP_K)  # not a setting: headroom for dropped hits
+    knowledge.search's cap (`search_top_k_max`)."""
+    return min(top_k * _HEADROOM, settings.search_top_k_max)
 
 
 def _folded(text: str) -> str:

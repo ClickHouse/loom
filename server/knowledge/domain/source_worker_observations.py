@@ -85,11 +85,12 @@ def absent_over_share(total: int, *, copies: int, share_max: float) -> bool:
     return total > math.floor(share_max * copies + 1e-9)
 
 
-def inflate(payload: str, encoding: str, *, limit: int) -> str:
-    """The text of an upload: `payload` itself (`identity`), or base64 of exactly one
-    gzip member (`gzip`), inflated into at most `limit` + 1 bytes. PayloadTooLarge when
-    the text is over `limit` bytes; PayloadRefused for bytes that are not base64, a
-    stream that is cut, a second member or trailing bytes, and text that is not UTF-8."""
+def inflate(payload: str, encoding: str, *, limit: int) -> tuple[str, int]:
+    """The text of an upload and its size in UTF-8 bytes: `payload` itself (`identity`),
+    or base64 of exactly one gzip member (`gzip`), inflated into at most `limit` + 1
+    bytes. PayloadTooLarge when the text is over `limit` bytes; PayloadRefused for bytes
+    that are not base64, a stream that is cut, a second member or trailing bytes, and text
+    that is not UTF-8."""
     if encoding != "gzip":
         try:
             size = len(payload.encode("utf-8"))
@@ -97,7 +98,7 @@ def inflate(payload: str, encoding: str, *, limit: int) -> str:
             raise PayloadRefused("payload: the text is not UTF-8") from None
         if size > limit:
             raise PayloadTooLarge
-        return payload
+        return payload, size
     try:
         packed = base64.b64decode(payload, validate=True)
     except (binascii.Error, ValueError):
@@ -114,7 +115,7 @@ def inflate(payload: str, encoding: str, *, limit: int) -> str:
     if member.unused_data:
         raise PayloadRefused("payload: bytes follow the gzip member")
     try:
-        return raw.decode("utf-8")
+        return raw.decode("utf-8"), len(raw)
     except UnicodeDecodeError:
         raise PayloadRefused("payload: the text is not UTF-8") from None
 
@@ -125,11 +126,20 @@ def reserved_tag(tag: str) -> bool:
     return tag.casefold().startswith(RESERVED_TAG_PREFIXES)
 
 
+# The categories of the characters that break a line of text a worker sends: controls,
+# and line and paragraph separators.
+_BREAKS = frozenset({"Cc", "Zl", "Zp"})
+
+
+def clean_text(text: str) -> str:
+    """One line of text a worker sends, as it is stored: each control character and line
+    or paragraph separator a space, the ends stripped."""
+    return "".join(" " if unicodedata.category(c) in _BREAKS else c for c in text).strip()
+
+
 def clean_title(title: str) -> str:
-    """A title as it is stored: each control character a space, MAX_TITLE_CHARS at
-    most."""
-    kept = "".join(" " if unicodedata.category(c) == "Cc" else c for c in title)
-    return kept.strip()[:MAX_TITLE_CHARS]
+    """A title as it is stored: `clean_text`, MAX_TITLE_CHARS at most."""
+    return clean_text(title)[:MAX_TITLE_CHARS]
 
 
 __all__ = [
@@ -146,6 +156,7 @@ __all__ = [
     "PayloadTooLarge",
     "absent_over_share",
     "absent_refusal",
+    "clean_text",
     "clean_title",
     "inflate",
     "reserved_tag",

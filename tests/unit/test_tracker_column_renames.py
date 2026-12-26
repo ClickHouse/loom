@@ -24,6 +24,22 @@ def test_a_rename_that_is_not_an_identifier_is_dropped(monkeypatch: pytest.Monke
     assert sources.column_renames("t") == {}
 
 
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"github_issues": {"triage_component": "component_guess\n"}},
+        {"github_issues": {"triage_component\n": "component_guess"}},
+        {"github_issues\n": {"triage_component": "component_guess"}},
+    ],
+)
+def test_a_rename_with_a_final_newline_is_dropped(
+    monkeypatch: pytest.MonkeyPatch, columns: object
+) -> None:
+    # `$` alone matches before a final newline; the live name lands in SQL.
+    _with_source(monkeypatch, columns)
+    assert sources.column_renames("t") == {}
+
+
 def test_no_columns_key_means_no_renames(monkeypatch: pytest.MonkeyPatch) -> None:
     _with_source(monkeypatch, None)
     assert sources.column_renames("t") == {}

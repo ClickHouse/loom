@@ -14,8 +14,20 @@ from typing import Any
 from fastapi import FastAPI
 
 from server.auth import alias_proof, claims, delegation_page, device, oauth, platform_signin
-from server.auth.oauth_store import ClickHouseStore, Grant
+from server.auth.oauth_store import UPSTREAM_PURPOSE, ClickHouseStore, Grant
+from server.core.secrets_at_rest import seal
 from server.identity.app import password_link
+from server.settings import settings
+
+ANOTHER_ROOT = "a-root-secret-this-deployment-did-not-seal-with"
+
+
+def sealed_under_another_root(monkeypatch: Any, token: str) -> str:
+    """`token` as an identity provider token is stored, sealed under a sealing root this
+    deployment does not hold."""
+    with monkeypatch.context() as m:
+        m.setattr(settings, "sealing_secret", ANOTHER_ROOT)
+        return seal(UPSTREAM_PURPOSE, token)
 
 
 def oauth_app() -> FastAPI:

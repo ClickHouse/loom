@@ -29,15 +29,19 @@ async def mirrors_of(org: str, namespaces: Sequence[str], *, live_only: bool) ->
     return {str(r["mirror"]): str(r["namespace"]) for r in rows}
 
 
-async def owners_of(keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
-    """The namespace of each (org, mirror) of `keys` with a row, `deleted` or not."""
+async def owners_of(
+    keys: Sequence[tuple[str, str]], *, live_only: bool = False
+) -> dict[tuple[str, str], str]:
+    """The namespace of each (org, mirror) of `keys` with a row, `deleted` or not, or with
+    `live_only` not."""
     keys = [k for k in dict.fromkeys(keys) if not pg.unstorable(k)]
     if not keys:
         return {}
+    live = " WHERE NOT m.deleted" if live_only else ""
     rows = await pg.fetch(
         f"SELECT m.org, m.mirror, m.namespace FROM {TABLE} AS m "
         "JOIN unnest($1::text[], $2::text[]) AS k(org, mirror) "
-        "ON m.org = k.org AND m.mirror = k.mirror",
+        f"ON m.org = k.org AND m.mirror = k.mirror{live}",
         [o for o, _ in keys],
         [m for _, m in keys],
     )
@@ -55,7 +59,7 @@ async def write(org: str, mirrors: Mapping[str, str], *, deleted: bool) -> None:
             "a mirror's org or namespace holds a NUL character or a lone surrogate, which "
             "Postgres cannot store"
         )
-    await pg.execute(
+    await pg.execute_in_transaction(
         f"INSERT INTO {TABLE} (org, namespace, mirror, deleted) "
         "SELECT $1, ns, mirror, $4 FROM unnest($2::text[], $3::text[]) AS m(ns, mirror) "
         "ON CONFLICT (org, namespace, mirror) DO UPDATE SET deleted = EXCLUDED.deleted, "

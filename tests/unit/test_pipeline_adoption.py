@@ -29,6 +29,7 @@ from server.memory.app import pipeline as mp
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import memory_stage
 from server.memory.domain.provenance import pipeline_actor
+from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import MemoryRow
 
 CODING = "source:claude-code"
@@ -194,11 +195,16 @@ class _World:
         async def policy(state: WorkflowState) -> str:
             return "auto_reinforce"
 
-        async def rule_of(ch: Any, org: str, namespace: str) -> dict[tuple[str, str], str]:
+        async def rule_of(
+            ch: Any, org: str, namespace: str
+        ) -> dict[tuple[str, str], NamespaceRules]:
             self.review_reads += 1
             if isinstance(review_rule, Exception):
                 raise review_rule
-            return {(org, namespace): "hold" if review_rule else ""}
+            return {(org, namespace): NamespaceRules(review="hold" if review_rule else "")}
+
+        async def no_home(*_a: Any, **_kw: Any) -> None:
+            return None
 
         monkeypatch.setattr(mp, "_verify_clients", lambda state: [self.verifier])
         monkeypatch.setattr(mp, "_stored_neighbours", near)
@@ -209,6 +215,8 @@ class _World:
         monkeypatch.setattr("server.memory.store.usage.record_usage_event", usage)
         monkeypatch.setattr("server.memory.app.drops.record_drop", drop)
         monkeypatch.setattr("server.memory.store.review_gate.rule_of", rule_of)
+        # The capturing person keeps no private notes, so no fact repeats one.
+        monkeypatch.setattr("server.memory.app.private_notes.home_of", no_home)
         monkeypatch.setattr("server.core.ch.get_client", lambda: None)
 
     async def capture(

@@ -97,7 +97,7 @@ def _run(locations: list[str]) -> tuple[Any, _FakeRepo]:
     async def go():
         with (
             patch.object(h, "CodeRepo", return_value=fake),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
         ):
             return await h.handle_code_enclosing(CodeEnclosingInput(locations=locations))
 
@@ -162,7 +162,7 @@ def _run_bodies(locations: list[str], budget: int) -> tuple[Any, _FakeRepo, list
     async def go():
         with (
             patch.object(h, "CodeRepo", return_value=fake),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(h, "symbol_body", new=body),
         ):
             return await h.handle_code_enclosing(
@@ -244,7 +244,7 @@ def test_enclosing_decorator_and_def_share_one_retained_body(monkeypatch, token_
             ]
 
     locations = ["cli.py:9", "cli.py:6", "cli.py:3"]
-    with patch.object(h, "CodeRepo", Repo), patch.object(h, "index_as_of", new=_as_of):
+    with patch.object(h, "CodeRepo", Repo), patch("server.code.app.common.index_as_of", new=_as_of):
         result = asyncio.run(
             h.handle_code_enclosing(
                 CodeEnclosingInput(
@@ -442,7 +442,7 @@ def _run_neighbours(locations, *, neighbours=True, k=2, repo=None):
     async def go():
         with (
             patch.object(h, "CodeRepo", return_value=fake),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
         ):
             return await h.handle_code_enclosing(
                 CodeEnclosingInput(locations=locations, neighbours=neighbours, neighbour_k=k)

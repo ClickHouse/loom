@@ -111,10 +111,8 @@ async def plan(
     return Change(planned)
 
 
-async def after_write(org: str, namespace: str, change: Change, *, actor: str) -> None:
-    """The confirmed change's audit row, counts only, and its rewrite started."""
-    from server.knowledge.app import attribution_optout
-
+async def audit_change(org: str, namespace: str, change: Change, *, actor: str) -> None:
+    """The confirmed change's audit row, counts only."""
     p = change.planned
     await audit.emit(
         CHANGED_EVENT,
@@ -128,6 +126,14 @@ async def after_write(org: str, namespace: str, change: Change, *, actor: str) -
             "held": p.held,
         },
     )
+
+
+def start_rewrite(org: str, namespace: str) -> None:
+    """Start the rewrite of the namespace's meeting maps to its stored list, after the
+    response. Called once the account lock is released: a task started under it would run
+    each statement with the lock's bound and sequential reads (`ch.shared_context`)."""
+    from server.knowledge.app import attribution_optout
+
     attribution_optout.schedule_rewrite(org, namespace)
 
 
@@ -144,10 +150,11 @@ __all__ = [
     "CHANGED_EVENT",
     "OPT_OUT_FIELDS",
     "Change",
-    "after_write",
+    "audit_change",
     "audit_subject",
     "changes",
     "person_fields",
     "plan",
     "read_back",
+    "start_rewrite",
 ]

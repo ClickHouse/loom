@@ -42,7 +42,9 @@ two calls.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import math
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
@@ -75,9 +77,11 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.app.expiry import FailedMirrors
 from server.memory.domain import lock as _lock
-from server.memory.domain import trust
+from server.memory.domain import protection, trust
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
+from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
@@ -91,6 +95,14 @@ from server.memory.store.pg_memory import AdmissionContendedError
 log = logging.getLogger(__name__)
 # The statuses a single-row handler refuses with, rather than fails.
 _REFUSED_STATUS = frozenset({403, 409, 422, 423})
+
+# The actions a protected memory may refuse an agent (`_weakens`), as the memory protection
+# names each.
+PROTECTED_FROM: dict[str, protection.Action] = {
+    "delete": "delete",
+    "expire": "expire",
+    "demote": "lower",
+}
 
 
 # Which lock class each action is (label is metadata: no lock gates it).
@@ -107,7 +119,8 @@ def _ttl_from(ttl_seconds: int | None, until: datetime | None) -> int:
     if ttl_seconds is not None:
         return int(ttl_seconds)
     assert until is not None
-    secs = int((_naive(until) - naive_utc_now()).total_seconds())
+    # Rounded up, so the row never ends before the second asked for.
+    secs = math.ceil((_naive(until) - naive_utc_now()).total_seconds())
     if secs < 1:
         raise HTTPException(
             status_code=422,
@@ -343,30 +356,30 @@ def _demoted(row: Any, spec: ApplyDemote) -> tuple[float, float]:
     return conf, _clamp(conf * float(spec.confidence_factor or 1.0), spec.floor)
 
 
-async def _label(row: Any, spec: ApplyLabel, *, reason: str) -> int:
+async def _label(row: Any, spec: ApplyLabel, *, reason: str, failed: FailedMirrors) -> int:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
 
     current = list(getattr(row, "tags", None) or [])
     if spec.mode == "replace":
-        new = list(dict.fromkeys(spec.tags))
+        new = spec.tags
     elif spec.mode == "remove":
-        drop = set(spec.tags)
-        new = [t for t in current if t not in drop]
+        new = [t for t in current if t not in spec.tags]
     else:
-        new = list(dict.fromkeys(current + [t for t in spec.tags if t not in current]))
-    if new == current:
+        new = current + spec.tags
+    new = carry_state(new, current)  # the server's own tags stay as they are
+    if set(new) == set(current):
         return 0
     version = memory_repo.version_over(row)
     vrow = memory_repo.build_memory_version_row(
         row, version=version, tags=new, updated_at=memory_repo.written_now()
     )
     await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client(), exact=True)
-    await _mirror(row, version=version, tags=new)
+    await mirror(row, version=version, failed=failed, tags=new)
     return version
 
 
-async def _demote(row: Any, spec: ApplyDemote, *, reason: str) -> int:
+async def _demote(row: Any, spec: ApplyDemote, *, reason: str, failed: FailedMirrors) -> int:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
 
@@ -378,19 +391,21 @@ async def _demote(row: Any, spec: ApplyDemote, *, reason: str) -> int:
         row, version=version, confidence=new_conf, updated_at=memory_repo.written_now()
     )
     await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client(), exact=True)
-    await _mirror(row, version=version, confidence=new_conf)
+    await mirror(row, version=version, failed=failed, confidence=new_conf)
     return version
 
 
-async def _mirror(row: Any, *, version: int, **overrides: Any) -> None:
+async def mirror(row: Any, *, version: int, failed: FailedMirrors, **overrides: Any) -> None:
     """Keep the embeddings rows (what search reads) in step: a re-emit of the key's
     live rows of the content the call read, at `version` (that of the memory row it
-    wrote), with the changed columns; a search row of other content, or at or above
-    `version` (a later write's), keeps its own.
+    wrote), with the changed columns (`tags`, `expires_at` or `confidence`); a search
+    row of other content, or at or above `version` (a later write's), keeps its own.
     Never a lightweight UPDATE — its patch part would switch the fact leg's
-    codes-first read off for every search. Non-fatal: the
-    loom.memory version row already landed; a stray embedding is the known,
-    tolerated failure mode."""
+    codes-first read off for every search. Non-fatal: the loom.memory version row
+    already landed. A failure goes to `failed`, which the caller records once its loop
+    ends, for `projection_repair` to copy the key's live head onto its vectors
+    (`expiry.replay_mirror`); until then search reads the vectors' old columns, an
+    expiry among them."""
     import server.memory.store as memory_repo
 
     if row.sensitivity == "high":  # a 'high' head keeps no vector
@@ -405,7 +420,11 @@ async def _mirror(row: Any, *, version: int, **overrides: Any) -> None:
             [(key, {**overrides, "version": version})], of_content={key: sha}
         )
     except Exception as e:  # noqa: BLE001 — the loom.memory row already landed
-        log.warning("memory.apply: embeddings mirror failed for %s: %s", row.memory_key, e)
+        log.warning(
+            "%s: embeddings mirror failed for %s: %s", failed.source_operation, row.memory_key, e
+        )
+        # A replayed demote copies the head's expiry, confidence and tags.
+        failed.add([(key, version, "demote")], e)
 
 
 def _selected(row: Any) -> dict[str, Any]:
@@ -422,7 +441,14 @@ def _selected(row: Any) -> dict[str, Any]:
     }
 
 
-async def apply_named(head: Any | None, ref: ApplyRowRef, input: Any) -> ApplyRow:
+async def apply_named(
+    head: Any | None,
+    ref: ApplyRowRef,
+    input: Any,
+    *,
+    leaves: Callable[[Any], bool],
+    failed: FailedMirrors,
+) -> ApplyRow:
     """Apply `input.action` to one row of `target.rows`: only while `head`, the key's
     live head under the call's identity, carries the version the caller named. A key
     with no such head answers the same whether it was never written, is erased or is
@@ -440,7 +466,7 @@ async def apply_named(head: Any | None, ref: ApplyRowRef, input: Any) -> ApplyRo
         return ApplyRow(
             **_selected(head), status="refused", detail=ROW_CHANGED_SINCE_PREVIEW_DETAIL
         )
-    return await apply_one(head, input)
+    return await apply_one(head, input, leaves=leaves, failed=failed)
 
 
 async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> ApplyRow:
@@ -455,8 +481,13 @@ async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> Appl
             MemoryDeleteInput(**ident, memory_key=row.memory_key), expected_version=row.version
         )
     else:
+        # Not a withdrawal: this delete refuses the text it removes, as the Postgres arm's.
+        # Passed by name for the type check, which reads `**ident`'s strings as every
+        # keyword the call leaves out.
         out = await handle_memory_delete_version(
-            MemoryDeleteVersionInput(**ident, memory_key=row.memory_key, version=row.version)
+            MemoryDeleteVersionInput(
+                **ident, memory_key=row.memory_key, version=row.version, withdraw_version=False
+            )
         )
         if out.reason == "version_changed":
             return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
@@ -466,9 +497,27 @@ async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> Appl
     return ApplyRow(**base, status="noop")
 
 
-async def apply_one(row: Any, input: Any) -> ApplyRow:
+def _weakens(row: Any, input: Any) -> bool:
+    """Whether the action is one the memory protection refuses an agent on a protected
+    `row`, by the table its commit reads: a later end or a higher confidence is not."""
+    if input.action == "expire":
+        spec: ApplyExpire = input.expire
+        end = spec.until or naive_utc_now() + timedelta(seconds=spec.ttl_seconds or 0)
+        change: dict[str, Any] = {"expires_at": end}
+    elif input.action == "demote":
+        change = {"confidence": _demoted(row, input.demote)[1]}
+    else:
+        return True
+    return bool(protection.refused_change(row.model_copy(update=change), row))
+
+
+async def apply_one(
+    row: Any, input: Any, *, leaves: Callable[[Any], bool], failed: FailedMirrors
+) -> ApplyRow:
     """Apply `input.action` to one resolved row through the single-row
-    handlers, each held to `row.version`, translating a refusal into a row status."""
+    handlers, each held to `row.version`, translating a refusal into a row status.
+    `leaves` is the call's `protection_gate.skipper` (`PROTECTED_FROM`); `failed`
+    collects the call's failed search mirrors, which the call records once."""
     from server.memory.app.handlers import handle_memory_touch
     from server.memory.app.lock import handle_memory_lock
 
@@ -488,15 +537,17 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
             status="refused",
             detail=f"locked {mode}: {row.lock_reason or 'no reason recorded'}",
         )
-    # A demote row that would be written, is written or needs no change states the
-    # confidence before and after; every other row states neither.
-    stated: dict[str, Any] = {}
-    if input.action == "demote":
-        before, after = _demoted(row, input.demote)
-        stated = {"confidence": round(before, 4), "confidence_after": after}
-    if input.dry_run:
-        return ApplyRow(**base, **stated, status="would_apply")
     try:
+        if _weakens(row, input) and leaves(row):
+            return ApplyRow(**base, status="refused", detail=protection.REASON)
+        # A demote row that would be written, is written or needs no change states the
+        # confidence before and after; every other row states neither.
+        stated: dict[str, Any] = {}
+        if input.action == "demote":
+            before, after = _demoted(row, input.demote)
+            stated = {"confidence": round(before, 4), "confidence_after": after}
+        if input.dry_run:
+            return ApplyRow(**base, **stated, status="would_apply")
         if input.action == "delete":
             return await _delete(row, ident, base)
         if input.action == "expire":
@@ -510,6 +561,7 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
                     expire_reason=input.reason,
                 ),
                 expected_version=row.version,
+                failed=failed,
             )
             return ApplyRow(**{**base, "version": out_t.version}, status="applied")
         if input.action == "lock":
@@ -527,9 +579,9 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
             )
             return ApplyRow(**{**base, "version": out_l.version}, status="applied")
         if input.action == "label":
-            v = await _label(row, input.label, reason=input.reason)
+            v = await _label(row, input.label, reason=input.reason, failed=failed)
         else:
-            v = await _demote(row, input.demote, reason=input.reason)
+            v = await _demote(row, input.demote, reason=input.reason, failed=failed)
         if v:
             return ApplyRow(**{**base, "version": v}, **stated, status="applied")
         return ApplyRow(**base, **stated, status="noop")
@@ -547,6 +599,8 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
         # An exact write found another head under the key's fence. A 503 would invite a
         # retry of the same row; the caller resolves again instead.
         return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
+    except protection.MemoryProtectedError:  # protected since `leaves` judged it
+        return ApplyRow(**base, status="refused", detail=protection.REASON)
     except LoomServerError as e:  # a typed error's message is written for the caller
         if e.status_code in _REFUSED_STATUS:
             return ApplyRow(**base, status="refused", detail=caller_text(e)[:300])

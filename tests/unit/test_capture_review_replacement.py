@@ -79,8 +79,14 @@ def _head(
     superseded_by: str = "",
     **more: Any,
 ) -> SimpleNamespace:
-    """A peer's current version, as `peer_heads` reads it."""
-    fields = {"pinned": False, "lock_mode": "", "memory_type": "semantic", "agent": "a"}
+    """A peer's current version in namespace `n`, as `peer_heads` reads it."""
+    fields = {
+        "namespace": "n",
+        "pinned": False,
+        "lock_mode": "",
+        "memory_type": "semantic",
+        "agent": "a",
+    }
     return SimpleNamespace(
         memory_id=mid,
         memory_key=key,
@@ -664,6 +670,8 @@ def _stored(mid: str, *, user_id: str = "-", **more: Any) -> SimpleNamespace:
         "content_sha256": sha256_value(f"text of {mid}"),
         "tags": ["source:claude-code", "topic:deploys", "decision:proposed"],
         "session_id": "s1",
+        # Written in Loom: a replaced row names no copied class.
+        "source_class": "asserted",
         **more,
     }
     return _head(mid, user_id=user_id, **fields)

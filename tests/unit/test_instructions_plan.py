@@ -1,19 +1,15 @@
 """memory.instructions_plan: the edit that brings an instruction file up to date with the
 rules Loom holds for the repository.
 
-`World` replaces the store, the head reads, the served-days read, the out-of-date read,
-the embedder and the namespace checks: it keeps the memories, their refs, their event flags
-and the token's reach in memory.
+`World` (`tests.unit.instructions_world`) replaces the store, the head reads and the
+namespace checks.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
-import math
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pydantic
@@ -26,312 +22,35 @@ from server.code.app import memory_links
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RegistryUnread
 from server.core.errors import ValidationError
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
-from server.memory.app import event_ref_reads, instructions, instructions_plan
+from server.identity.domain.read_scope import ReadFilters
+from server.memory.api.models_instructions import InstructionsPlanInput
+from server.memory.app import event_ref_reads, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
-from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
-from server.memory.app.event_ref_reads import Marked
+from server.memory.app.embedder_calibration import derive_thresholds
 from server.memory.domain.event_refs import EventFlag
-from server.memory.domain.instruction_lines import id12, marker_for
+from server.memory.domain.instruction_lines import id12
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
-from server.memory.store.instructions import Located, LocateTooBroad, RefRow
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import ZERO_UUID
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.event_ref_fakes import WIDGETS, WIDGETS_TAG, marked_head, repo_entry
-
-ORG = "acme"
-TAG = "repo:0123456789"
-USER = (TAG, "source:claude-code", "source_role:user")
-ASSISTANT = (TAG, "source:claude-code", "source_role:assistant")
-RULE = "Run make check before a push."
-
-
-def mid(i: int) -> str:
-    return f"{i:08x}-aaaa-4bbb-8ccc-dddddddddddd"
-
-
-def sha(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def mark(i: int, value: str) -> str:
-    return marker_for(mid(i), sha(value))
-
-
-def line(i: int, value: str) -> str:
-    return f"- {value} <!-- {mark(i, value)} -->"
-
-
-@dataclass
-class World:
-    """The memories a locate finds, their current versions, the refs, and the token."""
-
-    located: list[Located] = field(default_factory=list)
-    heads: dict[tuple[str, ...], MemoryRow] = field(default_factory=dict)
-    refs: dict[tuple[str, str], RefRow] = field(default_factory=dict)
-    served: dict[str, int] = field(default_factory=dict)
-    readable: set[str] = field(default_factory=lambda: {"P"})
-    unverified: set[str] = field(default_factory=set)
-    taken_up: list[str] = field(default_factory=list)
-    scope: ReadFilters = WHOLE_NAMESPACE
-    too_broad: bool = False
-    fake_embedder: bool = True
-    embed_error: Exception | None = None
-    # Texts embedded to one shared vector: the close-match tier reads them as equal.
-    same: set[str] = field(default_factory=set)
-    # text -> its cosine with the shared vector of `same`
-    near: dict[str, float] = field(default_factory=dict)
-    # The calibration the plan resolves for every namespace; None: calibration is off.
-    calibration: CalibrationResult | None = None
-    embedded: list[list[str]] = field(default_factory=list)
-    served_reads: list[list[str]] = field(default_factory=list)
-    outcomes: list[str] = field(default_factory=list)
-    # The repository the refs belong to.
-    tag: str = TAG
-    # memory id -> the event that makes it out of date
-    flags: dict[str, EventFlag] = field(default_factory=dict)
-    # namespace -> how its out-of-date read fails: the exception it raises, or "full"
-    # for a read that came back full ([], True)
-    ood_failure: dict[str, Exception | str] = field(default_factory=dict)
-    # each out-of-date read: (namespace, keys, limit, where)
-    ood_reads: list[tuple[str, tuple[str, ...], int, Callable[[Mapping[str, Any]], bool]]] = field(
-        default_factory=list
-    )
-
-    def memory(
-        self,
-        i: int,
-        value: Any = RULE,
-        *,
-        ns: str = "P",
-        tags: tuple[str, ...] = USER,
-        status: str = "active",
-        user_id: str = "-",
-        key: str = "",
-        memory_id: str = "",
-        located: bool = True,
-        reinforcement: int = 0,
-        updated_days_ago: int = 1,
-        **head: Any,
-    ) -> MemoryRow:
-        """A memory of `ns`: as a locate finds it (unless `located` is false) and its head."""
-        memory_id = memory_id or mid(i)
-        key = key or f"rules/k{i}"
-        row = MemoryRow(
-            memory_id=memory_id,
-            org=ORG,
-            namespace=ns,
-            agent="a",
-            user_id=user_id,
-            session_id="-",
-            memory_key=key,
-            memory_type=head.pop("memory_type", "preference"),
-            value=value,
-            confidence=1.0,
-            version=1,
-            pinned=head.pop("pinned", False),
-            created_at=datetime(2026, 12, 1, tzinfo=UTC),
-            expires_at=head.pop("expires_at", None),
-            tags=list(tags),
-            status=status,
-            content_sha256=sha(value) if isinstance(value, str) else "",
-            **head,
-        )
-        self.heads[(ORG, ns, "a", user_id, "-", key)] = row
-        if located:
-            self.located.append(
-                Located(
-                    namespace=ns,
-                    agent="a",
-                    user_id=user_id,
-                    session_id="-",
-                    memory_key=key,
-                    memory_id=memory_id,
-                    tags=tags,
-                    status=status,
-                    live=status != "tombstoned",
-                    reinforcement_count=reinforcement,
-                    updated_at=datetime(2026, 12, 10) - timedelta(days=updated_days_ago),
-                )
-            )
-        return row
-
-    def revise(self, i: int, ns: str = "P", **changes: Any) -> None:
-        """A new current version of memory `i`."""
-        key = next(k for k, r in self.heads.items() if r.memory_id == mid(i) and k[1] == ns)
-        if "value" in changes:
-            changes["content_sha256"] = sha(changes["value"])
-        self.heads[key] = self.heads[key].model_copy(update=changes)
-
-    def ref(self, i: int, value: str = RULE, *, ns: str = "P", **kw: Any) -> RefRow:
-        head = next(r for r in self.heads.values() if r.memory_id == mid(i))
-        row = RefRow(
-            namespace=ns,
-            memory_id=mid(i),
-            agent="a",
-            user_id=head.user_id,
-            session_id="-",
-            memory_key=head.memory_key,
-            **({"content_sha8": sha(value)[:8], "path": "AGENTS.md", "version": 1} | kw),
-        )
-        self.refs[row.key] = row
-        return row
-
-    # ---- the replaced store, reads and checks
-
-    async def locate_repo_keys(
-        self, org: str, namespaces: list[str], tag: str, *, scope: ReadFilters, cap: int
-    ) -> list[Located]:
-        if self.too_broad:
-            raise LocateTooBroad("Code: 158. DB::Exception: Limit for rows exceeded")
-        return [
-            r
-            for r in self.located
-            if r.namespace in namespaces
-            and tag in r.tags
-            and (not scope.narrowed or r.user_id == scope.user_id)
-        ][:cap]
-
-    async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
-        assert (org, repo_id) == (ORG, self.tag.removeprefix("repo:"))
-        return dict(self.refs)
-
-    async def marked_memories(
-        self,
-        org: str,
-        ns: str,
-        *,
-        keys: Sequence[str],
-        limit: int,
-        where: Callable[[Mapping[str, Any]], bool],
-    ) -> tuple[list[Marked], bool]:
-        """The flagged heads of `ns` under `keys` (any identity) that `where` keeps, as
-        `event_ref_reads.marked_memories` gives them."""
-        self.ood_reads.append((ns, tuple(keys), limit, where))
-        failure = self.ood_failure.get(ns)
-        if isinstance(failure, Exception):
-            raise failure
-        if failure == "full":
-            return [], True
-        heads = [
-            marked_head(
-                org=org,
-                namespace=ns,
-                agent=r.agent,
-                user_id=r.user_id,
-                memory_key=r.memory_key,
-                mid=str(r.memory_id),
-            )
-            for r in self.heads.values()
-            if r.namespace == ns and r.memory_key in keys and str(r.memory_id) in self.flags
-        ]
-        kept = [Marked({}, h, self.flags[h["mid"]]) for h in heads if where(h)]
-        return kept[:limit], False
-
-    async def heads_by_ids(self, org: str, ns: str, ids: list[str]) -> dict[str, MemoryRow]:
-        return {
-            r.memory_id: r
-            for r in self.heads.values()
-            if r.namespace == ns and r.memory_id in ids and r.tombstoned_at is None
-        }
-
-    async def rows_by_keys(
-        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool
-    ) -> dict[tuple[str, ...], MemoryRow]:
-        assert include_tombstoned
-        return {k: self.heads[k] for k in keys if k in self.heads}
-
-    async def served_days_of(
-        self, org: str, ns: str, ids: list[str], *, window_days: int
-    ) -> dict[str, int]:
-        assert window_days == 14
-        self.served_reads.append(list(ids))
-        return {i: self.served[i] for i in ids if i in self.served}
-
-    async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        self.embedded.append(list(texts))
-        if self.embed_error is not None:
-            raise self.embed_error
-        # One axis per distinct text, one shared axis (0) for the texts in `same`; a text
-        # in `near` leans toward the shared axis by its cosine.
-        axes = {t: n + 1 for n, t in enumerate(dict.fromkeys(texts))}
-        size = len(axes) + 1
-
-        def vector(t: str) -> list[float]:
-            v = [0.0] * size
-            if t in self.same:
-                v[0] = 1.0
-            elif t in self.near:
-                v[0] = self.near[t]
-                v[axes[t]] = math.sqrt(1.0 - self.near[t] ** 2)
-            else:
-                v[axes[t]] = 1.0
-            return v
-
-        return [vector(t) for t in texts]
-
-    async def resolve_calibration(self, org: str, ns: str) -> CalibrationResult | None:
-        return self.calibration
-
-    async def row_reach(self, org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
-        return None if ns in self.unverified else ns in self.readable
-
-    async def taken(self, org: str, home: str) -> list[str]:
-        return list(self.taken_up)
-
-
-@pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> World:
-    w = World()
-    plan_module = instructions_plan
-    monkeypatch.setattr(plan_module, "store", w)
-    monkeypatch.setattr(plan_module, "heads_by_ids", w.heads_by_ids)
-    monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
-    monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
-    monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
-    monkeypatch.setattr(plan_module, "embedder_is_fake", lambda: w.fake_embedder)
-    monkeypatch.setattr(plan_module, "get_embedder", lambda: w)
-    monkeypatch.setattr(plan_module, "request_scope", lambda: w.scope)
-    monkeypatch.setattr(
-        plan_module, "record_instruction_plan", lambda outcome: w.outcomes.append(outcome)
-    )
-
-    async def own(org: str, ns: str) -> bool:
-        return ns == "P"
-
-    async def threshold(org: str, ns: str, memory_type: str | None = None) -> float:
-        return 0.9
-
-    monkeypatch.setattr(plan_module, "namespace_is_own", own)
-    monkeypatch.setattr(plan_module, "_resolve_threshold", threshold)
-    monkeypatch.setattr(plan_module, "resolve_calibration", w.resolve_calibration)
-    monkeypatch.setattr(instructions, "row_reach", w.row_reach)
-    monkeypatch.setattr(instructions, "request_narrowed", lambda: w.scope.narrowed)
-    monkeypatch.setattr(
-        "server.identity.app.namespace_membership.taken_up_memory_namespaces", w.taken
-    )
-    degradations.begin()
-    return w
-
-
-async def plan(files: dict[str, str] | None = None, **kw: Any) -> InstructionsPlanOutput:
-    body: dict[str, Any] = {
-        "org": ORG,
-        "repo": TAG,
-        "namespaces": ["P"],
-        "client": "claude-code",
-        "files": [{"path": p, "text": t} for p, t in (files or {}).items()],
-    } | kw
-    return await instructions_plan.handle_instructions_plan(InstructionsPlanInput(**body))
-
-
-def added_ids(out: InstructionsPlanOutput) -> list[str]:
-    return [a.memory_id for a in out.added]
-
+from tests.unit.instructions_world import (
+    ASSISTANT,
+    ORG,
+    RULE,
+    TAG,
+    USER,
+    World,
+    added_ids,
+    line,
+    mark,
+    mid,
+    plan,
+    sha,
+)
+from tests.unit.instructions_world import world as world  # the fixture
 
 # ---- namespaces
 
@@ -667,18 +386,50 @@ async def test_rank_order(world: World) -> None:
     world.memory(2, "Rule two is here.", reinforcement=1, updated_days_ago=1)
     world.memory(3, "Rule three is here.", reinforcement=1, updated_days_ago=5)
     world.memory(4, "Rule four is here.")
-    world.served = {mid(4): 3}
+    world.folded = {"rules/k4": (10, mid(4))}
     out = await plan()
     assert added_ids(out) == [mid(4), mid(1), mid(2), mid(3)]
-    assert out.added[0].served_days == 3
 
 
-async def test_pre_rank_bounds_served_days(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_days_served_label_a_rule_and_rank_none(world: World) -> None:
+    world.memory(1, "Rule one is here.", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", updated_days_ago=1)
+    world.served = {mid(1): 14}
+    out = await plan(limit=2)
+    assert [(e.memory_id, e.served_days) for e in out.added] == [(mid(2), 0), (mid(1), 14)]
+
+
+async def test_a_pinned_rule_ranks_by_its_writes_count(world: World) -> None:
+    """Its folded score moves it neither up nor down, and is not read."""
+    world.memory(1, "Rule one is here.", pinned=True, reinforcement=3)
+    world.memory(2, "Rule two is here.", reinforcement=1)
+    world.memory(3, "Rule three is here.", reinforcement=1)
+    world.folded = {f"rules/k{i}": (score, mid(i)) for i, score in ((1, 50), (2, 4), (3, 2))}
+    out = await plan()
+    assert added_ids(out) == [mid(2), mid(1), mid(3)]
+    assert world.folded_reads == [["rules/k2", "rules/k3"]]
+
+
+async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: World) -> None:
+    """A key written in two sessions is two memories and one folded row, and a row of an
+    older release names none."""
+    world.memory(1, "Rule one is here.", key="rules/k", session_id="s1", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
+    world.memory(3, "Rule three is here.", updated_days_ago=3)
+    world.memory(4, "Rule four is here.", updated_days_ago=4)
+    world.folded = {"rules/k": (50, mid(1)), "rules/k4": (60, ZERO_UUID)}
+    out = await plan()
+    assert added_ids(out) == [mid(1), mid(2), mid(3), mid(4)]
+
+
+async def test_pre_rank_bounds_the_folded_scores_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(instructions_plan, "PRE_RANK", 2)
     for i in range(1, 6):
         world.memory(i, f"Rule number {i} holds.", reinforcement=i)
     await plan()
-    assert world.served_reads == [[mid(5), mid(4)]]
+    assert world.folded_reads == [["rules/k5", "rules/k4"]]
 
 
 async def test_limit_default_and_cap(world: World) -> None:
@@ -856,8 +607,9 @@ async def test_fake_embedder_skips_close_tier(world: World) -> None:
     out = await plan({"AGENTS.md": f"- {RULE}\n"})
     assert added_ids(out) == [mid(1)]
     assert out.unavailable == [
-        "unavailable: close-match check — the server has no embedder; the Loom operator sets "
-        "LOOM_EMBEDDING_MODEL to catch reworded rules"
+        "unavailable: close-match check — the server has no embedder that embeds by meaning; "
+        "the Loom operator fixes the embedder problem `loom doctor` names, to catch reworded "
+        "rules"
     ]
     assert world.embedded == []
 
@@ -1126,7 +878,8 @@ async def test_count_only_skips_embed(world: World) -> None:
     world.memory(2, "Keep migrations additive.")
     out = await plan({"AGENTS.md": "- Something else entirely here.\n"}, count_only=True)
     assert (out.scanned.addable, out.added, out.edits, out.new_text) == (2, [], [], None)
-    assert (world.embedded, world.served_reads, out.reason) == ([], [], "")
+    assert (world.embedded, world.served_reads, world.folded_reads) == ([], [], [])
+    assert out.reason == ""
     assert world.outcomes == ["counted"]
 
 

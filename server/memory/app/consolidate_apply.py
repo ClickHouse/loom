@@ -24,11 +24,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, leases, org_quota
+from server.core import governance_journal, leases, naming, org_quota
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text, sha256_value
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
     ConsolidateApplyCluster,
     ConsolidateApplyResult,
@@ -37,7 +36,7 @@ from server.memory.api.models_admin import (
 )
 from server.memory.app import consolidate, suite_holds
 from server.memory.app.drops import record_drop
-from server.memory.domain import merge_guard
+from server.memory.domain import merge_guard, prompt_fence
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.delete_marks import trace_body
 
@@ -130,7 +129,8 @@ async def _summary_there(
     """The row that holds the summary of `sent`: the live head at the previewed key, or at
     the cluster's own key, that holds the previewed text as a consolidation wrote it. None
     when neither does. An earlier apply of `sent` stored it, unless it is a member that is
-    still as previewed (`_apply`)."""
+    still as previewed (`_apply`). Read whatever the caller may read, as the members are:
+    the answer decides whether a summary is written."""
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -143,8 +143,8 @@ async def _summary_there(
         sent.canonical_key, [{"memory_id": m.memory_id} for m in sent.members]
     )
     for key in (sent.canonical_key, own_key):
-        head = await memory_repo.get_by_key(
-            identity, memory_key=key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        head = await memory_repo.get_by_key_for_write(
+            identity, memory_key=key, fresh=True, strong=True
         )
         if (
             head is not None
@@ -263,7 +263,7 @@ async def _write(
         cluster,
         canonical_key=canonical_key,
         now_naive=now,
-        namespace=canonical_row.get("namespace"),
+        namespace=canonical_row["namespace"],
     )
     await _record(
         ch,
@@ -290,6 +290,16 @@ async def _write(
     )
 
 
+async def _any_live(org: str, namespace: str, ids: list[str]) -> bool:
+    """Whether one of the members `ids` is still a live head under `namespace` or under its
+    derived shadow, which holds a labelled member: one read for each name, the shadow's
+    only when the namespace holds none of them."""
+    for name in naming.key_names(namespace):
+        if await memory_repo.heads_by_ids_for_write(org, name, ids, strong=True):
+            return True
+    return False
+
+
 async def _finish(
     ch: Any,
     input: MemoryConsolidateApplyInput,
@@ -309,8 +319,9 @@ async def _finish(
     others = [m for m in sent.members if m.memory_id != holder]
     left = [previewed[m.memory_id] for m in others if m.memory_id in previewed]
     absent = [m.memory_id for m in others if m.memory_id not in previewed]
-    # One read for every member not as previewed: one still live makes the cluster `changed`.
-    if absent and await memory_repo.heads_by_ids(input.org, input.namespace, absent, strong=True):
+    # One read for every member not as previewed: one still live makes the cluster `changed`,
+    # whether or not the caller may read it.
+    if absent and await _any_live(input.org, input.namespace, absent):
         return _answer(sent, SKIPPED, CHANGED)
     if not left:
         return _answer(sent, ALREADY_APPLIED, canonical_key=canonical_key)
@@ -364,16 +375,24 @@ async def _apply(
     input: MemoryConsolidateApplyInput,
     sent: ConsolidateApplyCluster,
     cover: suite_holds.Cover,
+    out: MemoryConsolidateApplyOutput,
 ) -> ConsolidateApplyResult:
-    """One cluster: verified, its members read again, then written, finished or left."""
+    """One cluster: verified, its members read again, then written, finished or left. The
+    members only a person may change are counted in `out`. A summary sent back as a fenced
+    reply served it (a copied cluster's, over MCP) is read out of its fence."""
     started = time.monotonic()
+    sent = sent.model_copy(
+        update={
+            "canonical_value": prompt_fence.unfenced_exact(sent.canonical_value, "canonical_value")
+        }
+    )
     if not _verifies(input, sent):
         return _answer(sent, SKIPPED, CHANGED)
     # One time a cluster: on its summary, its tombstones and its run row.
     now = datetime.now(UTC).replace(tzinfo=None)
     ids = [m.memory_id for m in sent.members]
     with sequential_reads():
-        rows = await consolidate.candidates(
+        rows, protected = await consolidate.candidates(
             ch,
             input,
             age_cutoff=now,
@@ -383,6 +402,7 @@ async def _apply(
             # A member under another key than the one sent is not as previewed anyway.
             keys=[m.memory_key for m in sent.members],
         )
+    out.skipped_protected += protected
     read = {str(r["memory_id"]): r for r in rows}
     # A member is as previewed when it is still a candidate with the key and text read.
     previewed = {
@@ -424,7 +444,7 @@ async def handle_memory_consolidate_apply(
     name = "consolidate-apply:" + json.dumps(
         [input.org, input.namespace, input.agent, input.user_id]
     )
-    answers: list[ConsolidateApplyResult] = []
+    out = MemoryConsolidateApplyOutput()
     async with leases.holding(name, ttl_s=_CLAIM_TTL_S) as held:
         if not held:
             raise OverloadedError(
@@ -435,8 +455,8 @@ async def handle_memory_consolidate_apply(
         cover = await suite_holds.required_cover(input.org, input.namespace, ch=ch)
         for sent in input.clusters:
             if time.monotonic() - asked >= _APPLY_SECONDS:
-                answers.append(_answer(sent, SKIPPED, NOT_REACHED))  # the caller resends it
+                out.clusters.append(_answer(sent, SKIPPED, NOT_REACHED))  # the caller resends it
                 continue
             with governance_journal.not_journalled("memory.consolidate"):
-                answers.append(await _apply(ch, embedder, input, sent, cover))
-    return MemoryConsolidateApplyOutput(clusters=answers)
+                out.clusters.append(await _apply(ch, embedder, input, sent, cover, out))
+    return out

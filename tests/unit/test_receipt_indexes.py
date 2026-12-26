@@ -1,8 +1,10 @@
-"""The erasure predicates over the receipt stores are served by their `_lc` bloom
-indexes: each term compares a lower-cased column with `IN`, the form those indexes on the
-lower-cased expressions skip granules for. Checked with the plan of a count over many
-granules, in clickhouse-local with each table as schema.sql has it (a smaller granule, so
-a few thousand rows span hundreds).
+"""The erasure predicates and the `audit.reads` filters over the receipt stores are served
+by their indexes: each person, user and actor term compares a lower-cased column with `IN`,
+the form the `_lc` indexes on the lower-cased expressions skip granules for, the bot,
+source and request filters compare the bare column, and an item filter is the ordinary
+table's sort key and the private table's `item_key` index. Checked with the plan of a count
+over many granules, in clickhouse-local with each table as schema.sql has it (a smaller
+granule, so a few thousand rows span hundreds).
 
 A defect these fail on: a term rewritten as `has(spellings, lowerUTF8(col))` or on the
 raw column, which reads every granule of the org, or a projection on a table whose
@@ -21,6 +23,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     SPEAKER_RECEIPT_SQL,
 )
+from server.insights.store.receipts import filter_where
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -38,11 +41,13 @@ def _setup(table: str) -> list[str]:
     created = ddl(table).replace("index_granularity = 8192", "index_granularity = 64")
     return [
         created,
-        f"INSERT INTO loom.{table} (org, namespace, kind, item_key, operation, actor,"
-        " user_id, person, audience) SELECT 'acme', 'a', 'memory', toString(number),"
-        " 'memory.search', concat('u', toString(number), '@acme.com'),"
+        f"INSERT INTO loom.{table} (ts, org, namespace, kind, item_key, operation, actor,"
+        " user_id, person, audience, bot, source_id, request_id)"
+        " SELECT toDateTime('2026-11-01 00:00:00') + number, 'acme', 'a', 'memory',"
+        " toString(number), 'memory.search', concat('u', toString(number), '@acme.com'),"
         " concat('w', toString(number)), if(number % 997 = 0, 'unmapped:U1', ''),"
-        " [concat('user:v', toString(number), '@acme.com')] FROM numbers(20000)",
+        " [concat('user:v', toString(number), '@acme.com')], concat('b', toString(number)),"
+        " concat('s', toString(number)), concat('q', toString(number)) FROM numbers(20000)",
     ]
 
 
@@ -96,3 +101,48 @@ def test_no_receipt_table_carries_a_projection(table: str) -> None:
         f"SELECT create_table_query FROM system.tables WHERE database = 'loom' AND name = '{table}'",
     )
     assert "PROJECTION" not in row["create_table_query"]
+
+
+@pytest.mark.parametrize("table", TABLES)
+@pytest.mark.parametrize(
+    ("filters", "indexes"),
+    [
+        ({"person": ["v5@acme.com"]}, READER_INDEXES),
+        ({"actor": ["u5@acme.com"]}, {"actor_lc_bloom_idx"}),
+        ({"bot": "b5"}, {"bot_bloom_idx"}),
+        ({"source_id": "s5"}, {"source_id_bloom_idx"}),
+        ({"request_id": "q5"}, {"request_id_bloom_idx"}),
+    ],
+    ids=["person", "actor", "bot", "source", "request"],
+)
+def test_a_receipt_page_filter_reads_only_the_granules_its_index_keeps(
+    table: str, filters: dict[str, object], indexes: set[str]
+) -> None:
+    where, params = filter_where(**filters)  # type: ignore[arg-type]
+    plan = _plan(table, where.removeprefix(" AND "), params)
+    assert indexes <= set(re.findall(r"Name: (\w+)", plan))
+    assert _granules_read(plan) < _granules_of_part(plan) / 10
+
+
+@pytest.mark.parametrize("table", TABLES)
+def test_an_item_filter_reads_only_the_granules_of_the_item(table: str) -> None:
+    """The ordinary table's sort key holds `(kind, item_key)`; the private one's puts `ts`
+    before `item_key`, so its bloom index on `item_key` serves the filter."""
+    where, params = filter_where(item=("memory", "5"))
+    plan = _plan(table, where.removeprefix(" AND "), params)
+    primary = plan.split("PrimaryKey", 1)[1].split("Skip", 1)[0]
+    kept, total = map(int, re.search(r"Granules: (\d+)/(\d+)", primary).groups())  # type: ignore[union-attr]
+    if table == "read_receipts":
+        assert kept < total / 10
+    else:
+        assert kept == total
+        assert "item_key_bloom_idx" in set(re.findall(r"Name: (\w+)", plan))
+    assert _granules_read(plan) < _granules_of_part(plan) / 10
+
+
+def _granules_read(plan: str) -> int:
+    return int(re.search(r"Parts: \d+ \| Granules: (\d+)", plan).group(1))  # type: ignore[union-attr]
+
+
+def _granules_of_part(plan: str) -> int:
+    return max(int(n) for n in re.findall(r"Granules: \d+/(\d+)", plan))

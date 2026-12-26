@@ -23,7 +23,7 @@ import { Alert, Unavailable } from "../components/ui";
 import { DryRunConfirm } from "../flows/namespaceSettings/DryRunConfirm";
 import { humanizeError } from "../lib/errorWords";
 import { andList, fmtCount, fmtInt } from "../lib/format";
-import { subjectLabel } from "../lib/grantSubject";
+import { subjectLabel } from "../lib/subjectLabel";
 import { canCallOn } from "../lib/namespaceUpdate";
 import { NotAppliedError, refusedField, requireApplied, unknownToServer } from "../lib/notApplied";
 import {
@@ -34,7 +34,7 @@ import {
   PUBLIC_SUBJECT,
   PUBLIC_TYPED,
 } from "../lib/publicGrantWords";
-import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
+import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
 
 const OP = "code.repo.set_access";
@@ -60,9 +60,7 @@ export const PUBLIC_ALREADY_LINE = "Another change already made it readable outs
  *  for the classification and join policy its access call takes, or does not know a dry
  *  run's key. */
 const releaseBehind = (e: unknown): boolean =>
-  refusedField(e, ["classification", "join_policy"]) !== null ||
-  unknownToServer(e, "dry_run") ||
-  unknownToServer(e, "preview_sha256");
+  refusedField(e, ["classification", "join_policy"]) !== null || unknownToServer(e, "dry_run", "preview_sha256");
 
 /** What a public addition's dry run counts, in words, its namespaces by name. */
 function countLines(counts: RepoAudienceCounts): string[] {
@@ -210,26 +208,32 @@ export function RepoAudienceGrants({
   /** The dry run of adding `public` to `from`, the list shown. Its answer names the list
    *  stored now: when another change moved it since `from` was read, the card shows that
    *  list and the dry run runs again on it, so the confirm adds `public` to what is stored
-   *  and never restores an entry that change removed or drops one it added. */
+   *  and never restores an entry that change removed or drops one it added. A list that
+   *  moves under both runs closes any open step, so the card alone asks for the dry run
+   *  again, and reads the repositories as after a refusal. */
   const dryRun = async (from: readonly string[]) => {
     let base = from;
     for (let tries = 0; tries < 2; tries++) {
       const next = [...base, PUBLIC_SUBJECT];
       const answer = await send(next, { dryRun: true });
       const now = answer.audience_grants;
-      const p = answer.audience_preview;
       if (sameGrants(now, base)) {
-        if (!p?.preview_sha256) throw new Error("This server answered no dry run; nothing was changed.");
-        return setPreview({ from: base, counts: p, hash: p.preview_sha256 });
+        // The server answers every dry run of an audience grants change with its preview.
+        const p = answer.audience_preview!;
+        setPreview({ from: base, counts: p, hash: p.preview_sha256 });
+        return;
       }
       show(now);
       if (now.includes(PUBLIC_SUBJECT)) {
         setPreview(null);
-        return setMoved(PUBLIC_ALREADY_LINE);
+        setMoved(PUBLIC_ALREADY_LINE);
+        return;
       }
       base = now;
     }
-    throw new Error(PUBLIC_CHANGED_LINE);
+    setPreview(null);
+    setError(PUBLIC_CHANGED_LINE);
+    reread();
   };
 
   /** Confirms the dry run of adding `public` to `from`. The server checks the hash only

@@ -483,6 +483,57 @@ async def test_openai_client_passes_the_cached_share_to_the_ledger(
     assert span["cached_input_tokens"] == 20000
 
 
+def test_each_request_of_a_re_sent_call_is_priced_on_its_own_prompt() -> None:
+    """A starved reply and its re-send are two requests: each 200,000-token prompt bills at
+    gpt-5.4's base rate, not the long-context rate their sum would cross, and the span
+    counts both."""
+    from server.llm import openai as openai_mod
+    from server.llm.billing import Billed
+
+    starved = openai_mod.Reply("", 200_000, 1_000, 0, 1_000, "length")
+    answer = openai_mod.Reply("hi", 200_000, 2_000, 0, 500, "stop")
+    span: dict = {}
+    acc = cost.begin_op()
+    billed = Billed("gpt-5.4")
+    billed.add(starved.usage)
+    billed.add(answer.usage)
+    billed.record(_Gen(span))
+    base_in, base_out = cost.price_per_1k_tokens("gpt-5.4")
+    assert acc.llm_calls == 2
+    assert acc.cost_usd == pytest.approx(400 * base_in + 3 * base_out)
+    assert (span["tokens_in"], span["tokens_out"]) == (400_000, 3_000)
+    assert span["cost_usd"] == pytest.approx(acc.cost_usd)
+
+
+def test_a_reply_whose_ledger_entry_failed_costs_the_span_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`report_llm` books the ledger last, so one that raises booked nothing, and the span's
+    cost leaves that reply out too: the two agree."""
+    from server.llm.billing import Billed, Usage
+    from server.observability import provider_budget
+
+    observed = provider_budget.observed
+    calls: list[str] = []
+
+    def fails_once(model: str, dollars: float) -> None:
+        calls.append(model)
+        if len(calls) == 1:
+            raise RuntimeError("budget unavailable")
+        observed(model, dollars)
+
+    monkeypatch.setattr(provider_budget, "observed", fails_once)
+    span: dict = {}
+    acc = cost.begin_op()
+    billed = Billed("gpt-4o-mini")
+    billed.add(Usage(1_000, 100))
+    billed.add(Usage(2_000, 200))
+    billed.record(_Gen(span))
+    assert len(calls) == 2 and acc.llm_calls == 1
+    assert acc.cost_usd == pytest.approx(2 * MINI_IN + 0.2 * MINI_OUT)
+    assert span["cost_usd"] == pytest.approx(acc.cost_usd)
+
+
 @pytest.mark.parametrize(
     "model", ("claude-opus-4-8", "openai/gpt-6-luna", "anthropic/claude-haiku-5.5")
 )

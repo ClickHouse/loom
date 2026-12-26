@@ -457,7 +457,9 @@ async def test_auth_off_a_reserved_namespace_and_an_answer_token_that_does_not_m
             session_id=str(uuid.uuid4()),
             consumer="loom-assistant",
             jti="assistant-answer-" + str(uuid.uuid4()),
-            session_protection=False,
+            # Its caller declared, as the suite's clients do: a deployment with a mirror
+            # refuses session content to an answer whose caller did not.
+            session_protection=True,
             answer_mirrors=False,
         )
         reads = {
@@ -496,9 +498,9 @@ def test_the_list_under_the_postgres_authority_leaves_them_out(
 
 
 def test_the_statement_and_the_read_of_one_document_agree_on_every_address(ch_client: Any) -> None:
-    """Fails when the WHERE term a statement takes and `Withheld.hides`, which a read of
-    one document asks, disagree on an address: ClickHouse evaluates the term over the
-    addresses the unit table lists."""
+    """Fails when the WHERE term a statement takes and `Withheld.hides_address`, which a
+    read of one document asks, disagree on an address: ClickHouse evaluates the term over
+    the addresses the unit table lists, whose documents carry no tag."""
     from server.knowledge.app.copy_freshness import Withheld
     from server.knowledge.domain.assigned_source import assigned_uri
 
@@ -533,7 +535,8 @@ def test_the_statement_and_the_read_of_one_document_agree_on_every_address(ch_cl
             f"AS row, row.1 AS namespace, row.2 AS source_uri) WHERE {held.sql(params)}",
             parameters=params,
         ).result_rows
-        assert {tuple(row) for row in served} == {row for row in rows if not held.hides(*row)}
+        kept = {row for row in rows if not held.hides_address(*row, tags=())}
+        assert {tuple(row) for row in served} == kept
 
 
 @pytest.mark.asyncio
@@ -924,7 +927,7 @@ async def _asked(base: str, mint_test_token: Any, org: str) -> list[str]:
 
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     fact = {"agent": "reader", "memory_key": "kiln/shelves", "value": "The kiln cools overnight."}
-    code, stored = _op(base, writer, "memory.set", org, **fact)
+    code, stored = _op(base, writer, "memory.set", org, **fact, wait_for_verdict=True)
     assert code == 200, stored
     handed: list[str] = []
     complete = FakeLLMClient.complete

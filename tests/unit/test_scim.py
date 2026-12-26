@@ -474,6 +474,30 @@ async def test_a_subject_someone_else_has_elsewhere_is_revoked_and_flagged(world
     assert revoked == {"alice": None}  # audited once the revocation landed
 
 
+# A root secret and the hash of `lee@example.com` under it that a SCIM audit row stores.
+_PINNED_SECRET = "pinned-root-secret-for-the-scim-audit-hash"
+_PINNED_LEE = "e096dfd1b062aa8a7f4c8bae01a137e16e40e767e29cea72a0c8e83398795138"
+
+
+async def test_an_audit_row_keeps_a_subject_as_the_hash_stored_rows_hold(monkeypatch) -> None:
+    """Fails when the keyed hash a SCIM audit row keeps a subject as changes: the root
+    secret, the label `scim-audit` and the subject in UTF-8 give this value, which the rows
+    already stored hold, so a change would part them from every new row."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event: str, **kw: Any) -> None:
+        emitted.append(kw)
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET)
+
+    await scim._audit(scim.DEACTIVATED, {"id": "u-1", "subjects": ["lee@example.com"]})
+
+    [row] = emitted
+    assert row["subject"] == {"id": "u-1", "subjects": [_PINNED_LEE]}
+    assert audit.keyed(scim.AUDIT_LABEL, "lee@example.com") == _PINNED_LEE
+
+
 async def test_a_username_other_than_the_email_is_logged_once(world, caplog) -> None:
     uid = await _create("lee@example.com")
     with caplog.at_level("WARNING", logger="server.auth.scim"):
@@ -1195,6 +1219,75 @@ async def test_a_deleted_user_is_gone_but_stays_deactivated(world) -> None:
     assert again["id"] == uid and again["active"] and world.ours["lee"] is not None
 
 
+_ENTRIES = [
+    {"value": "lee@example.com", "type": "work", "primary": True},
+    {"value": "lee.desk@example.com", "type": "work"},
+]
+
+
+async def _deletable_with_entries(world) -> str:
+    world.person("lee@example.com", "lee")
+    world.table.tokens.append(_saved_token("laptop", "lee"))
+    made = await scim.create("lee@example.com", "lee@example.com", active=True, emails=_ENTRIES)
+    return str(made["id"])
+
+
+async def test_a_delete_records_the_entries_once_the_user_is_out_then_clears_them(
+    world, monkeypatch
+) -> None:
+    """Fails when a SCIM DELETE keeps the user's entries in clear, or records them in the
+    address history before the deprovisioning ends, which a ClickHouse outage under the
+    Postgres authority would then stop."""
+    uid = await _deletable_with_entries(world)
+    recorded: list[tuple[str, list[str]]] = []
+
+    async def record(org: str, addresses: Any) -> None:
+        row = world.table.newest(uid)
+        assert row is not None and row["deleted"] and not row["active"]
+        assert world.table.live_tokens() == []
+        recorded.append((org, list(addresses)))
+
+    monkeypatch.setattr(scim, "_recorder", record)
+    assert await scim.delete(uid)
+    assert recorded == [("", ["lee.desk@example.com", "lee@example.com"])]
+    row = world.table.newest(uid)
+    assert row is not None and row["email"] == "lee@example.com"
+    assert scim.emails_of(row) == [] and row["addresses"] == []
+
+
+async def test_a_failed_record_keeps_the_entries_for_the_retried_delete(world, monkeypatch) -> None:
+    """Fails when a failed record of the address history clears the entries, which no
+    store then holds, or undoes the deprovisioning."""
+    uid = await _deletable_with_entries(world)
+
+    async def unreachable(org: str, addresses: Any) -> None:
+        raise RuntimeError("history unreachable")
+
+    monkeypatch.setattr(scim, "_recorder", unreachable)
+    with pytest.raises(RuntimeError, match="history unreachable"):
+        await scim.delete(uid)
+    row = world.table.newest(uid)
+    assert row is not None and row["deleted"] and scim.emails_of(row) == _ENTRIES
+    assert await scim.get(uid) is None and world.table.live_tokens() == []
+    recorded: list[list[str]] = []
+
+    async def record(org: str, addresses: Any) -> None:
+        recorded.append(list(addresses))
+
+    monkeypatch.setattr(scim, "_recorder", record)
+    assert not await scim.delete(uid)  # the provider retries: 404, and the entries go
+    assert recorded == [["lee.desk@example.com", "lee@example.com"]]
+    assert scim.emails_of(world.table.newest(uid) or {}) == []
+
+
+async def test_a_user_created_again_before_the_clearing_keeps_its_entries(world) -> None:
+    uid = await _deletable_with_entries(world)
+    await scim.delete(uid)
+    await scim.create("lee@example.com", "lee@example.com", active=True, emails=_ENTRIES)
+    await scim._clear_entries(uid, "")
+    assert scim.emails_of(world.table.newest(uid) or {}) == _ENTRIES
+
+
 async def test_a_retried_delete_finishes_the_token_list_and_still_answers_404(world) -> None:
     world.person("lee@example.com", "lee")
     world.table.tokens.append(_saved_token("laptop", "lee"))
@@ -1284,6 +1377,18 @@ def test_every_route_wants_the_scim_token(client: TestClient, header: str | None
         assert r.status_code == 401, (method, path)
         assert r.headers["content-type"].startswith("application/scim+json")
         assert r.json()["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:Error"]
+
+
+@pytest.mark.parametrize("path", ["/Users", "/Groups"])
+def test_an_audience_header_is_refused_once_the_token_passes(client: TestClient, path: str) -> None:
+    """Fails when a SCIM route serves a request whose `X-Loom-Audience` names an audience,
+    which no SCIM answer is kept to, or refuses one with a bad token 403 before its 401."""
+    audience = {"X-Loom-Audience": "everyone"}
+    refused = client.get(f"/scim/v2{path}", headers=audience)
+    assert refused.status_code == 403
+    assert "keep its answer to an audience" in refused.text
+    bad = client.get(f"/scim/v2{path}", headers={**audience, "Authorization": "Bearer wrong"})
+    assert bad.status_code == 401
 
 
 def test_either_listed_token_is_taken_while_one_is_rotated(client: TestClient, monkeypatch) -> None:
@@ -2176,13 +2281,6 @@ def test_a_null_emails_is_unassigned(client: TestClient, world) -> None:
     uid = client.post("/scim/v2/Users", json={"userName": "lee@example.com"}).json()["id"]
     r = _patch(client, uid, {"op": "replace", "path": "emails", "value": None})
     assert r.status_code == 200 and r.json()["emails"] == []
-
-
-async def test_a_delete_clears_the_other_addresses(world) -> None:
-    home = {"value": "lee@home.example", "type": "home", "primary": False}
-    row = await scim.create("lee@example.com", "lee@example.com", active=True, emails=[home])
-    await scim.delete(row["id"])
-    assert scim.emails_of(world.table.newest(row["id"]) or {}) == []
 
 
 _OFF = {"op": "replace", "path": "active", "value": False}

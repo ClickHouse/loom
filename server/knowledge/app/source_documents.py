@@ -81,7 +81,9 @@ async def get(
     plan: ReadPlan, namespace: str, source_uri: str, *, copy: tuple[str, str] | None = None
 ) -> CheckedDocument | None:
     """Admit metadata before text, then retain only an unchanged, freshly admitted copy.
-    `copy`, a (mirror, source URI) pair, reads that copy alone."""
+    `copy`, a (mirror, source URI) pair, reads that copy alone. The mirror of the copy
+    answered counts as a namespace the reply serves from (`request_work.note_served`):
+    no item of the answer names it."""
     # served: hidden_text.served
     pairs = sorted(
         (mirror, source_uri + "#" + source)
@@ -125,6 +127,7 @@ async def get(
                 if plan.failed or plan.unread:
                     return None
                 if refreshed is not None:
+                    request_work.note_served(refreshed.row.namespace)
                     return refreshed
         except Exception:  # noqa: BLE001 — conditional content or permission failure invalidates all copies
             plan.failed = True
@@ -156,9 +159,16 @@ async def admitted_copies(
 
 
 async def _chunk_batch(plan: ReadPlan, batch: list[dict[str, Any]], model: str) -> list[Hydrated]:
-    admitted = await plan.check(batch, chunks=True)
+    # Inside the chunk stream: no source is asked here. `chunks` asks about the chunks it
+    # keeps once the stream is closed (`ReadPlan.confirm`).
+    admitted = await plan.check(batch, chunks=True, live=False)
     hydrated = await source_search.hydrate(
-        plan, {"semantic": admitted}, model=model, discovery=False, embedded_only=False
+        plan,
+        {"semantic": admitted},
+        model=model,
+        discovery=False,
+        embedded_only=False,
+        live=False,
     )
     return hydrated.get("semantic", [])
 

@@ -89,6 +89,8 @@ CODE_NO_CONTENT: Mapping[str, str] = {
     "code.coverage.unwatch": "answers the commit and the inbox no longer watched",
     "code.hook_events": "answers how many hook events were recorded or dropped",
     "code.outcome": "answers whether the outcome was recorded",
+    "code.paths_ingest": "answers the shipment batch's progress",
+    "code.paths_status": "answers the shipment batch's state, the entry's shape and its stamps",
     "code.refresh": "answers the head commit before and after",
     "code.reindex": "answers the head commit before and after",
     "code.repo.add": "answers the repository's names, remote and index stage",
@@ -213,6 +215,7 @@ class _Loose(BaseModel):
 @dataclass
 class _Point:
     x: int
+    caption: str
 
 
 _Handle = NewType("_Handle", str)
@@ -273,7 +276,8 @@ def test_the_walker_reads_tags_names_rules_and_nesting() -> None:
         "raw": ("unclassified", ""),
         "notes": ("content", "tag"),
         "handle": ("unclassified", ""),
-        "point": ("unclassified", ""),
+        # a dataclass is a record: its fields are walked
+        "point.caption": ("unclassified", ""),
         # undeclared keys a record allows are one more field
         "counts.*": ("unclassified", ""),
         "spare.*": ("unclassified", ""),

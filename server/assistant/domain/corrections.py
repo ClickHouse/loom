@@ -19,6 +19,8 @@ Failure = Literal[
     "span_not_found",
     "live_not_run",
     "live_ambiguous",
+    "sql_ambiguous",
+    "params_ambiguous",
 ]
 REASON_TEXT: Final[Mapping[Failure, str]] = {
     "not_read": "this answer did not read this source",
@@ -30,6 +32,14 @@ REASON_TEXT: Final[Mapping[Failure, str]] = {
     "span_not_found": "the cited text is not in what this answer read",
     "live_not_run": "this answer ran no such live operation",
     "live_ambiguous": "the live citation is ambiguous",
+    "sql_ambiguous": (
+        "this SQL ran more than once with different document sets; cite the statement the "
+        "result returned, comment lines included"
+    ),
+    "params_ambiguous": (
+        "this statement ran more than once with different parameters, which its text does not "
+        "show; count them in one call"
+    ),
 }
 UNKNOWN_NAME_TEXT: Final = "not an operation or setting this build serves or documents"
 # The most items one correction message lists, and how much of a citation each shows.

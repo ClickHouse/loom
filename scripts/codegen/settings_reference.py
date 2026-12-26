@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, generator_main  # noqa: E402
+from scripts.codegen.common import GeneratedFile, generator_main, prose  # noqa: E402
 from server.settings import Settings  # noqa: E402
 from server.settings._describe import comment_block, heading_note, trailing  # noqa: E402
 from server.settings._env import is_secret_field  # noqa: E402
@@ -111,7 +111,7 @@ def _row(name: str, meaning: str) -> str:
     live = "live" if is_live(Settings.model_fields[name]) else ""
     return (
         f"| `{_env_name(name)}` | `{_cell(_type_name(name))}` | "
-        f"{_cell(_default(name))} | {live} | {_cell(meaning)} |"
+        f"{_cell(_default(name))} | {live} | {_cell(prose(meaning))} |"
     )
 
 
@@ -129,7 +129,7 @@ def _section(cls: ast.ClassDef, lines: list[str]) -> list[str]:
     title = doc.split("\n\n")[0].replace("\n", " ")
     out = [f"\n## {cls.name.removesuffix('Settings') or cls.name}\n"]
     if title:
-        out.append(f"{title}\n")
+        out.append(f"{prose(title)}\n")
     current, rows = None, []
     for stmt in fields:
         name = stmt.target.id  # type: ignore[union-attr]
@@ -143,7 +143,7 @@ def _section(cls: ast.ClassDef, lines: list[str]) -> list[str]:
             out.append(f"\n### {shown}\n")
             note = heading_note(lines, stmt.lineno)
             if note:
-                out.append(f"{note}\n")
+                out.append(f"{prose(note)}\n")
         tail = trailing(lines[(stmt.end_lineno or stmt.lineno) - 1])
         rows.append(_row(name, " ".join(t for t in (text, tail) if t)))
     return out + _table(rows)
@@ -158,7 +158,8 @@ def _default_changes() -> list[str]:
     if not DEFAULT_CHANGES:
         return [*out, "No default has changed since the history began.\n"]
     rows = [
-        f"| {c.version} | `{_env_name(c.name)}` | `{c.old!r}` | `{c.new!r}` | {_cell(c.why)} |"
+        f"| {c.version} | `{_env_name(c.name)}` | `{c.old!r}` | `{c.new!r}` | "
+        f"{_cell(prose(c.why))} |"
         for c in reversed(DEFAULT_CHANGES)
     ]
     return [

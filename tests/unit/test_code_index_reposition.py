@@ -52,6 +52,9 @@ class _Repo:
     async def name_candidates(self, *_: Any):
         return {}
 
+    async def live_registrations_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserts.append((table, rows))
 
