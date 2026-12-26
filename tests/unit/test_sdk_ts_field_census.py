@@ -19,6 +19,9 @@ What the census cannot see:
   sendable, even in a comment or another call.
 - An op reached through a name bound elsewhere (a constant holding the op name, a table)
   or a template literal that builds the route (`/v1/${op}`) is not found.
+- A body that is a name counts as one its caller built, even when the name is bound to an
+  object literal in the same file, such as a callback's parameter: the fields that literal
+  leaves out are not found.
 - Generated modules (`src/generated/`) and tests (`*.test.ts`) are left out.
 """
 

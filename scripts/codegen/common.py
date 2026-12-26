@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -297,49 +297,22 @@ def contract_fields(op: Operation) -> tuple[str, ...]:
     )
 
 
-def _check_unchecked(
-    table: str,
-    unchecked: Mapping[str, Mapping[str, str]],
-    explicit: Mapping[str, Mapping[str, str]],
-) -> None:
-    """ValueError naming the first entry of the exemption table `table`
-    (`UNCHECKED_CONTRACT_FIELDS`, `KNOWN_IGNORED_FIELDS`) that is not a field of
-    `contract_fields` of an op with a contract, that its `APPLIED_FIELDS` row checks, or
-    that gives no reason."""
-    from server.operations.registry import OPERATIONS_BY_NAME
-
-    for name, fields in unchecked.items():
-        op = OPERATIONS_BY_NAME.get(name)
-        if op is None or not op.contract:
-            raise ValueError(f"{table}: {name} is no op with a contract")
-        for field in sorted(fields):
-            if field not in contract_fields(op):
-                raise ValueError(f"{table}: {name} has no field {field}")
-            if field in explicit.get(name, {}):
-                raise ValueError(f"{table}: APPLIED_FIELDS checks {name} {field}")
-            if not fields[field]:
-                raise ValueError(f"{table}: {name} {field} gives no reason")
-
-
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each
     entry's), each proof is one of its output's, and a field of each entry names a proof,
     since a server that does not know it drops it without naming it. ValueError names the
-    first entry that is not so. After the table's rows, every op whose input takes
-    `ReplyResume` gets `reply_offset` with no proof (a continuation a server a release
-    behind serves from the start names it in `ignored_args`), every content read
-    (`Operation.returns_content`) gets `"audience": "audience"` (its answer echoes the
-    audience it was read for), and every op with a contract gets each of its
-    `contract_fields` the row does not hold and neither `UNCHECKED_CONTRACT_FIELDS` nor
-    `KNOWN_IGNORED_FIELDS` names, with no proof: a server a release behind names a field of
-    a pinned op it does not know in `ignored_args`, so a client raises for every such field
-    that went unapplied, whatever the server table says."""
-    from server.operations.applied_fields import (
-        APPLIED_FIELDS,
-        KNOWN_IGNORED_FIELDS,
-        UNCHECKED_CONTRACT_FIELDS,
-    )
+    first entry that is not so, and the first field of `UNCHECKED_CONTRACT_FIELDS` that is
+    not one of the `contract_fields` of an op with a contract, that its row checks, or that
+    gives no reason. After the table's rows, every op whose input takes `ReplyResume` gets
+    `reply_offset` with no proof (a continuation a server a release behind serves from the
+    start names it in `ignored_args`), every content read (`Operation.returns_content`)
+    gets `"audience": "audience"` (its answer echoes the audience it was read for), and
+    every op with a contract gets each of its `contract_fields` the row does not hold and
+    `UNCHECKED_CONTRACT_FIELDS` does not name, with no proof: a server a release behind
+    names a field of a pinned op it does not know in `ignored_args`, so a client raises for
+    every such field that went unapplied, whatever the server table says."""
+    from server.operations.applied_fields import APPLIED_FIELDS, UNCHECKED_CONTRACT_FIELDS
     from server.operations.content import returns_content
     from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
     from server.operations.reply_shape import ReplyResume
@@ -358,8 +331,17 @@ def applied_fields() -> dict[str, dict[str, str]]:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
-    _check_unchecked("UNCHECKED_CONTRACT_FIELDS", UNCHECKED_CONTRACT_FIELDS, APPLIED_FIELDS)
-    _check_unchecked("KNOWN_IGNORED_FIELDS", KNOWN_IGNORED_FIELDS, APPLIED_FIELDS)
+    for name, fields in UNCHECKED_CONTRACT_FIELDS.items():
+        where, op = "UNCHECKED_CONTRACT_FIELDS:", OPERATIONS_BY_NAME.get(name)
+        if op is None or not op.contract:
+            raise ValueError(f"{where} {name} is no op with a contract")
+        for field, reason in fields.items():
+            if field not in contract_fields(op):
+                raise ValueError(f"{where} {name} has no contract field {field}")
+            if field in APPLIED_FIELDS.get(name, {}):
+                raise ValueError(f"{where} APPLIED_FIELDS checks {name} {field}")
+            if not reason:
+                raise ValueError(f"{where} {name} {field} gives no reason")
     table = {name: dict(fields) for name, fields in APPLIED_FIELDS.items()}
     for op in sorted(ALL_OPERATIONS, key=lambda op: op.name):
         if issubclass(op.input_model, ReplyResume):
@@ -368,10 +350,7 @@ def applied_fields() -> dict[str, dict[str, str]]:
             table.setdefault(op.name, {})["audience"] = "audience"
         if op.contract:
             row = table.setdefault(op.name, {})
-            unchecked = {
-                *UNCHECKED_CONTRACT_FIELDS.get(op.name, ()),
-                *KNOWN_IGNORED_FIELDS.get(op.name, ()),
-            }
+            unchecked = UNCHECKED_CONTRACT_FIELDS.get(op.name, {})
             for field in contract_fields(op):
                 if field not in unchecked:
                     row.setdefault(field, "")

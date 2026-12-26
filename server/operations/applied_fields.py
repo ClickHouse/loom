@@ -15,9 +15,8 @@ audience sent, and an answer without the echo as not applied. The generators' ta
 (`scripts/codegen/common.py` `applied_fields()`) adds `reply_offset` to every op whose input
 takes `ReplyResume`, since a server a release behind serves a continuation from the start,
 and to every op with a contract each field `contract_fields` returns that its row here
-lacks and neither `UNCHECKED_CONTRACT_FIELDS` nor `KNOWN_IGNORED_FIELDS` names, with no
-proof: an SDK checks every other field of a pinned op, whether or not its row here names
-it."""
+lacks and `UNCHECKED_CONTRACT_FIELDS` does not name, with no proof: an SDK checks every
+other field of a pinned op, whether or not its row here names it."""
 
 # The fields a labelled write declares its derivation with, and the answer field a server
 # that applies them sends.
@@ -616,31 +615,31 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "working_memory.set": _RUN_LABEL_FIELDS,
 }
 
-# The fields of an op with a contract that no SDK checks, though a server a release behind
-# names each in `ignored_args`, each with why: what changes without one is when the answer
-# returns, not what is stored or read, and SDK tools send it on every call.
+# The fields of an op with a contract that no SDK checks, each with why. A field is here for
+# one of two reasons:
+# - a server a release behind names it in `ignored_args`, but what changes without it is
+#   when the answer returns, not what is stored or read, and SDK tools send it on every
+#   call, so an error would refuse calls the server served;
+# - a server that knows it may still name it in `ignored_args` for a reason the caller
+#   cannot see in its own request, such as its role, so an error would refuse a call
+#   served as designed that the caller could not avoid; the caller reads `ignored_args`
+#   for it itself, as `loom sources catalog --lint` does.
+# A field a current server names for a reason the request shows stays checked, since the
+# caller can leave it out: `knowledge.get` names `links` and `explain` at a past time and
+# `links` for a catalogue card. `tests/unit/test_ignored_args_census.py` holds every field
+# a pinned op's handler names in `ignored_args` to its explicit row or to this table.
 UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
+    "knowledge.catalog": {
+        "lint": (
+            "named for a caller who is no admin of a namespace it read, or who reads for an "
+            "audience: the answer then holds no card_lint"
+        ),
+    },
     "memory.set": {
         "wait_for_verdict": (
             "the SDK tools and framework adapters send it on every remember; a server that "
             "does not know it stores the memory and answers before the verdict, and an error "
             "there would only make a caller that retries write it twice"
-        ),
-    },
-}
-
-# The fields of an op with a contract that a server knowing them may still name in
-# `ignored_args`, for a reason the caller cannot see in its own request, each with that
-# reason. No SDK checks them: an SDK error there would refuse a call the server served as
-# designed, and the caller could not avoid it. A caller reads `ignored_args` for them
-# itself, as `loom sources catalog --lint` does. A field named for a reason the request
-# shows stays checked, so a caller can leave it out: `knowledge.get` names `links` and
-# `explain` at a past time and `links` for a catalogue card.
-KNOWN_IGNORED_FIELDS: dict[str, dict[str, str]] = {
-    "knowledge.catalog": {
-        "lint": (
-            "named for a caller who is no admin of a namespace it read, or who reads for an "
-            "audience: the answer then holds no card_lint"
         ),
     },
 }
