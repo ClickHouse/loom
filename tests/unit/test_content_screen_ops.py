@@ -24,7 +24,12 @@ from server.knowledge.api.models_content_screen import (
     ScreenTermIn,
 )
 from server.knowledge.app import content_screen, outbound_screen
-from server.knowledge.domain.screen import DETECTOR_ID_PREFIX, build_terms, term_id
+from server.knowledge.domain.screen import (
+    DETECTOR_ID_PREFIX,
+    SCREEN_TERMS_MIGRATION,
+    build_terms,
+    term_id,
+)
 from server.knowledge.store import screen_terms as store
 from server.memory.app.provenance import writer_actor
 from server.operations.dashboard import NOT_IN_DASHBOARD
@@ -227,7 +232,7 @@ async def test_a_set_waits_for_every_replica_to_run_the_migration(
     terms: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def fleet_at(ch: Any, migration: int) -> bool:
-        assert migration == store.SCREEN_TERMS_MIGRATION
+        assert migration == SCREEN_TERMS_MIGRATION
         return False
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)

@@ -7,7 +7,10 @@ with `outbound_screen_classifier_model` set and nothing blocked, asks that model
 the answer may go, which can only block. A screen that cannot load the terms, holds more
 terms than `outbound_screen_terms_max`, reads more than `outbound_screen_max_chars`,
 outlasts `outbound_screen_timeout_ms` or gets no clear verdict from the classifier
-answers `unavailable`: the caller withholds the text, never sends it unscreened.
+answers `unavailable`: the caller withholds the text, never sends it unscreened. With the
+classifier set, an org whose admin switched its model calls off is refused
+(`ModelCallsDisabled`), as every model call for it is: the screen does not skip the
+classifier, and the org's own switch is no fault of the screen's.
 
 The terms are kept per org (at most `_ORGS_MAX` orgs and `_TERMS_KEPT_MAX` terms across
 them), checked against the store on every screen by one cheap read of the rows' newest
@@ -46,9 +49,9 @@ from server.knowledge.domain.screen import (
     screen_outbound,
 )
 from server.knowledge.store import screen_terms as store
-from server.knowledge.store.screen_terms import SCREEN_TERMS_MIGRATION
 from server.llm import cache as llm_cache
 from server.llm.client import get_llm_client_without_fallback
+from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
@@ -121,7 +124,8 @@ async def held(org: str) -> TermList:
         if (terms := _kept(org, stamp)) is not None:
             return terms
         rows = await store.load(org, _LOAD_MAX) if stamp[1] else []
-        terms = build_terms(rows) if rows else NO_TERMS
+        # Off the loop: indexing a list near the ceiling would stall every request here.
+        terms = await asyncio.to_thread(build_terms, rows) if rows else NO_TERMS
         _terms.pop(org, None)
         _terms[org] = (stamp, terms)
         held_terms = sum(len(t.terms) for _, t in _terms.values())
@@ -160,7 +164,8 @@ async def screen(org: str, parts: Sequence[str], addresses: Sequence[str] = ()) 
     `loom.outbound_screen.*` and noted on the request's ledger row, never its text. An
     address is read by the terms and `ADDRESS_DETECTORS` alone. The outcome numbers
     `parts`, then `addresses`. Texts longer than `outbound_screen_max_chars` in all are
-    not screened in part: they are `unavailable` (`too_long`)."""
+    not screened in part: they are `unavailable` (`too_long`). Raises `ModelCallsDisabled`
+    when the classifier is set and `org`'s model calls are switched off."""
     texts = (*parts, *addresses)
     if sum(map(len, texts)) > settings.outbound_screen_max_chars:
         return _unavailable(org, "too_long")
@@ -179,6 +184,8 @@ async def screen(org: str, parts: Sequence[str], addresses: Sequence[str] = ()) 
         return _unavailable(org, "timeout", revision)
     except ScreenUnavailable as e:
         return _unavailable(org, e.reason, revision)
+    except ModelCallsDisabled:
+        raise  # the org's own switch refused the classifier: not a fault of the screen
     except Exception as e:  # noqa: BLE001 — a screen that cannot run withholds; it never passes text
         # The error's type alone: its message could quote what it read.
         log.warning("outbound screen failed: %s", type(e).__name__, extra={"org": org})
@@ -224,7 +231,8 @@ async def _classifier_blocks(parts: Sequence[str]) -> bool:
     """Whether `outbound_screen_classifier_model` blocks an answer of `parts`, each as
     the detectors and terms left it. Its call skips the response cache and the tracer, so
     no copy of the text is kept. Raises `ScreenUnavailable` (`classifier`) for a provider
-    error or a reply that is not `{"block": <bool>}`."""
+    error or a reply that is not `{"block": <bool>}`. Lets `ModelCallsDisabled` through:
+    an org whose admin switched its model calls off is refused as every call for it is."""
     try:
         client = get_llm_client_without_fallback(settings.outbound_screen_classifier_model)
         with llm_cache.bypass(), suppress_instrumentation():
@@ -235,6 +243,8 @@ async def _classifier_blocks(parts: Sequence[str]) -> bool:
                 response_format={"type": "json_object"},
             )
         verdict = json.loads(reply.text)
+    except ModelCallsDisabled:
+        raise
     except Exception as e:
         raise ScreenUnavailable("classifier") from e
     block = verdict.get("block") if isinstance(verdict, dict) else None
@@ -251,7 +261,6 @@ def reset_for_tests() -> None:
 
 
 __all__ = [
-    "SCREEN_TERMS_MIGRATION",
     "ScreenOutcome",
     "ScreenUnavailable",
     "held",

@@ -5258,13 +5258,16 @@ or names its citations show, the names its coverage shows and its charts' titles
 and values, and sends the screened answer or none. An answer for the asker alone is not
 held.
 
-- **Addresses.** A citation's key, link and namespace are what a host links it by. The
-  terms and the email detector read them, but the phone and card detectors do not,
-  since an id in a link is often a long run of digits. A citation whose address the
-  screen masked is left out with its marker.
-- **Charts.** A chart the screen masked anything in is left out whole, since a partly
-  masked chart would plot values its result does not hold. The titles of the charts the
-  answer left out are screened as text.
+- **Addresses.** A citation's key, link and namespace are what a host links it by, and
+  so are the links of the sources the coverage asks the reader to connect or an admin
+  withheld, and the refs whose recheck failed. The terms and the email detector read
+  them, but the phone and card detectors do not, since an id in a link is often a long
+  run of digits. A citation whose address the screen masked is left out with its marker;
+  a masked coverage address stays masked in place.
+- **Charts.** A chart's numbers are screened as their digits, as text is. A chart the
+  screen masked anything in is left out whole, since a partly masked chart would plot
+  values its result does not hold. The titles of the charts the answer left out are
+  screened as text.
 - **Echoes.** `namespaces_read` and `audience` are not screened. A host compares them
   with what it asked for and does not show them, and a masked name would fail that
   check.
@@ -5279,7 +5282,9 @@ held.
   blocks the answer. Overlapping spans join, and `block` wins.
 - **Classifier.** `outbound_screen_classifier_model` may read the text after the
   matchers and may only block. A failure or a reply that is not a clear verdict
-  withholds the answer as `unavailable` (reason `classifier`).
+  withholds the answer as `unavailable` (reason `classifier`). For an org whose admin
+  switched its model calls off, the screen is refused 403 `MODEL_CALLS_DISABLED`, as
+  every model call for that org is, and counts as no screen failure.
 - **Withholding.** A list that cannot be read or holds more than
   `outbound_screen_terms_max` terms, a screen past `outbound_screen_timeout_ms` and a
   text past `outbound_screen_max_chars` withhold the answer. A withheld answer's coverage

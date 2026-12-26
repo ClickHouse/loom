@@ -19,9 +19,6 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.screen import DETECTOR_ID_PREFIX, Action
 
 TABLE: Final = "loom.content_screen_terms"
-# The migration that creates the table: no term is written before every live process
-# runs it (`machines.fleet_at`).
-SCREEN_TERMS_MIGRATION: Final = 449
 _COLUMNS: Final = "term_id, term, action, author, created_at"
 
 
@@ -102,4 +99,4 @@ async def write(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) 
         )
 
 
-__all__ = ["SCREEN_TERMS_MIGRATION", "TABLE", "load", "page", "probe", "term_row", "write"]
+__all__ = ["TABLE", "load", "page", "probe", "term_row", "write"]

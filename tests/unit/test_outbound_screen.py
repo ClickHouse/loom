@@ -30,6 +30,7 @@ from server.knowledge.domain.screen import (
     term_problem,
 )
 from server.knowledge.store import screen_terms as store
+from server.llm.customer import ModelCallsDisabled
 from server.observability import event_args
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
@@ -319,6 +320,21 @@ async def test_a_classifier_reply_that_is_no_clear_verdict_withholds(
     _classify(monkeypatch, _Classifier('{"block": "yes"}'))
     out = await outbound_screen.screen("acme", ["text"])
     assert (out.verdict, out.reason) == ("unavailable", "classifier")
+
+
+async def test_an_org_with_model_calls_off_is_refused_as_every_call_for_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SwitchedOff(_Classifier):
+        async def complete(self, **_: Any) -> _Reply:
+            raise ModelCallsDisabled("model calls are switched off for org acme")
+
+    _stored(monkeypatch, ROWS)
+    _classify(monkeypatch, SwitchedOff())
+    with pytest.raises(ModelCallsDisabled):
+        await outbound_screen.screen("acme", ["text"])
+    # The org's own switch, not a screen that could not run: Health names nothing.
+    assert outbound_screen.recent_unavailable() == ""
 
 
 async def test_the_classifier_can_block_and_never_passes_a_block(

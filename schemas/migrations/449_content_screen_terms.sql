@@ -6,9 +6,9 @@
 -- person, and `author` is the admin's subject, kept as the audit log keeps actors. The
 -- screen loads an org's whole list, which outbound_screen_terms_max caps.
 --
--- This file's number is the terms gate (outbound_screen.SCREEN_TERMS_MIGRATION):
--- content.screen_terms.set writes only once every live process runs it, so no older
--- replica serves while terms it would ignore exist.
+-- This file's number is the terms gate (SCREEN_TERMS_MIGRATION in
+-- server/knowledge/domain/screen.py): content.screen_terms.set writes only once every live
+-- process runs it, so no older replica serves while terms it would ignore exist.
 CREATE TABLE IF NOT EXISTS loom.content_screen_terms
 (
     `org` LowCardinality(String),

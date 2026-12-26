@@ -10,14 +10,12 @@ of the text or of a term.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
+from server.knowledge.domain.screen import TERM_MAX_CHARS, Action, DetectorKind, SpanKind, Verdict
 from server.operations.base import LEDGER_HIDDEN, LEDGER_WITHHELD
-
-ScreenAction = Literal["redact", "block"]
-DetectorKind = Literal["email", "phone", "card"]
 
 
 class ContentScreenInput(BaseModel):
@@ -48,13 +46,13 @@ class ContentScreenInput(BaseModel):
 class ScreenSpan(BaseModel):
     start: int = Field(ge=0, description="Where the span starts in the text, in characters.")
     end: int = Field(ge=0, description="Where it ends, exclusive.")
-    kind: Literal["email", "phone", "card", "term", "classifier"] = Field(
+    kind: SpanKind = Field(
         description="What found it: a detector, one of the org's terms, or the classifier."
     )
 
 
 class ContentScreenOutput(BaseModel):
-    verdict: Literal["pass", "redact", "block"] = Field(
+    verdict: Verdict = Field(
         description=(
             "block: post nothing; redact: post `redacted`; pass: the text may go as it is."
         )
@@ -76,8 +74,8 @@ class ContentScreenOutput(BaseModel):
 
 
 class ScreenTermIn(BaseModel):
-    term: str = Field(min_length=1, max_length=256)
-    action: ScreenAction = "redact"
+    term: str = Field(min_length=1, max_length=TERM_MAX_CHARS)
+    action: Action = "redact"
 
 
 class ContentScreenTermsSetInput(BaseModel):
@@ -96,7 +94,7 @@ class ContentScreenTermsSetInput(BaseModel):
     remove: Annotated[list[str], LEDGER_HIDDEN] = Field(
         default_factory=list, max_length=100_000, fail_fast=True
     )
-    detectors: dict[DetectorKind, ScreenAction] = Field(
+    detectors: dict[DetectorKind, Action] = Field(
         default_factory=dict,
         fail_fast=True,
         description="Each detector's action to set; a detector left out keeps its action.",
@@ -121,7 +119,7 @@ class ContentScreenTermsListInput(BaseModel):
     limit: int = Field(default=1000, ge=1, le=100_000, description="The most terms one page holds.")
     contains: Annotated[str, LEDGER_HIDDEN] = Field(
         default="",
-        max_length=256,
+        max_length=TERM_MAX_CHARS,
         description="Only terms holding this text, compared without case; empty lists every term.",
     )
 
@@ -129,14 +127,14 @@ class ContentScreenTermsListInput(BaseModel):
 class ScreenTermOut(BaseModel):
     term_id: str
     term: str
-    action: ScreenAction
+    action: Action
     author: str
     created_at: datetime
 
 
 class ContentScreenTermsListOutput(BaseModel):
     terms: list[ScreenTermOut] = Field(default_factory=list)
-    detectors: dict[str, ScreenAction] = Field(
+    detectors: dict[str, Action] = Field(
         default_factory=dict, description="Each detector's action."
     )
     count: int = Field(ge=0, description="The terms the whole list holds.")

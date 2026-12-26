@@ -31,6 +31,7 @@ from server.knowledge.api.models_content_screen import (
 from server.knowledge.app import outbound_screen
 from server.knowledge.domain.screen import (
     DETECTOR_ID_PREFIX,
+    SCREEN_TERMS_MIGRATION,
     Action,
     build_terms,
     term_id,
@@ -85,7 +86,7 @@ async def handle_content_screen(inp: ContentScreenInput) -> ContentScreenOutput:
 async def handle_content_screen_terms_set(
     inp: ContentScreenTermsSetInput,
 ) -> ContentScreenTermsSetOutput:
-    await machines.require_fleet(get_client(), store.SCREEN_TERMS_MIGRATION)
+    await machines.require_fleet(get_client(), SCREEN_TERMS_MIGRATION)
     for i, t in enumerate(inp.add):
         if problem := term_problem(t.term):
             raise ValidationError(f"add[{i}]: {problem}", reason="term_invalid", field="add")

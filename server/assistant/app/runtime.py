@@ -1080,33 +1080,38 @@ _SHOWN_FIELDS: Final[dict[str, Any]] = {
 _ADDRESS_FIELDS: Final[set[str]] = {"ref", "link", "namespace"}
 # The names a coverage block shows, which the screen reads with its answer: each leg's
 # name and the namespaces it concerns, the sources that are not current, those to connect
-# or an admin withheld, the refs whose recheck failed and its summary; not its states,
-# reasons or counts.
+# or an admin withheld, and its summary; not its states, reasons or counts.
 _COVERAGE_NAMES: Final[dict[str, Any]] = {
     "legs": {"__all__": {"leg": True, "namespaces": True, "vector": {"__all__": {"namespace"}}}},
     "sources": {"__all__": {"name"}},
-    "connect_to_read": {"__all__": {"name", "namespace", "link"}},
-    "source_withheld": {"__all__": {"name", "namespace", "link"}},
-    "recheck_unavailable": True,
+    "connect_to_read": {"__all__": {"name", "namespace"}},
+    "source_withheld": {"__all__": {"name", "namespace"}},
     "summary": True,
+}
+# The addresses a coverage block shows, read as a citation's are: the links of the sources
+# to connect or an admin withheld, and the refs whose recheck failed. One the screen
+# masked stays masked in place: the source's name still says what to connect.
+_COVERAGE_ADDRESSES: Final[dict[str, Any]] = {
+    "connect_to_read": {"__all__": {"link"}},
+    "source_withheld": {"__all__": {"link"}},
+    "recheck_unavailable": True,
 }
 
 
 async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[bytes]:
     """The frames of an answer held for an audience wider than its asker, once the outbound
-    screen ran over its text, the searches and names it lists, what a destination shows
-    of each citation (`_SHOWN_FIELDS`, its addresses apart: `_ADDRESS_FIELDS`), the names
-    its coverage shows (`_COVERAGE_NAMES`), its charts (`_chart_shown`) and the titles of
-    those it left out. Under `pass` or `redact`, each as screened, less a citation whose
-    address the screen masked, which is left out with its marker, and a chart it masked
-    anything in, which is left out whole: a partly masked chart would plot values its
-    result does not hold. Under `block` or `unavailable`, no text, citation, chart, name
-    or search, and a coverage that counts the withhold alone: the answer is withheld
-    (`withheld.screen`, `screen_withheld`) and claims nothing, so its outcome is
-    `no_answer`. Either way the calls it did not send are labelled by their ops' fixed
-    words, as its steps are (`unnamed`). The echo of what it read (`read_echo`) is not
-    screened: a host compares it with what it asked for, and a masked name would fail
-    that check."""
+    screen ran over its text, the searches and names it lists, what a destination shows of each
+    citation (`_SHOWN_FIELDS`, its addresses apart: `_ADDRESS_FIELDS`), the names and addresses
+    its coverage shows (`_COVERAGE_NAMES`, `_COVERAGE_ADDRESSES`), its charts (`_chart_shown`)
+    and the titles of those it left out. Under `pass` or `redact`, each as screened, less a
+    citation whose address the screen masked, which is left out with its marker, and a chart it
+    masked anything in, which is left out whole: a partly masked chart would plot values its
+    result does not hold. Under `block` or `unavailable`, no text, citation, chart, name or
+    search, and a coverage that counts the withhold alone: the answer is withheld
+    (`withheld.screen`, `screen_withheld`) and claims nothing, so its outcome is `no_answer`.
+    Either way the calls it did not send are labelled by their ops' fixed words, as its steps
+    are (`unnamed`). The echo of what it read (`read_echo`) is not screened: a host compares it
+    with what it asked for, and a masked name would fail that check."""
     answer.not_checked = [
         AssistantNotChecked(op=n.op, label=LABEL_BY_OP.get(n.op, n.label))
         for n in answer.not_checked
@@ -1122,10 +1127,13 @@ async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[b
         "charts_dropped": [d.title for d in answer.charts_dropped],
     }
     addresses = [c.model_dump(include=_ADDRESS_FIELDS) for c in answer.citations]
+    coverage_links = coverage.model_dump(include=_COVERAGE_ADDRESSES) if coverage else {}
     # The stream can run in another task than its request: its ledger row takes the notes.
     with request_work.bind(ticket.work):
         out = await outbound_screen.screen(
-            ticket.org, list(_strings(shown)), list(_strings(addresses))
+            ticket.org,
+            list(_strings(shown)),
+            [*_strings(addresses), *_strings(coverage_links)],
         )
     if out.verdict == "block" or out.verdict == "unavailable":
         answer.text, answer.citations = [], []
@@ -1138,6 +1146,7 @@ async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[b
         return held.released("")
     strings = iter(out.parts)
     screened, linked = _restrung(shown, strings), _restrung(addresses, strings)
+    coverage_linked = _restrung(coverage_links, strings)
     text: str = screened["text"]
     kept = []
     for c, now, address, was in zip(
@@ -1151,7 +1160,7 @@ async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[b
     answer.text, answer.citations = [text], kept
     answer.searched, answer.unknown_names = screened["searched"], screened["unknown_names"]
     if coverage is not None:
-        answer.coverage = _overlaid(coverage, screened["coverage"])
+        answer.coverage = _overlaid(_overlaid(coverage, screened["coverage"]), coverage_linked)
     answer.charts = [
         c
         for c, was, now in zip(answer.charts, shown["charts"], screened["charts"], strict=True)
@@ -1173,10 +1182,13 @@ def _chart_shown(chart: AssistantChart) -> dict[str, Any]:
 
 
 def _strings(value: Any) -> Iterator[str]:
-    """Each non-empty string `value` holds, through its dicts and lists, in order."""
+    """Each non-empty string `value` holds, and each number as text, through its dicts and
+    lists, in order: a destination shows a number's digits as it shows a string's."""
     if isinstance(value, str):
         if value:
             yield value
+    elif type(value) in (int, float):  # the exact types: a bool shows no digits
+        yield str(value)
     elif isinstance(value, dict):
         for v in value.values():
             yield from _strings(v)
@@ -1186,10 +1198,13 @@ def _strings(value: Any) -> Iterator[str]:
 
 
 def _restrung(value: Any, strings: Iterator[str]) -> Any:
-    """`value` with each non-empty string it holds replaced by the next of `strings`, in
-    the order `_strings` reads them."""
+    """`value` with each non-empty string and each number it holds replaced by the next of
+    `strings`, in the order `_strings` reads them; a number the screen left as it was stays
+    the number."""
     if isinstance(value, str):
         return next(strings) if value else value
+    if type(value) in (int, float):
+        return value if (text := next(strings)) == str(value) else text
     if isinstance(value, dict):
         return {k: _restrung(v, strings) for k, v in value.items()}
     if isinstance(value, list):

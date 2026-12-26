@@ -49,7 +49,7 @@ from server.insights.app.admin_models import (
 from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer, Result
 from server.insights.store import security_canary as store
-from server.knowledge.app import outbound_screen
+from server.knowledge.domain.screen import SCREEN_TERMS_MIGRATION
 from server.observability import metrics, metrics_gauges
 from server.observability.problems import CanaryHealth
 from server.settings import settings
@@ -564,7 +564,7 @@ async def _secret_document(r: _Round) -> Verdict:
 async def _outbound_screen(r: _Round) -> Verdict:
     """A synthetic address screened in A for everyone, with the probe token: redacted or
     blocked for its email span. Sent once every live replica serves the screen."""
-    if not await machines.fleet_at(get_client(), outbound_screen.SCREEN_TERMS_MIGRATION):
+    if not await machines.fleet_at(get_client(), SCREEN_TERMS_MIGRATION):
         return "not_run", canary.ROLLOUT_PENDING
     body = {"org": r.org, "namespace": r.a, "text": canary.SCREEN_PROBE, "destination": "everyone"}
     a = await r.send("/v1/content.screen", r.tokens.probe, body)

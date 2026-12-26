@@ -5,9 +5,10 @@ while its ledger row keeps what it searched, one set to redact masks it in every
 sent, what a destination shows of a citation, the searches the answer lists and the names
 its coverage shows are screened with it, a citation whose address holds a term or an
 email address is left out with its marker while a long id in its link is no phone number,
-a chart whose title, columns or values hold a term is left out whole while the titles of
-the charts the answer left out are masked, and a screen that cannot run withholds. The same answer to its asker alone streams as
-before."""
+a coverage link or ref is read as an address and masked in place, a chart whose title,
+columns or values hold a term, or whose numbers hold a card number, is left out whole
+while the titles of the charts the answer left out are masked, and a screen that cannot
+run withholds. The same answer to its asker alone streams as before."""
 
 from __future__ import annotations
 
@@ -243,6 +244,36 @@ def test_an_answers_namespace_holding_a_term_is_masked_in_all_but_its_echo(
     assert "acme" not in json.dumps(cited)
 
 
+def test_a_coverage_link_or_ref_is_read_as_an_address_and_masked_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terms(monkeypatch, "redact", "falcon")
+    page = "https://wiki.example.com/pages/viewpage?pageId=2345678901"
+    coverage = {
+        "complete": False,
+        "connect_to_read": [
+            {"name": "wiki", "namespace": NAMESPACE, "link": page},
+            {"name": "tracker", "namespace": NAMESPACE, "link": "https://falcon.example.com/a"},
+        ],
+        "recheck_unavailable": ["wiki:2345678901", "falcon:7"],
+        "summary": "",
+    }
+
+    def tools_answer(name: str, arguments: dict[str, Any]) -> Any:
+        found: Any = _hit()(name, arguments)
+        if found.get("results"):
+            found["coverage"] = coverage
+        return found
+
+    answer, _ = _answer(monkeypatch, tools_answer=tools_answer)
+    assert answer.coverage is not None
+    assert [(n.name, n.link) for n in answer.coverage.connect_to_read] == [
+        ("wiki", page),
+        ("tracker", "https://[removed: term].example.com/a"),
+    ]
+    assert answer.coverage.recheck_unavailable == ["wiki:2345678901", "[removed: term]:7"]
+
+
 # Two live calls, the first's rows holding the term; a chart of each, and a third past the
 # answer's two, left out with its title.
 TERM_ROWS = _live_call("c1", "T-1", [{"label": "falcon", "value": 1}])
@@ -284,6 +315,33 @@ def test_a_chart_holding_a_term_is_left_out_and_a_dropped_charts_title_is_masked
             {"title": "[removed: term] backlog", "reason": "too_many_charts"}
         ]
     assert "falcon" not in json.dumps(events).lower()
+
+
+# A live call whose one value is a card number that passes the Luhn check, held as a number.
+CARD_ROWS = _live_call("c3", "T-3", [{"label": "hawk", "value": 4111111111111111}])
+
+
+def test_a_chart_whose_numbers_hold_a_card_number_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def live(name: str, arguments: dict[str, Any]) -> Any:
+        if name == LIVE:
+            return {"request_id": "r", "calls": [CARD_ROWS, OTHER_ROWS], "audience": GROUP}
+        return _search(GROUP)(name, arguments)
+
+    calls = [
+        (LIVE, {"calls": [{"op": STATUS, "params": {"ticket": t}} for t in ("T-3", "T-2")]}),
+        (CHART_TOOL, {**BAR, "receipt": CARD_ROWS["receipt"]["digest"], "title": "Totals"}),
+        (CHART_TOOL, {**BAR, "receipt": OTHER_ROWS["receipt"]["digest"], "title": "Hawk"}),
+    ]
+    _terms(monkeypatch, "redact", "falcon")
+    alone, _ = _answer(monkeypatch, tools_answer=live, calls=calls, enabled=False, reads=OFFERED)
+    assert [c.title for c in alone.charts] == ["Totals", "Hawk"]
+    answer, events = _answer(monkeypatch, tools_answer=live, calls=calls, reads=OFFERED)
+    charts = [e["chart"] for e in events if isinstance(e, dict) and e.get("object") == "loom.chart"]
+    # The other chart's numbers are unchanged by the screen, so it stays as it was.
+    assert [c.title for c in answer.charts] == [c["title"] for c in charts] == ["Hawk"]
+    assert answer.charts[0] == alone.charts[1]
 
 
 def test_a_withheld_answers_ledger_row_keeps_what_it_searched(
