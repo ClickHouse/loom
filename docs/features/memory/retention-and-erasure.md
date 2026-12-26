@@ -1795,14 +1795,14 @@ edited at its source before the preview, which the preview does not list. Such a
 document deleted at its source is removed for good and can no longer be restored, unless
 its deleted text names the person by a name alone: that text stays and its older versions
 go. A document you leave out is never touched, and an older version that names the person
-by a name alone, which another person may share, is not followed. It takes the text out of the
-change-history rows the person's code-host logins wrote (each keeps its number, files and
-merge commit), with the decisions read back from those changes, and erases the person's
-words in the copies of each mirror line it includes. It keeps the person's turns out of
-every later sync, upload, turn backfill and move into those namespaces, and the person's
-change-history comments out of every later change-history pass. It does not remove the
-memories, documents or agent conversations the person wrote: a user erasure does. Mentions of the person by
-other speakers stay.
+by a name alone, which another person may share, is not followed. It takes the text out of
+the change-history rows the person's code-host logins wrote (each keeps its number, files
+and merge commit), with the decisions read back from those changes, and erases the
+person's words in the copies of each mirror line it includes. It keeps the person's turns
+out of every later sync, upload, turn backfill and move into those namespaces, and the
+person's change-history comments out of every later change-history pass. It does not
+remove the memories, documents or agent conversations the person wrote: a user erasure
+does. Mentions of the person by other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the

@@ -1384,7 +1384,8 @@ def test_a_resume_with_another_extraction_model_is_refused(tmp_path):
 def test_the_pre_edit_bound_covers_a_block_at_its_margin():
     # Decisions filling the whole-row ceiling to within a few characters (each line is
     # its 28-character head, the value and a newline), six past it (the left-out line
-    # prints), and facts past the budget (the "… more" line prints).
+    # prints), and facts past the budget (the "… more" line prints). Every row is written
+    # in Loom: a row that stores no class prints fenced as copied text, a longer line.
     whole = settings.memory_for_file_whole_tokens
     decisions = [
         {
@@ -1393,6 +1394,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "d" * 1170,
             "tags": ["decision"],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(5)
     ]
@@ -1406,6 +1408,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "x" * 7000,
             "tags": ["decision"],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(6)
     ]
@@ -1416,6 +1419,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "f" * 300,
             "tags": [],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(40)
     ]

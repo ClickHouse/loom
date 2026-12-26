@@ -86,8 +86,7 @@ function dump(value: unknown): string {
 }
 
 export function fitCodeResult(result: Record<string, unknown>, limit: number): string {
-  let out = structuredClone(result);
-  let text = dump(out);
+  let text = dump(result);
   if (text.length <= limit) return text;
   const cut = {
     reason: "max_result_chars",
@@ -95,13 +94,19 @@ export function fitCodeResult(result: Record<string, unknown>, limit: number): s
     omitted_bodies: 0,
     omitted_rows: {} as Record<string, number>,
   };
-  out.client_truncation = cut;
-  const data = out.data as Record<string, unknown>;
+  // Copy only the evidence lists and rows we edit. Leave the transport reply intact.
+  const data = { ...(result.data as Record<string, unknown>) };
+  let out: Record<string, unknown> = { ...result, client_truncation: cut, data };
+  for (const key of ROW_KEYS) {
+    const rows = data[key];
+    if (Array.isArray(rows)) data[key] = rows.slice();
+  }
   for (const key of ["results", "definitions"]) {
-    const rows = data[key] as Array<Record<string, unknown>> | undefined;
-    for (const row of [...(rows ?? [])].reverse()) {
+    const rows = (data[key] ?? []) as Array<Record<string, unknown>>;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
       if (row.body) {
-        Object.assign(row, { body: "", elided: true });
+        rows[i] = { ...row, body: "", elided: true };
         cut.omitted_bodies += 1;
         text = dump(out);
         if (text.length <= limit) return text;
