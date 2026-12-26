@@ -359,8 +359,8 @@ settings:
   # read; 0 sends nothing, so the engine's default (163,840) applies. [live]
   # vector_scan_concurrent_read_min_rows: 1024
 
-  # Milliseconds of server time at which one statement of a document search's vector leg
-  # names the leg's read cold (`tier: cold` in coverage). [live]
+  # Milliseconds of server time at which one statement of a document search's vector or
+  # literal leg names the leg's read cold (`tier: cold` in coverage). [live]
   # vector_cold_read_ms: 150
 
   # Seconds between re-reads of which vector columns are coded and which coded tables
@@ -1018,6 +1018,13 @@ settings:
   # the process serves only while its cell's rows accept it
   # (docs/architecture/cells.md). [restart]
   # cell: ""
+
+  # This cell's number in the fleet (1 to 32767), unique among the fleet's cells: the
+  # high bits of every content org and namespace id the cell issues under the Postgres
+  # authority, so no two cells issue one id (docs/architecture/content-directory.md). An
+  # org moved to another cell keeps its ids. 0 = no router (LOOM_CELL unset): with
+  # LOOM_CELL set, the cell issues no content id while this is 0. [restart]
+  # cell_number: 0
 
   # The port of the probe listener, which answers the deployment id and the values under
   # `loom cell prepare`'s nonce keys (docs/architecture/cells.md); 0 = off. [restart]

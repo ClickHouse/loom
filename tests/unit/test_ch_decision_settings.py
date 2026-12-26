@@ -75,7 +75,7 @@ from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.code.store.index import CodeRepo, code_repo_audience
+from server.code.store.index import CodeRepo, code_repo_audience, preview_parts, preview_rows
 from server.core import (
     absorbs_here,
     backup_points,
@@ -2153,6 +2153,19 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
 
+async def _content_placement(client: _SettingsRecorder) -> None:
+    """A content shard's `placement` reads, which decide what a read serves, whether `place`
+    may issue an id and whether a writer's head insert lands."""
+    from server.core import content_directory, content_placement
+
+    entry = content_directory.Entry(
+        "acme", "team", 7, 11, content_directory.one_entry(1, 1), "active", 1, 1
+    )
+    await content_placement.rows(client, 7, [11])
+    await content_directory.held(client, 7, [11])
+    await content_placement.admits(client, entry)
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -2202,6 +2215,7 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
@@ -3146,6 +3160,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
+    ),
+    "embedded preview inventory": lambda c: preview_parts.inventory(CodeRepo()._ch),
+    "embedded preview symbol vote": lambda c: preview_rows.vote_names(
+        CodeRepo()._ch, "acme", "code-app"
     ),
     "fuzzy symbol vote": lambda c: CodeRepo().symbols_fuzzy(
         "acme", "code-app", "quota", vote_only=True

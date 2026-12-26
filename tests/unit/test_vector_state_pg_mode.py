@@ -224,7 +224,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
     await terms_store.write_terms(ORG, "a", terms.FILLING, detail="{}", actor="t")
     await terms_store.request_terms_reset(ORG, "a", actor="t")
     await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, ORG, None)
-    await repo.orphans()
+    await repo.indexed()
     await boot.carry_moved_queues(ch)
     assert await terms_store.whole(state) is state
     assert [st.sql for st in ch.calls] == [
@@ -235,7 +235,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
         terms_store.WRITE_TERMS,
         terms_store.WRITE_TERMS_RESET,
         steps_memory.TERMS_FILL.of_org,
-        repo.ORPHANS,
+        repo.INDEXED_NAMED,
     ]
     ch.calls.clear()
     await saga_steps.delete_chunk_vector_build_row(ORG, "a")
@@ -376,8 +376,13 @@ async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
         return await fetch(sql, *args)
 
     monkeypatch.setattr(pg, "fetch", logged)
-    found = await repo.orphans()
-    assert found == [(ORG, "bad\x00name"), (ORG, "postings"), ("other", "kept")]
+    found = await repo.indexed()
+    assert list(found.items()) == [
+        ((ORG, "bad\x00name"), False),
+        ((ORG, "kept"), True),
+        ((ORG, "postings"), False),
+        (("other", "kept"), False),
+    ]
     assert order == ["clickhouse", "postgres"]
     assert [st.sql for st in ch.calls] == [repo.INDEXED]
     assert db.statements() == [pg_state.SLOT_ROWS]
