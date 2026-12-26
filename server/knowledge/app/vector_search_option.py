@@ -405,7 +405,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     counted = (upkeep.get("detail") or {}) if generation else {}
     # The rows of no cluster, under one key on two rows: the `generation` row's count
     # from its build, or the `maintenance` row's once it counted since that training.
-    fresh = served.get("fresh_rows")
+    fresh = served.get(FRESH_ROWS)
     if FRESH_ROWS in counted and (vi.stamp_ms(counted.get(COUNTED_AT)) or 0) >= (
         vi.stamp_ms(served.get("trained_at")) or 0
     ):
