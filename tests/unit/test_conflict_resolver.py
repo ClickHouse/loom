@@ -1723,6 +1723,22 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The retry limit is 40 attempts per batch. This applies to billing.",
             "The retry limit is 40 attempts per batch, up from 12 attempts per batch for billing.",
         ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on. It is now off for billing.",
+        ),
+        (
+            "The retry policy is disabled for billing.",
+            "The retry policy was enabled for billing. It is now disabled for billing.",
+        ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy is off for billing. It was on for billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit was 12 attempts per batch for billing, now 40 attempts per batch.",
+        ),
         ("The current office is now Rome. It moved from Paris.", "The current office is Rome."),
     ],
 )
@@ -1790,6 +1806,16 @@ async def test_a_queued_update_checks_the_exception_after_rereading_both_notes(
         ),
         ("The queue was enabled. It is now disabled.", "The queue is disabled.", False),
         ("The retry policy is on for billing.", "The retry policy is off for billing.", True),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy was on. It is now off for billing.",
+            True,
+        ),
+        (
+            "The retry policy is enabled for billing.",
+            "The retry policy was enabled for billing. It is now disabled for billing.",
+            True,
+        ),
         (
             "The retry policy is on for billing.",
             "The retry policy is off. This applies to billing.",
@@ -2579,6 +2605,8 @@ async def test_a_change_to_one_service_leaves_another_alone(
         ("The retry limit is 12 per user per day.", "The retry limit is 40 per user per day."),
         ("The retry policy is enabled.", "The retry policy is disabled."),
         ("The retry policy is enabled.", "The retry policy is enabled."),
+        ("The retry policy is enabled.", "The retry policy was enabled. It is now disabled."),
+        ("The retry policy is on.", "The retry policy is off. It was on."),
         ("The retry limit is 12 attempts per batch.", "The retry limit is 12 attempts per batch."),
         ("The retry limit is 12 per day.", "The retry limit is 12 per day."),
         (
@@ -2625,6 +2653,16 @@ async def test_an_explicit_service_survives_the_measurement(
             "The minimum retry rate is 40 events per 1000.",
             "The maximum retry rate is 12 events per 1000.",
             "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 40 events per 1000.",
+            "The maximum retry rate is 12 events per 1000. It was 40 events per 1000.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 8 rows per tenant_id.",
+            "The maximum retry rate is 12 rows per tenant_id. It was 8 rows per tenant_id.",
+            "compatible_bounds",
         ),
         (
             "The minimum retry count is 4.",
@@ -2676,6 +2714,10 @@ async def test_the_same_service_preserves_bounds_and_measures(
     ("unit", "change"),
     [
         ("per day", "is 40"),
+        ("events per 1000", "changed from 12 events per 1000 to 40"),
+        ("requests per 1000 clients", "changed from 12 requests per 1000 clients to 40"),
+        ("records per tenant_id", "was 12 records per tenant_id, now 40"),
+        ("events per 12", "is 40"),
         ("per user per day", "is 40"),
         ("attempts per batch", "is 40"),
         ("requests per client each hour", "is 40"),

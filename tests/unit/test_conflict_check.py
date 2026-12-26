@@ -821,6 +821,22 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The stopping distance moved from 3 km to 5 km.",
         ),
         ("The gate is now open, previously closed.", "The gate is open."),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on. It is now off for billing.",
+        ),
+        (
+            "The retry policy is disabled for billing.",
+            "The retry policy was enabled for billing. It is now disabled for billing.",
+        ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy is off for billing. It was on for billing.",
+        ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on for billing. It is now off.",
+        ),
         ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
         (
             "The altitude rose from 1200 ft to 1700 ft.",
@@ -898,6 +914,27 @@ def test_a_rate_restatement_must_match_the_units_target_and_remaining_text(chang
     claim = "The retry limit is 40 attempts per batch for billing."
     assert not restates_current(claim, change)
     assert not restates_current(change, claim)
+
+
+@pytest.mark.parametrize(
+    ("unit", "other"),
+    [
+        ("events per 1000", "events per 100"),
+        ("events per 1000 calls", "events per 1000 clients"),
+        ("rows per tenant_2", "rows per tenant_1"),
+        ("requests per 50 users per day", "requests per 25 users per day"),
+    ],
+)
+def test_a_rate_restatement_must_match_each_denominator(unit: str, other: str) -> None:
+    from server.memory.domain.conflicts import restates_current
+
+    current = f"The retry limit is 40 {unit} for billing."
+    for ending in ("", " for billing"):
+        assert restates_current(current, current + f" It was 12 {unit}{ending}.")
+        assert not restates_current(current, current + f" It was 12 {other}{ending}.")
+        assert not restates_current(
+            current, f"The retry limit changed from 12 {other} to 40 {unit} for billing."
+        )
 
 
 @pytest.mark.parametrize("object_name", ["server", "node", "station", "cluster"])
@@ -1331,6 +1368,14 @@ def test_an_alarm_change_must_quote_the_whole_time() -> None:
         (
             "The rate changed from 12 to 40, then back.",
             "The rate changed from 17 to 40, then back.",
+        ),
+        (
+            "The retry limit is 12 events per 1000 for billing.",
+            "The retry limit changed from 12 events per 1000 to 40 events per 1000 for billing.",
+        ),
+        (
+            "The retry limit is 12 requests per 1,000 clients.",
+            "The retry limit is 40 requests per 1,000 clients. It was 12 requests per 1,000 clients.",
         ),
         (
             "The responses were accepted. Now we can ship.",

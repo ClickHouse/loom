@@ -255,6 +255,10 @@ def test_a_sign_changes_a_reading_only_on_the_same_subject(
             "The maximum retry rate is 12 events per 1000.",
         ),
         (
+            "The minimum retry rate is 40 events per 1000 for billing.",
+            "The maximum retry rate is 12 events per 1000 for billing. It was 40 events per 1000.",
+        ),
+        (
             "The minimum retry rate is 8 rows per tenant_id.",
             "The maximum retry rate is 12 rows per tenant_id.",
         ),

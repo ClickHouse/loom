@@ -274,8 +274,15 @@ _VALUE_WORD = r"(?:[^\s.,;!?()]|\.(?=\w)|,(?=\d)){1,128}"
 # A rate can repeat on both sides of a change. Keep each denominator
 # with its amount, including when the number has no separate unit word.
 _AMOUNT = _VALUE_RE.pattern + r"(?:\s+(?!(?:per|each|every)\b)[a-z]{1,20})?"
+_QUALIFIER_WORD = r"(?:on|in|at|for|by|during|after|before|until|with)"
 _DENOMINATOR = r"\s+(?:per|each|every)\s+"
-_PER = rf"(?:{_DENOMINATOR}[a-z][a-z-]{{0,31}})"
+# “per 1000 clients” includes the count. “per 1000 for billing”
+# leaves the service on the whole claim.
+_COUNTED = (
+    r"\d+(?:,\d{3})*(?![\w-])"
+    rf"(?:\s+(?!(?:{_QUALIFIER_WORD}|per|each|every|instead|again|to)\b)[\w-]+)?"
+)
+_PER = rf"(?:{_DENOMINATOR}(?:{_COUNTED}|[\w-]+))"
 _RATE = _AMOUNT + _PER + r"{0,3}"
 _OLD_VALUE = rf"(?:{_AMOUNT}{_PER}{{1,3}}|{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}})"
 _MONTH = (
@@ -309,17 +316,19 @@ _STATES = (
     {"online", "offline"},
     {"onsite", "remote", "hybrid"},
 )
+_STATE = re.compile(r"\b(?:" + "|".join(sorted(set.union(*_STATES))) + r")\b", re.I)
 _NAMED_ATTRIBUTE = re.compile(
     r"\b(?:owner|lead|primary|contact|city|region|location|office)"
     r"(?:\s+(?:of|for)(?:\s+[\w-]+){1,8})?\s+$",
     re.I,
 )
 _MEASURED_VALUE = re.compile(_RATE, re.I)
+_SERVICE_VALUE = re.compile(rf"(?:{_RATE}|{_STATE.pattern})", re.I)
 _CURRENT_VALUE = re.compile(_OLD_VALUE, re.I)
 _VALUE_END = re.compile(r"(?:\s+again)?[.!?]*\s*\Z", re.I)
 _HISTORY_END = re.compile(
     r"(?:,\s*(?:(?:up|down)\s+from"
-    r"|(?P<attribute>previously|formerly|(?:who\s+)?took\s+over\s+from))|(?<!\s)\s+instead\s+of"
+    r"|(?P<attribute>previously|formerly|(?:who\s+)?took\s+over\s+from))|(?P<alternative>(?<!\s)\s+instead\s+of)"
     r"|\.\s+it\s+(?:(?P<movement>moved|changed|switched)\s+from|(?P<was>was)))"
     rf"\s+(?P<previous>{_OLD_VALUE})(?P<day>\s+on\s+{_CALENDAR_DAY})?\.?\s*$",
     re.IGNORECASE,
@@ -363,8 +372,10 @@ def _current_place(claim: str) -> bool:
     return bool(where and where[0].isupper() and _PLACE.search(claim[: current.start()]))
 
 
-def _same_measure(claim: str, previous: str) -> bool:
+def _same_measure_or_state(claim: str, previous: str) -> bool:
     """An order number in one sentence need not be a price in the next."""
+    if _STATE.fullmatch(previous):
+        return _same_prior_attribute(claim, previous)
     if not _MEASURED_VALUE.fullmatch(previous):
         return False
     amount = _MEASURE.search(claim)
@@ -374,7 +385,11 @@ def _same_measure(claim: str, previous: str) -> bool:
 def _unit(value: str) -> str:
     if _TIME.search(value) and _VALUE_RE.fullmatch(value):
         return "clock"
-    return re.sub(r"[\d.,\s−-]", "", value.lower())
+    # Drop digits only from the amount. The rate can refer to a
+    # specific count or identifier, such as “per 1000” or “per pool_2”.
+    end = part.start() if (part := re.search(_DENOMINATOR, value, re.I)) else len(value)
+    unit = re.sub(r"[\d.,\s−-]", "", value[:end].casefold())
+    return unit + _THOUSANDS.sub("", " ".join(value[end:].casefold().split()))
 
 
 _APPLIES = re.compile(r"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
@@ -420,7 +435,7 @@ def _same_attribute(m: re.Match[str]) -> bool:
     return _comparable_values(old, current, subject)
 
 
-_QUALIFIER = re.compile(r"\s+(?:on|in|at|for|by|during|after|before|until|with)\s+\S", re.I)
+_QUALIFIER = re.compile(rf"\s+{_QUALIFIER_WORD}\s+\S", re.I)
 
 
 def _unqualified_name(value: str) -> bool:
@@ -483,7 +498,7 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
     if tail["was"] or tail["movement"]:
         if tail["movement"] and _current_place(claim):
             return previous if _unqualified_name(previous) else ""
-        return previous if _same_measure(claim, previous) else ""
+        return previous if _same_measure_or_state(claim, previous) else ""
     if _same_prior_attribute(claim, previous):
         return previous
     if tail["attribute"]:
@@ -500,9 +515,20 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
 
 
 def _one_service(text: str) -> str:
-    if text.casefold().count(" for ") < 2:
+    """Keep a shared service with the current value, even when only
+    the first half of “was on for billing, now off” names it."""
+    mentions = text.casefold().count(" for ")
+    if not mentions:
         return text
-    return _REPEATED_SERVICE.sub(r"\g<rate>", text)
+    if mentions == 1:
+        if prior := _PAST_SERVICE.search(text):
+            body = text[: prior.start("service")] + text[prior.end() :]
+            change = _WAS_NOW.match(body, prior.start())
+            if change and _same_attribute(change):
+                claim = body.rstrip(".!? ")
+                return claim + prior["service"] + body[len(claim) :]
+        return text
+    return _REPEATED_SERVICE.sub(r"\g<value>", text)
 
 
 def _history_target(text: str) -> tuple[str, str]:
@@ -510,11 +536,11 @@ def _history_target(text: str) -> tuple[str, str]:
     without it only if the units agree and they name at most one service."""
     body, target = _trailing_target(text)
     tail = _HISTORY_END.search(body)
-    if not tail or not _MEASURED_VALUE.fullmatch(tail["previous"]):
+    if not tail or not _SERVICE_VALUE.fullmatch(tail["previous"]):
         return body, target
     claim = body[: tail.start()]
     inline = _FOR_TARGET.search(claim)
-    if not inline or not _same_measure(claim[: inline.start()], tail["previous"]):
+    if not inline or not _same_measure_or_state(claim[: inline.start()], tail["previous"]):
         return body, target
     if target and target.rstrip(".!?").casefold() != inline[0].casefold():
         return text, ""
@@ -529,11 +555,15 @@ def _trailing_target(text: str) -> tuple[str, str]:
         body = text[: target.start()]
         if history := _HISTORY_END.search(body):
             amount = history["previous"]
+            # “Enabled instead of disabled for writers” can qualify just
+            # the alternative. It does not say who has access now.
+            if history["alternative"] and _STATE.fullmatch(amount):
+                return text, ""
         elif change := _WAS_NOW.search(body):
             amount = body[change.end() :]
         else:
             return text, ""
-        if _MEASURED_VALUE.fullmatch(amount):
+        if _SERVICE_VALUE.fullmatch(amount):
             return body, text[len(body) :]
     return text, ""
 
@@ -569,8 +599,8 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
 
     value = _WAS_NOW.sub(replace_change, _CHANGE_FROM.sub(replace_change, text))
     value = value.removesuffix(date)
-    # A standalone “It was approved” adds a fact. Only a stated measure
-    # after another measure can use the bare “It was” form.
+    # “It was approved” adds a fact. Keep only comparable measurements
+    # or states of one attribute as history in the bare “It was” form.
     tail = _HISTORY_END.search(value)
     if tail is not None:
         claim = value[: tail.start()]
@@ -717,13 +747,10 @@ def opposite_signs(a: str, b: str) -> bool:
 
 
 _BOUND_WORD = re.compile(r"\b(?:minimum|maximum)\b", re.I)
-# Bounds compare the full unit literally, including identifiers and
-# numeric denominators such as “events per 1000”.
-_BOUND_PER = rf"(?:{_DENOMINATOR}[\w-]+)"
 _BOUND = re.compile(
     r"(?:the )?(?P<bound>minimum|maximum) (?P<property>[\w-]+(?: [\w-]+){0,10}) is (?:now )?"
     r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?)"
-    rf"(?P<unit>(?: [a-z]+| ?°[cf]| ?%)?{_BOUND_PER}{{0,3}})\.?",
+    rf"(?P<unit>(?: [a-z]+| ?°[cf]| ?%)?{_PER}{{0,3}})\.?",
     re.I,
 )
 
@@ -790,12 +817,17 @@ _CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
 
 _FOR_SERVICE = r"\s+for\s+(?P<scope>[^\W\d_][\w-]*(?:\s+(?!(?:to|is|are|for)\b)[\w-]+){0,7})"
 _FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
-# A change can repeat a service on both rates. Remove it from the first
-# only when the entire qualifier appears again after the second.
+_PAST_SERVICE = re.compile(
+    rf"\b(?:was|were|used to be)\s+{_SERVICE_VALUE.pattern}(?P<service>{_FOR_SERVICE})(?=[,;.])",
+    re.I,
+)
+# When the same service qualifies both values, keep it on the current
+# one. A word like “on” is a state only when it is the entire value.
 _REPEATED_SERVICE = re.compile(
-    rf"(?P<rate>{_RATE})(?P<service>{_FOR_SERVICE})"
-    rf"(?=(?:\s+to|[,;.]\s*(?:but\s+)?(?:(?:it\s+is\s+)?now|it\s+was))"
-    rf"\s+{_RATE}(?P=service)[.!?]?\s*$)",
+    rf"(?P<value>{_SERVICE_VALUE.pattern})(?P<service>{_FOR_SERVICE})"
+    rf"(?=(?:\s+to|[,;.]\s*(?:but\s+)?(?:(?:it\s+is\s+)?now|it\s+was|"
+    rf"previously|formerly|it (?:changed|switched|moved) from))"
+    rf"\s+{_SERVICE_VALUE.pattern}(?P=service)[.!?]?\s*$)",
     re.I,
 )
 _MEASURE_START = re.compile(_MEASURE_VERB, re.I)
@@ -813,7 +845,7 @@ def _inline_target(text: str) -> tuple[str, str]:
     if not value:
         return text, ""
     stated = body[value.end() :]
-    if not _VALUE_RE.match(stated) and not any(stated.casefold() in states for states in _STATES):
+    if not _VALUE_RE.match(stated) and not _STATE.fullmatch(stated):
         return text, ""
     return body + text[len(claim) :], " ".join(target["scope"].casefold().split())
 
@@ -1299,7 +1331,9 @@ def _different_amounts(a: str, b: str) -> bool:
         a[: left.start("value")].casefold() == b[: right.start("value")].casefold()
         and left["context"].casefold() == right["context"].casefold()
         and _unit(left["value"]) == _unit(right["value"])
-        and values_differ(left["value"], right["value"])
+        # A denominator can repeat the amount. Compare the first
+        # number on each side after checking the full unit.
+        and next(_values(left["value"])) != next(_values(right["value"]))
     )
 
 
