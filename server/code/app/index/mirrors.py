@@ -424,7 +424,14 @@ async def _fetch_round(git_dir: str, cfgs: list[Any]) -> None:
         branches, heads = await _published_refs(repo, cfgs)
         local = await gitrepo.local_branch_shas(git_dir)
         stale = [b for b, sha in branches.items() if local.get(b) != sha]
-        await gitrepo.fetch_many(git_dir, remote, stale, token=token, proxy_identity=identity)
+        await gitrepo.fetch_many(
+            git_dir,
+            remote,
+            stale,
+            token=token,
+            proxy_identity=identity,
+            by_path=any(map(gitrepo.is_path_entry, cfgs)),
+        )
     except Exception as e:  # noqa: BLE001 — a remote or ClickHouse failure: next round
         logger.info("mirror %s: fetch failed: %s", git_dir, e)
         return
@@ -432,7 +439,14 @@ async def _fetch_round(git_dir: str, cfgs: list[Any]) -> None:
         local_heads = await gitrepo.local_pull_heads(git_dir)
         behind = [n for n, sha in heads.items() if local_heads.get(n) != sha]
         batch = behind[: max(1, int(settings.code_git_pr_head_batch))]
-        await gitrepo.fetch_pull_heads(git_dir, remote, batch, token=token, proxy_identity=identity)
+        await gitrepo.fetch_pull_heads(
+            git_dir,
+            remote,
+            batch,
+            token=token,
+            proxy_identity=identity,
+            by_path=any(map(gitrepo.is_path_entry, cfgs)),
+        )
     except Exception as e:  # noqa: BLE001 — a PR head the remote dropped: the branches still count
         logger.info("mirror %s: PR head fetch failed: %s", git_dir, e)
     await asyncio.to_thread(pass_fetch.mark_fetched, git_dir)
@@ -527,7 +541,9 @@ async def _low_priority_git(git_dir: str, *args: str) -> int:
     job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
     it timed out."""
     argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
-    proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.DEVNULL)
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.DEVNULL, env=gitrepo.auth_env()
+    )
     rc = -1
     try:
         rc = await asyncio.wait_for(proc.wait(), settings.code_mirror_gc_timeout_s)
@@ -541,9 +557,12 @@ async def _low_priority_git(git_dir: str, *args: str) -> int:
 
 
 def _tree_bytes(path: str) -> int:
-    """What a gc of `path` may write again: every file but a kept pack's."""
+    """What a gc of `path` may write again: every file but a kept pack's. Its
+    `modules` holds the submodule stores, each gc'd on its own, so it is left out."""
     total = 0
-    for root, _dirs, files in os.walk(path):
+    for root, dirs, files in os.walk(path):
+        if root == path and "modules" in dirs:
+            dirs.remove("modules")
         kept = {f.removesuffix(".keep") for f in files if f.endswith(".keep")}
         for f in files:
             if f.split(".", 1)[0] not in kept:

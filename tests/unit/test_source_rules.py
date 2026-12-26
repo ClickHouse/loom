@@ -109,6 +109,8 @@ def test_each_kind_parses_into_its_keys() -> None:
         ("recording", "participant", {"email": "a@b.c", "speaker_name": "Ana"}, "", "value"),
         ("recording", "participant", {"email": "not-an-email"}, "", "value"),
         ("recording", "meeting", {"meeting_id": "12345"}, "", "meeting_id"),
+        # Digits of another script, which a recording config refuses too.
+        ("recording", "meeting", {"meeting_id": "\u0661" * 10}, "", "meeting_id"),
         (
             "recording",
             "occurrence",
@@ -446,8 +448,8 @@ def test_a_stored_item_reads_its_topic_and_participants_from_the_turn_map_header
 
 def test_each_rule_row_is_its_tables_columns() -> None:
     """FINAL serves a rule's newest row whole: a column a builder leaves out lands its
-    DEFAULT over the stored value (the added row, the removed row, and a note rewrite's
-    row, which carries the version it is written at)."""
+    DEFAULT over the stored value (the added row, the removed row, a profile row, and a
+    note rewrite's row, which carries the version it is written at)."""
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import source_rules as store
     from tests.unit.schema_ddl import column_names
@@ -460,9 +462,24 @@ def test_each_rule_row_is_its_tables_columns() -> None:
         src, "r_1", "title_contains", created_by="ana", created_at=NOW, actor="ana", version=2
     )
     rewritten = {**store._stored("o", "n", {**added, "created_at": NOW}), "version": 3}
+    profile = store.profile_row(
+        src,
+        "profile",
+        "p_profile",
+        {"link_edges": True},
+        created_by="ana",
+        created_at=NOW,
+        version=4,
+    )
     schema = set(column_names("knowledge_source_rules", materialized=False))
-    for row in (added, removed, rewritten):
+    for row in (added, removed, rewritten, profile):
         assert set(row) == schema, set(row) ^ schema
+    assert (removed["state"], removed["removed_by"], removed["value"]) == ("removed", "ana", "{}")
+    assert (profile["state"], profile["match_keys"], profile["value"]) == (
+        "active",
+        [],
+        '{"link_edges": true}',
+    )
 
 
 # ---- field rules ----

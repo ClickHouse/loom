@@ -31,7 +31,7 @@ class Store:
         self.mutations_running = 0  # reads of system.mutations still answering one
 
     async def purge_decisions(self, org: str, keys: list[Any], **kw: Any) -> int:
-        assert kw == {"cause": "erasure", "pass_id": "e1", "vectors": "now"}
+        assert kw == {"cause": "erasure", "pass_id": "e1", "vectors": "now", "saga": "e1"}
         self.calls.append(list(keys))
         for k in keys:
             self.left[k] -= 1

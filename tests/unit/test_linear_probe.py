@@ -23,6 +23,7 @@ OTHER = "7e3f9c10-8a2b-4d5e-b6f7-0123456789ab"
 CONFIG = {"project_ids": [PROJECT, OTHER]}
 KEY = "lin_api_unit-test-key"
 SECRET_TEXT = "Roadmap for the private launch"
+DOC_A, DOC_B, DOC_C = (f"5c1d2e3f-4a5b-4c6d-8e7f-00000000000{n}" for n in (1, 2, 3))
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
@@ -48,11 +49,13 @@ def _tracker(request: httpx.Request) -> httpx.Response:
     if project == PROJECT:
         return _page(
             [
-                {"id": "a", "title": "Older", "updatedAt": "2026-01-01T00:00:00.000Z"},
-                {"id": "b", "title": "Newer", "updatedAt": "2026-02-01T00:00:00.000Z"},
+                {"id": DOC_A, "title": "Older", "updatedAt": "2026-01-01T00:00:00.000Z"},
+                {"id": DOC_B, "title": "Newer", "updatedAt": "2026-02-01T00:00:00.000Z"},
+                # Not an id the tracker hands out: never counted, sampled or fetched.
+                {"id": "a", "title": "Not a tracker id", "updatedAt": "2026-03-01T00:00:00.000Z"},
             ]
         )
-    return _page([{"id": "c", "title": "Other", "updatedAt": "2026-01-15T00:00:00.000Z"}], True)
+    return _page([{"id": DOC_C, "title": "Other", "updatedAt": "2026-01-15T00:00:00.000Z"}], True)
 
 
 def _probe() -> source_probes.Probe:
@@ -128,6 +131,48 @@ def test_a_key_that_cannot_be_a_header_is_refused_without_a_call(
             )
         )
     assert seen == []
+
+
+APP = '{"client_id": "app-client-id", "client_secret": "app-client-secret"}'
+
+
+def _app(scope: str) -> Any:
+    """The tracker, behind a token endpoint that grants `scope`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            token = {"access_token": "app-token", "expires_in": 2_591_999, "scope": scope}
+            return httpx.Response(200, json=token)
+        return _tracker(request)
+
+    return handler
+
+
+def _probe_app() -> source_probes.Probe:
+    items = items_from_config("linear", CONFIG)
+    return asyncio.run(source_probes.probe("linear", CONFIG, APP, items=items))
+
+
+def test_the_probe_mints_an_app_s_token_once_for_every_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _install(monkeypatch, _app("read"))
+    assert _probe_app().documents == 3
+    minted = [r for r in seen if r.url.path == "/oauth/token"]
+    read = [r for r in seen if r.url.path == "/graphql"]
+    # The projects' pages are read at once, and join one mint.
+    assert len(minted) == 1 and len(read) == 2
+    assert {r.headers["authorization"] for r in read} == {"Bearer app-token"}
+
+
+def test_the_probe_refuses_an_app_s_token_that_grants_more_than_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _install(monkeypatch, _app("read write"))
+    with pytest.raises(source_probes.CredentialRefused) as e:
+        _probe_app()
+    assert "not_read_only" in str(e.value) and "app-client-secret" not in str(e.value)
+    assert [r.url.path for r in seen] == ["/oauth/token"]
 
 
 def test_a_document_id_that_is_not_the_tracker_s_is_never_sent(

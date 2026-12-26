@@ -239,16 +239,19 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "next_due_at": "",
         "paused_until": "",
         "reader_stats": {},
+        "dropped_elements": {},
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
         "unconverted": 0,
         "unconverted_reasons": {},
+        "failed_reasons": {},
         "too_large": 0,
         "comments_cut": 0,
         "comments_unread": 0,
         "secrets_masked": 0,
         "secrets_held": 0,
+        "held_now": 0,
         "documents_refused": 0,
         "skipped": 0,
         "error": "",
@@ -266,6 +269,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "slack_old_reply_edits_reflected_at": "",
         "revoked_since": "",
         "revoked_purge_at": "",
+        "repositories": [],
     }
 
     wrong = {"org": org, "namespace": ns, "name": name, "confirm": "x"}
@@ -400,6 +404,78 @@ def test_add_reads_a_recording_config_before_its_probe(control_plane_url: str) -
     assert out.json()["detail"]["code"] == "CREDENTIAL_REFUSED"
 
 
+def test_a_recording_add_that_reads_people_answers_the_notice_first(
+    control_plane_url: str,
+) -> None:
+    """A recording add read by scope without the statement is refused with the notice
+    before the store is asked, and a recording option sent in `kind_options` is refused by
+    the transport; neither stores the source."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {"provider": "zoom", "scope": "users", "users": ["ada@example.com"]},
+        "credential": "{}",
+    }
+    out = _post(control_plane_url, "knowledge.source.add", body)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "notice_required")
+    assert detail["notice"].startswith("Meetings recorded or transcribed in the meeting store")
+    assert "ada@example.com" not in detail["notice"]
+    optioned = {**body, "kind_options": {"users": ["ada@example.com"]}}
+    out = _post(control_plane_url, "knowledge.source.add", optioned)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert [error["loc"] for error in detail["errors"]] == [["kind_options", "users"]]
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
+@pytest.fixture(scope="module")
+def mirrored_off_url() -> Iterator[str]:
+    """A server of its own with mirrored sources off, from its environment as
+    `self_service_off_url` has its setting. Auth is off by name: these requests carry no
+    token, and a deployment without sign-in cannot serve a mirrored source either."""
+    env = {"LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
+    with loom_server("ksrc-mirrored-off", env) as url:
+        yield url
+
+
+def test_a_recording_add_for_attendees_alone_needs_mirrored_sources(
+    mirrored_off_url: str,
+) -> None:
+    """A recording add whose copies only each meeting's attendees read is refused before
+    the store is asked, as a dry run and as an add, and stores nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {
+            "provider": "zoom",
+            "scope": "users",
+            "users": ["ada@example.com"],
+            "audience": "participants",
+            "participants_notified": True,
+        },
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(mirrored_off_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
+    listed = _post(mirrored_off_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
 # A token of the bot-token form: every Slack case below is refused before Slack is asked.
 _SLACK_TOKEN = "xoxb-1234567890-0987654321-abcdefghij"
 
@@ -524,6 +600,51 @@ def test_a_follow_item_with_a_pattern_out_of_bounds_is_refused_before_slack_is_a
     assert out.status_code == 422 and "one follow item per source" in out.text, out.text
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
     assert listed.json()["sources"] == []
+
+
+def _github_add(org: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": "notes",
+        "name": "issues",
+        "kind": "github",
+        "items": [{"type": "repository", "owner": "acme", "name": "api"}],
+        "credential": "not an app credential",
+        **kw,
+    }
+
+
+def test_a_github_add_is_refused_before_github_is_asked(control_plane_url: str) -> None:
+    """A repository item that names no repository, and a credential that is not a GitHub
+    App's, are refused with nothing stored; the refusal never echoes the credential."""
+    org = unique_org("kgithub")
+    bad_item = _github_add(org, items=[{"type": "repository", "id": "acme"}])
+    out = _post(control_plane_url, "knowledge.source.add", bad_item)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "BAD_CONFIG"
+    assert "owner and name of a GitHub repository" in detail["message"]
+    out = _post(control_plane_url, "knowledge.source.add", _github_add(org))
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
+    assert "not an app credential" not in out.text
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.json()["sources"] == []
+
+
+def test_mcp_refuses_the_private_repositories_attestation(control_plane_url: str) -> None:
+    org = unique_org("kgithub")
+    update = {
+        "org": org,
+        "namespace": "notes",
+        "name": "issues",
+        "kind_options": {"private_repositories_attested": True},
+    }
+    refused = _loom_op(control_plane_url, org, "knowledge.source.update", update)
+    assert refused["code"] == "OP_NOT_ON_MCP"
+    assert refused["fields"] == ["private_repositories_attested"]
+    assert "--private-repositories-attested" in refused["instead"]
 
 
 def test_a_confirmation_names_a_source_and_at_most_100_channels(control_plane_url: str) -> None:
@@ -710,8 +831,6 @@ def test_a_name_whose_kept_sync_documents_are_live_is_refused(
 def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
     control_plane_url: str, ch_client: Any, repository: Any
 ) -> None:
-    from server.erasure.domain.person_hash import person_hash
-
     org, ns = repository.org, repository.ns
     name = repository.name()
     seed_source(ch_client, org, ns, name)
@@ -756,7 +875,8 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 
     subject = wait_until(audited, description="the removal's audit row")
     assert (subject["reason"], subject["documents_pending"]) == ("legal", 0)
-    assert subject["requester_person_sha256"] == person_hash(org, "email", "dpo@example.com")
+    # The address only as a hash keyed by the root secret (`removal_audit.requester_hmac`).
+    assert set(subject["requester"]) == {"hmac"} and len(subject["requester"]["hmac"]) == 64
     assert "example.com" not in json.dumps(subject)
     # Only the source's own copies go; a caller's tagged document is not the source's.
     assert _live(ch_client, org, ns, [synced, own]) == [own]
@@ -1126,7 +1246,7 @@ async def test_five_pages_under_a_document_bound_of_two(
     client = _drive_of(files)
     monkeypatch.setattr(gdrive, "access_token", _token)
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     named = {"org": org, "namespace": ns, "name": name}
 
     def shown() -> tuple[dict[str, Any], list[str]]:

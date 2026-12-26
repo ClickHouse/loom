@@ -7,6 +7,7 @@ column the terms read.
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -14,9 +15,12 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
+from server.auth.fanout import AudienceCut
 from server.core import errors
+from server.core.ch_params import FIELD_BYTES
 from server.core.errors import DateRangeEmptyError
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -27,14 +31,16 @@ from server.knowledge.app import knowledge_search, source_search
 from server.knowledge.app.search import (
     HybridSearchQuery,
     _common_where,
+    filtered,
     hybrid_search,
     keys_search,
     lexical_search,
 )
-from server.knowledge.domain.date_range import DateRange, date_range
+from server.knowledge.domain.date_range import DateRange, created_kinds, date_range
 from server.knowledge.store import source_candidates
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -54,10 +60,14 @@ def _chunk(
     source_date: str | None = None,
     written: str = "now()",
     tags: tuple[str, ...] = (),
+    created: str | None = None,
+    kind: str | None = None,
 ) -> str:
-    """One embedded chunk of `uri`, its document dated `source_date` by its source (an
-    ISO 8601 text, as a write stores it) and written at `written` (SQL)."""
-    metadata = "{}" if source_date is None else f'{{"source_modified_at": "{source_date}"}}'
+    """One embedded chunk of `uri`, its document dated `source_date` and created `created`
+    by its source (ISO 8601 texts, as a write stores them), of source kind `kind`, and
+    written at `written` (SQL)."""
+    fields = {"source_modified_at": source_date, "source_created_at": created, "source_kind": kind}
+    metadata = json.dumps({key: value for key, value in fields.items() if value is not None})
     listed = "[" + ", ".join(f"'{t}'" for t in tags) + "]"
     return (
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
@@ -69,7 +79,9 @@ def _chunk(
 
 
 def _setup(*chunks: str) -> list[str]:
-    return ["SET enable_quantized_codec = 1", ddl("chunks"), ddl("chunk_supersessions"), *chunks]
+    """The chunks and the copy rows a search ranks them by."""
+    tables = [ddl("chunks"), ddl("chunk_ivf"), ddl("chunk_supersessions")]
+    return ["SET enable_quantized_codec = 1", *tables, *chunks, COPIED_CHUNKS]
 
 
 def _q(**overrides: Any) -> HybridSearchQuery:
@@ -224,7 +236,9 @@ class _Recorder:
 class _TiedLexicalLeg(_Recorder):
     """Answers the ranking of the lexical leg with a full window of one score, so the
     leg sends its three statements: the ranking, the one that orders the tie group and
-    the row read."""
+    the row read, beside which it reads the page's distances from their copy rows. The
+    vector leg's count finds no chunk, so its ranking reads the copy rows of the chunk
+    keys it selects."""
 
     async def query_all(
         self,
@@ -233,6 +247,8 @@ class _TiedLexicalLeg(_Recorder):
         settings: dict[str, Any] | None = None,
     ) -> list[Any]:
         await super().query_all(sql, params, settings)
+        if sql.startswith("SELECT count() AS n"):
+            return [{"n": 0}]
         key = {"namespace": "ns", "source_uri": "kb://a", "doc_version": 1}
         if "lexical_bits" in sql:
             return [
@@ -247,11 +263,13 @@ class _TiedLexicalLeg(_Recorder):
 async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The vector and exact-key statements of the ordinary pass, the three of its
-    lexical leg (the ranking, the statement that orders a tie group and the row read),
-    and the three the pass over a mirrored source's copies opens, each carry the two
-    date terms, the every-tag term and the excluded-tag term: fails when one statement
-    lacks a term, so that leg would rank or return documents outside the filter."""
+    """The vector leg's count and ranking and the exact-key statement of the ordinary
+    pass, the three of its lexical leg (the ranking, the statement that orders a tie
+    group and the row read), and the three the pass over a mirrored source's copies
+    opens, each carry the two date terms, the every-tag term and the excluded-tag term:
+    fails when one statement lacks a term, so that leg would rank or return documents
+    outside the filter. The read of the lexical page's distances from their copy rows
+    takes the keys the ranking selected under the filters."""
     q = _q(
         tags=["billing", "open"],
         tags_every=True,
@@ -265,7 +283,13 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
     ch = _TiedLexicalLeg()
     for search in (hybrid_search, lexical_search, keys_search):
         await search(q, ch=ch)
-    lexical_leg = [sql for sql, _bound in ch.statements[1:4]]
+    [distances] = [
+        (sql, bound)
+        for sql, bound in ch.statements
+        if sql.startswith("SELECT") and "FROM loom.chunk_ivf WHERE" in sql and "{keys:" in sql
+    ]
+    filtered = [statement for statement in ch.statements if statement != distances]
+    lexical_leg = [sql for sql, _bound in filtered[2:5]]
     assert "lexical_bits" in lexical_leg[0] and "{bits:UInt64}" in lexical_leg[1]
     assert "{keys:Array(Tuple(" in lexical_leg[2]
 
@@ -287,6 +311,7 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),
@@ -299,8 +324,8 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
     assert len({sql for sql, _bound in opened}) == 3
     assert all(bound["nss"] == [MIRROR] for _sql, bound in opened)
 
-    statements = [*ch.statements, *opened]
-    assert len(statements) == 8
+    statements = [*filtered, *opened]
+    assert len(statements) == 9
     for sql, bound in statements:
         assert "dated_at >= {dated_since:DateTime}" in sql
         assert "dated_at <= {dated_until:DateTime}" in sql
@@ -310,6 +335,22 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
         assert (bound["dated_since"], bound["dated_until"]) == (SINCE, UNTIL)
         assert bound["tags"] == ["billing", "open"]
         assert bound["exclude_tags"] == ["wip"]
+
+
+def test_a_date_range_reads_the_created_date_of_the_kinds_dated_by_it() -> None:
+    """Each bound compares the arm, bound by parameter with no kind named in the text, and
+    `since` first passes the column the arm can only narrow."""
+    where, params = asyncio.run(_common_where(_q(dated=RANGE, created_kinds=("recording",))))
+    dated = [term for term in where if "dated_since" in term or "dated_until" in term]
+    assert dated[0] == "dated_at >= {dated_since:DateTime}" and len(dated) == 3
+    assert all("source_kind') IN {created_kinds:Array(String)}" in term for term in dated[1:])
+    assert all("source_created_at" in term and "dated_at)" in term for term in dated[1:])
+    assert not any("'recording'" in term for term in where)
+    assert params["created_kinds"] == ["recording"]
+    # Without a range the kinds bind nothing: no term reads a date.
+    where, params = asyncio.run(_common_where(_q(created_kinds=("recording",))))
+    assert not any("created_kinds" in term for term in where)
+    assert "created_kinds" not in params
 
 
 def test_a_search_without_the_filters_carries_none_of_their_terms() -> None:
@@ -322,6 +363,155 @@ def test_a_search_without_the_filters_carries_none_of_their_terms() -> None:
     where, params = asyncio.run(_common_where(_q(exclude_tags=["wip"])))
     assert "NOT hasAny(tags, {exclude_tags:Array(String)})" in where
     assert params["exclude_tags"] == ["wip"] and "tags" not in params
+
+
+def test_a_source_filter_and_a_creation_range_are_terms_of_every_leg() -> None:
+    """The sources a filter selected are one term: an any-tag test over their tags, which
+    the bloom index reads, then each tag bound to the namespace it marks documents in,
+    beside the request's own tag term; and each creation bound passes a document with no
+    creation time, which the render counts after the access check: fails when the source
+    term replaces the tag term, or a bound drops an undated document before it is
+    counted."""
+    homes = (("mirror-1", "source-id:s1"), ("team", "source:team-wiki"))
+    where, params = asyncio.run(
+        _common_where(_q(tags=["billing"], source_homes=homes, created=RANGE))
+    )
+    assert (
+        "hasAny(tags, {src_tags:Array(String)}) AND hasAny(arrayMap(t -> (namespace, t), "
+        "tags), {src_homes:Array(Tuple(String, String))})"
+    ) in where
+    assert "hasAny(tags, {tags:Array(String)})" in where
+    assert params["src_tags"] == ["source-id:s1", "source:team-wiki"]
+    assert params["src_homes"] == list(homes)
+    created = [term for term in where if "created_" in term]
+    assert len(created) == 2
+    assert all(term.startswith("(parseDateTime64BestEffortOrNull(") for term in created)
+    assert all(" IS NULL OR " in term for term in created)
+    assert ">= {created_since:DateTime}" in created[0]
+    assert "<= {created_until:DateTime}" in created[1]
+    assert (params["created_since"], params["created_until"]) == (SINCE, UNTIL)
+    assert filtered(_q(source_homes=(("team", "source:team-wiki"),)))
+    assert filtered(_q(created=DateRange(SINCE, None)))
+    where, params = asyncio.run(_common_where(_q(created=DateRange(None, UNTIL))))
+    assert [term for term in where if "created_" in term] == [created[1]]
+    assert "created_since" not in params and "src_homes" not in params
+
+
+def test_a_source_filter_binds_any_number_of_sources_in_parameters_that_each_fit() -> None:
+    """5,000 selected sources, one in each namespace a caller reads, are past the
+    server's default field limit of 128 KiB as one parameter. Fails when the source term
+    binds its tags or homes whole, binds one other than once, or names a parameter it
+    does not bind."""
+    homes = tuple((f"team-{i:05d}-{'x' * 24}", f"source:wiki-{i:05d}") for i in range(5000))
+    assert len(format_bind_value(list(homes)).encode()) > 128 * 1024
+    where, params = asyncio.run(_common_where(_q(source_homes=homes)))
+    [term] = [w for w in where if "src_homes" in w]
+    for name, column in (("src_tags", "tags"), ("src_homes", "arrayMap(")):
+        bound = {k: v for k, v in params.items() if k == name or k.startswith(f"{name}_")}
+        assert len(bound) > 1
+        assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
+        assert all(f"hasAny({column}" in term and f"{{{k}:Array(" in term for k in bound)
+        values = [v for value in bound.values() for v in value]
+        assert values == (sorted(t for _, t in homes) if name == "src_tags" else list(homes))
+
+
+@needs_clickhouse
+def test_a_creation_range_keeps_the_documents_created_inside_it() -> None:
+    """A document created inside the range is found, one created outside it is not, and
+    one that records no creation time passes the statement: fails when the bound reads
+    the wrong key or drops the document with no creation time before the render."""
+    found = _found(
+        _q(created=RANGE),
+        _chunk("inside", created=_iso(SINCE + timedelta(days=1))),
+        _chunk("outside", created=_iso(SINCE - timedelta(days=1)), source_date=_iso(SINCE)),
+        _chunk("no-creation-time"),
+        _chunk("not-a-time", created="soon"),
+    )
+    assert found == {"inside", "no-creation-time", "not-a-time"}
+
+
+def _dated_by_kind() -> tuple[str, ...]:
+    """A meeting copy that started an hour before SINCE and was finished an hour after it, a
+    meeting copy with no start, finished an hour after, and a page created an hour before
+    and changed an hour after."""
+    before, after = _iso(SINCE - timedelta(hours=1)), _iso(SINCE + timedelta(hours=1))
+    return (
+        _chunk("meeting", kind="recording", created=before, source_date=after),
+        _chunk("meeting-no-start", kind="recording", source_date=after),
+        _chunk("page", kind="gdrive", created=before, source_date=after),
+    )
+
+
+@needs_clickhouse
+def test_an_unset_date_bounds_a_meeting_by_its_start_and_the_rest_by_their_change() -> None:
+    """With the kinds an unset date resolves, the meeting copy falls on the far side of
+    each bound by its start, while the copy with no start and the page are judged by their
+    change; `modified` resolves none, so every row is judged by its change."""
+    rows = _dated_by_kind()
+    kinds = ("recording",)
+    since, until = DateRange(since=SINCE), DateRange(until=SINCE)
+    assert _found(_q(dated=since, created_kinds=kinds), *rows) == {"meeting-no-start", "page"}
+    assert _found(_q(dated=until, created_kinds=kinds), *rows) == {"meeting"}
+    assert _found(_q(dated=since), *rows) == {"meeting", "meeting-no-start", "page"}
+    assert _found(_q(dated=until), *rows) == set()
+
+
+def test_a_cursor_holds_to_the_sources_kinds_and_date_it_was_cut_for() -> None:
+    """A cursor of a search that names sources, kinds or a date digests them, an unset
+    date with a bound digests the kinds it compares by creation, and one of a search that
+    sends none digests as a build without the fields: fails when a later page reads past a
+    position cut for another selection, or every cursor of a plain search stops holding."""
+    base = {"org": "o", "namespace": "ns", "query": "deploy", "order": "recent"}
+
+    def digest(**fields: Any) -> str:
+        return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, **fields))
+
+    plain = digest()
+    assert digest(sources=[], kinds=[]) == plain
+    since = "2026-11-01T00:00:00Z"
+    assert (
+        len(
+            {
+                plain,
+                digest(sources=["team-wiki"]),
+                digest(sources=["runbooks"]),
+                digest(kinds=["web"]),
+                digest(date="created"),
+                digest(date="modified"),
+                digest(since=since),
+                digest(since=since, date="modified"),
+            }
+        )
+        == 8
+    )
+
+
+def test_a_cursor_holds_to_the_short_words_a_search_by_date_matched() -> None:
+    """A search by date whose words are all shorter than three bytes matches them, so its
+    cursor digests them: fails when `UI`, `QA` and the listing with no word share one
+    digest, so a cursor cut for one reads on the other, or when a query with a longer
+    word stops digesting as the lexical leg's words, which cursors already issued hold."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+
+    base = {"org": "o", "namespace": "ns", "order": "recent", "contains": "x-ab-12"}
+
+    def digest(query: str) -> str:
+        return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, query=query))
+
+    assert len({digest("UI"), digest("QA"), digest("")}) == 3
+    worded = KnowledgeSearchInput(**base, query="UI deploy notes")
+    assert knowledge_search.query_words(worded) == knowledge_bm25.tokenize(worded.query)
+
+
+def test_an_unset_date_compares_a_meeting_by_its_start_and_the_rest_by_their_change() -> None:
+    """With a bound and no date, the dated arm reads the creation of the kinds dated by it,
+    bound by parameter, and the change of every other document; `modified` keeps the
+    change alone, and no kind name is in the statement's text."""
+    base = {"org": "o", "namespace": "ns", "query": "deploy", "since": "2026-11-01T00:00:00Z"}
+    unset = created_kinds(KnowledgeSearchInput(**base))
+    assert unset == ("recording",)
+    assert created_kinds(KnowledgeSearchInput(**base, date="modified")) == ()
+    assert created_kinds(KnowledgeSearchInput(**base | {"since": None})) == ()
 
 
 async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_their_legs(
@@ -353,7 +543,14 @@ async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_
     monkeypatch.setattr(search_legs, "collect", collect)
     embedder: Any = SimpleNamespace(model_name=MODEL)
     run = knowledge_search._namespaces_search(
-        asked, embedder, [0.1] * 3, 0, knowledge_search._Dropped()
+        asked,
+        embedder,
+        [0.1] * 3,
+        0,
+        knowledge_search._Dropped(),
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     with pytest.raises(_Seen):
         await run(["ns"])

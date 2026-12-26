@@ -130,6 +130,35 @@ async def test_keeping_the_local_embedder_and_changing_the_llm_rebuilds_nothing(
 
 
 @pytest.mark.asyncio
+async def test_saved_settings_that_do_not_open_refuse_a_save_naming_the_sealing_root(
+    dependencies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal names the signing root, which opens no stored value, or none
+    of the ways that open the saved settings."""
+    monkeypatch.setattr(activation.settings, "sealing_kms_key", "")
+    monkeypatch.setattr(
+        activation,
+        "configurations",
+        AsyncMock(
+            return_value=[
+                {"config_id": uuid4(), "state": "active", "version": 123, "envelope": "old"}
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        activation, "open_configuration", Mock(side_effect=ValueError("secret detail"))
+    )
+    with pytest.raises(HTTPException) as error:
+        await activation.save_configuration(setup_input(expected_version="123"))
+    assert error.value.status_code == 409
+    detail = str(error.value.detail)
+    assert "as LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in detail
+    assert "run `loom secrets reseal` on the release that saved them" in detail
+    assert "signing" not in detail and "secret detail" not in detail
+    activation.write_configuration.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_revision_changed_during_validation_cannot_be_saved(
     dependencies, monkeypatch: pytest.MonkeyPatch
 ) -> None:

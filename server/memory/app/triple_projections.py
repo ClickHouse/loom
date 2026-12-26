@@ -1,18 +1,21 @@
-"""The triples a point write states, and their reconcile when a revision, an Undo or a
-follow changes what a row holds."""
+"""The triples and entity types a point write states, and the triples' reconcile when a
+revision, an Undo or a follow changes what a row holds."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
+from server.identity.app import namespace_ontology
+from server.identity.app.namespace_ontology import relation_map_or_identity
+from server.identity.domain.ontology_notes import named_set
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
 from server.memory.app import entity_resolution, graph_holders
 from server.memory.app.projection_errors import (
@@ -35,11 +38,19 @@ from server.memory.app.projections import (
     open_triples_among,
     reopen_triples,
     repair_intervals,
+    restated_types,
     triple_row_link,
     write_entity_triples,
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import triples_follow_rows as tfr
+from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.graph_quality import is_single_valued_relation
+from server.memory.store import entity_type_rows
+from server.observability import degradations
+
+if TYPE_CHECKING:
+    from server.identity.domain.relation_map import RelationMap
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +92,79 @@ async def project_stated_relations(
             org=row["org"], namespace=row["namespace"], agent=row["agent"], user_id=row["user_id"]
         )
         await reconcile_row_facts(scope, [str(row["memory_id"])], reopen=False, op=op, ch=ch)
+
+
+async def project_stated_types(
+    row: Mapping[str, Any],
+    types: Mapping[str, str] | None,
+    relations: Sequence[Sequence[str]],
+    *,
+    sent: Iterable[str] = (),
+    revised: bool,
+    also_named: Iterable[str] = (),
+    keep_from: str | None,
+    typed_at: datetime | None = None,
+    op: str,
+    ch: Any,
+) -> None:
+    """Write the types a point write states as type rows of `row`, stamped past the row's
+    latest typing (`typed_after`): another replica's clock may run ahead. Over a key that
+    held a row (`revised`) a map also clears what it leaves out (`restated_types`), since
+    the row keeps its id and an earlier typing of its value votes again; with no map, a
+    revision of the value hashed `keep_from` keeps that value's typing of the entities the
+    row still names. Fail-open with no replay record (`entity_types_unwritten`)."""
+    if (types is None and keep_from is None) or not graph_holders.states_graph_facts(row):
+        return
+    try:
+        latest: datetime | None = None
+        if types is None:
+            named = named_set(public_entities(row.get("entities")), relations)
+            stated, latest = await _kept_types(row, str(keep_from), named, ch=ch)
+        elif revised:
+            value = (str(row["memory_id"]), str(row["content_sha256"]))
+            entities = [*public_entities(row.get("entities")), *public_entities(also_named)]
+            typed = await entity_type_rows.typed_names(
+                ch,
+                org=row["org"],
+                namespace=row["namespace"],
+                values={value},
+                names={*types, *named_set(entities, relations)},
+            )
+            stated = restated_types(types, sent, typed.named.get(value, set()))
+            latest = typed.latest.get(value[0])
+        else:  # a new key's id: no type row names it yet
+            stated = dict(types)
+        if stated:
+            at = entity_type_rows.typed_after(latest, typed_at or row["updated_at"])
+            await entity_type_rows.insert_rows(
+                ch, entity_type_rows.type_rows(row, stated, typed_at=at)
+            )
+    except Exception as e:  # noqa: BLE001 — a projection; the write stands
+        degradations.partial(op, "entity_types_unwritten", e)
+        log.warning("%s: entity types not written: %s", op, error_summary(e))
+
+
+async def _kept_types(
+    row: Mapping[str, Any], previous: str, names: Collection[str], *, ch: Any
+) -> tuple[dict[str, str], datetime | None]:
+    """The typing the value hashed `previous` of `row`'s memory row gave each of `names`,
+    of the types the namespace accepts, and the latest typing of those names in the row
+    (`entity_type_rows.typing_of`). None while the namespace accepts no entity type or its
+    vocabulary is unread: a revision that sent no types then has nothing to carry over."""
+    if not names:
+        return {}, None
+    snapshot = await namespace_ontology.snapshot_or_none(row["org"], row["namespace"])
+    if snapshot is None:
+        return {}, None
+    return await entity_type_rows.typing_of(
+        ch,
+        org=row["org"],
+        namespace=row["namespace"],
+        memory_id=str(row["memory_id"]),
+        content_sha256=previous,
+        names=names,
+        accepted=tuple(snapshot.types.accepted),
+    )
 
 
 async def _holds_its_value(row: Mapping[str, Any], *, ch: Any) -> bool:
@@ -266,19 +350,17 @@ async def after_the_close(
     ch: Any,
 ) -> None:
     """End the edges of the `gone` facts and keep one value current for each
-    single-valued relation they touch, from one read of the triples.
+    single-valued relation they touch, under every form of its verb (`_single_valued`),
+    from one read of the triples.
 
     gone: the facts the rows revised or retired no longer keep, closed now or before
         (a replay finds the close already landed and still checks).
     held: the facts the caller found a live row still holds."""
-    from server.identity.app.namespace_ontology import load_relation_cardinality
-    from server.memory.domain.graph_quality import is_single_valued_relation
-
     if not gone:
         return
     names = sorted({e for s, _r, o in gone for e in (s, o)})
-    declared = await load_relation_cardinality(input.org, input.namespace)
-    single = sorted({(s, r) for s, r, _o in gone if is_single_valued_relation(r, declared)})
+    rmap = await relation_map_or_identity(input.org, input.namespace)
+    single = _single_valued(gone, rmap)
     # On the fly: the closes just made are mutations that may still be pending.
     rows = await ch.query_all(
         """
@@ -289,13 +371,31 @@ async def after_the_close(
                OR (subject, relation) IN {single:Array(Tuple(String, String))})
         SETTINGS select_sequential_consistency = 1, apply_mutations_on_fly = 1
         """,
-        params={"org": input.org, "ns": input.namespace, "names": names, "single": single},
+        params={"org": input.org, "ns": input.namespace, "names": names, "single": sorted(single)},
     )
     between = [r for r in rows if r["subject"] in names and r["object"] in names]
     await _close_dropped_edges(input, gone, held, between, ch=ch)
     await _keep_one_current(
-        input, [r for r in rows if (r["subject"], r["relation"]) in single], ch=ch, held=held
+        input,
+        [r for r in rows if (r["subject"], r["relation"]) in single],
+        ch=ch,
+        same_verb=rmap.fold_for_write,
+        held=held,
     )
+
+
+def _single_valued(facts: Iterable[tfr.Triple], rmap: RelationMap) -> set[tuple[str, str]]:
+    """The (subject, stored relation) pairs of the single-valued relations of `facts`,
+    each under every form of its verb (`RelationMap.alias_forms`): a value stored under
+    an alias's form before the alias was registered is closed by the verb's next value
+    under its own form, so settling the relation reads both."""
+    declared = rmap.cardinality()
+    return {
+        (subject, form)
+        for subject, relation in {(s, r) for s, r, _o in facts}
+        if is_single_valued_relation(relation, declared)
+        for form in rmap.alias_forms(relation)
+    }
 
 
 async def _close_dropped_edges(
@@ -345,21 +445,19 @@ async def _standing(
 async def settle_single_valued(input: Any, ids: list[str], *, repair: bool, ch: Any) -> None:
     """Keep one value current for each single-valued relation the rows `ids` link, after
     a write that changed whether they hold their facts: a delete, a rejection, a row
-    made 'high', an expiry pass, a rollback. A relation whose current value no live row
-    holds any longer gets back the newest value a live row still holds
-    (`_keep_one_current`). `repair`: the rows may hold their facts again, so the values
-    they hold first go through the interval repair, as a write of them does: a value
-    stated again while they held none closes when theirs starts. A row with no link
-    costs one read of an empty key range."""
-    from server.identity.app.namespace_ontology import load_relation_cardinality
-    from server.memory.domain.graph_quality import is_single_valued_relation
+    made 'high', an expiry pass, a rollback. A relation, under every form of its verb
+    (`_single_valued`), whose current value no live row holds any longer gets back the
+    newest value a live row still holds (`_keep_one_current`). `repair`: the rows may
+    hold their facts again, so the values they hold first go through the interval
+    repair, as a write of them does: a value stated again while they held none closes
+    when theirs starts. A row with no link costs one read of an empty key range."""
     from server.memory.store import graph_settle
 
     linked = await graph_settle.linked_facts(input.org, input.namespace, ids, ch=ch)
     if not linked:
         return
-    declared = await load_relation_cardinality(input.org, input.namespace)
-    single = sorted({(s, r) for s, r, _o in linked if is_single_valued_relation(r, declared)})
+    rmap = await relation_map_or_identity(input.org, input.namespace)
+    single = sorted(_single_valued(linked, rmap))
     if not single:
         return
     rows = await graph_settle.relation_rows(input.org, input.namespace, single, ch=ch)
@@ -367,7 +465,7 @@ async def settle_single_valued(input: Any, ids: list[str], *, repair: bool, ch: 
     if repair and await _repair_held_again(input, frozenset(linked), rows, stands, ch=ch):
         # Its closes are queued: read them applied.
         rows = await graph_settle.relation_rows(input.org, input.namespace, single, ch=ch)
-    await _keep_one_current(input, rows, ch=ch, stands=stands)
+    await _keep_one_current(input, rows, ch=ch, same_verb=rmap.fold_for_write, stands=stands)
 
 
 async def _repair_held_again(
@@ -398,20 +496,22 @@ async def _keep_one_current(
     rows: list[Mapping[str, Any]],
     *,
     ch: Any,
+    same_verb: Callable[[str], str],
     stands: frozenset[tfr.Triple] | None = None,
     held: frozenset[tfr.Triple] = frozenset(),
 ) -> None:
     """One value of a single-valued relation stays current, never neither. A value is
     current only while a live row holds it (`stands`, read here when not given, except
     for the facts the caller found `held`): a deleted row's value stays open and counts
-    for nothing. For each relation of `rows` (the stored triples of the relations a
-    close or a retirement touched) with no such value valid now, the newest value a live
-    row still holds is stated again from the relation's last close, as an Undo states
-    it, edge included: London undone over Paris, then revised away, gives Paris back
-    from then on. It goes through the Undo's `reopen_held_facts` with the rows holding
-    it, so a row revised meanwhile is left to its revision. The interval repair of what
-    it states leaves out the open values no live row holds, which would close it as it
-    starts."""
+    for nothing. A relation is a subject and a verb: values stored under two forms of
+    one verb (`same_verb`, `RelationMap.fold_for_write`) are its values alike. For each
+    relation of `rows` (the stored triples of the relations a close or a retirement
+    touched) with no such value valid now, the newest value a live row still holds is
+    stated again from the relation's last close, as an Undo states it, edge included:
+    London undone over Paris, then revised away, gives Paris back from then on. It goes
+    through the Undo's `reopen_held_facts` with the rows holding it, so a row revised
+    meanwhile is left to its revision. The interval repair of what it states leaves out
+    the open values no live row holds, which would close it as it starts."""
     from server.memory.app import graph_undo
     from server.memory.domain.graph_quality import observation_key
 
@@ -419,11 +519,14 @@ async def _keep_one_current(
     if stands is None:
         stands = await _standing(input, rows, ch=ch, held=held)
 
+    def relation(r: Mapping[str, Any]) -> tuple[str, str]:
+        return (r["subject"], same_verb(r["relation"]))
+
     # When each relation's open values start ("moving to Berlin on Dec 1").
     open_starts: dict[tuple[str, str], list[Any]] = {}
     for r in rows:
         if r["valid_to"] is None and _fact(r) in stands:
-            open_starts.setdefault((r["subject"], r["relation"]), []).append(r["valid_from"])
+            open_starts.setdefault(relation(r), []).append(r["valid_from"])
 
     def valid_now(r: Mapping[str, Any]) -> bool:
         started = r["valid_from"] is None or r["valid_from"] <= now
@@ -434,16 +537,12 @@ async def _keep_one_current(
             return True
         # A close gave it a later end (`invalid_at` set): it holds on only while an open
         # value starts by then to take over, and not once that value is gone too.
-        starts = open_starts.get((r["subject"], r["relation"]), [])
+        starts = open_starts.get(relation(r), [])
         return any(start is None or start <= ends for start in starts)
 
-    current = {(r["subject"], r["relation"]) for r in rows if valid_now(r)}
+    current = {relation(r) for r in rows if valid_now(r)}
     # A value still open starts later ("moving on Dec 1"): it is not stated again.
-    closed = [
-        r
-        for r in rows
-        if (r["subject"], r["relation"]) not in current and r["valid_to"] is not None
-    ]
+    closed = [r for r in rows if relation(r) not in current and r["valid_to"] is not None]
     if not closed:
         return
     found = await graph_holders.live_holders(
@@ -459,7 +558,7 @@ async def _keep_one_current(
         closed, key=lambda r: observation_key(r["valid_from"], r["seen_at"], r["object"])
     ):
         if (r["subject"], r["relation"], r["object"]) in holders:
-            newest[(r["subject"], r["relation"])] = r
+            newest[relation(r)] = r
     # A value that ended on its own stays ended; a close stamps `invalid_at`.
     back = sorted(
         (r["subject"], r["relation"], r["object"], str(r["invalid_at"]), str(r["seen_at"]))
@@ -470,11 +569,9 @@ async def _keep_one_current(
         return
     # Stated as of the relations' last close, which a replay reads back as it is: every
     # attempt dates its edge and triple markers alike.
-    restated = {(s, r) for s, r, *_ in back}
+    restated = {(s, same_verb(r)) for s, r, *_ in back}
     restored_at = max(
-        r["invalid_at"]
-        for r in rows
-        if (r["subject"], r["relation"]) in restated and r["invalid_at"] is not None
+        r["invalid_at"] for r in rows if relation(r) in restated and r["invalid_at"] is not None
     )
     # Named by the closes it answers, so a replay finds the markers an attempt wrote.
     # The row's own seen_at (microseconds) too: a marker closed again in the second of
@@ -654,8 +751,9 @@ async def _close_planned(input: Any, plan: tfr.FollowPlan, now: datetime, *, ch:
                 namespace=input.namespace,
                 # The resolver and the projection repair run with no auth context.
                 actor=writer_actor("process:loom"),
-                # The closed fact's text is memory content: its hash and length.
-                subject={"closed": _audit.digest(f"{s} {r} {o}")},
+                # The closed fact's text is memory content, short enough that a hash of
+                # it confirms a guess: its length alone.
+                subject={"closed": {"chars": len(f"{s} {r} {o}")}},
             )
     except Exception as e:  # noqa: BLE001 — the closes are in; the trail is best effort
         log.debug("triples follow rows: audit skipped: %s", error_summary(e))

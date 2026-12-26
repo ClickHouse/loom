@@ -209,35 +209,56 @@ def scope_session_state_keys(facts: list[ExtractedFact]) -> list[ExtractedFact]:
     return out
 
 
+# The subjects a relation key names `user`, as the triple writer stores them.
+_FIRST_PERSON_PRONOUNS = frozenset({"i", "me", "myself"})
+
+
 def relation_canonical_key(
     fact: ExtractedFact, declared: Mapping[str, str] | None = None
 ) -> str | None:
     """`<subject>_<relation>` when the fact carries exactly one
     typed relation, that relation holds one value at a time
     (`is_single_valued_relation`, seed list or the namespace's declaration)
-    and its subject is one of the fact's entities. None otherwise — a
+    and its subject is one of the fact's entities or opens its value. None otherwise — a
     multi-valued relation (`friend_of`) under one key would make
     supersession retire real facts, and two relations leave the attribute
     ambiguous."""
-    from server.memory.domain.graph_quality import is_single_valued_relation
+    from server.memory.domain.graph_quality import (
+        SELF_SUBJECT,
+        canonical_entity_text,
+        is_single_valued_relation,
+        lemma_relation,
+    )
+    from server.memory.domain.search_text import verb_phrase
 
     rels = [r for r in (fact.relations or []) if isinstance(r, (list, tuple)) and len(r) == 3]
     if len(rels) != 1:
         return None
-    subject, verb, obj = (str(x or "").strip().lower() for x in rels[0])
+    raw_subject, verb, obj = (str(x or "").strip().lower() for x in rels[0])
+    # The subject as the triple writer stores it, to find it among the entities.
+    subject = canonical_entity_text(raw_subject)
     if not subject or not verb or not obj:
         return None
-    if not is_single_valued_relation(verb, declared):
+    # The check reads the form the writer stores: the verb stemmed once.
+    if not is_single_valued_relation(lemma_relation(verb), declared):
         return None
-    ents = {str(e or "").strip().lower() for e in (fact.entities or [])}
-    if subject not in ents and not fact.value.lower().lstrip('"').startswith(subject):
+    ents = {canonical_entity_text(str(e or "")) for e in (fact.entities or [])}
+    # A subject the entities miss counts when the value opens with it as a whole word,
+    # as written (`The company is ...`, `O'Brien ...`) or as stored: the letter `i` does
+    # not name `I` in `In 2020 ...`.
+    if subject not in ents and not re.match(
+        rf"(?:{re.escape(raw_subject)}|{re.escape(subject)})(?!\w)",
+        fact.value.lower().lstrip('"'),
+    ):
         return None
-    # The key spells the relation as the model wrote it (not its stem), so it
-    # matches the key a model writes for the same attribute when another
-    # version of the fact carries no relation.
-    phrases = list(fact.relation_phrases or [])
-    readable = phrases[0].strip().lower() if len(phrases) == len(fact.relations or []) else ""
-    key = _sanitize_key(f"{subject}_{readable or verb}")
+    # The key spells the subject and the relation as the model wrote them (not the
+    # verb's stem), so it matches the key a model writes for the same attribute when
+    # another version of the fact carries no relation. A first-person pronoun keys
+    # `user`, as the triple stores it: the parser keeps an `I` subject, and no triple
+    # names `i`. Another first-person form (`the customer`) keys as written, so its
+    # fact does not take the key of the user's own.
+    key_subject = SELF_SUBJECT if raw_subject in _FIRST_PERSON_PRONOUNS else raw_subject
+    key = _sanitize_key(f"{key_subject}_{verb_phrase(verb)}")
     return key or None
 
 
@@ -325,7 +346,7 @@ def attribute_of_value(value: str) -> str:
 
 
 def strip_value_suffix(key: str, value: str) -> str:
-    """`thomas_arne_birthplace_bengaluru` → `thomas_arne_birthplace` when the
+    """`eli_marsh_birthplace_bengaluru` → `eli_marsh_birthplace` when the
     key's last token is a proper noun the VALUE states: the
     extractor minted a new key for an updated value instead of re-using the
     attribute's key, so the old and new rows both stayed live and the store
@@ -355,7 +376,7 @@ def strip_value_suffixes(facts: list[ExtractedFact]) -> list[ExtractedFact]:
 
 
 def strip_variant_suffixes(facts: list[ExtractedFact]) -> list[ExtractedFact]:
-    """`andy_warhol_death_location_alternate` → `andy_warhol_death_location`:
+    """`lise_ambry_death_location_alternate` → `lise_ambry_death_location`:
     the extractor was avoiding the key it had already used
     for the attribute; the store keeps every version under one key. Pure."""
     from server.memory.app.key_supersession import strip_variant_suffix

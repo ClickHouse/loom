@@ -5,6 +5,7 @@
     "query": {
       "channel": "C0ACME0001",
       "oldest": "1000000000.000000",
+      "include_all_metadata": "true",
       "latest": "1767776400.000300",
       "limit": "1"
     }

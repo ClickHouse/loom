@@ -409,8 +409,6 @@ async def test_signal_for(
     include_smells: bool = True,
     resolved_from: str = "",
 ) -> TrackerTestSignalOutput:
-    from server.tracker.store.source import checks_source_label
-
     name = test_name.strip()
     days = int(window_days or 0) or max(1, int(settings.tracker_test_signal_window_days))
     # hour-truncated so every call in the hour shares the cached statements
@@ -506,7 +504,7 @@ async def test_signal_for(
         infra=infra,
         churn=churn,
         thresholds=th.as_dict(),
-        source=checks_source_label(org, namespace),
+        source=await src.checks_source(),
         timings_ms=timings,
         rollup=rollup,
         streak=streak,

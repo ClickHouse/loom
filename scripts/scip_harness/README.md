@@ -73,14 +73,61 @@ pass fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is
 killed by a signal (exit above 128: a heap abort, a SIGKILL), or when every
 member failed.
 
+## Call sites
+
+For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala, the compiler
+binds the target and the syntax tree identifies the invocation and its owner.
+The converter checks the exact token and walks only the callee of a call.
+Passing a function to a registration, taking a method reference or using a
+function as a receiver creates no call to it. A nested callable without a
+compiler identity keeps its calls out of the enclosing function. For a
+wrapped arrow function the compiler must place the enclosing range on
+the callback itself before its body can contribute calls to the binding.
+
+Each explicit invocation contributes a half-open UTF-8 byte range to the
+edge's `site_ranges`. Two calls on one line keep two ranges. Duplicate
+occurrences of one binding at one position count once. Conflicting target
+symbols at one call token produce no edge. Direct recursion keeps its edge.
+
+The source comes from the checkout at `--commit` or the document's embedded
+text. When both are present they must match exactly. A mismatch or a file
+over the 4 MiB parser limit skips that document. A file with both a callable
+definition and references to bind needs source with usable line breaks.
+If the source is missing or cannot be aligned, the converter skips the file.
+The server keeps its rows and marks it stale. Files without a binding to
+check can still supply symbols and relationships.
+
+An explicit `--source-root ''` disables checkout reads. For a file the
+converter can still map, missing embedded text then leaves only symbols
+and relationships. Applying that file removes any calls it held.
+JavaScript and TypeScript workspace definitions still need a package
+mapping. The converter skips unmapped definitions and affected callers.
+The delta's
+`stats` count documents without source, unmapped reference occurrences and
+conflicting bindings as `documents_without_source`, `unmapped_references` and
+`binding_conflicts`. These counts describe the converter's inputs. They
+cannot measure references the compiler omitted.
+
+Typed ranges take precedence over packed ranges for both the occurrence
+and its enclosing range. The converter preserves CRLF and converts UTF-8,
+UTF-16 or UTF-32 column units before checking containment. With no explicit
+encoding it counts bytes for Go and UTF-16 units for Python and JS/TS.
+For JVM builds with unspecified encoding it uses ASCII lines only. A build
+can read the source in an encoding other than UTF-8.
+
 ## Requirements
+
+Install the converter's dependencies with `uv sync --locked --extra scip`
+from the repository root and set `PYTHON=$PWD/.venv/bin/python`. Each lane
+loads only its own tree-sitter grammar.
+
+The C++ harness also needs the following.
 
 - a ClickHouse checkout that `cmake -G Ninja` can configure (the harness
   only configures — no build)
 - `scip-clang` release binary on PATH (or `SCIP_CLANG=/path`); budget
   ~2–4 GB RAM per parallel job
-- `git`, `python3` with `pip install 'protobuf>=7.35.1' httpx`
-  (harness-only deps — deliberately NOT loom server deps)
+- `git`
 - a loom WRITER token for the code namespace in `LOOM_API_KEY`
 
 ## Per-merge delta
@@ -105,6 +152,27 @@ LOOM_API_KEY=... scripts/scip_harness/run_delta.sh ~/ClickHouse --full "" https:
 Hours on a 16-core/64 GB box; uploads in ≤8 MB parts; `code_scip_apply`
 drains them at its own pace. Progress: `loom code stats` or
 `POST /v1/code.scip_status {"batch_id": ...}`.
+
+## C++ caller ownership
+
+With the matching source, the converter parses each file with function references
+once. It matches the compiler's definitions to declarators and accepts a caller
+only inside that function's body or constructor initializers. A global initializer
+after a function, an unnamed lambda and a direct address of a function contribute
+no call from that function. The compiler still supplies the target and overload.
+A function reference can still describe an implicit call. The filter recognizes
+common uses of function values and does not resolve every indirect call.
+
+A factory call keeps the compiler's constructor name and overload signature.
+A class named `Widget` can declare a constructor spelled `Widget<T>`. The type
+argument can itself have template arguments. The converter uses the factory
+token to locate its enclosing function.
+
+The converter uses byte columns when scip-clang leaves the encoding unset.
+An unalignable file or one over the 4 MiB parser limit follows the failed-document
+policy. Without source the converter uses compiler spans, then definition order.
+That estimate can assign a global initializer to the preceding function.
+Supply the matching checkout and reconvert affected files to correct existing edges.
 
 ## Constructor calls through factories
 
@@ -135,9 +203,13 @@ once per `go.mod` directory (or the `MODULES_FILE` list a merge touched, NUL-sep
 so a module directory ending in a newline survives) and converts each through the same
 `scip_to_delta.py`. scip-go's symbols
 (`scip-go gomod <module> <version> <pkg>/<Name>#|().`) parse through the
-generic descriptor grammar, no scheme branch: `<module>/<pkg>::<Name>`
-functions, `class` structs, `calls` / `inherits` / `overrides` edges. The
-parser tier (lang_go) folds with them by path, bare name and line.
+generic descriptor grammar, with the package path of a repository module
+named as the fast tier's lane names it (`lang_go.go_scope`): the package's
+directory dotted, then its clause (`lib.proto.proto::Block::Rows`), and the
+top level `/` for a package at the top (`/.clickhouse::Open`). A dependency's
+symbol keeps `<module>/<pkg>::<Name>`. They give functions, `class` structs,
+and `calls` / `inherits` / `overrides` edges. The parser tier (lang_go) folds
+with them by path, bare name and line.
 
 A single-module repository is the case of one `go.mod` at the root: that
 module's directory is `.`, its path prefix is empty, and in `DELTA_OUT_DIR`
@@ -170,6 +242,10 @@ by `LOOM_CODE_REPOS_JSON` for the CLI runs the pass once from the worktree.
 python3 scripts/scip_harness/scip_to_delta.py \
     --index index.scip --commit $sha --dry-run delta.json
 ```
+
+`python -m loom scip-upload` of the Python SDK runs this converter over a whole index and
+sends the delta, or sends a delta file these scripts wrote with `DELTA_OUT`
+([feed the compiler tier from your build host](../../docs/guides/feed-the-compiler-tier.md)).
 
 ## Failure model
 
@@ -231,18 +307,24 @@ What the converter makes of a scip-typescript symbol
   `package.json` files (`--source-root`), so the qualified name is the
   tree-sitter tier's module-scoped name
   (`packages.shared.src.server.repositories.scores::getScoreById`) and
-  reads merge the tiers by qualified name;
+  reads merge the tiers by qualified name. A missing workspace mapping
+  skips the defining document and callers that need that definition.
+  External references alone do not require a workspace mapping.
 - `Name#` is a class / interface / type alias / enum (the keyword on the
   definition's line decides), `f().` a function or method, `x.` a
   const — or a function when its definition has a body span (a const-bound
   arrow); `Class#`<constructor>`().` is `Class::constructor`; parameters,
   type parameters, object-type members (`x0:`), externals and locals are
   skipped;
-- a reference to a function is a `calls` edge from the innermost enclosing
-  definition (spans only — never the nearest-preceding fallback scip-clang
-  needs); a reference to a type is a `uses_type` edge; `is_implementation`
+- an invocation inside a named body gives a `calls` edge. Type references
+  and `typeof` type queries give `uses_type` edges. The `is_implementation`
   relationships are `inherits` (types, interfaces included) / `overrides`
   (methods);
+- a `x.` term defined in the index without a body span needs a source line
+  to identify its kind. The converter uses checkout or embedded text.
+  If neither is usable, it skips the definition's file and any selected
+  caller whose edge needs that kind, even when the definition is outside
+  the update window.
 - a reference to a `x.` term whose definition the index does not hold (a delta
   that indexed one member, the term in another) is read as a function only
   by the store: the converter lists the edge in the file's `held_edges`, apart
@@ -436,7 +518,7 @@ unreadable pin skips it with its reason, and so does owning no Scala source outs
 meta-build). Without `sbt` on the harness's `PATH` the harness passes `--missing sbt` to
 `jvm_roots.py roots`, and every sbt root is skipped with
 `sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR`. A Scala document's
-qualified name is its path's dotted scope (`root.` before an undotted one) and the
+qualified name is its path's dotted scope (`/.` before an undotted one) and the
 descriptor chain joined by `.`, without the `<File>$package` object Scala 3 wraps
 top-level definitions in, as the fast tier's Scala lane names it;
 `tests/fixtures/scip_jvm/sbt2` and `sbt3` are a Scala 2 and a Scala 3 build.
@@ -453,7 +535,7 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   `java-mod.src.main.java.example.App::App.main`), so the tiers fold by
   qualified name;
 - a Kotlin document's names are the fast tier's Kotlin lane spelling: the
-  path's `dotted_scope` (`root.` in front of an undotted scope, as for Scala),
+  path's `dotted_scope` (`/.` in front of an undotted scope, as for Scala),
   then the chain joined with `::`
   (`app/src/main/kotlin/com/acme/Item.kt`'s `price` is
   `app.src.main.kotlin.com.acme.Item::Item::price`). The facade of the
@@ -482,50 +564,11 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   `private val` that each file of a package declares, which scip-java names
   under the package, or one name in two subprojects of a Gradle build without
   a `group`) is in neither map: it gets no row and no edge in any file;
-- a reference to a function is a `calls` edge from the nearest preceding
-  callable by line and column only inside that callable's body as the source
-  bounds it (the Scala converter writes no enclosing range, and scip-java's
-  typed enclosing ranges are not read: spans bind a call by line alone, so two
-  methods on one line would share a call): the body ends at
-  a `;` or `}` after the definition on its line, and at the first later
-  non-blank line indented no deeper than the definition's line (a closing
-  `}`, the next statement of a class or object body, a `static {` block).
-  A definition after a `{`, `}` or `;` on its line, as in
-  `object Main { def helper() = 1`, has the rest of that line as its body:
-  the line's indentation is the enclosing block's. The fallback emits no
-  edge in any of these cases:
-  - another definition lies between the callable and the reference (a
-    field initializer);
-  - the callable shares its position with another definition (an implicit
-    constructor at its class's name);
-  - the converter has no source for the document;
-  - the document carries enclosing ranges and the reference lies outside
-    every span;
-  - the document holds a line end other than LF and CRLF that Python's
-    `splitlines` or a producer honours, so its line numbers can differ from
-    the producer's: a lone CR, which scalameta before 4.9 does not count; FF
-    and SU, which Scala 3 counts; VT, U+001C to U+001E, U+0085, U+2028,
-    U+2029;
-  - the document holds any other C0 control but tab (NUL from a UTF-16 or
-    UTF-32 source, ESC from an ISO-2022-JP one: encodings that do not read
-    an ASCII line one character a byte);
-  - the callable's definition line holds a character other than ASCII. The
-    producer counts that line's columns in UTF-16 units of the text its
-    compiler decoded in the declared encoding (`project.build.sourceEncoding`
-    or a plugin's `-encoding`), which need not be the UTF-8 the converter
-    reads; only an ASCII line reads the same in every ASCII-compatible
-    encoding.
-
-  Every doubt loses the edge rather than guessing one; targets the pass
-  index defines nowhere (the JDK, a dependency) emit no edge. Two common
-  layouts lose every such edge: Allman braces put a method's `{` on its own
-  line at the method's indent, and scalafmt's default dangling `)` puts a
-  multi-line signature's `): T = {` at the def's indent, so in both the next
-  line ends the body before any statement.
-
-scip-java writes each occurrence's range in SCIP's typed form
-(`single_line_range` or `multi_line_range`), which the converter reads as the
-range in a document whose first occurrence has no untyped range.
+- the converter checks [call sites](#call-sites) against the method or
+  function body. A field initializer, an implicit constructor at a class
+  name and a method reference such as `this::run` give no call. If a JVM
+  document supplies enclosing ranges, the owner needs one covering the
+  call. A target the index never defines gives no edge.
 
 ```bash
 # scip-java: the image's /opt/loom-jvm/bin/scip-java (on a host,
@@ -633,9 +676,9 @@ source of every document to bound its call edges, under `--source-root`, else
 the index's `project_root`: the directory at `--commit` that the index's
 document paths are relative to. For one module's scip-java index converted
 with `--path-prefix`, that is the module directory; for an index
-`semanticdb_to_scip.py --prefix` merged, the repository checkout. A document
-whose source the root does not hold carries no call edges, and the converter
-prints one warning with their count and the root it read.
+`semanticdb_to_scip.py --prefix` merged, the repository checkout. The converter
+warns with the count of documents missing source and the root it read. A
+document that needs that source to bind references is skipped.
 The path lists are NUL-separated, as every harness's are (`git_paths`).
 
 A root whose build fails (scip-java or Maven nonzero, or no index) does not stop the

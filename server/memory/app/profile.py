@@ -147,6 +147,21 @@ async def write_folded_section(
     )
 
 
+def _section_read(input: ProfileAppendInput | ProfileReplaceInput) -> MemoryGetInput:
+    """The read of the section a rewrite starts from. `fields` leaves out the reads whose
+    answer only a reader is served; every column of the row is still set."""
+    return MemoryGetInput(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+        run_id=input.run_id,
+        memory_key=input.label,
+        fields=["value", "content_sha256"],
+    )
+
+
 async def handle_profile_append(input: ProfileAppendInput) -> ProfileMutationOutput:
     """Atomic append: read the current value + sha, concat, set with
     if_match_sha256, retry on conflict. Preserves the existing
@@ -155,15 +170,7 @@ async def handle_profile_append(input: ProfileAppendInput) -> ProfileMutationOut
 
     from server.memory.app.handlers import handle_memory_get
 
-    get_input = MemoryGetInput(
-        org=input.org,
-        namespace=input.namespace,
-        agent=input.agent,
-        user_id=input.user_id,
-        session_id=input.session_id,
-        run_id=input.run_id,
-        memory_key=input.label,
-    )
+    get_input = _section_read(input)
 
     last_err: Exception | None = None
     for _ in range(settings.memory_profile_cas_max_retries):
@@ -239,15 +246,7 @@ async def handle_profile_replace(input: ProfileReplaceInput) -> ProfileMutationO
 
     from server.memory.app.handlers import handle_memory_get
 
-    get_input = MemoryGetInput(
-        org=input.org,
-        namespace=input.namespace,
-        agent=input.agent,
-        user_id=input.user_id,
-        session_id=input.session_id,
-        run_id=input.run_id,
-        memory_key=input.label,
-    )
+    get_input = _section_read(input)
 
     last_err: Exception | None = None
     for _ in range(settings.memory_profile_cas_max_retries):
@@ -361,9 +360,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     )
     user_clause, params = profile_user_clause(rf.scope, rf.user_id, rf.session_id)
     params["org"] = input.org
-    # The heads take the whole label condition after FINAL; the keys holding a profile
-    # version are found by the namespace's names alone.
-    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
+    label = await label_scope.scope(input.org, [input.namespace])
     agent_clause = ""
     if input.scope != "namespace":
         agent_clause = "AND agent = {agent:String}"
@@ -377,17 +374,18 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
             SELECT memory_key, agent, value, char_limit, updated_at
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND {names}
+              AND {label_scope.namespaces_sql(label, params)}
               {agent_clause}
               {user_clause}
               -- FINAL collapses only the keys holding a profile version, found without
               -- FINAL (whose exact mode widens the memory_type index to every key range
-              -- a kept granule overlaps); every head served below is one of them.
+              -- a kept granule overlaps), by the namespace names alone; every head served
+              -- below is one of them.
               AND (agent, user_id, session_id, memory_key) IN (
                   SELECT agent, user_id, session_id, memory_key
                   FROM loom.memory
                   WHERE org = {{org:String}}
-                    AND {key}
+                    AND {label_scope.key_sql(label, params)}
                     {agent_clause}
                     {user_clause}
                     AND memory_type = 'profile'

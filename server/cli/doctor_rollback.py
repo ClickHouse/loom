@@ -1,63 +1,174 @@
 """`loom doctor --rollback-to <schema version>`: whether a rollback to the build at that
 schema version is safe while labelled state or bot writers exist.
 
-Below the release that writes labels (`label_scope.LABEL_MIGRATION`) a build stores a
-bot's write without the label its reads call for, so the check refuses while a bot wrote
+Below the release that reads a working-memory block under its namespace's derived shadow
+(`label_scope.LABELLED_BLOCKS_MIGRATION`) a build reads a block under its namespace alone,
+so the check refuses while a block is stored in a shadow, and names the blocks. Below the
+release that writes labels (`label_scope.WRITE_LABELS_MIGRATION`) a build stores a bot's
+write without the label its reads call for, so the check also refuses while a bot wrote
 within the quiet period, and names every registered writer bot with the commands that
 pause and restore it. Below the release that reads them
 (`label_scope.LABEL_READER_MIGRATION`) a build would serve labelled rows to every reader of
 the target, so it also refuses while a shadow row, a row with removal entries or a
-namespace default label exists. Every line reads ClickHouse alone, with the deployment's
-credentials, and needs no running server (docs/operations/upgrades.md).
+namespace default label exists. Below the release whose derived rows carry removals
+(`label_scope.DERIVED_LABEL_MIGRATION`) a build reads those rows with no label condition,
+so the check refuses while a thread title, a link, a facet or a derivation record carries
+removals. Below the release that checks a label's per-item entries
+(`label_scope.PER_ITEM_LABEL_MIGRATION`) a build would serve a row whose label carries
+items to every reader its other entries admit, so the check refuses while a shadow row's
+label set carries items, and under the Postgres memory authority while any label set
+carries items. Below the release that records per-item reads
+(`label_scope.PER_ITEM_MIGRATION`) a build's document purge leaves the item reads of a
+purged document, and under the Postgres memory authority its erasures and retention sweep
+leave every item read, so the check warns while any exists; that build also refuses the
+tokens of a bot that keeps contexts apart, so the check names each such bot with the
+command that restores it. Every line reads with the deployment's credentials: ClickHouse,
+and the registered bots, the working-memory blocks, the thread heads, the label sets and
+the item reads from Postgres under the Postgres authority, which holds them there. It
+needs no running server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import json
+import shlex
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
-from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query
-from server.core import instances, naming
-from server.core.ch import sequential_reads
-from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION, LABELLED_TABLES
+from server.auth.machines import TOKEN_TTL
+from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query, _doctor_pg_read
+from server.core import instances, naming, pg, set_ids
+from server.core.ch import decision_reads, sequential_reads
+from server.core.label_scope import (
+    CARRYING_DERIVED,
+    DERIVED_LABEL_MIGRATION,
+    LABEL_READER_MIGRATION,
+    LABELLED_BLOCKS_MIGRATION,
+    LABELLED_TABLES,
+    PER_ITEM_LABEL_MIGRATION,
+    PER_ITEM_MIGRATION,
+    WRITE_LABELS_MIGRATION,
+)
+from server.knowledge.domain.item_links import ENDS_TABLE
+from server.memory.domain.trust import subject_of
 from server.settings import settings
 
 Line = tuple[str, str, str]
 Query = Callable[[str, dict[str, Any]], list[dict[str, Any]]]
+Bots = Callable[[], list[dict[str, Any]]]
 
 # Names a line prints before it says how many more there are.
 NAMES_SHOWN = 20
+# The flags' help and the upgrade guide state these defaults.
+QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
+WINDOW_S = 86_400  # not a setting: `--writers-window-s` sets each run's value
+# Rows a statement reads; `total` counts them all. A writer read takes the newest first, so
+# a writer inside the quiet period is always read and no refusal depends on this bound: a
+# count past it says "at least".
+_READ_MAX = 100  # not a setting: one statement's bound; the lines name NAMES_SHOWN at most
 
-# Active registered bots that hold writer or admin on a namespace.
-_REGISTERED_WRITERS = """
-SELECT org, name, ns_roles, companion_writer, declares_derivation
+# The `loom bot create` options a registry row's columns restore, each with the value the
+# command takes when it is left out: (column, option, default). A row stores the default
+# of `acting_for` as ''.
+_CREATE_OPTIONS: tuple[tuple[str, str, str | int], ...] = (
+    ("issuer", "--issuer", ""),
+    ("audience", "--audience", ""),
+    ("jwks_uri", "--jwks-uri", ""),
+    ("max_token_s", "--max-token-age", 3600),
+    ("agent_claim", "--agent-claim", ""),
+    ("max_agents", "--max-agents", 1000),
+    ("max_access_token_s", "--max-access-token-ttl", TOKEN_TTL),
+    ("acting_for", "--acting-for", "attribution"),
+    ("delegation", "--delegation", ""),
+    ("companion_writer", "--companion-writer", ""),
+)
+# The registry columns `_recreate` prints a bot's settings from: never its key.
+_SETTINGS = ", ".join(
+    [
+        *(column for column, _option, _default in _CREATE_OPTIONS),
+        "claims",
+        "redirect_uris",
+        "reads_as",
+        "audience_groups",
+        "require_audience",
+        "isolates_contexts",
+    ]
+)
+# What `_recreate`'s command needs beside it for a bot that signs in with a key.
+_KEY_FILE = " plus `--public-key` and its public key file"
+
+# Active registered bots that can write: a platform admin, or one that holds writer or
+# admin on a namespace and is neither read-only (every role held at viewer) nor
+# grants-only (refused every call but a grant change). `total` counts every one past the
+# limit.
+_REGISTERED_WRITERS = f"""
+SELECT org, name, ns_roles, platform_admin, declares_derivation, {_SETTINGS},
+       public_keys != '' AS has_key, count() OVER () AS total
 FROM loom.machine_identities FINAL
-WHERE active = 1 AND arrayExists(r -> r.2 IN ('writer', 'admin'), ns_roles)
+WHERE active = 1 AND read_only = 0 AND grants_only = 0
+  AND (platform_admin = 1 OR arrayExists(r -> r.2 IN ('writer', 'admin'), ns_roles))
 ORDER BY org, name
-LIMIT 100"""
+LIMIT {_READ_MAX}"""
 
-# Writers under the bot rule, from the request ledger.
-_LEDGER_WRITERS = """
-SELECT org, subject AS writer, toUnixTimestamp64Milli(max(ts)) AS last_ms
+# The same bots where the Postgres authority holds them; `ns_roles` is a JSON array of
+# [namespace, role] pairs and `claims` a JSON object.
+_REGISTERED_WRITERS_PG = f"""
+SELECT org, name, ns_roles, platform_admin, declares_derivation, {_SETTINGS},
+       public_keys <> '' AS has_key, count(*) OVER () AS total
+FROM loom.machine_identities
+WHERE active AND NOT read_only AND NOT grants_only AND (platform_admin OR EXISTS (
+    SELECT 1 FROM jsonb_array_elements(ns_roles) r WHERE r->>1 IN ('writer', 'admin')))
+ORDER BY org, name
+LIMIT {_READ_MAX}"""
+
+# Active registered bots that keep contexts apart, a flag their tokens carry, with what
+# `_recreate` restores. `total` counts every one past the limit.
+_ISOLATING_BOTS = f"""
+SELECT org, name, ns_roles, platform_admin, declares_derivation, {_SETTINGS},
+       public_keys != '' AS has_key, count() OVER () AS total
+FROM loom.machine_identities FINAL
+WHERE active = 1 AND isolates_contexts = 1
+ORDER BY org, name
+LIMIT {_READ_MAX}"""
+# The same, in the Postgres twin.
+_PG_ISOLATING_BOTS = f"""
+SELECT org, name, ns_roles, platform_admin, declares_derivation, {_SETTINGS},
+       public_keys <> '' AS has_key, count(*) OVER () AS total
+FROM loom.machine_identities
+WHERE active AND isolates_contexts
+ORDER BY org, name
+LIMIT {_READ_MAX}"""
+
+# Writers under the bot rule, from the request ledger. Each writer's age is ClickHouse's
+# own reading of its clock, so a skewed operator clock never makes a writer read as quiet.
+_LEDGER_WRITERS = f"""
+SELECT org, subject AS writer,
+       toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(max(ts)) AS age_ms
 FROM loom.agent_events
-WHERE ts >= now64(3) - toIntervalSecond({window:UInt32})
+WHERE ts >= now64(3) - toIntervalSecond({{window:UInt32}})
   AND success AND args['writer_rule'] = 'bot'
 GROUP BY org, subject
-ORDER BY last_ms DESC
-LIMIT 100"""
+ORDER BY age_ms
+LIMIT {_READ_MAX}"""
 
 # Writers under the bot rule, from the audit rows of the writes that compute a label,
-# which the ledger's private-namespace rule never drops. Grouped by the `actor` column:
-# the alias is `writer`.
-_AUDIT_WRITERS = """
-SELECT org, actor AS writer, toUnixTimestamp64Milli(max(ts)) AS last_ms
+# which the ledger's private-namespace rule never drops: a point write's, a bulk write's
+# (its own, and one per entry written alone), a source upload's or batch's and a copy's.
+# Grouped by the `actor` column, the writer's subject with its kind's prefix
+# (`trust.actor_for`): the alias is `writer`.
+_AUDIT_WRITERS = f"""
+SELECT org, actor AS writer,
+       toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(max(ts)) AS age_ms
 FROM loom.audit_log
-WHERE event_type IN ('memory.set', 'knowledge.upsert', 'memory.copy_to', 'memory.cross_promote')
-  AND ts >= now64(3) - toIntervalSecond({window:UInt32})
+WHERE event_type IN ('memory.set', 'memory.bulk_set', 'memory.import', 'knowledge.upsert',
+                     'knowledge.bulk_add', 'knowledge.source.worker.put',
+                     'knowledge.source.worker.put_batch', 'memory.copy_to',
+                     'memory.cross_promote')
+  AND ts >= now64(3) - toIntervalSecond({{window:UInt32}})
   AND JSONExtractString(subject, 'writer_rule') = 'bot'
 GROUP BY org, actor
-ORDER BY last_ms DESC
-LIMIT 100"""
+ORDER BY age_ms
+LIMIT {_READ_MAX}"""
 
 # The shadow rows and the rows with removal entries of one labelled table: row metadata
 # alone, never a content column.
@@ -69,26 +180,105 @@ FROM {table}"""
 _DEFAULT_LABELS = """
 SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)"""
 
+# The rows of one derived table whose newest version carries removals: row metadata alone.
+_DERIVED_STATE = """
+SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL"""
+# The derived tables the line counts: the link ends are the links again, by end, written by
+# their view, so each link is counted once, in `item_links`.
+_DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE}))
 
-def _names(names: Sequence[str]) -> str:
-    """`names` joined, at most NAMES_SHOWN of them, then how many more."""
+# The live working-memory blocks stored in a derived shadow, by identity alone, never their
+# content: each key's newest row under that name, unless a tombstone. `total` counts every
+# one past the limit.
+_SHADOW_BLOCKS = f"""
+SELECT org, namespace, agent, block_key, count() OVER () AS total
+FROM loom.working_memory FINAL
+WHERE endsWith(namespace, {{suffix:String}}) AND tombstoned_at IS NULL
+ORDER BY org, namespace, agent, block_key
+LIMIT {_READ_MAX}"""
+
+# The same blocks where the Postgres authority holds them, one row per live block.
+_SHADOW_BLOCKS_PG = f"""
+SELECT org, namespace, agent, block_key, count(*) OVER () AS total
+FROM loom.working_memory
+WHERE right(namespace, length($1)) = $1
+ORDER BY org, namespace, agent, block_key
+LIMIT {_READ_MAX}"""
+
+# The label sets that carry items. A label's items take part in its id, so the id alone
+# tells a row that carries them.
+_ITEM_LABEL_SETS = "SELECT DISTINCT label_set_id FROM loom.label_sets WHERE item_set_id != 0"
+# Whether a label set carries items, in the Postgres twin.
+_PG_ITEM_LABEL_SET = "SELECT 1 FROM loom.label_sets WHERE item_set_id != 0 LIMIT 1"
+
+# Whether a per-item read is held: each names a person who read and a document read.
+_ITEM_READS = "SELECT 1 FROM loom.run_reads WHERE kind = 'item' AND expires_at > now() LIMIT 1"
+# The same, in the Postgres twin.
+_PG_ITEM_READS = "SELECT 1 FROM loom.run_read_items LIMIT 1"
+
+# The shadow rows of one labelled table by label set: row metadata alone.
+_SHADOW_ROWS_BY_SET = """
+SELECT label_set_id, count() AS n
+FROM {table}
+WHERE endsWith(namespace, {suffix:String})
+GROUP BY label_set_id"""
+
+
+def _names(names: Sequence[str], total: int = 0) -> str:
+    """`names` joined, at most NAMES_SHOWN of them, then how many more of `total`, or of
+    `names` when they are more."""
     shown = ", ".join(names[:NAMES_SHOWN])
-    more = len(names) - NAMES_SHOWN
+    more = max(total, len(names)) - min(len(names), NAMES_SHOWN)
     return f"{shown} and {more} more" if more > 0 else shown
 
 
 def _recreate(bot: dict[str, Any]) -> str:
-    """The `loom bot create` command that restores `bot` after the roll-forward: its
-    namespace roles and the label flags its writes were stored under, as the registry
-    row holds them. The trust flags are its own (`loom bot list` prints them)."""
-    parts = [f"loom bot create --name {bot['name']} --org {bot['org']}"]
-    parts += [f"--namespace-role {ns}={role}" for ns, role in bot.get("ns_roles") or ()]
-    if bot.get("companion_writer"):
-        parts.append(f"--companion-writer {bot['companion_writer']}")
+    """The `loom bot create` command that restores `bot` after the roll-forward: every
+    setting its registry row holds away from the command's default, so the bot comes back
+    with the roles, CI trust, token limits, flags, identity labels and audience groups it
+    was made with, and the label flags its writes were stored under, and a replace over
+    its saved row drops none of them (`bot_flags.dropped`). Its public key is a file the
+    registry does not hold."""
+    q = shlex.quote
+    parts = ["loom bot create", f"--name {q(bot['name'])}", f"--org {q(bot['org'])}"]
+    parts += [f"--namespace-role {q(f'{ns}={role}')}" for ns, role in bot.get("ns_roles") or ()]
+    if bot.get("platform_admin"):
+        parts.append("--platform-admin")
+    for column, option, default in _CREATE_OPTIONS:
+        value = bot.get(column) or default
+        if str(value) != str(default):
+            parts.append(f"{option} {q(str(value))}")
+    parts += [f"--claim {q(f'{k}={v}')}" for k, v in sorted((bot.get("claims") or {}).items())]
+    parts += [f"--redirect-uri {q(uri)}" for uri in bot.get("redirect_uris") or ()]
+    parts += [f"--reads-as {q(label)}" for label in bot.get("reads_as") or ()]
+    parts += [f"--audience-groups {q(group)}" for group in bot.get("audience_groups") or ()]
+    if bot.get("require_audience"):
+        parts.append("--require-audience")
     if int(bot.get("declares_derivation") or 0):
         parts.append("--declares-derivation")
+    if int(bot.get("isolates_contexts") or 0):
+        parts.append("--isolates-contexts")
     parts.append("--replace")
     return " ".join(parts)
+
+
+def _registered_bots(query: Query) -> list[dict[str, Any]]:
+    """The registered bots that can write, from the store that holds the registry: Postgres
+    under the Postgres authority, whose ClickHouse table holds only the copy taken at its
+    upgrade, else ClickHouse."""
+    if not pg.enabled():
+        return query(_REGISTERED_WRITERS, {})
+    return _pg_bots(_doctor_pg_read(lambda conn: conn.fetch(_REGISTERED_WRITERS_PG)))
+
+
+def _pg_bots(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """Registry rows read from Postgres, their JSON columns decoded."""
+    out = [dict(r) for r in rows]
+    for bot in out:
+        for column in ("ns_roles", "claims"):
+            if isinstance(bot.get(column), str):  # a jsonb read without a codec
+                bot[column] = json.loads(bot[column])
+    return out
 
 
 def _target_line(target_schema: int) -> Line:
@@ -104,40 +294,60 @@ def _target_line(target_schema: int) -> Line:
         "rollback_target",
         PASS,
         f"rolling back to schema version {target_schema} from {current}; labels are read "
-        f"from migration {LABEL_READER_MIGRATION} and written from {LABEL_MIGRATION}",
+        f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}, "
+        f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, derived rows carry "
+        f"removals from {DERIVED_LABEL_MIGRATION}, a label's per-item entries are checked "
+        f"from {PER_ITEM_LABEL_MIGRATION}, and per-item reads are recorded from "
+        f"{PER_ITEM_MIGRATION}",
     )
 
 
-def _writers(query: Query, window_s: int) -> dict[tuple[str, str], int]:
-    """Each bot-rule writer seen within `window_s`, by (org, writer): its last write,
-    in milliseconds, from the ledger and the audit rows together."""
+def _writers(query: Query, window_s: int) -> tuple[dict[tuple[str, str], int], int | None]:
+    """Each bot-rule writer seen within `window_s`, by (org, subject): the age of its last
+    write in milliseconds, from the ledger and the audit rows together. The ledger names
+    the token's subject and an audit row its actor, the same subject prefixed by its kind,
+    so a writer seen in both is one writer. Second, when a read stopped at `_READ_MAX`
+    rows, the age of the oldest writer it read: it reads the newest first, so every writer
+    younger than that was read, and a count of older ones is a lower bound (None when
+    every read was whole)."""
     seen: dict[tuple[str, str], int] = {}
-    for sql in (_LEDGER_WRITERS, _AUDIT_WRITERS):
-        for row in query(sql, {"window": window_s}):
-            key = (str(row["org"]), str(row["writer"]))
-            seen[key] = max(seen.get(key, 0), int(row["last_ms"]))
-    return seen
+    cut_at: int | None = None
+    for sql, prefixed in ((_LEDGER_WRITERS, False), (_AUDIT_WRITERS, True)):
+        rows = query(sql, {"window": window_s})
+        for row in rows:
+            writer = str(row["writer"])
+            key = (str(row["org"]), (subject_of(writer) or writer) if prefixed else writer)
+            age = int(row["age_ms"])
+            seen[key] = min(seen.get(key, age), age)
+        if len(rows) >= _READ_MAX:
+            oldest = max(int(row["age_ms"]) for row in rows)
+            cut_at = oldest if cut_at is None else min(cut_at, oldest)
+    return seen, cut_at
 
 
-def _writer_lines(query: Query, *, quiet_s: int, window_s: int, now_ms: int) -> list[Line]:
+def _count(names: Sequence[str], cut: bool) -> str:
+    """How many `names` there are; at least that many when a read was `cut`."""
+    return f"at least {len(names)}" if cut else str(len(names))
+
+
+def _writer_lines(query: Query, *, quiet_s: int, window_s: int) -> list[Line]:
+    # Read back as far as the quiet period too, so a writer inside it is never missed.
+    window_s = max(window_s, quiet_s)
     try:
-        seen = _writers(query, window_s)
+        seen, cut_at = _writers(query, window_s)
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("rollback_bot_writers", FAIL, f"could not read the bot writers: {e}")]
-    recent = sorted(
-        (w for (_org, w), last in seen.items() if now_ms - last <= quiet_s * 1000),
-    )
-    earlier = sorted(
-        {w for (_org, w), last in seen.items() if now_ms - last > quiet_s * 1000} - set(recent)
-    )
+    quiet_ms = quiet_s * 1000
+    recent = sorted({w for (_org, w), age in seen.items() if age <= quiet_ms})
+    earlier = sorted({w for (_org, w), age in seen.items() if age > quiet_ms} - set(recent))
     if recent:
         out = [
             (
                 "rollback_bot_writers",
                 FAIL,
-                f"{len(recent)} bot writer(s) wrote in the last {quiet_s} seconds: "
-                f"{_names(recent)}. Stop each one's writing jobs, wait {quiet_s} seconds, "
-                "then run this check again.",
+                f"{_count(recent, cut_at is not None and cut_at <= quiet_ms)} bot writer(s) "
+                f"wrote in the last {quiet_s} seconds: {_names(recent)}. Stop each one's "
+                f"writing jobs, wait {quiet_s} seconds, then run this check again.",
             )
         ]
     else:
@@ -147,33 +357,39 @@ def _writer_lines(query: Query, *, quiet_s: int, window_s: int, now_ms: int) -> 
             (
                 "rollback_recent_writers",
                 WARN,
-                f"{len(earlier)} bot writer(s) wrote in the last {window_s} seconds; keep "
-                f"their jobs stopped until the rollback is done: {_names(earlier)}",
+                f"{_count(earlier, cut_at is not None)} bot writer(s) wrote in the last "
+                f"{window_s} seconds; keep their jobs stopped until the rollback is done: "
+                f"{_names(earlier)}",
             )
         )
     return out
 
 
-def _registered_line(query: Query) -> Line:
+def _registered_line(bots_of: Bots) -> Line:
     try:
-        bots = query(_REGISTERED_WRITERS, {})
+        bots = bots_of()
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return ("rollback_registered_writers", WARN, f"could not read the registered bots: {e}")
+        return (
+            "rollback_registered_writers",
+            WARN,
+            f"could not read the registered bots, so none is listed: {e}",
+        )
     if not bots:
         return ("rollback_registered_writers", PASS, "no registered bot can write")
     each = [
         f"{b['name']}: stop the jobs that use it, or `loom bot disable --name {b['name']}`, "
         "which revokes its tokens; after the roll-forward re-create it with "
-        f"`{_recreate(b)}` plus the trust flags it was made with (`loom bot list` prints "
-        "them), and its jobs mint new tokens from their proofs"
+        f"`{_recreate(b)}`{_KEY_FILE if b.get('has_key') else ''}, and its jobs mint new "
+        "tokens from their proofs"
         for b in bots[:NAMES_SHOWN]
     ]
-    more = len(bots) - NAMES_SHOWN
-    tail = f"; and {more} more" if more > 0 else ""
+    total = max(int(bots[0].get("total") or 0), len(bots))
+    more = total - len(each)
+    tail = f"; and {more} more (`loom bot list` names them)" if more > 0 else ""
     return (
         "rollback_registered_writers",
         WARN,
-        f"{len(bots)} registered bot(s) can write; a bot that writes during the rollback "
+        f"{total} registered bot(s) can write; a bot that writes during the rollback "
         f"stores its write without its label. {'; '.join(each)}{tail}",
     )
 
@@ -202,28 +418,231 @@ def _label_state_line(query: Query) -> Line:
     return ("rollback_label_state", PASS, "no labelled state")
 
 
+def _shadow_blocks(query: Query) -> list[dict[str, Any]]:
+    """The live working-memory blocks stored in a derived shadow, from the store that holds
+    working memory: Postgres under the Postgres authority, else ClickHouse."""
+    if not pg.enabled():
+        return query(_SHADOW_BLOCKS, {"suffix": naming.SHADOW_SUFFIX})
+    rows = _doctor_pg_read(lambda conn: conn.fetch(_SHADOW_BLOCKS_PG, naming.SHADOW_SUFFIX))
+    return [dict(r) for r in rows]
+
+
+def _labelled_blocks_line(query: Query) -> Line:
+    try:
+        blocks = _shadow_blocks(query)
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_labelled_blocks", FAIL, f"could not read the working-memory blocks: {e}")
+    if not blocks:
+        return ("rollback_labelled_blocks", PASS, "no working-memory block is stored in a shadow")
+    names = [
+        f"{b['org']}/{naming.target_of(str(b['namespace']))}/{b['agent']}/{b['block_key']}"
+        for b in blocks
+    ]
+    total = max(int(blocks[0].get("total") or 0), len(blocks))
+    return (
+        "rollback_labelled_blocks",
+        FAIL,
+        f"{total} working-memory block(s) are stored in a derived shadow, which a build below "
+        f"migration {LABELLED_BLOCKS_MIGRATION} does not read, and its next write to one "
+        f"drops the block's earlier text: {_names(names, total)}. Roll forward instead, or "
+        "delete those blocks (`working_memory.delete`) first.",
+    )
+
+
+def _derived_state_line(query: Query, heads: Callable[[], int] | None) -> Line:
+    rows = held = 0
+    try:
+        for table in _DERIVED_COUNTED:
+            row = query(_DERIVED_STATE.replace("{table}", table), {})[0]
+            rows += int(row["reach_removed_rows"])
+        held = heads() if heads is not None else 0
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_derived_state", FAIL, f"could not read the derived rows: {e}")
+    if rows or held:
+        return (
+            "rollback_derived_state",
+            FAIL,
+            f"{rows} derived row(s) and {held} Postgres thread head(s) carry removals (a "
+            "thread title, a link, a facet or a derivation record); a build below migration "
+            f"{DERIVED_LABEL_MIGRATION} would serve them to every reader of the namespace. "
+            "Title those threads again with conversation.update, which stores a title with "
+            "no removals, declassify or erase the documents the other rows came from, or "
+            "roll forward instead.",
+        )
+    return ("rollback_derived_state", PASS, "no derived row carries removals")
+
+
+def _pg_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`sql` on the Postgres twin, where the label sets, the item reads and the bots live
+    under its authority."""
+
+    async def read(conn: Any) -> list[dict[str, Any]]:
+        return [dict(r) for r in await conn.fetch(sql)]
+
+    return _doctor_pg_read(read)
+
+
+def _per_item_rows(query: Query) -> int:
+    """The shadow rows whose label set carries items, both read on ClickHouse: an item set
+    no row names any more holds no rollback back."""
+    carrying = {set_ids.u64(int(r["label_set_id"])) for r in query(_ITEM_LABEL_SETS, {})}
+    rows = 0
+    if carrying:
+        for table in sorted(LABELLED_TABLES):
+            by_set = query(
+                _SHADOW_ROWS_BY_SET.replace("{table}", table), {"suffix": naming.SHADOW_SUFFIX}
+            )
+            rows += sum(
+                int(r["n"]) for r in by_set if set_ids.u64(int(r["label_set_id"])) in carrying
+            )
+    return rows
+
+
+def _per_item_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a shadow row's label set carries items. Under the Postgres memory
+    authority (`pg_query`) ClickHouse may not yet hold a row Postgres committed, so the
+    line FAILs while any label set carries items."""
+    try:
+        if pg_query is None:
+            rows = _per_item_rows(query)
+            found = f"{rows} shadow row(s) carry per-item entries" if rows else ""
+        elif pg_query(_PG_ITEM_LABEL_SET, {}):
+            found = "label sets carry per-item entries, and the rows that carry them"
+        else:
+            found = ""
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_per_item_rows", FAIL, f"could not read the per-item labels: {e}")
+    if not found:
+        return ("rollback_per_item_rows", PASS, "no row carries per-item entries")
+    return (
+        "rollback_per_item_rows",
+        FAIL,
+        f"{found} an older build would serve by namespace alone; a build below migration "
+        f"{PER_ITEM_LABEL_MIGRATION} runs no item's check. Erase those rows first, or roll "
+        "forward instead.",
+    )
+
+
+def _pg_thread_heads() -> int:
+    from server.knowledge.store import pg_threads
+
+    return _doctor_pg_read(pg_threads.removal_heads)
+
+
+def _reads(timeout_s: float) -> Query:
+    """The doctor's ClickHouse read, waited for `timeout_s`."""
+    return lambda sql, params: _doctor_ch_query(
+        settings, sql + " FORMAT JSONEachRow", params, timeout_s=timeout_s
+    )
+
+
+def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
+    """WARN while per-item reads are held. An older build's document purge leaves those of
+    a purged document, which ClickHouse drops once they expire; under the Postgres memory
+    authority (`pg_query`) that build neither erases nor sweeps any, so they stay until a
+    roll-forward or a manual delete."""
+    try:
+        held = pg_query(_PG_ITEM_READS, {}) if pg_query is not None else query(_ITEM_READS, {})
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_per_item_reads", WARN, f"could not read the per-item reads: {e}")
+    if not held:
+        return ("rollback_per_item_reads", PASS, "no per-item read is held")
+    if pg_query is None:
+        days = int(settings.run_reads_retention_days)
+        detail = (
+            f"per-item reads are held, and a build below migration {PER_ITEM_MIGRATION} "
+            "purges a document without deleting its item reads. Those it leaves keep the "
+            "people and document addresses they name until they expire, at most "
+            f"run_reads_retention_days ({days} days) after their last read."
+        )
+    else:
+        detail = (
+            "per-item reads are held in loom.run_read_items, which a build below migration "
+            f"{PER_ITEM_MIGRATION} never erases or expires: none of its erasure steps, org "
+            "deletion, document purge or retention sweep reads that table. They keep the "
+            "people and document addresses they name until the deployment rolls forward to "
+            f"migration {PER_ITEM_MIGRATION} or later; once no process of this build serves, "
+            "deleting every row of loom.run_read_items removes them."
+        )
+    return ("rollback_per_item_reads", WARN, detail)
+
+
+def _isolating_line(query: Query, pg_query: Query | None) -> Line:
+    """WARN while an active bot keeps contexts apart: the tokens this build mints for it
+    carry the flag, which an older build cannot read, so it refuses them until they
+    expire. Read from Postgres under its memory authority (`pg_query`), which holds the
+    bots there."""
+    try:
+        if pg_query is None:
+            bots = query(_ISOLATING_BOTS, {})
+        else:
+            bots = _pg_bots(pg_query(_PG_ISOLATING_BOTS, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_isolating_bots", WARN, f"could not read the bots' context flag: {e}")
+    if not bots:
+        return ("rollback_isolating_bots", PASS, "no bot keeps contexts apart")
+    each = [
+        f"{b['name']}: `{_recreate(b)}`{_KEY_FILE if b.get('has_key') else ''}"
+        for b in bots[:NAMES_SHOWN]
+    ]
+    total = max(int(bots[0].get("total") or 0), len(bots))
+    more = total - len(each)
+    tail = f"; and {more} more (`loom bot list` names them)" if more > 0 else ""
+    return (
+        "rollback_isolating_bots",
+        WARN,
+        f"{total} bot(s) keep contexts apart; the tokens this build minted for them carry "
+        f"the flag, which a build below migration {PER_ITEM_MIGRATION} refuses (503 "
+        "bot_flags_pending) until they expire. On the older build, restart each one's jobs "
+        "so they mint new tokens from their proofs, which carry no flag, or re-create the "
+        "bot there with `loom bot create --replace`, which ends its earlier tokens. After "
+        "the roll-forward, where `loom bot list` no longer shows the flag, re-create it with "
+        f"the flag: {'; '.join(each)}{tail}",
+    )
+
+
 def rollback_checks(
     target_schema: int,
     *,
-    quiet_s: int = 600,
-    window_s: int = 86_400,
+    quiet_s: int = QUIET_S,
+    window_s: int = WINDOW_S,
     query: Query | None = None,
-    now_ms: int | None = None,
+    bots: Bots | None = None,
+    pg_heads: Callable[[], int] | None = None,
+    pg_query: Query | None = None,
 ) -> list[Line]:
     """The `rollback_*` doctor lines for a rollback to a build at `target_schema`. Each
-    statement reads with sequential consistency; a line whose read fails FAILs (the
-    registered bots' WARN says it could not read them), so the check never passes on an
-    unread store. `query` and `now_ms` stand in for ClickHouse and the clock in tests."""
-    import time
-
-    run: Query = query or (lambda sql, params: _doctor_ch_query(settings, sql, params))
-    now = int(time.time() * 1000) if now_ms is None else now_ms
+    statement is a decision read with sequential consistency; a line whose read fails FAILs
+    (the registered bots', the per-item reads' and the context flag's WARNs say they could
+    not read them, and list none), so the check never passes on an unread store. The bot
+    writers', the labelled state's and the derived rows' reads wait up to
+    `doctor_rollback_scan_timeout_s` seconds, as does the working-memory blocks' read on
+    ClickHouse, and the per-item rows' and reads'; the registry's reads wait 10 seconds.
+    `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals) and
+    `pg_query` (the label sets, the item reads and the bots that keep contexts apart under
+    the Postgres authority) stand in for ClickHouse, the bot registry and Postgres in
+    tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= LABEL_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= PER_ITEM_MIGRATION:
         return lines
-    with sequential_reads():
-        lines += _writer_lines(run, quiet_s=quiet_s, window_s=window_s, now_ms=now)
-        lines.append(_registered_line(run))
+    if pg_heads is None and pg.enabled():
+        pg_heads = _pg_thread_heads
+    pg_read = (pg_query or _pg_rows) if pg.enabled() else None
+    scan: Query = query or _reads(settings.doctor_rollback_scan_timeout_s)
+    registry: Query = query or _reads(10.0)
+    with sequential_reads(), decision_reads():
+        if target_schema < WRITE_LABELS_MIGRATION:
+            lines += _writer_lines(scan, quiet_s=quiet_s, window_s=window_s)
+            registered = bots or (lambda: _registered_bots(registry))
+            lines.append(_registered_line(registered))
         if target_schema < LABEL_READER_MIGRATION:
-            lines.append(_label_state_line(run))
+            lines.append(_label_state_line(scan))
+        if target_schema < LABELLED_BLOCKS_MIGRATION:
+            lines.append(_labelled_blocks_line(scan))
+        if target_schema < DERIVED_LABEL_MIGRATION:
+            lines.append(_derived_state_line(scan, pg_heads))
+        if target_schema < PER_ITEM_LABEL_MIGRATION:
+            lines.append(_per_item_line(scan, pg_read))
+        lines.append(_item_reads_line(scan, pg_read))
+        lines.append(_isolating_line(registry, pg_read))
     return lines

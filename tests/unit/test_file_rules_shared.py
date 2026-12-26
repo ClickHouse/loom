@@ -176,6 +176,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: memory_repo.MemoryRow | Non
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(_bl, "get_client", lambda: ch, raising=False)
@@ -203,7 +204,11 @@ async def test_memory_set_stores_explicit_files_on_both_rows(
 
     ch = _wire(monkeypatch, None)
     await write_mod.handle_memory_set(
-        _set("Run the join benchmark first.", files=["./src/Interpreters/GraceHashJoin.cpp"])
+        _set(
+            "Run the join benchmark first.",
+            files=["./src/Interpreters/GraceHashJoin.cpp"],
+            wait_for_verdict=True,  # both rows before the answer
+        )
     )
     assert ch.rows("loom.memory")[0]["files"] == ["src/Interpreters/GraceHashJoin.cpp"]
     assert ch.rows("loom.memory_embeddings")[0]["files"] == ["src/Interpreters/GraceHashJoin.cpp"]
@@ -216,7 +221,9 @@ async def test_memory_set_detects_files_from_the_value(monkeypatch: pytest.Monke
     ch = _wire(monkeypatch, None)
     await write_mod.handle_memory_set(
         _set(
-            "Don't change the default bucket count in GraceHashJoin.cpp without the join benchmark."
+            "Don't change the default bucket count in GraceHashJoin.cpp "
+            "without the join benchmark.",
+            wait_for_verdict=True,
         )
     )
     assert ch.rows("loom.memory")[0]["files"] == ["GraceHashJoin.cpp"]
@@ -274,11 +281,15 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
         "pinned": 0,
         "status_text": "active",
         "agent": "claude-code",
+        "user_id": "-",
+        "session_id": "-",
         "updated_at": datetime(2026, 9, 25, 9, 0),
         "matched_files": ["src/a.cpp"],
         "actor": "human:alice",
         "memory_id": f"id-{key}",
         "conflict_with": [],
+        # written in Loom: a row that stores no class prints fenced as copied text
+        "source_class": "asserted",
     }
     base.update(over)
     return base
@@ -899,7 +910,7 @@ async def test_the_other_rows_print_only_in_the_room_the_requests_rows_left(
 async def test_a_newer_row_stays_above_the_older_one_it_contradicts_through_the_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    old = _row("old", "retry on 115", actor=_ME, pinned=1, conflict_with=["id-new"])
+    old = _row("old", "retry on 115", actor=_ME, confidence=1.0, conflict_with=["id-new"])
     new = _row(
         "new",
         "never retry on 115: " + "the reason at length " * 7,
@@ -929,7 +940,7 @@ async def test_a_restored_copy_of_a_contradicting_pair_is_paired_in_its_own_name
 ) -> None:
     """A restored namespace keeps the ids: the caller's two namespaces hold the same older
     and newer row, and each newer row goes above the older one of its own namespace."""
-    old = _row("old", "retry on 115", actor=_ME, pinned=1, conflict_with=["id-new"])
+    old = _row("old", "retry on 115", actor=_ME, confidence=1.0, conflict_with=["id-new"])
     new = _row(
         "new",
         "never retry on 115",
@@ -1088,16 +1099,21 @@ class _TakenCH(_OwnCH):
     broken = False
     slow = 0.0
 
+    def __init__(self, by_ns: dict[str, list[dict[str, Any]]]) -> None:
+        super().__init__(by_ns)
+        self.taken: list[dict[str, Any]] = []
+
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         import asyncio
 
         from server.core.ch import statement_timeout_var
 
         p = dict(params or {})
-        if "repo_tags" not in p:
+        if "BY namespace" not in sql:
             return await super().query_all(sql, p)
         self.taken_sql, self.taken_deadline = sql, statement_timeout_var.get()
         self.calls.append(p)
+        self.taken.append(p)
         if self.broken:
             raise RuntimeError("the taken-up read failed")
         if self.slow:
@@ -1124,8 +1140,8 @@ def _take_up(monkeypatch: pytest.MonkeyPatch, namespaces: list[str]) -> list[tup
     return asked
 
 
-def _taken(ch: _NsCH) -> list[dict[str, Any]]:
-    return [c for c in ch.calls if "repo_tags" in c]
+def _taken(ch: _TakenCH) -> list[dict[str, Any]]:
+    return ch.taken
 
 
 def _noted() -> list[str]:
@@ -1873,8 +1889,8 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(
     from server.code.app import pr_decisions_state
     from server.code.domain import pr_decisions
 
-    async def undecided(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
-        return {("clickhouse", "code-loom"): 2}
+    async def undecided(org: str, trunks: list[str]) -> dict[str, int]:
+        return {"code-loom": 2} if org == "clickhouse" else {}
 
     async def uncapped(org: str, ns: str, **kw: Any) -> Any:
         return SimpleNamespace(cap_source="uncapped")
@@ -1944,6 +1960,13 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(
             "undecided": 2,
             "set_at": "",  # the switches were never set
         },
+        "inherits_trunk_access": None,  # always returned; a trunk inherits from nothing
+        "inheritance": "",
+        "inheritance_blocked_by": "",
+        "may_turn_on_inheritance": False,
+        "trunk_namespace": "code-loom",
+        "audience_grants": [],  # always returned; the repository names no audience
+        "audience_grants_source": "",
     }
 
 

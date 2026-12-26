@@ -34,16 +34,31 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 BASELINE = {
     # the model provider's HTTP status code, an integer: none of the response's text
     "server/assistant/app/runtime.py": 1,
-    "server/auth/jwt.py": 6,
+    # read_link: open_artifact's refusal, which quotes only the link the caller sent, kept
+    # in LinkExpired and LinkInvalid, whose text no caller answers (each answers its own).
+    "server/auth/consent.py": 1,
+    # verify_proof's ProofError: Loom-written, it names the check the caller's own proof
+    # failed and quotes of the proof only its method.
+    "server/auth/dpop.py": 1,
+    # three of them in open_artifact: PyJWT's text of the link or code the caller sent, as
+    # verify_token's quote the caller's own token.
+    "server/auth/jwt.py": 9,
     "server/auth/login.py": 1,
     "server/auth/machines.py": 3,
+    # the token endpoint's ProofError, as dpop.py's.
+    "server/auth/oauth.py": 1,
     "server/auth/oidc.py": 1,
     "server/auth/routes.py": 2,
     "server/auth/scim_routes.py": 1,
+    # PyJWT's text of the event token the caller posted, as jwt.py's.
+    "server/auth/security_events.py": 1,
     "server/auth/self_signup.py": 1,
     "server/boot.py": 1,
     "server/clients/_http_errors.py": 1,
     "server/clients/github.py": 1,
+    # _mint's failure names the token endpoint's HTTP status, an integer: none of the
+    # answer's text.
+    "server/clients/linear.py": 1,
     "server/code/app/blame.py": 1,
     # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
     "server/code/app/draft_doc.py": 1,
@@ -60,7 +75,9 @@ BASELINE = {
     "server/code/app/index/instructions_lint.py": 2,
     "server/code/app/index/ingest_pass.py": 7,
     "server/code/app/index/pass_commit.py": 2,
-    "server/code/app/index/pass_fetch.py": 9,
+    # Six more sites record `gitrepo.failed_read(cfg, e)`: git's words for an operator's
+    # entry and a network remote, the exit code alone for an entry added by path.
+    "server/code/app/index/pass_fetch.py": 3,
     "server/code/app/index/pass_stream.py": 2,
     "server/code/app/index/risk_fit.py": 1,
     "server/code/app/index/sandbox.py": 1,
@@ -69,11 +86,15 @@ BASELINE = {
     "server/code/app/index/tier_checkout.py": 1,
     "server/code/app/memory_links.py": 1,
     "server/code/app/repo_admin.py": 7,
+    # parse's AudienceGrantsError: Loom-written, it quotes only the caller's own grant.
+    "server/code/app/repo_audience.py": 1,
     "server/code/app/search/handler.py": 1,
     # _compiled_globs' reason a glob of the operator's code_search_generated_globs is
     # refused: kept in a list that is only logged
     "server/code/app/search/priors.py": 1,
     "server/code/domain/index/instruction_sync.py": 2,
+    # an operator entry's AudienceGrantsError: only its reason, a fixed word, is kept.
+    "server/code/domain/index/repos.py": 1,
     "server/code/workers/backport_gaps.py": 2,
     "server/code/workers/coverage_import.py": 1,
     "server/code/workers/crossref.py": 1,
@@ -85,6 +106,9 @@ BASELINE = {
     "server/core/caller_regex.py": 1,
     "server/core/ch.py": 1,
     "server/core/deployment_config.py": 1,
+    # plan: NotReplayable's Loom-written reason, which names a column type, field or table
+    # and quotes no value.
+    "server/core/governance_replay.py": 1,
     "server/core/runtime_files.py": 1,
     "server/core/schema/migrate.py": 5,
     "server/core/schema/table_rebuild.py": 3,
@@ -99,15 +123,37 @@ BASELINE = {
     # holds none of the ref.
     "server/identity/app/code_refs.py": 1,
     "server/identity/app/collections.py": 1,
+    # consent.WrongAccount: its one Loom-written sentence, naming no account.
+    "server/identity/app/delegation.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
+    # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
+    # quotes none of the URL, which can carry a password.
+    "server/identity/app/instance_transfers.py": 1,
+    # ParseFailed.path, a file path in the repository the pass reads and none of the
+    # parser's text: kept in the pass's errors, a list that is only logged.
+    "server/identity/app/ontology_refs_follow.py": 1,
+    # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
+    "server/identity/app/public_grant.py": 1,
+    # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
+    # names the bot's flags this server does not enforce.
+    "server/identity/app/scim_groups.py": 2,
     "server/insights/app/admin_routes.py": 2,
     # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
     "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
+    # token_for's cleanup compares a failed refresh's text with GRANT_REFUSED, a string
+    # check: the text goes nowhere.
+    "server/knowledge/app/connected_accounts.py": 1,
+    # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
+    # the caller's own choice and what the source's contract allows.
+    "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/document_checks.py": 2,
+    # the download gate's refusals (effective_auth, personal_namespace, check_acted_for,
+    # check_authorized): Loom-written text that quotes only what the caller sent (its
+    # namespace, the subject it acts for), as the op endpoint answers them.
     "server/knowledge/app/download_routes.py": 2,
     "server/knowledge/app/extractors.py": 3,
     # A transcription option's path and rule (`MediaOptionsInvalid`), which quote no value.
@@ -119,16 +165,42 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
+    # DeliveryRefused, WebhookRefused and HintStoreUnavailable texts: Loom-written check
+    # names, logged or kept in a refusal the route answers without its text, never a
+    # header, the body or a secret.
+    "server/knowledge/app/source_push.py": 3,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
-    "server/knowledge/app/source_sync_notion.py": 2,
+    # PermissionRefused.names, the installation's permissions beyond read, which the turn's
+    # failure names: each a name of the client's checked shape (any other reads
+    # `unrecognised_permission`) and a level of its checked shape (any other reads
+    # `unrecognised_level`), the whole cut to 200 characters, and none of the answer's
+    # other text.
+    "server/knowledge/app/source_sync_github.py": 1,
+    "server/knowledge/app/source_sync_notion.py": 1,
+    # _without_transcript's wait on an unreadable media route: the Loom-written text of a
+    # capabilities read's ExtractorUnavailable: an exception's type, or of the service's answer
+    # its status or 20 characters of its encoding header, as source_sync.py's wait keeps it.
     "server/knowledge/app/source_sync_recording.py": 4,
-    "server/knowledge/app/source_sync_slack.py": 1,
-    "server/knowledge/app/sources.py": 5,
+    # _check_key_patterns: compile_caller_regex's refusal of the caller's own key pattern,
+    # Loom-written around RE2's fragment of that pattern, as reference_rules.py's.
+    "server/knowledge/app/source_unfurl.py": 1,
+    # _store_refusals' PermissionMissing: Loom-written, it names the read a github
+    # installation lacks and how to grant it, and quotes nothing the upstream answered.
+    "server/knowledge/app/sources.py": 6,
     "server/knowledge/app/upload_routes.py": 3,
+    # A put's recording options (`MediaOptionsInvalid`) and its transcript's form
+    # (`TranscriptInvalid`): Loom-written, each names a field or a path and quotes no value.
+    "server/knowledge/app/worker_originals.py": 2,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
+    # a string check: `_target`'s ValueError is one of two Loom-written words, and the
+    # word only picks the counter a dropped value is counted under.
+    "server/knowledge/domain/declared_links.py": 1,
+    # a string check: the ValueError of a person or an address is compared with one
+    # Loom-written word, which only picks the reason the value is dropped under.
+    "server/knowledge/domain/facets.py": 1,
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
@@ -136,8 +208,20 @@ BASELINE = {
     # fragment of that pattern
     "server/knowledge/domain/reference_rules.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
+    # Unmapped.parameter: the name of a property in the caller's own spec, quoted in the
+    # refusal's `field` and `detail`.
+    "server/live/app/engines/mapped.py": 1,
+    # PromqlUnreadable: Loom-written, fixed words with a bracket and a position in the
+    # template's own query, or Loom's own length bound, and none of the query's other text.
+    "server/live/domain/promql.py": 2,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,
+    # MemoryProtectedError's `memory_key`: a key of the caller's own batch, added to the
+    # keys the next pass skips.
+    "server/memory/app/bulk_set.py": 1,
+    # A leg's failure in the pass's error list (`PassResult.failed`): the link worker and
+    # `code.refresh` only log the list, and the pass's outcome holds its length alone.
+    "server/memory/app/code_link_deps.py": 1,
     "server/memory/app/code_link_policy.py": 2,
     "server/memory/app/code_link_recheck.py": 1,
     "server/memory/app/code_links.py": 2,
@@ -156,13 +240,22 @@ BASELINE = {
     "server/memory/app/sensitivity_sweep.py": 1,
     "server/memory/app/session_outcomes.py": 2,
     "server/memory/app/trajectory_notes.py": 5,
+    # compile_caller_regex's refusal of an entity kind's own key pattern, Loom-written
+    # around RE2's fragment of that pattern
+    "server/memory/domain/entity_kinds.py": 1,
     "server/memory/domain/record_constraints.py": 1,
+    # MemoryProtectedError's `refused_action`: one of the action words Loom names a
+    # refused change by, as a metric's label.
+    "server/memory/store/protection_gate.py": 1,
     "server/memory/workers/code_links.py": 1,
     "server/memory/workers/conflict_resolver.py": 3,
     "server/memory/workers/embedding.py": 1,
     "server/memory/workers/observe_extract.py": 2,
     "server/memory/workers/orphan_vector_reconcile.py": 4,
     "server/memory/workers/structured_profile.py": 1,
+    # load's YAML error quotes the operator's own census file (a line, a column, a snippet),
+    # and only `loom contracts` prints it, to the operator who ran it.
+    "server/operations/consumer_census.py": 1,
     "server/settings/_env.py": 4,
     "server/settings/_file.py": 1,
     "server/settings/catalog.py": 1,
@@ -182,7 +275,15 @@ BASELINE = {
     "server/tracker/workers/embed.py": 2,
     "server/tracker/workers/links.py": 2,
     "server/tracker/workers/test_daily.py": 2,
+    # IdentityIncompleteError's own message, Loom-written, raised again with the remedy
+    # and the code namespaces the token reads: the text the refusal answers anyway.
+    "server/transport/gates.py": 1,
     "server/transport/http.py": 1,
+    # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
+    # names the bot's flags this server does not enforce.
+    "server/transport/tenancy_gate.py": 2,
+    # run_pass: AuditKeyGone's text is the audit key's id, which Loom wrote.
+    "server/workers/governance_journal_drainer.py": 1,
 }
 
 

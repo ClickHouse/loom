@@ -41,11 +41,11 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import legal_holds, mirrors, source_retirements, source_rules
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_sha256, audit_requester
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix
-from server.knowledge.domain.removal_request import audit_requester, requester_of
+from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.source_exclusions import Exclusion, ExclusionsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_exclusions as store
@@ -257,7 +257,7 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
         "namespace": input.namespace,
         "name": response["name"],
         "reason": input.reason or "other",
-        **audit_requester(input.org, input.requester),
+        **audit_requester(input.org, input.namespace, input.requester),
         "add": len(set(input.add)),
         "remove": len(set(input.remove)),
         "excluded": response["excluded"],

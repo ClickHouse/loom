@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { post, vectorSearchStatus, type VectorSearchStatus } from "../../api";
+import { post } from "../../api";
 import * as api from "../../api/maintenance";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
@@ -48,35 +48,7 @@ const EVENT = {
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   post: vi.fn(),
-  vectorSearchStatus: vi.fn(),
 }));
-
-/** A documents scope the threshold watch has evaluated: past its threshold unless `over`
- *  says otherwise. */
-const vectors = (over: Partial<VectorSearchStatus> = {}): VectorSearchStatus => ({
-  method: "brute_force",
-  state: "off",
-  serving: false,
-  detail: "",
-  chunks_live: 1_200_000,
-  chunks_indexed: 0,
-  checked_recall: null,
-  index_bytes: 0,
-  memory_bytes: 0,
-  estimate: { storage_bytes: 1, memory_bytes: 1, build_seconds: 60 },
-  reference: null,
-  eligible: true,
-  threshold_state: "report",
-  evaluated_method: "codes_first",
-  share: 0.85,
-  binding: "vector_rows",
-  recommended: ["hnsw"],
-  projected_p95_ms: 213,
-  cpu_ms_per_search: 425,
-  filtered_share: 0.04,
-  flags: ["method_threshold_passed"],
-  ...over,
-});
 
 vi.mock("../../api/maintenance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/maintenance")>();
@@ -140,7 +112,6 @@ beforeEach(() => {
   vi.mocked(post).mockImplementation(async (_path, body) =>
     report((body as { silent_after_days: number }).silent_after_days),
   );
-  vi.mocked(vectorSearchStatus).mockResolvedValue(vectors({ threshold_state: "clear", flags: [] }));
 });
 afterEach(() => {
   cleanup();
@@ -176,10 +147,10 @@ describe("NamespaceHealthPanel", () => {
 
   it("asks for 30 days on load and for the chosen window after a change", async () => {
     render(<NamespaceHealthPanel />);
-    expect(await screen.findByText("not recalled in 30 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 30 days")).toBeInTheDocument();
     expect(healthRequests()).toEqual([{ org: "acme", namespace: "team", silent_after_days: 30 }]);
     await pickWindow(7);
-    expect(await screen.findByText("not recalled in 7 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 7 days")).toBeInTheDocument();
     expect(healthRequests()).toEqual([
       { org: "acme", namespace: "team", silent_after_days: 30 },
       { org: "acme", namespace: "team", silent_after_days: 7 },
@@ -203,7 +174,7 @@ describe("NamespaceHealthPanel", () => {
     await screen.findByText("bge-small");
     await screen.findByRole("table", { name: "Recent extractions" });
     await pickWindow(90);
-    expect(await screen.findByText("not recalled in 90 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 90 days")).toBeInTheDocument();
     expect(healthRequests()).toHaveLength(2);
     expect(api.getCalibration).toHaveBeenCalledTimes(1);
     expect(api.getExtractionBatches).toHaveBeenCalledTimes(1);
@@ -216,9 +187,9 @@ describe("NamespaceHealthPanel", () => {
     render(<NamespaceHealthPanel />);
     expect(await screen.findByText("Silent the whole window")).toBeInTheDocument();
     expect(screen.getByText("18")).toBeInTheDocument();
-    expect(screen.getByText("15% of live · older than 30 days and not recalled in them")).toBeInTheDocument();
+    expect(screen.getByText("15% of live · older than 30 days and not served in them")).toBeInTheDocument();
     await pickWindow(365);
-    expect(await screen.findByText("15% of live · older than 365 days and not recalled in them")).toBeInTheDocument();
+    expect(await screen.findByText("15% of live · older than 365 days and not served in them")).toBeInTheDocument();
   });
 
   it("native share", async () => {
@@ -258,7 +229,7 @@ describe("NamespaceHealthPanel", () => {
       staleness: { expiring_7d: 0 },
     });
     const { container } = render(<NamespaceHealthPanel />);
-    expect(await screen.findByText("0% of live · older than 30 days and not recalled in them")).toBeInTheDocument();
+    expect(await screen.findByText("0% of live · older than 30 days and not served in them")).toBeInTheDocument();
     expect(screen.getByText("0%")).toBeInTheDocument();
     expect(container).not.toHaveTextContent("NaN");
   });
@@ -282,9 +253,9 @@ describe("NamespaceHealthPanel", () => {
     expect(await screen.findByText("Couldn't load memory report")).toBeInTheDocument();
     expect(screen.getByLabelText("Window")).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("not recalled in 7 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 7 days")).toBeInTheDocument();
     await pickWindow(90);
-    expect(await screen.findByText("not recalled in 90 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 90 days")).toBeInTheDocument();
     expect(healthRequests().map((body) => (body as { silent_after_days: number }).silent_after_days)).toEqual([
       30, 7, 7, 90,
     ]);
@@ -399,69 +370,5 @@ describe("NamespaceHealthPanel", () => {
     expect(screen.getByLabelText("Window")).toHaveTextContent("30 days");
     expect(unlabeledControls(container)).toEqual([]);
     expect(await axeViolations(container)).toEqual([]);
-  });
-
-  // Fails when a scope past its method's threshold is not said, or said without the way to
-  // change it.
-  it("says a document scope is past its method's threshold and links its Vector search settings", async () => {
-    vi.mocked(vectorSearchStatus).mockResolvedValue(vectors());
-    render(<NamespaceHealthPanel />);
-    const section = await screen.findByRole("heading", { name: "Vector method" });
-    const line = (section.closest("section") as HTMLElement).querySelector("p") as HTMLElement;
-    expect(line).toHaveTextContent(
-      "Documents · Whole namespace: 85% of the compressed scan row threshold. " +
-        "Projected p95 213 ms, 425 ms CPU per search. Recommended: Graph index (HNSW).",
-    );
-    expect(within(line).getByRole("link", { name: "Review in Vector search" })).toHaveAttribute(
-      "href",
-      "/spaces?namespace=team&settings=open&settings_tab=vector_search",
-    );
-    expect(vectorSearchStatus).toHaveBeenCalledWith(
-      { org: "acme", namespace: "team", agent: "loom-ui" },
-      expect.anything(),
-    );
-  });
-
-  // Fails when a graph that is not helping gets no row, or two rows give two answers.
-  it("says a graph is not helping, once, beside a threshold row", async () => {
-    vi.mocked(vectorSearchStatus).mockResolvedValue(
-      vectors({
-        threshold_state: "clear",
-        evaluated_method: "hnsw",
-        binding: "filtered_share",
-        filtered_share: 0.8,
-        recommended: ["codes_first"],
-        flags: ["method_not_helping"],
-      }),
-    );
-    render(<NamespaceHealthPanel />);
-    expect(
-      await screen.findByText(
-        /^Documents · Whole namespace: the graph is not helping its searches: 80% of reads filtered/,
-      ),
-    ).toHaveTextContent(/Recommended: Compressed scan\. Review in Vector search$/);
-    cleanup();
-    vi.mocked(vectorSearchStatus).mockResolvedValue(
-      vectors({ flags: ["method_threshold_passed", "method_not_helping"], evaluated_method: "hnsw" }),
-    );
-    render(<NamespaceHealthPanel />);
-    const heading = await screen.findByRole("heading", { name: "Vector method" });
-    const lines = (heading.closest("section") as HTMLElement).querySelectorAll("p");
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toHaveTextContent("The graph is also not helping its searches.");
-  });
-
-  // Fails when a clear scope or a failed read adds a row, or the read's failure hides the
-  // other sections.
-  it("adds nothing for a clear scope or a failed read", async () => {
-    render(<NamespaceHealthPanel />);
-    expect(await screen.findByText("25%")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Vector method" })).toBeNull();
-    cleanup();
-    vi.mocked(vectorSearchStatus).mockRejectedValue(new Error("down"));
-    render(<NamespaceHealthPanel />);
-    expect(await screen.findByText("25%")).toBeInTheDocument();
-    expect(screen.getByText("bge-small")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Vector method" })).toBeNull();
   });
 });

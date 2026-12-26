@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta
 
@@ -77,7 +78,7 @@ async def test_auto_promoted_no_candidate_match(
     async def fake_fetch_shared(*_a, **_kw):
         return row
 
-    async def fake_audit(rid, *, ch=None, limit=100):
+    async def fake_audit(org, namespace, rid, *, ch=None, limit=100):
         return [
             _audit_row(
                 ts=datetime(2026, 5, 18, 12, 0, 0),
@@ -221,7 +222,7 @@ async def test_reviewer_promoted_with_inferred_candidate(
     async def fake_fetch_shared(*_a, **_kw):
         return row
 
-    async def fake_audit(rid, *, ch=None, limit=100):
+    async def fake_audit(org, namespace, rid, *, ch=None, limit=100):
         return [
             _audit_row(
                 ts=promoted_at,
@@ -358,6 +359,40 @@ async def test_a_moved_row_answers_its_trace_without_the_move_marker(
     )
     assert out.found is True
     assert caller_trace(out.source_trace) == "observed://runbook"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "served"), [("asserted", ""), ("external", "external"), ("", "imported")]
+)
+async def test_a_memory_only_lineage_names_the_class_of_a_copied_row(
+    monkeypatch: pytest.MonkeyPatch, stored: str, served: str
+) -> None:
+    """The lineage of a row never promoted serves the row's trace, source pointer and
+    import note, so it names the row's class when it was copied, or names none: a row of
+    no stored class reads as copied."""
+    from server.memory.api.models_graph import MemoryLineageInput
+    from server.memory.app.dedup import handle_memory_lineage
+    from server.memory.store import shared as shared_repo
+
+    async def fake_fetch_shared(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(shared_repo, "fetch_shared", fake_fetch_shared)
+    _stub_memory_tag_lookup(
+        monkeypatch,
+        row={
+            "tags": ["source-kind:wiki"],
+            "created_at": datetime(2026, 5, 18),
+            "source_trace": "import:wiki",
+            "source_class": stored,
+        },
+    )
+    out = await handle_memory_lineage(
+        MemoryLineageInput(org="o", namespace="n", agent="a", memory_key="facts/new")
+    )
+    assert out.found is True and out.rationale == "Imported via wiki"
+    assert out.source_class == served
 
 
 @pytest.mark.asyncio
@@ -565,6 +600,57 @@ async def test_operation_registered_with_viewer_role() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_audit_chain_is_read_in_the_shared_rows_organization_and_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A promotion files its audit rows under the organization and namespace of the
+    shared row it writes, and a request id is the caller's to choose: the chain is the
+    events of the promotion's id in that namespace. Fails when the read names the id
+    alone, or another organization or namespace than the shared row was read under."""
+    from server.insights.store import audit as audit_repo
+    from server.memory.api.models_graph import MemoryLineageInput
+    from server.memory.app.dedup import handle_memory_lineage
+    from server.memory.store import learnings as learnings_repo
+    from server.memory.store import shared as shared_repo
+
+    promo_event = uuid.uuid4()
+    row = _shared_row(promoted_by="auto", promotion_event=promo_event)
+    fetched: list[tuple[str, str, str]] = []
+    read: list[tuple[str, str, str, int]] = []
+
+    async def fake_fetch_shared(org, namespace, memory_key, **_kw):
+        fetched.append((org, namespace, memory_key))
+        return row
+
+    async def fake_audit(org, namespace, rid, *, ch=None, limit=100):
+        read.append((org, namespace, rid, limit))
+        return [
+            _audit_row(
+                ts=datetime(2026, 5, 18, 12, 0, 0),
+                event_type="memory.auto_promoted",
+                request_id=rid,
+            )
+        ]
+
+    async def no_candidate(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(shared_repo, "fetch_shared", fake_fetch_shared)
+    monkeypatch.setattr(learnings_repo, "find_candidate_for_promotion", no_candidate)
+    monkeypatch.setattr(audit_repo, "list_by_request_id", fake_audit)
+
+    out = await handle_memory_lineage(
+        MemoryLineageInput(
+            org="clickhouse", namespace="finance", agent="reviewer", memory_key="policy_q1"
+        )
+    )
+
+    assert fetched == [("clickhouse", "finance", "policy_q1")]
+    assert read == [("clickhouse", "finance", str(promo_event), 100)]
+    assert [e.request_id for e in out.audit_chain] == [str(promo_event)]
+
+
+@pytest.mark.asyncio
 async def test_a_supporter_whose_key_holds_a_slash_is_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -591,3 +677,66 @@ async def test_a_supporter_whose_key_holds_a_slash_is_named(
     )
     (supporter,) = out.supporters
     assert (supporter.agent, supporter.memory_key) == ("-", "definition/arr")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admitted", [True, False], ids=["admitted", "left_out"])
+async def test_the_audit_chain_holds_an_event_of_a_labelled_row_only_for_its_readers(
+    monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """An event that names a labelled row joins the chain `memory.lineage` answers only
+    when the caller's label scope admits the label, as `audit.list` lists it
+    (`audit_label.served`). Fails when the chain holds every event the store returns."""
+    from server.core import audit_label, label_scope
+    from server.core.label_scope import LabelScope
+    from server.insights.store import audit as audit_repo
+    from server.memory.api.models_graph import MemoryLineageInput
+    from server.memory.app.dedup import handle_memory_lineage
+    from server.memory.store import learnings as learnings_repo
+    from server.memory.store import shared as shared_repo
+
+    shadow, label_set = "finance~derived", 7
+    label = {
+        "namespace": shadow,
+        "input_namespaces": ["r1#0"],
+        "label_set_id": label_set,
+        "reach_removed": [],
+    }
+    promo_event = uuid.uuid4()
+    row = _shared_row(promoted_by="auto", promotion_event=promo_event)
+
+    async def fake_fetch_shared(*_a, **_kw):
+        return row
+
+    async def fake_audit(org, namespace, rid, *, ch=None, limit=100):
+        promoted = _audit_row(
+            ts=datetime(2026, 5, 18, 12, 0, 0), event_type="memory.auto_promoted", request_id=rid
+        )
+        labelled = promoted.model_copy(
+            update={
+                "event_type": "memory.pin",
+                "subject": json.dumps({"key": "plan", audit_label.FIELD: [label]}),
+            }
+        )
+        return [promoted, labelled]
+
+    async def no_candidate(*_a, **_kw):
+        return None
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        held = {shadow: (label_set,)} if admitted else {}
+        return LabelScope(targets=("finance",), shadows=held)
+
+    monkeypatch.setattr(shared_repo, "fetch_shared", fake_fetch_shared)
+    monkeypatch.setattr(learnings_repo, "find_candidate_for_promotion", no_candidate)
+    monkeypatch.setattr(audit_repo, "list_by_request_id", fake_audit)
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+    out = await handle_memory_lineage(
+        MemoryLineageInput(
+            org="clickhouse", namespace="finance", agent="reviewer", memory_key="policy_q1"
+        )
+    )
+
+    kept = ["memory.auto_promoted", "memory.pin"] if admitted else ["memory.auto_promoted"]
+    assert [e.event_type for e in out.audit_chain] == kept

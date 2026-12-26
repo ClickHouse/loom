@@ -131,12 +131,15 @@ class CodeRepoBase:
         `loom code reconcile --heal`), the dependents drain (`dependents_pending`), and
         the compiler tier's watermarks. So the value moves when the name table does,
         also at a fixed indexed commit. Routine rows written on every ingest pass
-        (`clone_head`) move it too: name answers live about one ingest interval. A point
-        read on the namespace's few rows."""
+        (`clone_head`) move it too: name answers live about one ingest interval. Rows
+        whose key starts with `entity_` are left out: entity resolution and catalogue
+        progress share the table but are not code index state, so their writes do not
+        move what code readers cache on. A point read on the namespace's few rows."""
         row = await self._ch.query_one(
             """
             SELECT sum(toUInt128(version)) AS generation FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
+              AND NOT startsWith(state_key, 'entity_')
             """,
             {"org": org, "ns": ns},
         )
@@ -236,6 +239,43 @@ class CodeRepoBase:
                 StateEntry(value=r["state_value"], detail=r["detail"], updated_at=r["updated_at"])
             )
         return out
+
+    async def state_with_clock(
+        self, org: str, namespaces: list[str]
+    ) -> tuple[dict[str, IndexState], int]:
+        """`all_state_many` for namespaces of one org, each entry with its row's
+        `version`, and ClickHouse's clock in ns as the statement read it (0 when no
+        namespace has a row): what the shipment rule compares a shipment's applied
+        version with. One statement."""
+        if not namespaces:
+            return {}, 0
+        rows = await self._ch.query_all(
+            f"""
+            SELECT namespace, state_key, state_value, detail, updated_at, version,
+                   toUnixTimestamp64Nano(now64(9)) AS now_ns
+            FROM loom.code_index_state FINAL
+            WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
+            ORDER BY namespace, state_key
+            """,
+            {
+                "org": org,
+                "nss": list(namespaces),
+                "stale": SCIP_STALE_PREFIX,
+                **_frozen_sync_params(),
+            },
+        )
+        out: dict[str, IndexState] = {ns: {} for ns in namespaces}
+        now_ns = 0
+        for r in rows:
+            now_ns = int(r["now_ns"])
+            out.setdefault(str(r["namespace"]), {})[str(r["state_key"])] = StateEntry(
+                value=r["state_value"],
+                detail=r["detail"],
+                updated_at=r["updated_at"],
+                version=int(r["version"]),
+            )
+        return out, now_ns
 
     async def state_entries(
         self, pairs: list[tuple[str, str]], key: str
@@ -429,7 +469,8 @@ class CodeRepoBase:
 
     async def delete_state_keys(self, org: str, ns: str, keys: list[str]) -> None:
         """Every version of those state rows: a cursor that named an address leaves no
-        older version behind."""
+        older version behind. It enters no removal path: a worker's cursors go through
+        `memory_links.delete_worker_cursors`, and any other caller runs inside its own."""
         for part in chunks(sorted(keys)):
             with _fenced():
                 await self._ch.execute(

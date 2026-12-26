@@ -12,10 +12,28 @@ import pytest
 from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
+from server.assistant.api.models import AssistantCompletion, AssistantUsage
 from server.assistant.app import routes, runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
 from server.core import request_tail
 from server.operations.base import Role
 from server.settings import settings
+
+# What the runtime's stream sets before `[DONE]` (`completion.build`), which the whole
+# response carries and names its model from.
+_COMPLETION = AssistantCompletion(
+    cost_usd=0.0,
+    cost_status="reported",
+    duration_ms=0,
+    queue_ms=0,
+    usage=AssistantUsage(input=0, output=0, cache_read=0, cache_write=0),
+    steps=1,
+    tool_calls=1,
+    run_id="answer",
+    model="fake-echo-1",
+    request_id="r",
+    outcome="ok",
+)
 
 
 @pytest.fixture
@@ -67,9 +85,14 @@ def publication(monkeypatch):
     async def authorize(*args):
         return None
 
-    ticket = SimpleNamespace(mirrored=True, release=lambda: None)
+    async def end_turn():
+        return None
 
-    async def admitted(*args):
+    ticket = SimpleNamespace(
+        mirrored=True, release=lambda: None, end_turn=end_turn, answer_set=AnswerSet("n", ("n",))
+    )
+
+    async def admitted(*args, **kwargs):
         return ticket
 
     async def stream(ticket, messages, answer, **kwargs):
@@ -79,6 +102,7 @@ def publication(monkeypatch):
         if state.stage == "model":
             state.current = False
         answer.text.append("private answer")
+        answer.completion = _COMPLETION
         yield b"data: [DONE]\n\n"
 
     monkeypatch.setattr(runtime, "authorize", authorize)
@@ -95,17 +119,17 @@ async def _whole_response(state, surface):
         if state.stage == "accounting":
             state.current = False
 
-    def close(error):
+    async def close(error):
         assert error is None
         request_tail.defer_required(accounting)
 
     messages = [{"role": "user", "content": "our policy"}]
     if surface == "chat":
-        answer = runtime.Answer(mirrored=True)
+        answer = runtime.Answer(state.ticket.answer_set, mirrored=True)
         held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id="r"))
         return await routes._whole(runtime.stream(state.ticket, messages, answer), held)
     answer = await runtime.ask(state.auth, "acme", "n", messages)
-    close(None)
+    await close(None)
     return JSONResponse({"answer": "".join(answer.text)})
 
 
@@ -193,13 +217,13 @@ def test_stream_terminal_renews_nested_proofs_after_accounting(
         if stage == "accounting":
             state.current = False
 
-    def close(error):
+    async def close(error):
         if error is None:
             request_tail.defer_required(accounting)
 
     held = SimpleNamespace(
         ticket=state.ticket,
-        answer=runtime.Answer(mirrored=mirrored),
+        answer=runtime.Answer(state.ticket.answer_set, mirrored=mirrored),
         close=close,
         finished=False,
         row=SimpleNamespace(request_id="stream-publication"),
@@ -266,7 +290,7 @@ def test_stream_never_sends_private_content_after_source_proof_loss(publication,
     async def accounting():
         accounted.append(True)
 
-    def close(error):
+    async def close(error):
         if not released:
             released.append(error)
             assert request_tail.defer_required(accounting)
@@ -276,6 +300,7 @@ def test_stream_never_sends_private_content_after_source_proof_loss(publication,
         close=close,
         finished=False,
         row=SimpleNamespace(request_id="stream-source-proof"),
+        answer=SimpleNamespace(ignored_args=[]),
     )
 
     async def app(scope, receive, send):

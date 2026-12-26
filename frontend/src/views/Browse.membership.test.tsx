@@ -102,7 +102,7 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
       listMine.mockResolvedValueOnce([entry("active"), repository]).mockRejectedValue(new Error("unavailable"));
       const user = userEvent.setup();
       render(<Browse />);
-      expect(await screen.findByText(/1 repository available/)).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Repositories page" })).toBeInTheDocument();
       await user.click(await screen.findByRole("button", { name: "Join" }));
       await user.click(await screen.findByRole("radio", { name: "Viewer" }));
       await user.click(screen.getByRole("button", { name: "Join as viewer" }));
@@ -111,8 +111,8 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
       await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
       expect(within(row()).getByRole("button", { name: "Actions for alpha" })).toBeInTheDocument();
       expect(within(row()).queryByRole("button", { name: "Join" })).toBeNull();
-      // The caller's own repository still counts.
-      expect(screen.getByText(/1 repository available/)).toBeInTheDocument();
+      // The caller's own repository still shows the hint.
+      expect(screen.getByRole("button", { name: "Repositories page" })).toBeInTheDocument();
     } finally {
       browse.pop();
     }

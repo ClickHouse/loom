@@ -12,7 +12,7 @@ ledger has nothing to credit. The shape:
                                      labelled with the run (`X-Loom-Run-Id`),
                                      not filtered by it; `ask` credits the
                                      keys its answer cited automatically.
-  3. `run.used(key, ...)`          — name what the task actually relied on
+  3. `run.used(*hits)`             — name what the task actually relied on
                                      (search hits the agent read and acted on).
   4. writes inside the block       — `memory.set` stamps the run_id, so the
                                      server derives `memories_written`.
@@ -54,15 +54,19 @@ async def run_task(
     completed ledger response."""
     async with Agent(org, namespace, agent_name, base_url=base_url, api_key=api_key) as agent:
         # A fact the task will rely on — outside the run: it is prior
-        # knowledge, not something this run wrote.
-        await agent.memory.set(DEPLOY_KEY, DEPLOY_FACT, tags=["ops"])
+        # knowledge, not something this run wrote. `labels=[]` declares it
+        # from outside Loom, which a bot's write that read nothing must say.
+        # The search below finds it: `wait_for_verdict` answers once it is indexed.
+        await agent.memory.set(
+            DEPLOY_KEY, DEPLOY_FACT, tags=["ops"], labels=[], wait_for_verdict=True
+        )
 
         async with agent.run_scope(goal=goal, user_request="When can we ship?") as run:
             # READ — inside the block reads are labelled with run.run_id, writes carry it.
             hits = await agent.memory.search("when do we deploy?", top_k=5)
             # What the task relied on: the hits it read. (`memory.ask` does
             # this step itself for the keys its answer cites.)
-            run.used(*[h.memory_key for h in hits])
+            run.used(*hits)
             if DEPLOY_KEY not in run.used_keys:
                 # Retrieval on a toy corpus can miss; the task still read
                 # the fact by key, so it still counts as relied on.

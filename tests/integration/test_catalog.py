@@ -4,70 +4,31 @@ after the catalogue leg's refresh phase ran in this process; the answer to a nam
 caller cannot read; the stats rows' write, read back and erasure; and the mirrored-item
 rule, on a mirrored source whose rows in its mirror count item `channel:p` under two access
 lists, one admitting member m and one admitting only another person, read by m, by a
-namespace admin a no list admits, by a platform admin and by a viewer n no list admits."""
+namespace admin a no list admits, by a platform admin and by a viewer n no list admits, in
+the catalogue and, for a chat source's private channel, in `knowledge.source.list` and
+`knowledge.source.inspect`."""
 
 from __future__ import annotations
 
 import json
-import os
 import time
 import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
-from tests.integration import _in_process, _mirrored_copy
+from tests.fixtures.catalog import standing_body
+from tests.integration._catalog import counted, person, post, private_channel
+from tests.integration._catalog import served as served  # the fixture
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
 
 SENTINEL = "sealed-credential-sentinel"
 
 
-@pytest_asyncio.fixture
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    """The real operations, gates, handlers and request tail on a server that requires a
-    token, in this process, beside this process's ClickHouse client."""
-    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    import httpx
-    from fastapi import FastAPI
-
-    from server.auth import revocation
-    from server.auth.context import set_current_auth
-    from server.core import instances
-    from server.settings import settings
-    from server.transport import http as http_transport
-
-    monkeypatch.setattr(settings, "auth_required", True)
-    monkeypatch.setattr(settings, "identity_provider", "")
-
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
-    async with _in_process.stores():
-        await revocation.refresh()
-        app = FastAPI()
-        http_transport.attach(app)  # the router behind the request tail, as served
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    set_current_auth(None)
-
-
 def _token(mint: Any, org: str, ns: str, role: str) -> str:
     return mint(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}@example.com")
-
-
-async def _post(client: Any, bearer: str, body: dict[str, Any]) -> Any:
-    return await client.post(
-        "/v1/knowledge.catalog",
-        json=body,
-        headers={"Authorization": f"Bearer {bearer}"},
-        timeout=60.0,
-    )
 
 
 async def _chat_source(org: str, ns: str) -> Any:
@@ -134,7 +95,7 @@ async def test_a_viewer_reads_the_card_its_items_and_their_counts(
     src = await _chat_source(org, ns)
     viewer = _token(mint_test_token, org, ns, "viewer")
 
-    r = await _post(served, viewer, {"org": org, "namespace": ns, "lint": True})
+    r = await post(served, viewer, {"org": org, "namespace": ns, "lint": True})
 
     assert r.status_code == 200, r.text[:500]
     answer = r.json()
@@ -162,7 +123,12 @@ async def test_a_viewer_reads_the_card_its_items_and_their_counts(
     assert card["clocks"]["deletion"]["state"] == "behind"  # no full listing yet
     assert card["mode"]["computed"]["name"] and card["data_sets"][0]["name"] == "documents"
     assert card["card_lint"] is None and answer["ignored_args"] == ["lint"]
-    assert answer["coverage"]["legs"] == [{"leg": "catalog", "state": "searched"}]
+    # The namespace's first read starts the count of its document sets and says so.
+    assert answer["coverage"]["legs"] == [
+        {"leg": "catalog", "state": "partial", "reason": "sets_pending", "namespaces": [ns]}
+    ]
+    later = await counted(lambda: post(served, viewer, {"org": org, "namespace": ns}))
+    assert later["coverage"]["legs"] == [{"leg": "catalog", "state": "searched"}]
     # Nothing of the registration's configuration or credential.
     assert SENTINEL not in r.text and '"config"' not in r.text
     assert "credential_mode" not in r.text
@@ -178,10 +144,12 @@ async def test_knowledge_catalog_out_of_reach_answers_as_missing(
     ns_a, ns_b = f"cat-a-{tag}", f"cat-b-{tag}"
     await _chat_source(org, ns_a)
     viewer_b = _token(mint_test_token, org, ns_b, "viewer")
+    # B's document sets counted first, so both answers read the same.
+    await counted(lambda: post(served, viewer_b, {"org": org, "namespace": ns_b}))
 
-    theirs = await _post(served, viewer_b, {"org": org, "namespace": ns_b, "namespaces": [ns_a]})
+    theirs = await post(served, viewer_b, {"org": org, "namespace": ns_b, "namespaces": [ns_a]})
     nobody = f"cat-x-{tag}"
-    absent = await _post(served, viewer_b, {"org": org, "namespace": ns_b, "namespaces": [nobody]})
+    absent = await post(served, viewer_b, {"org": org, "namespace": ns_b, "namespaces": [nobody]})
 
     assert theirs.status_code == absent.status_code == 200, theirs.text[:300]
     assert theirs.json() == absent.json()
@@ -189,22 +157,11 @@ async def test_knowledge_catalog_out_of_reach_answers_as_missing(
 
     # The holder of A reads its card; another org's token is refused on A.
     reader_a = _token(mint_test_token, org, ns_a, "viewer")
-    seen = await _post(served, reader_a, {"org": org, "namespace": ns_a})
+    seen = await post(served, reader_a, {"org": org, "namespace": ns_a})
     assert [c["name"] for c in seen.json()["sources"]] == ["chat"], seen.text[:300]
     foreign = _token(mint_test_token, unique_org("catalog-foreign"), ns_a, "viewer")
-    refused = await _post(served, foreign, {"org": org, "namespace": ns_a})
+    refused = await post(served, foreign, {"org": org, "namespace": ns_a})
     assert refused.status_code == 403, refused.text[:300]
-
-
-def _standing_body(at: datetime) -> str:
-    """A clocks row's body naming the item and count generations written at `at`."""
-    when = at.isoformat()
-    return json.dumps(
-        {
-            "items": {"at": when, "digest": "i"},
-            "counts": {"read_at": when, "mark": "1:1", "at": when, "digest": "c"},
-        }
-    )
 
 
 async def test_a_stats_row_reads_back_by_its_key_and_a_namespace_erasure_deletes_it(
@@ -241,7 +198,7 @@ async def test_a_stats_row_reads_back_by_its_key_and_a_namespace_erasure_deletes
         newest_at=at,
     )
     await store.write_stats([row("count", older, item_key="channel:C1", documents=1)])
-    await store.write_stats([counted, row("clocks", at, body=_standing_body(at))])
+    await store.write_stats([counted, row("clocks", at, body=standing_body(at))])
     with own_write_reads():
         [(newest, body)] = (await store.newest_clocks_of(org, [ns], ["src-1"])).values()
         standing = catalog_stats.standing(body)
@@ -352,92 +309,6 @@ async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(
     ]
 
 
-class _Mirrored:
-    """The fixture: a mirrored source `private` with a current listing, and its catalogue
-    rows in the mirror."""
-
-    def __init__(self, org: str, ns: str, member: str) -> None:
-        self.org, self.ns, self.member = org, ns, member
-
-    async def install(self) -> None:
-        from server.knowledge.domain.access_list import AccessList, to_json
-        from server.knowledge.domain.catalog_card import access_digest
-        from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-        from server.knowledge.store import catalog as store
-
-        copy = await _mirrored_copy.install(
-            self.org,
-            self.ns,
-            "a private plan",
-            AccessList(owner=self.member),
-            name="private",
-            actor=SYNC_WORKER_ACTOR,
-        )
-        self.mirror, self.source = copy.mirror, copy.source
-        at = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
-
-        def row(kind: Any, **columns: Any) -> Any:
-            return store.stat_row(
-                self.org,
-                copy.mirror,
-                copy.source,
-                home_namespace=self.ns,
-                source_name="private",
-                kind=kind,
-                computed_at=at,
-                **columns,
-            )
-
-        def counted(owner: str, n: int) -> Any:
-            access = to_json(AccessList(owner=owner))
-            return row(
-                "count",
-                item_key="channel:p",
-                access_json=access,
-                access_digest=access_digest(access, mirrored=True),
-                documents=n,
-                oldest_at=at - timedelta(days=9),
-                newest_at=at - timedelta(days=1),
-            )
-
-        clock = {"at": at.isoformat(), "bound_s": 3600, "state": "current"}
-        clocks = {n: clock for n in ("content", "permissions", "discoverability", "deletion")}
-        await store.write_stats(
-            [
-                row(
-                    "item",
-                    item_key="channel:p",
-                    item_name="plans",
-                    item_private=True,
-                    follow_state="ok",
-                    confirmation="confirmed",
-                    listing_state="fresh",
-                    content_state="current",
-                ),
-                counted(self.member, 4),
-                counted("other-person", 9),
-                row(
-                    "clocks",
-                    body=json.dumps({**json.loads(_standing_body(at)), "clocks": clocks}),
-                ),
-            ]
-        )
-
-
-def _person(org: str, ns: str, subject: str, role: str) -> str:
-    from server.auth.jwt import mint_token
-
-    return mint_token(
-        subject,
-        org,
-        [ns],
-        [role],
-        ttl_seconds=600,
-        is_service_account=False,
-        session_id=str(uuid.uuid4()),
-    )
-
-
 async def _card(client: Any, bearer: str, org: str, ns: str) -> dict[str, Any]:
     r = await client.post(
         "/v1/knowledge.catalog",
@@ -455,15 +326,14 @@ async def test_each_viewer_sees_the_mirrored_item_as_its_lists_allow(
 ) -> None:
     org, ns = unique_org("catalog-mirror"), "team"
     member = f"member-{uuid.uuid4().hex[:6]}"
-    fixture = _Mirrored(org, ns, member)
-    await fixture.install()
+    await private_channel(org, ns, member)
 
-    m = await _card(served, _person(org, ns, member, "viewer"), org, ns)
+    m = await _card(served, person(org, ns, member, "viewer"), org, ns)
     [item] = m["items"]
     assert (item["name"], item["visibility"], item["documents"]) == ("plans", "full", 4)
     assert m["documents"] == 4
 
-    a = await _card(served, _person(org, ns, "admin-a", "admin"), org, ns)
+    a = await _card(served, person(org, ns, "admin-a", "admin"), org, ns)
     [item] = a["items"]
     assert item["visibility"] == "name_only"
     assert (item["confirmation"], item["follow_state"], item["listing_state"]) == (
@@ -481,9 +351,64 @@ async def test_each_viewer_sees_the_mirrored_item_as_its_lists_allow(
     assert p["items"][0]["documents"] == 13 and p["documents"] == 13
     assert p["clocks"]["deletion"]["at"] is not None
 
-    n = await _card(served, _person(org, ns, "viewer-n", "viewer"), org, ns)
+    n = await _card(served, person(org, ns, "viewer-n", "viewer"), org, ns)
     assert n["items"] == [] and n["documents"] == 0
     assert n["clocks"]["deletion"] is None and n["clocks"]["permissions"] is None
+
+
+async def _source(client: Any, bearer: str, op: str, org: str, ns: str) -> dict[str, Any]:
+    """Source `private` as `op`, `knowledge.source.list` or `inspect`, answers it."""
+    r = await client.post(
+        f"/v1/{op}",
+        json={"org": org, "namespace": ns, "name": "private"}
+        if op.endswith("inspect")
+        else {"org": org, "namespace": ns},
+        headers={"Authorization": f"Bearer {bearer}"},
+        timeout=60.0,
+    )
+    assert r.status_code == 200, r.text[:500]
+    if op.endswith("inspect"):
+        return dict(r.json())
+    [entry] = r.json()["sources"]
+    return dict(entry)
+
+
+@pytest.mark.parametrize("op", ["knowledge.source.list", "knowledge.source.inspect"])
+async def test_each_viewer_sees_the_private_channel_of_a_source_as_its_lists_allow(
+    served: Any, mint_test_token: Any, op: str
+) -> None:
+    """The catalogue's rule for a private channel, in a source's answer: m sees the channel
+    with the copies its list admits, a its name alone, the platform admin every copy, and
+    n neither the channel nor its id."""
+    from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
+
+    org, ns, tag = unique_org("source-channel"), "team", uuid.uuid4().hex[:6]
+    member, channel = f"member-{tag}", f"plans-{tag}"
+    await private_channel(org, ns, member, chat=channel)
+
+    m = await _source(served, person(org, ns, member, "viewer"), op, org, ns)
+    [shown] = m["channels"]
+    assert (shown["id"], shown["name"], shown["documents"], shown["listing_state"]) == (
+        "p",
+        channel,
+        4,
+        "fresh",
+    )
+    assert [i["id"] for i in m["items"]] == ["p"]
+
+    a = await _source(served, person(org, ns, "admin-a", "admin"), op, org, ns)
+    [named] = a["channels"]
+    assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
+    assert (named["name"], named["documents"], named["listing_state"]) == (channel, None, "fresh")
+    assert [{"type": "channel", "id": "p"}] == [i for i in a["items"] if i.get("id") == "p"]
+
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    p = await _source(served, platform, op, org, ns)
+    assert [(c["id"], c["documents"]) for c in p["channels"]] == [("p", 13)]
+
+    n = await _source(served, person(org, ns, "viewer-n", "viewer"), op, org, ns)
+    assert n["channels"] == [] and n["items"] == []
+    assert channel not in json.dumps(n)
 
 
 async def test_a_stale_listing_hides_the_item_from_its_member(
@@ -494,9 +419,9 @@ async def test_a_stale_listing_hides_the_item_from_its_member(
 
     org, ns = unique_org("catalog-stale"), "team"
     member = f"member-{uuid.uuid4().hex[:6]}"
-    await _Mirrored(org, ns, member).install()
+    await private_channel(org, ns, member)
     later = datetime.now(UTC) + timedelta(seconds=settings.knowledge_source_acl_stale_seconds + 60)
     monkeypatch.setattr(source_access, "now", lambda: later)
 
-    m = await _card(served, _person(org, ns, member, "viewer"), org, ns)
+    m = await _card(served, person(org, ns, member, "viewer"), org, ns)
     assert m["items"] == [] and m["documents"] is None

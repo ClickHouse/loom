@@ -249,7 +249,8 @@ describe("MemoryInspector on a trunk", () => {
     expect(edit).toHaveAccessibleDescription(MAINTAINER);
     const items = await menu();
     await within(items).findByRole("menuitem", { name: "Copy as text" });
-    for (const name of ["Verify", "Stewardship…"]) expect(within(items).queryByRole("menuitem", { name })).toBeNull();
+    for (const name of ["Verify", "Owners & review dates…"])
+      expect(within(items).queryByRole("menuitem", { name })).toBeNull();
   });
 
   // Fails if a trunk's drawer hides that a row this one rests on changed, or offers the
@@ -283,6 +284,21 @@ describe("MemoryInspector on a trunk", () => {
     expect(within(section).getByRole("button", { name: U.lineNames.openUpstream("decision/timeouts") })).toBeVisible();
     expect(within(section).queryByRole("button", { name: U.lineNames.stillHolds("decision/timeouts") })).toBeNull();
     expect(screen.queryByRole("button", { name: "Still true" })).toBeNull();
+  });
+
+  // Fails if a trunk's row whose code changed offers an attestation, or names the Confirm
+  // that its drawer leaves out.
+  it("on a trunk the code mark is its line alone", async () => {
+    const code: MemoryDetail["code"] = [
+      { code_namespace: NS, path: "src/retry.py", symbol: "retry", state: "changed", changed_since: "9b5c03f1d2e4" },
+    ];
+    seed("admin", { ...ROW, code, review_actions: ["confirm"], review_refusals: {}, review_refusal_text: {} });
+    await open();
+    expect(await screen.findByRole("region", { name: "Code mark" })).toHaveTextContent(
+      "Code changed: retry in src/retry.py, commit 9b5c03f.",
+    );
+    expect(screen.queryByRole("button", { name: "Still true" })).toBeNull();
+    expect(screen.queryByText("Confirm also clears this.")).toBeNull();
   });
 
   // Fails if a maintainer is told a trunk's decided row loads at session start, which no

@@ -26,7 +26,8 @@ nothing.
 
 Each conflict-triggering write first waits until the prior write's embedding
 is searchable (`_wait_for_embedding`), because conflict detection reads the
-asynchronously inserted memory_embeddings rows.
+asynchronously inserted memory_embeddings rows, and asks for its verdict
+(`wait_for_verdict`), which a new key's write otherwise reaches after its answer.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -97,7 +99,7 @@ async def test_semantic_conflict_flags_both_rows(
         # default 0.85 threshold (distance ≤ 0.15) excludes them.
         # 0.60 (distance ≤ 0.40) covers both fake-ngram and OpenAI.
         await a.namespaces.register(
-            owner_email="itest@loom",
+            owner_email="test-suite",
             conflict_threshold=0.60,
         )
         await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
@@ -106,13 +108,21 @@ async def test_semantic_conflict_flags_both_rows(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         result = await a.conflicts.list()
         counted = await a.transport.post(
             "/v1/conflicts.list",
             {"org": ORG, "namespace": ns, "count_only": True, "fresh": True},
         )
+        advice = await a.transport.post(
+            "/v1/conflicts.propose_revision",
+            {"org": ORG, "namespace": ns, "memory_id": written["memory_id"]},
+        )
         stored = await a.memory.get("style_v2")
+    (suggestion,) = advice["suggestions"]
+    assert suggestion["decision"] == "allow"
+    assert "only if they can all be true" in suggestion["rationale"]
     assert len(result["rows"]) == 2, result
     # The write's answer names the status its row holds once flagged.
     assert (written["conflict_verdict"], written["status"]) == ("conflict", "conflicted")
@@ -124,6 +134,63 @@ async def test_semantic_conflict_flags_both_rows(
     keys_to_ids = {r["memory_key"]: r["memory_id"] for r in result["rows"]}
     assert keys_to_peers["style"] == {keys_to_ids["style_v2"]}
     assert keys_to_peers["style_v2"] == {keys_to_ids["style"]}
+
+
+@pytest.mark.asyncio
+async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
+    control_plane_url: str,
+    mint_test_token: Any,
+) -> None:
+    from loom import Agent
+
+    ns = f"dated-{uuid.uuid4().hex[:8]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        await a.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
+        # Write the earlier fact last. Neither the order of insertion nor
+        # the version of a conflict flag decides which fact is newer.
+        await a.memory.set(
+            "sync/limit",
+            "The maximum retry count for the sync service is 40 attempts per batch.",
+            valid_at=datetime(2025, 2, 7, tzinfo=UTC),
+            memory_type="semantic",
+        )
+        await _wait_for_embedding(a, "maximum retry count", "sync/limit")
+        await a.memory.set(
+            "sync/original",
+            "The maximum retry count for the sync service is 12 attempts per batch.",
+            valid_at=datetime(2025, 1, 4, tzinfo=UTC),
+            memory_type="semantic",
+            wait_for_verdict=True,
+        )
+        ask = {
+            "org": ORG,
+            "namespace": ns,
+            "limit": 1,
+            "fresh": True,
+            "fields": ["claim_order", "version_text"],
+        }
+        first = await a.transport.post("/v1/conflicts.list", ask)
+        second = await a.transport.post(
+            "/v1/conflicts.list", {**ask, "before_version": int(first["next_version_cursor"])}
+        )
+        assert second["next_version_cursor"] is None
+        (left,) = first["rows"]
+        (right,) = second["rows"]
+        orders = {r["memory_key"]: r["claim_order"] for r in (left, right)}
+        current, prior = orders["sync/limit"], orders["sync/original"]
+        assert (current["dated_day"], prior["dated_day"]) == ("2025-02-07", "2025-01-04")
+        assert int(current["asserted_ns"]) < int(prior["asserted_ns"])
+        assert int(current["effective_ns"]) > int(prior["effective_ns"])
+        assert "value" not in left and "value" not in right
+        for fields in ([], None):
+            full = await a.transport.post(
+                "/v1/conflicts.list", {**ask, "fields": fields, "limit": 2}
+            )
+            assert all("value" in r for r in full["rows"])
+            assert {r["memory_key"]: r["claim_order"] for r in full["rows"]} == orders
 
 
 @pytest.mark.asyncio
@@ -143,7 +210,7 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
-        await a.namespaces.register(owner_email="itest@loom", default_conflict_policy="newest_wins")
+        await a.namespaces.register(owner_email="test-suite", default_conflict_policy="newest_wins")
         held = await a.transport.post(
             "/v1/memory.set",
             {**scope, "session_id": "s1", "value": "Deploys go out on Tuesday"},
@@ -155,10 +222,19 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
                 "session_id": "s2",
                 "value": "Deploys go out on Thursday",
                 "source_class": "external",
+                "wait_for_verdict": True,
             },
+        )
+        advice = await a.transport.post(
+            "/v1/conflicts.propose_revision",
+            {"org": ORG, "namespace": ns, "memory_id": written["memory_id"]},
         )
         stored = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s2"})
         kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
+    (suggestion,) = advice["suggestions"]
+    assert suggestion["decision"] == "revise"
+    assert "At least one other memory shares this key" in suggestion["rationale"]
+    assert "Compare their sources and dates" in suggestion["rationale"]
     assert written["conflict_verdict"] == "clear", written
     assert (written["status"], stored["status"]) == ("conflicted", "conflicted"), written
     assert (kept["memory_id"], kept["status"]) == (held["memory_id"], "conflicted")
@@ -189,6 +265,7 @@ async def test_canonical_match_returns_existing_id(
             "style_v2",
             "always use 2-SPACE indentation.",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         assert second["memory_id"] == first["memory_id"], (
             f"canonical-match should return first's id "
@@ -222,7 +299,11 @@ async def test_a_restatement_by_another_user_keeps_its_own_row(
         )
         await _wait_for_embedding(a, "aisle seats", "seat_a")
         bob = await a.memory.set(
-            "seat_b", "prefers AISLE seats.", memory_type="semantic", user_id="bob"
+            "seat_b",
+            "prefers AISLE seats.",
+            memory_type="semantic",
+            user_id="bob",
+            wait_for_verdict=True,
         )
         assert bob["conflict_verdict"] == "clear" and not bob.get("noop"), bob
         assert bob["memory_id"] != alice["memory_id"]
@@ -242,7 +323,11 @@ async def test_a_restatement_by_another_user_keeps_its_own_row(
         assert (row["duplicate_of"], row.get("conflict_with") or []) == ("", [])
         # The same user's restatement still merges.
         again = await a.memory.set(
-            "seat_a2", "Prefers aisle seats", memory_type="semantic", user_id="alice"
+            "seat_a2",
+            "Prefers aisle seats",
+            memory_type="semantic",
+            user_id="alice",
+            wait_for_verdict=True,
         )
         assert again["memory_id"] == alice["memory_id"], again
 
@@ -275,13 +360,14 @@ async def test_pinned_short_circuits_conflicting_write(
         # path under test. See test_semantic_conflict_flags_both_rows
         # for the rationale.
         await a.namespaces.register(
-            owner_email="itest@loom",
+            owner_email="test-suite",
             conflict_threshold=0.60,
         )
         pinned = await a.memory.pin(
             "style",
             "Always use 2-space indentation",
             memory_type="semantic",
+            labels=[],  # The test supplies the rule without reading any namespace.
         )
         await _wait_for_embedding(a, "2-space indentation", "style")
         with pytest.raises(LoomError) as excinfo:
@@ -289,6 +375,7 @@ async def test_pinned_short_circuits_conflicting_write(
                 "style_v2",
                 "Always use 2-space indentation throughout the project",
                 memory_type="semantic",
+                wait_for_verdict=True,
             )
         msg = str(excinfo.value)
         assert "PINNED_CONFLICT" in msg, msg
@@ -320,7 +407,7 @@ async def test_resolve_revise_supersedes_peers(
     ) as a:
         # Loosen per-namespace threshold; see top test for rationale.
         await a.namespaces.register(
-            owner_email="itest@loom",
+            owner_email="test-suite",
             conflict_threshold=0.60,
         )
         await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
@@ -329,10 +416,12 @@ async def test_resolve_revise_supersedes_peers(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         # Both flagged before resolve
         pre = await a.conflicts.list()
         assert len(pre["rows"]) == 2
+        assert all(row["version_text"] == str(row["version"]) for row in pre["rows"])
         # Resolve in favor of style_v2
         resolved = await a.conflicts.resolve(
             winner["memory_id"],
@@ -340,6 +429,9 @@ async def test_resolve_revise_supersedes_peers(
             reason="v2 is the complete statement",
         )
         assert resolved["resolved"] is True
+        assert resolved["affected_versions"] == {
+            row["memory_id"]: row["version_text"] for row in pre["rows"]
+        }
         assert (resolved["total"], resolved["open_conflicts"]) == (0, 0), resolved
         # No remaining conflicts
         post = await a.conflicts.list()
@@ -369,7 +461,7 @@ async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
     ) as a:
         # Loosen per-namespace threshold; see top test for rationale.
         await a.namespaces.register(
-            owner_email="itest@loom",
+            owner_email="test-suite",
             conflict_threshold=0.60,
         )
         plain = await a.memory.set("on_call", "The on-call shift starts on Monday")
@@ -379,17 +471,23 @@ async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
-        assert len((await a.conflicts.list())["rows"]) == 2
+        before = (await a.conflicts.list())["rows"]
+        assert len(before) == 2
 
         nothing = await a.conflicts.resolve(plain["memory_id"], "allow", reason="not flagged")
         assert (nothing["resolved"], nothing["affected_memory_ids"]) == (False, [])
+        assert nothing["affected_versions"] == {}
         assert await a.conflicts.allowlist_list() == []
 
         settled = await a.conflicts.resolve(
             flagged["memory_id"], "allow", reason="both rules stand", resolved_by="itest"
         )
         assert settled["resolved"] is True and len(settled["affected_memory_ids"]) == 2
+        assert settled["affected_versions"] == {
+            row["memory_id"]: row["version_text"] for row in before
+        }
         assert settled["ignored_args"] == ["resolved_by"]
         assert (await a.conflicts.list())["rows"] == []
         for key in ("style", "style_v2"):
@@ -420,13 +518,14 @@ async def test_list_conflicted_only_lists_each_conflicted_row_as_its_own(
         Agent(org=ORG, namespace=ns, agent="a2", base_url=control_plane_url, api_key=tok) as a2,
     ):
         # The threshold test_semantic_conflict_flags_both_rows uses, for the same strings.
-        await a1.namespaces.register(owner_email="itest@loom", conflict_threshold=0.60)
+        await a1.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
         await a1.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
         await _wait_for_embedding(a1, "2-space indentation", "style")
         await a1.memory.set(
             "shared",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         await a2.memory.set(
             "shared", "The office plants are watered on Fridays.", memory_type="semantic"

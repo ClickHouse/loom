@@ -37,7 +37,6 @@ from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
 from server.insights.app.provider_barrier import participant_lifespan
-from server.knowledge.app.extractors import capabilities_refresh_loop
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.memory.app import embedder_calibration, pg_lanes
 from server.observability import get_emitter, loop_lag
@@ -125,11 +124,14 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
         # The publication lanes end their passes and give up their slots.
         await pg_lanes.stop()
         await boot.drain_writes()
-        # The judge emits a cost event and posts scores: it stops before the
-        # emitter and the score queue drain, and both before the HTTP clients close.
+        # The judges emit cost events and the retrieval judge posts scores: they stop
+        # before the emitter and the score queue drain, and both before the HTTP clients
+        # close.
+        from server.assistant.app import answer_judge
         from server.observability import langfuse_scores, retrieval_judge
 
         await retrieval_judge.stop()
+        await answer_judge.stop()
         await langfuse_scores.drain(timeout_s=5.0)
         # Counted from the drains' start, so the emitter and the clients below
         # still close in the budget.
@@ -189,11 +191,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         dev_secret=settings.jwt_secret_is_dev_default(),
     )
     from server.auth.keyring import weak_keys
+    from server.core import ttl_cache
 
     boot.require_identity_settings()
     boot.require_local_rerank_package()
-    from server.core import ttl_cache
-
     ttl_cache.warn_unknown_names()
     boot.warn_body_pools()
     boot.require_safe_bind(
@@ -219,8 +220,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await boot.require_clickhouse_ready()
     ch = get_client()
     await ch.connect()
-    # What /v1/health/ready checks; each answers not-ready until its state loads.
-    boot.register_readiness_checks(ch)
+    await boot.after_connect(ch)
+    # Before this process enrolls, so a refused boot leaves no participant behind.
+    await boot.require_embedder_before_enrolling(ch)
 
     # Apply pending migrations on every boot, in the server's own lifespan, so
     # the migrations the server runs match the migrations its code expects.
@@ -277,9 +279,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.core.background import register_buffer_drainer
 
     register_buffer_drainer("boot-writes", boot.drain_writes)
-    from server.insights.app.provider_runtime import load_active_configuration, refresh_loop
-
-    await load_active_configuration()
+    await boot.open_sealed_values()
+    await boot.load_entity_key()
 
     emitter = get_emitter()
     await emitter.start()
@@ -357,9 +358,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(lease_loop)
 
     await boot.probe_providers(ch)
-    track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh"))
-    # The hidden-text capability snapshot; with no extractor configured it holds none.
-    track(asyncio.create_task(capabilities_refresh_loop(), name="extractor-capabilities"))
+    track(boot.start_configuration_refresh())
+    for task in boot.start_health_snapshots():
+        track(task)
     # SIGTERM: not ready first, the port closes LOOM_SHUTDOWN_READY_DELAY_S later.
     boot.install_drain_on_sigterm()
 
@@ -423,6 +424,11 @@ app.add_middleware(
 from server.transport.tenancy_gate import TenancyMiddleware  # noqa: E402
 
 app.add_middleware(TenancyMiddleware)
+
+# Wraps the tenancy check, whose token verification reads each request's proof context.
+from server.transport.proof_context import ProofContextMiddleware  # noqa: E402
+
+app.add_middleware(ProofContextMiddleware)
 
 from server.transport.model_maintenance import ModelMaintenanceMiddleware  # noqa: E402
 
@@ -598,6 +604,10 @@ mcp_server_card.attach(app)
 
 from server.transport.retirement import RetirementMiddleware  # noqa: E402
 
+# Added second to last, so only the retirement middleware, which opens no span, wraps it:
+# in a request no server span holds (the health poll, a sign-in route's tenancy check), no
+# span starts a trace without declaring its origin.
+app.add_middleware(_otel.UnenvelopedRequests)
 app.add_middleware(RetirementMiddleware)
 
 from server.auth import login as _login  # noqa: E402
@@ -642,9 +652,13 @@ app.include_router(_org_admin_router)
 app.include_router(_cell_admin_router)
 app.include_router(_provider_router)
 
+from server.identity.app.admin_account_routes import (  # noqa: E402
+    org_router as _account_org_router,
+)
 from server.identity.app.admin_account_routes import router as _account_admin_router  # noqa: E402
 
 app.include_router(_account_admin_router)
+app.include_router(_account_org_router)
 
 # The caller API (/v1/me/*); the dashboard page itself attaches last, below.
 from server.identity.app import me_routes as _me_handlers  # noqa: E402
@@ -660,12 +674,17 @@ _task_watch.attach(app)
 from server import health as _health  # noqa: E402
 from server.assistant.app import routes as _assistant_routes  # noqa: E402
 from server.auth import routes as _auth_routes  # noqa: E402
+from server.auth import security_events as _security_events  # noqa: E402
+from server.insights.app import compliance_routes as _compliance_routes  # noqa: E402
 from server.knowledge.app import download_routes as _knowledge_download  # noqa: E402
 from server.knowledge.app import source_push_routes as _source_push  # noqa: E402
 from server.knowledge.app import upload_routes as _knowledge_upload  # noqa: E402
 
 _assistant_routes.attach(app)
 _auth_routes.attach(app)
+# The security event receiver answers 404 until a transmitter is configured.
+_security_events.attach(app)
+_compliance_routes.attach(app)
 _health.attach(app)
 _knowledge_download.attach(app)
 _knowledge_upload.attach(app)

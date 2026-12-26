@@ -1,10 +1,10 @@
 /** The settings dialog shows and saves a memory namespace's proposal policy, its review
- *  rule and its coverage sweep. Each save is one register call that carries the whole
- *  policy (or the rule, or the sweep, null included) beside the settings a re-registration
- *  would otherwise reset. */
+ *  rule, its coverage sweep and its daily clean-up. Each save is one register call that
+ *  carries the whole policy (or the rule, or the sweep, null included) beside the settings
+ *  a re-registration would otherwise reset. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { act, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -39,6 +39,8 @@ const base: NamespaceInfo = {
   coverage_sweep: null,
   user_corrections: null,
   review_policy: "off",
+  writer_proposals: "off",
+  writer_proposals_ready: true,
   created_at: "",
   updated_at: "",
 };
@@ -59,9 +61,12 @@ const grant = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
 // is the message the server refuses the next register call with, under `refusalStatus`.
 // While `held` is set a register call waits for it before it answers.
 let stored: NamespaceInfo;
+let missWriterRule = false;
 let refusal: string | null;
 let refusalStatus: number;
 let held: Promise<void> | null;
+// `whyNot` is why the clean-up report says no memory can be expired here, "" where one can.
+let whyNot: string;
 const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const body = JSON.parse(init.body) as Partial<NamespaceInfo>;
@@ -69,12 +74,19 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   // The dialog's SQL read access line, from a server without the operation: no line.
   if (path === "/v1/insights.sql_access")
     return answer({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
+  if (path === "/v1/memory.clean_up")
+    return answer({ groups: [], rows: [], may_expire: whyNot === "", why_not: whyNot });
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   if (held) await held;
   if (refusal) return answer({ detail: refusal }, refusalStatus);
   if (body.proposal_policy !== undefined) stored = { ...stored, proposal_policy: body.proposal_policy };
   if ("coverage_sweep" in body) stored = { ...stored, coverage_sweep: body.coverage_sweep };
   if ("user_corrections" in body) stored = { ...stored, user_corrections: body.user_corrections };
+  if (body.clean_up_auto !== undefined) stored = { ...stored, clean_up_auto: body.clean_up_auto };
+  if (body.writer_proposals !== undefined && !missWriterRule) {
+    stored = { ...stored, writer_proposals: body.writer_proposals };
+    return answer({ registered: true, namespace: "team", updated_at: "", writer_proposals: body.writer_proposals });
+  }
   if (body.review_policy !== undefined) stored = { ...stored, review_policy: body.review_policy };
   return answer({ registered: true, namespace: "team", updated_at: "" });
 });
@@ -133,11 +145,13 @@ async function pick(label: string, option: string) {
 }
 
 beforeEach(() => {
+  missWriterRule = false;
   vi.clearAllMocks();
   resetNamespaceRoleCache();
   refusal = null;
   refusalStatus = 422;
   held = null;
+  whyNot = "";
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -303,6 +317,58 @@ describe("NamespaceSettingsDialog user corrections", () => {
   });
 });
 
+describe("NamespaceSettingsDialog automatic clean-up", () => {
+  const LABEL = "Clean up automatically";
+  const HINT =
+    "Once a day Loom expires at most 50 memories that it captured itself, never one a person wrote. You can undo each for 14 days in Review queue > Auto-resolved.";
+  const BY_AGE = "This namespace removes memories by age, so Loom does not expire single ones here.";
+  const control = () => screen.getByLabelText(LABEL);
+
+  it("is off until an admin picks what it expires, and saves each pick", async () => {
+    await open({ clean_up_auto: "" });
+    expect(control()).toHaveTextContent("Off");
+    expect(control()).toHaveAccessibleDescription(HINT);
+    await pick(LABEL, "Misleading and no use reported");
+    expect(registered().at(-1)?.clean_up_auto).toBe("misleading_and_unused");
+    expect(control()).toHaveTextContent("Misleading and no use reported");
+    await pick(LABEL, "Misleading only");
+    expect(registered().at(-1)?.clean_up_auto).toBe("misleading");
+    await pick(LABEL, "Off");
+    expect(registered().at(-1)?.clean_up_auto).toBe("");
+  });
+
+  it("cannot be turned on where memories are removed by age, with the server's reason", async () => {
+    whyNot = BY_AGE;
+    await open({ clean_up_auto: "" });
+    expect(control()).toBeDisabled();
+    expect(control()).toHaveAccessibleDescription(`${HINT} ${BY_AGE}`);
+  });
+
+  it("can only be turned off where the removal by age came later", async () => {
+    whyNot = BY_AGE;
+    await open({ clean_up_auto: "misleading" });
+    await userEvent.click(control());
+    const options = (await screen.findAllByRole("dialog", undefined, WAIT)).at(-1) as HTMLElement;
+    await within(options).findByText("Misleading only", undefined, WAIT);
+    // The server refuses a change to the other choice, so it is not offered.
+    expect(within(options).queryByText("Misleading and no use reported")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await pick(LABEL, "Off");
+    expect(registered().map((body) => body.clean_up_auto)).toEqual([""]);
+    expect(control()).toBeDisabled();
+  });
+
+  it("is read-only for a member who is not an admin, and on a server without it", async () => {
+    await open({ clean_up_auto: "misleading" }, "writer");
+    expect(control()).toBeDisabled();
+    expect(control()).toHaveTextContent("Misleading only");
+    cleanup();
+    await open();
+    expect(control()).toBeDisabled();
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/v1/memory.clean_up")).toEqual([]);
+  });
+});
+
 describe("NamespaceSettingsDialog coverage sweep", () => {
   it.each([
     [{ coverage_sweep: true }, "Always"],
@@ -363,7 +429,7 @@ describe("NamespaceSettingsDialog policy and sweep, by caller and kind", () => {
 });
 
 const COVERS =
-  "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in as a person writes as that person and is not covered. While it is off, an admin also accepts their own proposals and publishes their own skill drafts, recorded as their own.";
+  "Turn this on to require a different admin to accept a proposal or publish a skill draft. It also sends new facts from service accounts and pipelines to Proposals. Leave it off if admins should be able to approve their own work.";
 const CHANGES = [
   "New shared facts from service accounts and pipelines become proposals.",
   "They cannot revise a shared fact, settle a conflict between shared rows or save the namespace guide.",
@@ -377,7 +443,7 @@ const ROLLOUT_REFUSAL = "not every replica enforces the review policy; retry aft
 const openAs = (info: Partial<NamespaceInfo> = {}, whoami = PERSON, role: MyNamespaceEntry["role"] = "admin") =>
   open(info, role, undefined, whoami);
 const review = () => screen.getByLabelText(REVIEW);
-const note = () => screen.getByTestId("review-policy-on");
+const note = () => screen.getByTestId("ns-review-policy-on");
 const refusalShown = () => within(screen.getByRole("group", { name: "Proposals" })).queryByRole("alert");
 const reads = () => fetchMock.mock.calls.filter(([path]) => path === "/v1/namespace.get").length;
 
@@ -398,6 +464,81 @@ async function tryPick(label: string, option: string) {
   return true;
 }
 
+describe("NamespaceSettingsDialog writer proposals", () => {
+  const label = "Require proposals from writers";
+  const confirm = async () => {
+    const note = screen.getByTestId("ns-writer-proposals-on");
+    expect(note).toHaveTextContent("Writers and agents can suggest corrections");
+    await userEvent.click(within(note).getByRole("button", { name: "Save" }));
+    await settle();
+  };
+  it("shows where proposals go and saves only this rule after confirmation", async () => {
+    await openAs();
+    expect(screen.getByLabelText(label)).toHaveAccessibleDescription(/Review queue → Proposals/);
+    await pick(label, "Required");
+    expect(registered()).toEqual([]);
+    await confirm();
+    expect(registered()).toEqual([
+      {
+        consumer: "loom-ui",
+        org: "dev",
+        namespace: "team",
+        owner_email: "owner@example.com",
+        expected_owner_email: "owner@example.com",
+        writer_proposals: "required",
+      },
+    ]);
+    expect(screen.getByLabelText(label)).toHaveTextContent("Required");
+    expect(review()).toHaveTextContent("Off");
+    await pick(label, "Off");
+    expect(registered()[1].writer_proposals).toEqual("off");
+    expect(screen.getByLabelText(label)).toHaveTextContent("Off");
+  });
+  it("keeps the rule unchanged and refreshes the owner after a transfer", async () => {
+    await openAs();
+    await pick(label, "Required");
+    stored = { ...stored, owner_email: "another@example.com" };
+    refusal = "The namespace or its owner changed. Check the current owner before saving.";
+    refusalStatus = 409;
+    await confirm();
+    expect(refusalShown()).toHaveTextContent(refusal);
+    expect(screen.getByLabelText(label)).toHaveTextContent("Off");
+    expect(toast).not.toHaveBeenCalledWith("Settings saved", "ok");
+    refusal = null;
+    await pick(label, "Required");
+    await confirm();
+    expect(registered()[1]).toMatchObject({
+      owner_email: "another@example.com",
+      expected_owner_email: "another@example.com",
+    });
+  });
+
+  it("lets an owner complete setup without granting control over writer proposals", async () => {
+    await openAs({ owner_email: "me@example.com", completes_registration: true }, PERSON, "writer");
+    expect(screen.getByLabelText(label)).toHaveAccessibleDescription(/Only an admin can change/);
+    expect(await tryPick(label, "Required")).toBe(false);
+    expect(registered()).toEqual([]);
+  });
+  it("leaves the rule off when a server cannot confirm it saved the change", async () => {
+    await openAs();
+    missWriterRule = true;
+    await pick(label, "Required");
+    await confirm();
+    expect(refusalShown()).toHaveTextContent(label);
+    expect(screen.getByLabelText(label)).toHaveTextContent("Off");
+    expect(toast).not.toHaveBeenCalledWith("Settings saved", "ok");
+  });
+  it.each([
+    [{ writer_proposals_ready: false }, PERSON],
+    [{ writer_proposals: undefined }, PERSON],
+    [{}, { ...PERSON, delegated: true }],
+  ] as const)("blocks a turn-on the server will not keep", async (info, whoami) => {
+    await openAs(info, whoami);
+    expect(await tryPick(label, "Required")).toBe(false);
+    expect(registered()).toEqual([]);
+  });
+});
+
 describe("NamespaceSettingsDialog independent review", () => {
   it("turns independent review on and names what changes", async () => {
     await openAs();
@@ -408,7 +549,7 @@ describe("NamespaceSettingsDialog independent review", () => {
     for (const line of CHANGES) expect(within(note()).getByText(line)).toBeInTheDocument();
     // Cancel returns the Select to the stored value.
     await userEvent.click(within(note()).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
     expect(review()).toHaveTextContent("Off");
     expect(registered()).toEqual([]);
 
@@ -425,7 +566,7 @@ describe("NamespaceSettingsDialog independent review", () => {
     });
     expect(toast).toHaveBeenCalledWith("Settings saved", "ok");
     expect(review()).toHaveTextContent("On");
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
     expect(refusalShown()).toBeNull();
   });
 
@@ -509,7 +650,7 @@ describe("NamespaceSettingsDialog independent review", () => {
     // The row is read again after the refusal, and the Select shows the rule it holds.
     expect(reads()).toBe(before + 1);
     expect(review()).toHaveTextContent("Off");
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
     expect(refusalShown()).toHaveTextContent(refusal);
   });
 
@@ -535,7 +676,7 @@ describe("NamespaceSettingsDialog independent review", () => {
     expect(review()).toHaveTextContent("On");
     await pick(REVIEW, "Off");
     expect(registered().map((body) => body.review_policy)).toEqual(["off"]);
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
     expect(review()).toHaveTextContent("Off");
     // A pick of the stored value sends nothing.
     await pick(REVIEW, "Off");
@@ -562,6 +703,6 @@ describe("NamespaceSettingsDialog independent review", () => {
     expect(registered()).toHaveLength(1);
     expect(review()).toHaveTextContent("Off");
     expect(review()).toBeEnabled();
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
   });
 });

@@ -74,7 +74,7 @@ change between releases, and ops MCP does not serve with ‡.
    them). In TypeScript, pass `runId` in the scope argument of writes,
    working-memory calls and `contextPack`, never of `recall` or `ask`; over
    MCP, the connection's own run labels reads.
-3. **Search once per question.** `search.query`† (`loom_search` over MCP)
+3. **Search once per question.** `search.query` (`loom_search` over MCP)
    covers memory, profile, knowledge and conversations in one call;
    `memory.ask` returns a cited answer. Do not search before writing a fact
    the user just told you.
@@ -126,7 +126,7 @@ change between releases, and ops MCP does not serve with ‡.
 | `updated: false`, `reason: "not_found"` on a `memory.update` | no live row under that key for the identity you sent; nothing was written | resend with `agent: "*"` when another agent wrote it; never assume it saved |
 | 409 `AMBIGUOUS_KEY`, `candidates` on a `memory.update` | several writers hold that key | `memory.update_by_id` with the candidate's `memory_id` |
 | `conflict_verdict: "conflict"`, `peers` on a `memory.set` (`conflict_peers`, a count, on a `memory.update`) | it is close to a stored fact but different; it was stored and both rows are flagged for review, which the background resolver or the owner settles | if your write revises that fact, `memory.update` the key the `next` hint names; `conflicts.list` shows the open pairs |
-| 409 `PINNED_CONFLICT` | a pinned fact holds that key, or one close to it; a write that does not pin never replaces it | if the pinned fact is wrong, `memory.update` it (the pin stays); if yours is a different fact, store it under its own key |
+| 409 `PINNED_CONFLICT` | a pinned fact holds that key, or one close to it; a write that does not pin never replaces it | keep following it; if it is wrong or out of date, tell the user what you would change; do not save your version under another key |
 | `conflict_verdict: "refines"` | your write updates the peer; the older row retires (history kept) | nothing to do; a background resolver may also retire an older row later, recorded and undoable |
 | `noop`, `merged_into_key`, `duplicate_of` | already known | nothing more to store |
 | `advisories` about the value's shape on a write | the shape is wrong (a blob, double-encoded JSON) | fix the shape, by the table above |
@@ -154,7 +154,7 @@ cover the loop:
 - **Every author: send `agent: "*"` on `memory.search`‡, `memory.ask`,
   `memory.list` and `memory.update`.** A raw `agent.call` stamps your own
   `agent`, which narrows them to rows you wrote. On `memory.ask`, `"*"`
-  also serves every bot's promoted rules, not only yours. `search.query`†
+  also serves every bot's promoted rules, not only yours. `search.query`
   already reads every author: keep your own `agent` there, which picks the
   bot rules it serves you. Never on `memory.get` or `memory.delete`:
   there your stamped `agent` and `user_id` already fall back to the same
@@ -172,7 +172,7 @@ cover the loop:
   narrowed to one user, which refuses `user_id: "*"` but takes
   `session_id: "*"` for that user's rows across sessions).
 - **Narrow only on purpose.** A `user_id`, `session_id` or `run_id` on a
-  read narrows it to those rows. `search.query`† has none of them; to read
+  read narrows it to those rows. `search.query` has none of them; to read
   one user's rows, use `memory.ask` with `user_id`.
 - **`session_id` on `context.pack` picks a session.** Send it when you
   resume one: the pack then loads that session's working-memory blocks,
@@ -186,7 +186,7 @@ scope argument, not the body.
 A token minted with an `own_user` read scope refuses a read without
 `user_id` (400 `IDENTITY_INCOMPLETE`) rather than widening it, unless it is
 pinned to one user (as an end user's token is), which reads that user's
-rows. `search.query`† has no `user_id`, so under an unpinned `own_user`
+rows. `search.query` has no `user_id`, so under an unpinned `own_user`
 token it always answers 400; use `memory.ask` or `memory.search`‡ with
 `user_id` there. Such a token, and an end user's, reaches only ops that keep their
 answer inside that user: any other op answers 403 `AUTH_INSUFFICIENT`

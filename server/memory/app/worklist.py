@@ -15,7 +15,8 @@ listed keys were served to are read next, from the read receipts, where the depl
 records them; that read failing leaves the run numbers unread and the list whole. A kind
 that is not a memory row is read by its lister, after the statements and one lister
 after another; a lister that fails makes its own kind unavailable and the others answer.
-A kind above the caller's role is not read at all. Nothing is written.
+A kind above the caller's role is not read at all. Nothing is written, except that listing
+change requests closes the ones their memories settled, after the response.
 
 A count-only call, as a badge makes, answers for the kinds it names alone and lists none:
 it reads the citing rule and the ranking statement only when it counts their kinds, each
@@ -46,6 +47,8 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from server.assistant.app.feedback import answer_reports_waiting
+from server.core import label_scope
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
@@ -55,9 +58,11 @@ from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
+    channels_proposed,
     channels_waiting,
     corrections_waiting,
     document_drafts_waiting,
+    extractors_due,
     open_reports,
     stale_sections,
     suite_drafts_waiting,
@@ -66,9 +71,19 @@ from server.knowledge.app.worklist import (
 from server.memory.api.models_decision import DecisionReviewQueueInput
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_stewardship import StewardshipItem
-from server.memory.app import capture_review, definition_disputes, link_suggestions, stewardship
+from server.memory.app import (
+    capture_review,
+    change_requests,
+    definition_disputes,
+    link_suggestions,
+    stewardship,
+)
+from server.memory.app.clean_up import misleading_memories
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
+from server.memory.app.entity_suggestions import EntitySuggestionRead, entity_suggestions_waiting
+from server.memory.app.labelled_list import labelled_outputs_waiting
+from server.memory.app.names_replaced_worklist import list_names_replaced
 from server.memory.app.provenance import acting_actor
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
 from server.memory.app.user_corrections_worklist import contradicted_by_users
@@ -79,13 +94,21 @@ from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    ANSWER_REPORT,
+    CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
+    CHANNEL_PROPOSED,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
+    ENTITY_SUGGESTION,
     EVIDENCE_CHANGED,
+    EXTRACTOR_AUDIT_DUE,
     KINDS,
+    LABELLED_OUTPUT,
     LEARNING,
     LINK_SUGGESTION,
+    MISLEADING_MEMORY,
+    NAMES_REPLACED,
     RUNS_EXAMINED,
     STALE_SECTION,
     STALE_TERM,
@@ -352,14 +375,21 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    ANSWER_REPORT: answer_reports_waiting,
+    CHANGE_REQUEST: change_requests.waiting_for_worklist,
     CHANNEL_PENDING_NOTICE: channels_waiting,
+    CHANNEL_PROPOSED: channels_proposed,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
+    ENTITY_SUGGESTION: entity_suggestions_waiting,
+    EXTRACTOR_AUDIT_DUE: extractors_due,
+    LABELLED_OUTPUT: labelled_outputs_waiting,
     LEARNING: _learnings,
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
+    MISLEADING_MEMORY: misleading_memories,
     "question": open_questions_for,
     "report": open_reports,
     "review": _reviews,
@@ -369,21 +399,28 @@ LISTERS: dict[str, Lister] = {
     STALE_SECTION: stale_sections,
     STALE_TERM: stale_terms,
     UPSTREAM_CHANGED: list_upstream_changed,
+    NAMES_REPLACED: list_names_replaced,
 }
 
-# The kinds whose lister answers every caller of a namespace the same: one read of such
-# a kind answers the calls of them all. The read of a kind not named here is shared by
-# the calls of one caller only, so a lister that reads its caller is left out:
-# `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
-# shows an admin more seeders than a caller below, and `LINK_SUGGESTION` shows a held
-# row's suggestions only to who sees the held row.
+# The kinds whose lister answers every caller of a namespace under one label scope the
+# same: one read of such a kind answers the calls of them all. The read of a kind not
+# named here is shared by the calls of one caller only, so a lister that reads its
+# caller is left out: `UPSTREAM_CHANGED` counts on each entry the rows the caller did not
+# write, `LEARNING` shows an admin more seeders than a caller below, `LINK_SUGGESTION`
+# shows a held row's suggestions only to who sees the held row, `CHANGE_REQUEST` counts
+# the memories the caller may read, `MISLEADING_MEMORY` lists the rows in the caller's
+# read scope, and `NAMES_REPLACED` reads its rows in the caller's label scope.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
+        CHANNEL_PROPOSED,
         CURATOR_DRAFT_KIND,
         "definition_dispute",
         DISCUSSION_DECISION,
         DOCUMENT_DRAFT,
+        ENTITY_SUGGESTION,
+        EXTRACTOR_AUDIT_DUE,
         "report",
         "review",
         "skill_draft",
@@ -518,9 +555,12 @@ async def _with_runs(
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
 # depends on (the caller, with the request's principal, only for a kind outside
-# `ANY_CALLER`, and the upstream key), the request's read scope and whether the request
-# reads sequentially. Two calls with the same key are answered the same.
-_ReadKey = tuple[str, str, str, int, tuple[Caller, str] | None, str | None, ReadFilters, bool]
+# `ANY_CALLER`, and the upstream key), the request's read scope, its label scope over the
+# namespace (`LabelScope.cache_key`) and whether the request reads sequentially. Two
+# calls with the same key are answered the same.
+_ReadKey = tuple[
+    str, str, str, int, tuple[Caller, str] | None, str | None, ReadFilters, tuple[Any, ...], bool
+]
 # What one read answers the calls that share it: the lister's answer and the notes the
 # read made.
 _Noted = tuple[_Read, list[degradations.Entry]]
@@ -614,6 +654,10 @@ async def _entries(
             None if kind.kind in ANY_CALLER else (caller, acting_actor()),
             upstream_key,
             request_scope(),
+            # A lister reads the namespace's rows under the request's label scope, which
+            # the audience the request reads for moves: a call shares only a read made
+            # under a scope that renders its own condition.
+            (await label_scope.scope(org, [namespace])).cache_key,
             # Under the Postgres authority a call the barrier sends to sequential reads
             # shares no read with a call that reads plain.
             sequential_reads_active(),
@@ -704,7 +748,8 @@ async def waiting(
             )
         elif answer is not None:
             groups = answer.groups if isinstance(answer, UpstreamRead) else None
-            counted.append(Counted(k, answer[0], answer[1], groups))
+            suggested = answer.open_total if isinstance(answer, EntitySuggestionRead) else None
+            counted.append(Counted(k, answer[0], answer[1], groups, open_total=suggested))
             entries.extend(answer[2])
             if isinstance(answer, _Reviews):
                 stewards = answer.stewards

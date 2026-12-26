@@ -88,24 +88,8 @@ vi.mock("../lib/sharedReads", () => ({
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../components/Toast", () => ({ toast: vi.fn() }));
 vi.mock("../flows/NamespaceSettingsDialog", () => ({
-  NamespaceSettingsDialog: ({
-    open,
-    namespace,
-    initialTab,
-    onOpenChange,
-  }: {
-    open: boolean;
-    namespace: string;
-    initialTab?: string;
-    onOpenChange: (open: boolean) => void;
-  }) =>
-    open ? (
-      <div role="dialog" aria-label={`Settings for ${namespace}`} data-initial-tab={initialTab ?? ""}>
-        <button type="button" onClick={() => onOpenChange(false)}>
-          Close
-        </button>
-      </div>
-    ) : null,
+  NamespaceSettingsDialog: ({ open, namespace }: { open: boolean; namespace: string }) =>
+    open ? <div role="dialog" aria-label={`Settings for ${namespace}`} /> : null,
 }));
 vi.mock("../flows/MembersDialog", () => ({
   MembersDialog: ({ open, namespace, startAdding }: { open: boolean; namespace: string; startAdding?: boolean }) =>
@@ -133,6 +117,11 @@ const row = (name: string) => {
   if (!el) throw new Error(`no row ${name}`);
   return el.closest<HTMLElement>(".list-row") as HTMLElement;
 };
+
+// The Repositories hint's whole sentence: it names the page and no number of repositories.
+const REPOSITORIES_HINT =
+  /^Repositories are joined from the Repositories page, each with its issues & PRs when a record covers it, read-only\.$/;
+const repositoriesHint = () => screen.getByRole("button", { name: "Repositories page" }).parentElement as HTMLElement;
 
 describe("Namespaces in your org: the rows", () => {
   it("Create namespace is the page header's primary, and the page passes axe", async () => {
@@ -171,28 +160,6 @@ describe("Namespaces in your org: the rows", () => {
     expect(screen.getByRole("dialog", { name: "Settings for team" })).toBeInTheDocument();
   });
 
-  // Fails when a link to a namespace's Vector search settings opens nothing, opens them on
-  // General, or reopens them after they were closed.
-  it("a link opens the page namespace's settings on the tab it names, and closing drops it", async () => {
-    const user = userEvent.setup();
-    window.history.replaceState(null, "", "/spaces?namespace=team&settings=open&settings_tab=vector_search");
-    try {
-      render(<Browse />);
-      const dialog = await screen.findByRole("dialog", { name: "Settings for team" });
-      expect(dialog).toHaveAttribute("data-initial-tab", "vector_search");
-      await user.click(within(dialog).getByRole("button", { name: "Close" }));
-      expect(screen.queryByRole("dialog", { name: "Settings for team" })).toBeNull();
-      expect(window.location.search).toBe("?namespace=team");
-      // A row's Settings opens on General.
-      await user.click(within(row("team")).getByRole("button", { name: "Actions for team" }));
-      const menu = await screen.findByRole("menu", { name: "Actions for team" });
-      await user.click(within(menu).getByRole("menuitem", { name: "Settings" }));
-      expect(screen.getByRole("dialog", { name: "Settings for team" })).toHaveAttribute("data-initial-tab", "");
-    } finally {
-      window.history.replaceState(null, "", "/");
-    }
-  });
-
   it("a public namespace: its members at the right; Join, or Request upgrade for a member; Leave only for a member", async () => {
     const user = userEvent.setup();
     render(<Browse />);
@@ -223,13 +190,8 @@ describe("Namespaces in your org: the rows", () => {
     expect(within(beta).getByRole("button", { name: "Request upgrade" })).toBeInTheDocument();
     await user.click(within(beta).getByRole("button", { name: "Actions for beta" }));
     menu = await screen.findByRole("menu", { name: "Actions for beta" });
-    // beta's guide opens from its summary link, so its menu does not offer it twice. A
-    // member below admin reads its settings, read-only.
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((m) => m.textContent),
-    ).toEqual(["Settings", "SQL read access", "Copy name", "Leave"]);
+    // beta's guide opens from its summary link, so its menu does not offer it twice.
+    expect(within(menu).queryByRole("menuitem", { name: "Guide" })).toBeNull();
     await user.click(within(menu).getByRole("menuitem", { name: "Leave" }));
     await waitFor(() => expect(leaveNamespace).toHaveBeenCalledWith("acme", "beta"));
   });
@@ -439,7 +401,9 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
   });
 
   it("offers no request to an admin by claim, who already reaches every namespace", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["ORG_ADMIN"] } });
+    // A flat `*` admin claim, which the server admits past what the token names.
+    const whoami = { authenticated: true, subject: "alice", org: "acme", roles: ["ADMIN"], namespaces: ["*"] };
+    useStore.setState({ whoami: { ...whoami, reads_org: true } });
     render(<Browse />);
     await screen.findByText("Support team runbooks");
     await userEvent.type(screen.getByRole("textbox", { name: "Search namespaces" }), "secret-ops");
@@ -612,14 +576,14 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
     }
   });
 
-  it("points a granted repository the page does not list to Repositories, and counts it", async () => {
+  it("points a granted repository the page does not list to Repositories, and shows the Repositories hint", async () => {
     const before = [...mine];
     mine.push({ ...mine[1], namespace: "code-private", kind: "code" });
     try {
       render(<Browse />);
       await screen.findByText("Support team runbooks");
-      // Browse lists no repository here: the hint's count comes from the granted one.
-      expect(screen.getByText(/1 repository available/)).toBeInTheDocument();
+      // Browse lists no repository here: the granted one is what shows the hint.
+      expect(repositoriesHint()).toHaveTextContent(REPOSITORIES_HINT);
       await userEvent.type(screen.getByRole("textbox", { name: "Search namespaces" }), "code-private");
       expect(await screen.findByText(/is a repository/)).toHaveTextContent(
         "code-private is a repository you read: open it in Repositories.",
@@ -630,14 +594,14 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
     }
   });
 
-  it("counts a requested repository the page does not list, and still sends its name to Repositories", async () => {
+  it("shows the Repositories hint for a requested repository the page does not list, and still sends its name to Repositories", async () => {
     const before = [...mine];
     mine.push({ ...mine[1], namespace: "code-private", kind: "code", status: "pending" });
     try {
       render(<Browse />);
       await screen.findByText("Support team runbooks");
-      // Repositories lists a requested repository too, so the hint counts it.
-      expect(screen.getByText(/1 repository available/)).toBeInTheDocument();
+      // Repositories lists a requested repository too, so the hint shows for it.
+      expect(repositoriesHint()).toHaveTextContent(REPOSITORIES_HINT);
       await userEvent.type(screen.getByRole("textbox", { name: "Search namespaces" }), "code-private");
       expect(await screen.findByText(/is a repository/)).toHaveTextContent(
         "code-private is a repository: join or request it from Repositories.",
@@ -692,5 +656,33 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
     expect(joinNamespace).toHaveBeenCalledWith("acme", "secret-ops", { role: "viewer" });
     // The card names the deferred text, so it leaves a render after the box empties.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Request access" })).toBeNull());
+  });
+});
+
+describe("Namespaces in your org: the Repositories hint", () => {
+  it("shows only when a namespace of kind code is known, and states no number of repositories", async () => {
+    // A tracker record is listed beside the memory namespaces: no kind but code shows the hint.
+    browse.push({ ...browse[1], namespace: "issues", kind: "tracker", guide_summary: "" });
+    try {
+      const first = render(<Browse />);
+      await screen.findByText("Support team runbooks");
+      expect(screen.queryByRole("button", { name: "Repositories page" })).toBeNull();
+      first.unmount();
+    } finally {
+      browse.splice(-1);
+    }
+    browse.push(
+      { ...browse[1], namespace: "code-loom", kind: "code", guide_summary: "" },
+      { ...browse[1], namespace: "code-docs", kind: "code", guide_summary: "" },
+    );
+    try {
+      render(<Browse />);
+      await screen.findByText("Support team runbooks");
+      // Two namespaces of kind code may be one repository or none: only the Repositories page lists
+      // repositories.
+      expect(repositoriesHint()).toHaveTextContent(REPOSITORIES_HINT);
+    } finally {
+      browse.splice(-2);
+    }
   });
 });

@@ -150,11 +150,10 @@ async def test_restore_reverses_an_automatic_supersession_and_writes_the_ledger_
     monkeypatch.setattr(memory_repo, "unsupersede_embeddings", _unsupersede)
     monkeypatch.setattr("server.observability.audit.emit", _emit)
     monkeypatch.setattr("server.observability.audit.emit_strict", _emit)
-    from types import SimpleNamespace
-
     from server.auth.context import set_current_auth
+    from tests.unit.principals import principal
 
-    set_current_auth(SimpleNamespace(org="o", subject="alice", is_service_account=False))
+    set_current_auth(principal(org="o", subject="alice", service_account=False))
     try:
         out = await restore_mod.handle_memory_restore(
             MemoryRestoreInput(org="o", namespace="n", agent="a", session_id="s1", memory_key="k")

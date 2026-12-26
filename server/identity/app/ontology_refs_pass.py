@@ -43,15 +43,16 @@ log = logging.getLogger(__name__)
 
 # the query tag of the follow, in system.query_log.log_comment
 TAG: Final = "identity.ontology_refs.follow"
-# not settings: the takeover wait once a pass's holder dies, as the document anchors'
+# not a setting: the takeover wait once a pass's holder dies, as the document anchors'
 LEASE_TTL_S: Final = 900
-# seconds one repository's lease is held for at a time
+# not a setting: seconds one repository's lease is held for at a time, before its owed
+# tail; a confirm's wait and retry and the erasure step's wait are sized to it
 REPO_SLICE_S: Final = 20
-# seconds a released repository is not taken again: longer than a waiting writer's 2 s
-# poll ceiling (leases._POLL_MAX_S)
+# not a setting: seconds a released repository is not taken again, longer than a waiting
+# writer's 2 s poll ceiling (leases._POLL_MAX_S)
 REPO_YIELD_S: Final = 3
-# the most the last owed settle adds to a slice: an owed entry is one registry read, one
-# rows read and one insert
+# not a setting: the most the last owed settle adds to a slice: an owed entry is a few
+# point reads and one insert
 OWED_TAIL_S: Final = 5
 
 # follow_all passes so far: each starts one repository further on
@@ -63,7 +64,8 @@ class RefsResult:
     repositories: int = 0
     rechecked: int = 0
     baselined: int = 0
-    baselined_at_head: int = 0  # baselines taken at the head: their commit left the mirror
+    # baselines taken at the head: their commit left the mirror or holds no such definition
+    baselined_at_head: int = 0
     rehashed: int = 0
     quiet: int = 0  # changes that moved the baseline and flagged nothing
     flagged: int = 0  # refs that became renamed, changed or missing

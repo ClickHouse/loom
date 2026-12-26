@@ -9,11 +9,16 @@ a labelled row's content into an unlabelled one. Each row of the worker registry
 - `no_content`: it writes no row of a labelled or dependent table (`label_scope`);
 - `carries`: it rewrites, copies, republishes or retires rows, each keeping the label
   columns of the row it replaces;
-- `skips_shadow`: it writes new rows from what it reads, and reads a namespace's own rows
-  and never its derived shadow, so nothing it writes holds labelled content;
+- `skips_shadow`: it writes new rows from what it reads, reads a namespace's own rows
+  and never its derived shadow, and leaves out a row that carries removals
+  (`reach_removed`, a label that only drops namespaces; `labels.derive_from`), so nothing
+  it writes holds content a label names or a removal drops;
 - `union`: it writes new rows from rows it read, each labelled with the union of their
-  labels;
-- `ingest`: it stores content an upstream or a caller carried in, as the ingest ops do.
+  labels; a worker that reads no labelled row carries the union of their removals;
+- `ingest`: it stores content an upstream carries in, read by no run, so its label is the
+  implicit `labels: []` the ingest ops declare when no run recorded a read;
+- `unlabelled`: it stores content a caller sent or another namespace holds with no label
+  computed yet, as the op it replays or serves does.
 
 `tests/unit/test_label_derivation_census.py` holds the table to the registry: a worker
 added without a row, or a row left for a worker that is gone, fails it.
@@ -25,7 +30,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final, Literal
 
-DerivationRule = Literal["no_content", "carries", "skips_shadow", "union", "ingest"]
+DerivationRule = Literal["no_content", "carries", "skips_shadow", "union", "ingest", "unlabelled"]
 
 _SWEEP: Final = "deletes or expires rows, and writes none"
 _ERASURE: Final = "deletes or scrubs rows in place within an erasure, keeping their columns"
@@ -62,12 +67,15 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "document_blob_gc": ("no_content", _SWEEP),
         "context_offload_gc": ("no_content", _SWEEP),
         "knowledge_ingest": (
-            "ingest",
-            "stores an upload's extracted text as the source's document",
+            "unlabelled",
+            "stores an upload's extracted text as the document knowledge.ingest names, which "
+            "computes no label yet",
         ),
         "knowledge_transcribe": (
-            "ingest",
-            "stores a recording's transcript as the source's document",
+            "unlabelled",
+            "stores a recording's transcript as the document knowledge.ingest names, which "
+            "computes no label yet; a source worker's recording carries the label its put "
+            "computed",
         ),
         "namespace_gc": ("no_content", _SWEEP),
         "projection_repair": (
@@ -93,8 +101,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
             "union",
-            "copies a rule's source rows, read in the source namespace, each labelled from "
-            "the row it copies: its namespace, its label and the removals it carries",
+            "copies a rule's source rows, read in the source namespace, each labelled as its "
+            "owner's write citing the row (labels.label_for_copy): its label, the removals it "
+            "carries and its namespace's default label, with the namespace itself unless the "
+            "owner's reach stands in for it",
         ),
         "label_upkeep": (
             "no_content",
@@ -125,10 +135,16 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "carries",
             "rewrites a memory's sensitivity in a new version that keeps its label columns",
         ),
+        "conversation_embed_repair": (
+            "unlabelled",
+            "embeds the stored turns conversation.append left without a vector and stores each "
+            "vector row as that op stores it, with no label yet",
+        ),
         "conversation_titler": (
-            "skips_shadow",
-            "titles a thread from its turns, read in the thread's namespace and never in its "
-            "derived shadow",
+            "union",
+            "titles a thread from its plain turns, of a namespace that records conversations, "
+            "which no derived shadow does (no op names one); the title carries the removals "
+            "of the turns it read",
         ),
         "query_history": (
             "skips_shadow",
@@ -137,22 +153,23 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "knowledge_gaps": ("no_content", "groups unanswered queries into gap rows"),
         "profile_consolidation": (
             "skips_shadow",
-            "folds a user's memories into a profile section, read in the namespace and "
-            "never in its derived shadow",
+            "folds a user's plain memories into a profile section, of a namespace that turns "
+            "consolidation on, which no derived shadow does (no op names one)",
         ),
         "structured_profile": (
             "skips_shadow",
-            "fills a user's structured profile from memories read in the namespace and never "
-            "in its derived shadow",
+            "fills a user's structured profile from plain memories of a namespace that "
+            "registered a profile schema, which no derived shadow does (no op names one)",
         ),
         "reflection_distill": (
             "skips_shadow",
-            "distils reflections from sessions' memories, read in the namespace and never "
-            "in its derived shadow",
+            "distils reflections from session digests whose every source is a plain row of "
+            "the namespace",
         ),
         "entity_extractor": (
             "carries",
-            "stores extracted entities on a memory's new version, keeping its label columns",
+            "stores extracted entities on a memory's new version, keeping its label columns; "
+            "a labelled row is never sent to the model",
         ),
         "memory_code_links": ("no_content", _GRAPH),
         "code_doc_anchors": ("no_content", _MARKS),
@@ -169,14 +186,14 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "finishes a delete's checks on rows that keep their label columns",
         ),
         "observe_extract": (
-            "skips_shadow",
-            "extracts memories from a session's observations, read in the namespace and "
-            "never in its derived shadow",
+            "unlabelled",
+            "extracts memories from a session's observations, which observe.record stores "
+            "with no label yet, into the namespace with no label",
         ),
         "extraction_queue": (
-            "ingest",
+            "unlabelled",
             "replays a queued memory.set_from_messages request: the messages its caller sent, "
-            "stored as that op stores them",
+            "stored as that op stores them, with no label yet",
         ),
         "code_ingest": ("no_content", _CODE),
         "code_scip_apply": ("no_content", _CODE),
@@ -217,11 +234,23 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "columns",
         ),
         "knowledge_vector_index": ("no_content", _INDEX),
+        "chunk_vector_clear": (
+            "carries",
+            "empties the vectors chunk rows still hold, in place, keeping every other column, "
+            "label columns included",
+        ),
         "knowledge_chunk_terms": ("no_content", _INDEX),
         "memory_vector_index": ("no_content", _INDEX),
         "knowledge_source_push": ("no_content", "renews upstream change channels"),
         "code_embed_recovery": ("no_content", _CODE),
-        "entity_communities": ("no_content", _GRAPH),
+        "entity_communities": (
+            "no_content",
+            "writes communities of the entity graph with no label or removal, for the "
+            "registered namespaces (the consolidation opt-ins and those whose graph was read "
+            "lately), which no derived shadow is (no op names one): no row with a label or "
+            "removals feeds the graph at this build, and a reader for whom a removal of the "
+            "namespace lapsed is served no community (`graph_support.withheld`)",
+        ),
         "code_graph_stats": ("no_content", _CODE),
         "tracker_test_daily": ("no_content", "writes tracker rollups"),
         "code_summary": ("no_content", _CODE),
@@ -237,5 +266,35 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "code_coverage_notify": ("no_content", _CODE),
         "code_coverage_import": ("no_content", _CODE),
         "live_registration_check": ("no_content", "checks live registrations"),
+        "governance_journal_drainer": (
+            "no_content",
+            "appends the governance outbox to its journal, no labelled table",
+        ),
+        "credential_upkeep": ("no_content", "counts stored credentials by age; writes no row"),
+        "security_canary": (
+            "no_content",
+            "sends the requests the deployment must refuse and stores each check's status",
+        ),
+        "patch_fold": ("no_content", "folds tables' patch parts into their parts; adds no row"),
+        "content_key_retire": ("no_content", "retires content key wraps, no labelled table"),
+        "key_tables_rewrite": ("no_content", "rewrites the content key tables, no labelled table"),
+        "entity_resolution": ("no_content", _GRAPH),
+        "entity_catalog": (
+            "no_content",
+            "stores a live catalogue's rows as entity records of its declared identity columns, "
+            "and their aliases, none of them a labelled row",
+        ),
+        "memory_clean_up": (
+            "carries",
+            "expires machine-captured memories in versions that keep their label columns",
+        ),
+        "code_paths_apply": ("no_content", _CODE),
+        "knowledge_item_derive": (
+            "carries",
+            "writes a source's items again from their stored rows, each keeping its row's "
+            "label columns",
+        ),
+        "link_target_check": ("no_content", _GRAPH),
+        "knowledge_source_probes": ("no_content", "probes failed sources and stores their state"),
     }
 )

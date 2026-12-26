@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { CodeRepoSummary } from "../api";
+import { ApiError } from "./errors";
 import {
+  accessChangeSummary,
   branchState,
   buildCards,
   buildCodeFacet,
   buildRecordFacet,
+  INHERIT_NEEDS_GRANT,
   inheritanceLine,
+  inheritancePreviewMessage,
+  inheritSwitch,
+  keepsOwnReaders,
+  takesTrunkReaders,
   leavable,
   maintainsOutOfScope,
   primaryAction,
@@ -13,8 +20,11 @@ import {
   retireAllSummary,
   retireAllTargets,
   retireMessage,
+  previewChanged,
+  trunkOf,
   verbForState,
   waiting,
+  wideningCutShort,
 } from "./repositoryCard";
 import type { TrackerSource, TrackerSourceNamespace } from "./trackerSources";
 import { must } from "../test/must";
@@ -472,8 +482,18 @@ describe("inheritanceLine", () => {
   });
 
   it("names why a branch keeps its own readers", () => {
-    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "field" })).toBe(
-      "Keeps its own readers: turned off",
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "field", inherits_trunk_access: false })).toBe(
+      "Keeps its own readers: set not to take them",
+    );
+    // No value set: the rule gave a restricted operator entry false.
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "field", inherits_trunk_access: null })).toBe(
+      "Keeps its own readers: restricted, and not set to take them",
+    );
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "several_trunks" })).toBe(
+      "Keeps its own readers: more than one entry could be the repository's trunk",
+    );
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "newer_trunk" })).toBe(
+      "Keeps its own readers: its trunk was added after it",
     );
     expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "join_policy" })).toBe(
       "Keeps its own readers: stricter join rule",
@@ -487,5 +507,158 @@ describe("inheritanceLine", () => {
   it("shows no line on a trunk, or from a server without inheritance", () => {
     expect(inheritanceLine({ inheritance: "" })).toBeNull();
     expect(inheritanceLine({})).toBeNull();
+  });
+});
+
+describe("inheritSwitch", () => {
+  const admin = { my_role: "admin" as const, classification: "standard" as const };
+  it("lets a branch admin turn it off, and on where the field alone blocks it", () => {
+    expect(inheritSwitch({ ...admin, inheritance: "inherits" })).toEqual({ on: true, enabled: true, note: "" });
+    expect(inheritSwitch({ ...admin, inheritance: "from_upgrade" })).toEqual({ on: true, enabled: true, note: "" });
+    expect(inheritSwitch({ ...admin, inheritance: "off", inheritance_blocked_by: "field" })).toEqual({
+      on: false,
+      enabled: true,
+      note: "",
+    });
+  });
+
+  it("on a restricted repository needs may_turn_on_inheritance, and says so only for the field", () => {
+    const restricted = { ...admin, classification: "restricted" as const, inheritance: "off" as const };
+    expect(
+      inheritSwitch({ ...restricted, inheritance_blocked_by: "field", may_turn_on_inheritance: true }).enabled,
+    ).toBe(true);
+    expect(inheritSwitch({ ...restricted, inheritance_blocked_by: "field" })).toEqual({
+      on: false,
+      enabled: false,
+      note: INHERIT_NEEDS_GRANT,
+    });
+    for (const blocked of ["classification", "join_policy", "undecided", "unknown"] as const)
+      expect(inheritSwitch({ ...restricted, inheritance_blocked_by: blocked })).toEqual({
+        on: false,
+        enabled: false,
+        note: "",
+      });
+  });
+
+  it("is never enabled for a reader", () => {
+    expect(inheritSwitch({ my_role: "viewer", inheritance: "inherits" }).enabled).toBe(false);
+  });
+});
+
+describe("a trunk access change", () => {
+  const trunk = branch({
+    repo: "acme/widgets",
+    namespace: "code-widgets",
+    branch: "main",
+    primary_namespace: "code-widgets",
+    trunk_namespace: "code-widgets",
+  });
+  const kept = branch({ ...trunk, namespace: "code-widgets-1-0", branch: "1.0", inheritance: "off" });
+  const taking = branch({ ...trunk, namespace: "code-widgets-1-1", branch: "1.1", inheritance: "inherits" });
+
+  it("finds the trunk the server names, and the branches a trunk change reaches and leaves", () => {
+    expect(trunkOf({ branches: [kept, trunk, taking] })?.namespace).toBe("code-widgets");
+    expect(takesTrunkReaders([trunk, kept, taking], "code-widgets").map((b) => b.branch)).toEqual(["1.1"]);
+    expect(keepsOwnReaders([trunk, kept, taking], "code-widgets").map((b) => b.branch)).toEqual(["1.0"]);
+    // No listed trunk, or a server that names none: no row gets the trunk's controls.
+    expect(trunkOf({ branches: [kept, taking] })).toBeUndefined();
+    expect(trunkOf({ branches: [branch({ ...trunk, trunk_namespace: undefined })] })).toBeUndefined();
+    // A branch registered before its trunk names none, though it is the primary namespace.
+    expect(trunkOf({ branches: [branch({ ...trunk, trunk_namespace: "" })] })).toBeUndefined();
+    // The trunk the server names wins over the page's branch order: an entry the operator
+    // marks the trunk off `main`.
+    const develop = branch({
+      ...trunk,
+      namespace: "code-widgets-develop",
+      branch: "develop",
+      trunk_namespace: "code-widgets-develop",
+    });
+    const release = branch({
+      ...trunk,
+      namespace: "code-widgets-2-0",
+      branch: "2.0",
+      trunk_namespace: "code-widgets-develop",
+      inheritance: "inherits",
+    });
+    expect(trunkOf({ branches: [release, develop] })?.namespace).toBe("code-widgets-develop");
+    expect(keepsOwnReaders([kept, release, develop], "code-widgets-develop")).toEqual([]);
+  });
+
+  it("says how many branches it changed, and that an older server changed the trunk alone", () => {
+    const out = { classification: "standard" as const, join_policy: "approval" as const };
+    expect(accessChangeSummary(trunk, { ...out, applied_to: ["a", "b"] }, true)).toBe(
+      "acme/widgets: standard, approval — the trunk and the 2 branches it changed; every process follows within a minute",
+    );
+    expect(accessChangeSummary(trunk, { ...out, applied_to: ["a"] }, true)).toBe(
+      "acme/widgets: standard, approval — the trunk and the 1 branch it changed; every process follows within a minute",
+    );
+    expect(accessChangeSummary(trunk, { ...out, applied_to: [] }, true)).toBe(
+      "acme/widgets: standard, approval — the trunk; every process follows within a minute",
+    );
+    expect(accessChangeSummary(trunk, out, true)).toBe(
+      "acme/widgets: standard, approval — branches were not changed; repeat once the upgrade completes",
+    );
+  });
+
+  it("counts a branch a restriction reached under the branch's own stricter join rule", () => {
+    // The branch is restricted and keeps its `closed` rule: it takes none of the trunk's readers.
+    const out = { classification: "restricted" as const, join_policy: "approval" as const };
+    expect(accessChangeSummary(trunk, { ...out, applied_to: [kept.namespace] }, true)).toBe(
+      "acme/widgets: restricted, approval — the trunk and the 1 branch it changed; every process follows within a minute",
+    );
+    expect(accessChangeSummary(trunk, { ...out, applied_to: [taking.namespace, kept.namespace] }, true)).toBe(
+      "acme/widgets: restricted, approval — the trunk and the 2 branches it changed; every process follows within a minute",
+    );
+  });
+
+  it("says when a branch change set it apart from its trunk", () => {
+    const out = { classification: "restricted" as const, join_policy: "approval" as const };
+    expect(accessChangeSummary(taking, { ...out, inheritance_turned_off: true }, false)).toBe(
+      "acme/widgets @ 1.1: restricted, approval — 1.1 no longer takes its trunk's readers; every process follows within a minute",
+    );
+    expect(accessChangeSummary(taking, out, false)).toBe(
+      "acme/widgets @ 1.1: restricted, approval; every process follows within a minute",
+    );
+  });
+});
+
+describe("the inheritance preview", () => {
+  it("counts who would read the branch, and says when the trunk's readers changed", () => {
+    const preview = { trunk: "code-widgets", direct_grant_holders: 1, preview_sha256: "h" };
+    expect(inheritancePreviewMessage("1.0", preview, false)).toBe(
+      "1 person or account with a direct grant on the trunk code-widgets would read 1.0.",
+    );
+    expect(inheritancePreviewMessage("1.0", { ...preview, direct_grant_holders: 4 }, true)).toBe(
+      "The trunk's readers changed since the last preview. 4 people and accounts with a direct grant on the trunk code-widgets would read 1.0.",
+    );
+  });
+
+  it("tells a changed preview from another refusal", () => {
+    const refusal = (status: number, reason: string) =>
+      new ApiError({ status, code: "PRECONDITION_FAILED", detail: { reason } });
+    expect(previewChanged(refusal(409, "preview_changed"))).toBe(true);
+    expect(previewChanged(refusal(409, "other"))).toBe(false);
+    expect(previewChanged(refusal(422, "preview_changed"))).toBe(false);
+    expect(previewChanged(new Error("x"))).toBe(false);
+  });
+});
+
+describe("a trunk change the server cut short", () => {
+  const failed = (status: number) => new ApiError({ status, code: "GRANT_BUSY" });
+  const restricted = { classification: "restricted" as const, join_policy: "approval" as const };
+  const standard = { classification: "standard" as const, join_policy: "approval" as const };
+
+  it("may have left branches apart only when it opened or loosened the trunk", () => {
+    expect(wideningCutShort(restricted, "standard", "closed", failed(503))).toBe(true);
+    expect(wideningCutShort(standard, "standard", "open", failed(503))).toBe(true);
+    expect(wideningCutShort(restricted, "restricted", "closed", failed(503))).toBe(false);
+    // A restriction narrows whatever its join rule: the branches go first.
+    expect(wideningCutShort(standard, "restricted", "approval", failed(503))).toBe(false);
+    expect(wideningCutShort({ ...standard, join_policy: undefined }, "standard", "open", failed(503))).toBe(false);
+  });
+
+  it("is not told for a refusal, which writes nothing", () => {
+    expect(wideningCutShort(restricted, "standard", "approval", failed(422))).toBe(false);
+    expect(wideningCutShort(restricted, "standard", "approval", new Error("x"))).toBe(false);
   });
 });

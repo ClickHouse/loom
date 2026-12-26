@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -93,6 +94,45 @@ async def test_list_excludes_deleted_by_default(control_plane_url: str) -> None:
 
     incl_uris = {r["source_uri"] for r in with_superseded["rows"]}
     assert delete in incl_uris
+
+
+@pytest.mark.asyncio
+async def test_path_fragments_apply_before_paging_and_preserve_the_original_address(
+    control_plane_url: str,
+    mint_test_token: Any,
+) -> None:
+    from loom import Agent
+
+    ns = f"paths-{uuid.uuid4().hex[:6]}"
+    wanted = ["Runbooks/Bücher/ΚΟΣΜΟΣ.md", "Runbooks/bücher/Beta.md"]
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=token
+    ) as a:
+        addresses = [
+            *wanted,
+            "Elsewhere/Bücher.md",
+            "Runbooks/Draft_1%.md",
+            "Runbooks/DraftX1%.md",
+            "Runbooks/Draft_1X.md",
+        ]
+        for i, uri in enumerate(addresses):
+            await a.knowledge.add(content=f"Check the service at {i}.", source_uri=uri)
+        for order in ("ingested", "recent"):
+            args = dict(uri_contains="BÜCHER", uri_prefix=["Runbooks/"], limit=1, order=order)
+            first = await a.knowledge.list(**args)
+            assert first["next_cursor"]
+            last = await a.knowledge.list(**args, cursor=first["next_cursor"])
+            assert not last.get("next_cursor")
+            assert sorted(r["source_uri"] for r in first["rows"] + last["rows"]) == wanted
+        assert not (await a.knowledge.list(uri_prefix=["runbooks/"], uri_contains="Bücher"))["rows"]
+        # A final sigma at the end of the query is medial in the filename.
+        for fragment in ("ΚΟΣ", "κος"):
+            part = await a.knowledge.list(uri_contains=fragment)
+            assert [r["source_uri"] for r in part["rows"]] == [wanted[0]]
+        exact = await a.knowledge.list(uri_contains="_1%")
+        assert [r["source_uri"] for r in exact["rows"]] == ["Runbooks/Draft_1%.md"]
+        assert not (await a.knowledge.list(uri_contains="service"))["rows"]
 
 
 @pytest.mark.asyncio

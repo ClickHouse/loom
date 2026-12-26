@@ -48,12 +48,13 @@ from typing import Any, Literal
 if (_ROOT := str(Path(__file__).resolve().parents[2])) not in sys.path:  # run as a file
     sys.path.insert(0, _ROOT)
 
-from server.core import settings_overrides
+from server.core import naming, settings_overrides
 from server.core.ch_names import database
 from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
 from server.core.vectors.search_settings import shortlist_multiplier
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.settings import settings
 
 # not a setting: the gate's bar. A read set at or under a shortlist reads the same rows
@@ -123,7 +124,9 @@ class Read(Site):
     reach in a namespace. `filter_from` names (`path:function`) the helpers the site
     takes predicates from. A read that serves with a stored row's vector as its query
     names the site's predicate that leaves that row out in `self_excluded`. `model` is
-    the label the read is probed under, the rows label when empty."""
+    the label the read is probed under, the rows label when empty. `served_in` is a term
+    over the namespace column that a read set's namespace meets: the read serves only
+    those namespaces, every other one's rows holding no vector it ranks."""
 
     final: bool
     limit: int
@@ -133,6 +136,7 @@ class Read(Site):
     filter_from: tuple[str, ...] = ()
     self_excluded: str = ""
     model: str = ""
+    served_in: str = ""
 
     def table_for(self, rows_label: str) -> str:
         if self.resolved == "code_vector_table":
@@ -182,6 +186,8 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/app/retrieval/fact_sql.py",
         function="_fact_leg_sql",
         table="loom.memory_embeddings",
+        # The leg keeps each row's head by a set of highest versions (`head_test_sql`), not
+        # FINAL; FINAL keeps the same rows.
         final=True,
         limit=60,
         multiplier=_MEMORY,
@@ -310,6 +316,26 @@ CODED_READS: tuple[Read, ...] = (
         multiplier=_DOCUMENTS,
         read_filter=_KNOWLEDGE_FILTER,
         filter_from=("server/knowledge/domain/live_chunks.py:live_chunk_sql",),
+        # a derived shadow's chunks keep their vectors; every other namespace's are in
+        # the copy, which knowledge_copy probes
+        served_in=naming.shadow_name_sql(),
+    ),
+    Read(
+        name="knowledge_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="candidates",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        final=False,
+        # the knowledge scan's rows and the keyed read's spare keys, over every namespace
+        # but a derived shadow; through clusters the same statement runs at the
+        # multiplier the `ivf` build checked on the namespace's own vectors
+        limit=55,
+        multiplier=_DOCUMENTS,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0 AND hidden = 0"
+        ),
     ),
     Read(
         name="conversation_search",
@@ -408,6 +434,14 @@ SKIPPED_SHAPES: tuple[Unprobed, ...] = (
     ),
 )
 
+# The tie group of a lexical page: each caller of `lexical.nearest`, which sends
+# `lexical.nearest_sql`, binds the cut.
+_TIE_GROUP = (
+    "ranks only the chunks whose lexical score (`lexical.tie_group`, `{bits:UInt64}`), score "
+    "from the postings (`chunk_terms.group_nearest`, `{bits:UInt64}`) or count of the "
+    "query's keys (`lexical.keys_tie_group`, `{matched_n:UInt32}`) is the page cut's"
+)
+
 # Reads whose ranked rows a predicate built from the request bounds, a set often within
 # the shortlist, where codes-first reads what exact reads: a whole namespace would
 # measure a statement the server never runs.
@@ -423,17 +457,16 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="knowledge_tie_group",
         file="server/knowledge/store/lexical.py",
-        function="tie_group",
+        function="nearest_sql",
         table="loom.chunks",
-        reason="ranks only the chunks whose lexical score is the page cut's (`{bits:UInt64}`)",
+        reason=_TIE_GROUP,
     ),
     Unprobed(
-        name="knowledge_keys_tie_group",
+        name="knowledge_copy_tie_group",
         file="server/knowledge/store/lexical.py",
-        function="keys_tie_group",
-        table="loom.chunks",
-        reason="ranks only the chunks that hold the page cut's count of the query's keys "
-        "(`{matched_n:UInt32}`)",
+        function="nearest_sql",
+        table="loom.chunk_ivf",
+        reason=f"{_TIE_GROUP}, from their copy rows",
     ),
     Unprobed(
         name="memory_lexical_cut",
@@ -442,13 +475,28 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         table="loom.memory_embeddings",
         reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
     ),
+)
+
+# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces of
+# its table: that entry's probe of the cell's largest namespaces measures them.
+SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
     Unprobed(
-        name="knowledge_postings_tie_group",
-        file="server/knowledge/store/chunk_terms.py",
-        function="group_nearest",
+        name="knowledge_audience_count",
+        file="server/knowledge/app/search.py",
+        function="_cut_scan",
         table="loom.chunks",
-        reason="ranks only the chunks whose score from the postings is the page cut's "
-        "(`{bits:UInt64}`)",
+        reason="knowledge_scan's statement over the readable shadows of the namespaces a "
+        "request's audience cut; it ranks their chunks to count them and serves none",
+    ),
+    Unprobed(
+        name="knowledge_scan_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="ranked",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="knowledge_scan's statement, and the audience count's, over every namespace "
+        "but a derived shadow, ranked from the copy rows under the same scope: the values "
+        "knowledge_copy probes, under the same codec and multiplier",
     ),
 )
 
@@ -688,6 +736,9 @@ class Probe:
         force. A renamed entry raises a KeyError here instead of losing its step."""
         reads = {r.name: [r] for r in CODED_READS}
         reads["knowledge_scan"] = [self.knowledge_limit(reads["knowledge_scan"][0])]
+        reads["knowledge_copy"] = [
+            self.knowledge_limit(reads["knowledge_copy"][0], spare=CANDIDATE_SPARE_KEYS)
+        ]
         reads["memory_set_peer_scan"] = [
             dataclasses.replace(
                 reads["memory_set_peer_scan"][0],
@@ -706,12 +757,13 @@ class Probe:
             for label in self.alias_labels
         ]
 
-    def knowledge_limit(self, read: Read) -> Read:
-        """The knowledge scan at the LIMIT a default search binds under the settings in
-        force: a default reranker's head is a LIVE setting."""
+    def knowledge_limit(self, read: Read, *, spare: int = 0) -> Read:
+        """A knowledge read at the LIMIT a default search binds under the settings in
+        force, the vector leg's rows and the `spare` keys it asks for past them: a default
+        reranker's head is a LIVE setting."""
         from server.knowledge.app.knowledge_search import default_vector_leg_rows
 
-        return dataclasses.replace(read, limit=default_vector_leg_rows("-", "-"))
+        return dataclasses.replace(read, limit=default_vector_leg_rows("-", "-") + spare)
 
     def check_label_mismatch(self, read: Read, table: str) -> None:
         """A counting namespace whose rows are all under other labels: no read under the
@@ -750,6 +802,8 @@ class Probe:
 
     def read_sets(self, read: Read, table: str) -> list[ReadSet]:
         where = self.scope_filter(read)
+        if read.served_in:
+            where = f"{where} AND {read.served_in}"
         rows = self.select(
             f"SELECT {self._col(read, 'org')} AS o, {self._col(read, 'namespace')} AS ns, "
             f"count() AS n FROM {self._from(read, table)} WHERE {where} "
@@ -902,7 +956,7 @@ class Probe:
             if sets is not None:
                 results[read] = sets
                 verdicts.append(line["verdict"])
-        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS):
+        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS, *SAME_STATEMENT_READS):
             self.say(f"not probed {site.name}: {site.reason}")
         for column, reason in UNRANKED.items():
             self.say(f"not ranked {column}: {reason}")

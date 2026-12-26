@@ -185,26 +185,43 @@ def test_mcp_second_refusal_is_the_one_reported(mcp_env, settings_override) -> N
     assert out is second and sleeps == [0.4]
 
 
-def test_a_limiter_that_fails_on_the_recheck_admits_the_call(
+def test_a_limiter_that_fails_on_the_recheck_meets_ratelimit_on_error(
     mcp_env, settings_override, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The re-check is the shared gate, which fails open like the first
-    check: a raising limiter admits the call instead of repeating the
-    refusal it could no longer confirm."""
+    """The re-check is the shared gate, so a limiter that raises on it meets
+    `ratelimit_on_error` as on the first check: the default refuses with the
+    retryable 503, and `admit` admits the call."""
     import server.core.ratelimit as rl_mod
+    from server.core import limiter_errors
+    from server.core.errors import BackendUnavailableError
 
     mcp_mod, sleeps, _install = mcp_env
     settings_override(mcp_ratelimit_retry_max_wait_s=2.0)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
 
     class _Down:
         def check(self, *a: Any, **k: Any) -> Any:
             raise RuntimeError("limiter down")
 
     monkeypatch.setattr(rl_mod, "get_limiter", lambda: _Down())
-    out = asyncio.run(
-        mcp_mod._ratelimit_retry_once(_RL(False, 0.3), *_call("memory.set", "o"), traffic_class="")
+
+    def recheck() -> Any:
+        return asyncio.run(
+            mcp_mod._ratelimit_retry_once(
+                _RL(False, 0.3), *_call("memory.set", "o"), traffic_class=""
+            )
+        )
+
+    with pytest.raises(BackendUnavailableError) as caught:
+        recheck()
+    assert (caught.value.status_code, caught.value.to_detail()["reason"]) == (
+        503,
+        "rate_limiter_unavailable",
     )
-    assert out is None and sleeps == [0.3]
+    settings_override(ratelimit_on_error="admit")
+    assert recheck() is None
+    assert sleeps == [0.3, 0.3]
 
 
 def test_mcp_retry_rechecks_the_bench_bucket_not_production(

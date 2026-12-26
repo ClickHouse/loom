@@ -41,18 +41,27 @@ CLASSIFIED: dict[str, str] = {
     "memory/app/amend.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/apply.py": CHANGES_NO_SEARCHABLE_ROW,  # tags and confidence of a stored key
     "memory/app/bulk_set.py": WRITES_THE_VECTOR,
+    # The automatic clean-up's expiry and its tag, which `apply.mirror` carries onto the
+    # key's vectors.
+    "memory/app/clean_up_pass.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/consolidate.py": WRITES_THE_VECTOR,
     # memory.copy_to and memory.cross_promote embed the copy in the call; a copy rule's run
     # queues a stub for the proposal it stores.
     "memory/app/copy_ops.py": WRITES_THE_VECTOR,
+    # A row declassified in place has its vectors written again under its new label; a row
+    # moved to its target is queued for the embedding worker, as a copy is.
+    "memory/app/declassify_places.py": WRITES_THE_VECTOR,
     "memory/app/expiry.py": CHANGES_NO_SEARCHABLE_ROW,
     # Pin, unpin, touch and tombstones; memory.delete_version puts back a head whose own
     # writer stored its vector.
     "memory/app/handlers.py": CHANGES_NO_SEARCHABLE_ROW,
-    # A keyed write's tombstone of the key's version under the other name.
-    "memory/app/labels.py": CHANGES_NO_SEARCHABLE_ROW,
+    # memory.lock and memory.unlock: a version row that carries the head's text forward.
     "memory/app/lock.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/move.py": CHANGES_NO_SEARCHABLE_ROW,  # the source's redirect; memory.set writes the destination
+    # The team's memory with its search document, whose vectors its commit stages under the
+    # Postgres authority; on ClickHouse a failed write of the document queues a stub. The
+    # note's tombstone changes no searchable row.
+    "memory/app/move_to_team.py": WRITES_THE_VECTOR,
     "memory/app/namespace_rollback.py": QUEUES_A_STUB,  # its own stub per reinstated key
     # observe.record writes an episodic row; observe.crystallize tags stored ones.
     "memory/app/observe.py": NEVER_EMBEDDED,
@@ -63,6 +72,8 @@ CLASSIFIED: dict[str, str] = {
     # namespace.restore and the instance import's created namespaces: every restored row
     # is embedded by the target's embedder, after the call.
     "memory/app/snapshot_rows.py": QUEUES_A_STUB,
+    # A person erasure's removal of the person's people tags from a kept decision's heads.
+    "memory/app/speaker_decisions.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/update.py": WRITES_THE_VECTOR,
     "memory/app/verify.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/write_fence.py": WRITES_THE_VECTOR,  # a lifted row's vectors are lifted with it
@@ -363,3 +374,31 @@ async def test_no_key_and_no_live_head_write_nothing(stored: _Store) -> None:
     assert await _queue([]) == []
     assert await _queue(["gone"]) == []
     assert stored.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_written_row_is_queued_under_the_served_label_without_the_embedder_s_key(
+    stored: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The queue embeds nothing: its stubs take the served model's label, read without
+    building its embedder, so a command that writes rows queues them where building the
+    embedder refuses for a missing key, rather than logging that it could not."""
+    from server.embedding import embedder
+    from server.memory.app.embed_queue import queue_written
+    from server.settings import settings
+
+    def refused() -> Any:
+        raise embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+
+    monkeypatch.setattr(embedder, "get_embedder", refused)
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    stored.heads = [_mirror("a", "a" * 64, 300)]
+
+    with caplog.at_level("WARNING", logger="server.memory.app.embed_queue"):
+        await queue_written([stored.heads[0]], ch=object())
+
+    assert [(q["memory_key"], q["embedding_model"]) for q in stored.inserted] == [
+        ("a", "text-embedding-3-large")
+    ]
+    assert caplog.text == ""

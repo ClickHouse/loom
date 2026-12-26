@@ -4,7 +4,8 @@ hours of its removal.
 
 A pass walks the records in state `removed` org-wide, in key order from the pass cursor,
 one page of `PAGE` records, and purges them in batches of at most `BATCH_DOCUMENTS`
-addresses of one namespace (`document_purge.purge_documents`, a whole purge naming the
+addresses of one namespace (`document_removals.purge_batch` and `record_purged`, which the
+revocation purge runs too: `document_purge.purge_documents`, a whole purge naming the
 `doc_id` each record removed and when). A batch's vector copies join the namespace's
 purge window, closed no later than its oldest removal plus `PURGE_DUE_BY`. A live head
 still carrying a removed `doc_id` (a removal that stopped before its tombstone, a restore
@@ -13,10 +14,10 @@ residue reads clean are written `purged`, with their `knowledge.document.purged`
 rows; the rest stay `removed` for the next walk.
 
 A batch that raises (a bucket that refuses a delete, a legal hold that refuses the
-tombstone, a store error) is noted on the pass and counted `left`: its records stay
-`removed`, the cursor moves past it and the batches after it run, so one namespace never
-holds back every org after it in the walk. A walk that ends with a failed batch waits
-the interval before it reads that batch's records again.
+tombstone, a store error) is noted on the pass and counted `left`, but for the addresses a
+hold deferred first: its records stay `removed`, the cursor moves past it and the batches
+after it run, so one namespace never holds back every org after it in the walk. A walk that
+ends with a failed batch waits the interval before it reads that batch's records again.
 
 **Bounds.** At most `MAX_BATCHES` batches a pass, and none started past `BUDGET_SHARE`
 of the pass deadline. Before each batch the pass reads `system.mutations` and ends while a
@@ -43,21 +44,16 @@ import uuid
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from itertools import groupby
 from typing import Any, Final
 
 from server.core import governance_journal
 from server.core.ch import set_query_tag
 from server.core.logging_config import log_value
-from server.core.vectors.index.domain import PURGE_DUE_BY
-from server.knowledge.app import document_removals, document_state, legal_holds, removal_audit
-from server.knowledge.app.removal_audit import RemovedRow
-from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
-from server.knowledge.domain.removals import PURGE_ACTOR, Removal
+from server.knowledge.app import document_removals
+from server.knowledge.domain.removals import Removal
 from server.knowledge.store import document_purge
 from server.knowledge.store import document_removals as removals_store
-from server.knowledge.store.document_purge import PurgeResult
 from server.observability import metrics, metrics_gauges
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -76,6 +72,7 @@ SWEEP_EVERY_S: Final = 6 * 3600
 START: Final = ("", "", "", "")
 
 Walk = tuple[str, str, str, str]  # (org, namespace, address_sha256, removal_id)
+Batch = tuple[tuple[str, str], list[Removal]]  # ((org, namespace), records)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,12 +105,10 @@ def _encode(after: Walk, swept: Swept) -> str:
     )
 
 
-def _batches(
-    records: Sequence[tuple[str, str, Removal]],
-) -> list[tuple[tuple[str, str], list[Removal]]]:
+def _batches(records: Sequence[tuple[str, str, Removal]]) -> list[Batch]:
     """The walk's records in batches: one closes at a namespace change or before its
     `BATCH_DOCUMENTS + 1`st address; an address's records stay in one batch."""
-    out: list[tuple[tuple[str, str], list[Removal]]] = []
+    out: list[Batch] = []
     for scope, rows in groupby(records, key=lambda r: (r[0], r[1])):
         batch: list[Removal] = []
         uris: set[str] = set()
@@ -128,170 +123,48 @@ def _batches(
     return out
 
 
-def _doc_ids_by_uri(group: Sequence[Removal]) -> dict[str, set[str]]:
-    """The doc_ids each address's records removed; '' for a record of a row with none."""
-    out: dict[str, set[str]] = {}
-    for r in group:
-        out.setdefault(r.source_uri, set()).add(r.doc_id)
-    return out
-
-
-def _removed_at(group: Sequence[Removal]) -> dict[str, datetime]:
-    """Each address's newest removal time: an ingestion or a draft written since is a new
-    write, which the purge leaves."""
-    out: dict[str, datetime] = {}
-    for r in group:
-        at = r.changed_at
-        if at is not None and (r.source_uri not in out or at > out[r.source_uri]):
-            out[r.source_uri] = at
-    return out
-
-
-def _merged(first: PurgeResult, second: PurgeResult) -> PurgeResult:
-    """A batch's purge with its second call for the addresses tombstoned again."""
-    return PurgeResult(
-        done=first.done + second.done,
-        left=[u for u in first.left if u not in first.unremoved] + second.left,
-        statements=first.statements + second.statements,
-        unremoved=second.unremoved,
+def _note_failed(e: Exception, org: str, namespace: str, left: int) -> None:
+    """Note a batch that raised on the pass, with its `left` addresses, whose records stay
+    `removed` for the next walk."""
+    pass_context.note_failure(e, "document purge batch")
+    log.warning(
+        "knowledge_document_purge: a batch of %s/%s failed: %s",
+        log_value(org),
+        log_value(namespace),
+        type(e).__name__,
     )
+    metrics.record_document_purge(purged=0, left=left)
 
 
-def _rows(org: str, namespace: str, group: Sequence[Removal], uris: set[str]) -> list[RemovedRow]:
-    seen: set[str] = set()
-    rows = []
-    for r in group:
-        if r.source_uri in uris and r.source_uri not in seen:
-            seen.add(r.source_uri)
-            rows.append(RemovedRow.of(org, namespace, r))
-    return rows
-
-
-async def _defer_held(
+async def _purge_or_left(
     org: str, namespace: str, group: list[Removal], pass_id: str
-) -> tuple[list[Removal], int]:
-    """The records of `group` no active hold covers, and the addresses deferred: a record
-    a hold covers (by every source tag of its head, the record's source, or its address)
-    is written `deferred` with the holds' numbers and its `knowledge.document.deferred`
-    audit row. HoldsUnreadable when the holds cannot be read."""
-    held = await legal_holds.held_set(org, namespace)
-    if held.empty() or not group:
-        return group, 0
-    facts = await document_state.head_facts(org, namespace, sorted({r.source_uri for r in group}))
-    by_holds: dict[tuple[int, ...], list[Removal]] = {}
-    for r in group:
-        head = facts.get(r.source_uri)
-        names = set(source_names_of(head.tags if head is not None else ()))
-        if nos := held.covers(names | ({r.source_name} if r.source_name else set()), r.source_uri):
-            by_holds.setdefault(nos, []).append(r)
-    if not by_holds:
-        return group, 0
-    deferred: list[Removal] = []
-    for nos, records in by_holds.items():
-        deferred += await document_removals.set_state(
-            org, namespace, records, "deferred", hold_ids=nos, pass_id=pass_id
-        )
-    covered = {r.source_uri for records in by_holds.values() for r in records}
-    await removal_audit.audit_removed(
-        _rows(org, namespace, deferred, {r.source_uri for r in deferred}),
-        event_type=removal_audit.DEFERRED,
-        pass_id=pass_id,
-        actor=PURGE_ACTOR,
-    )
-    return [r for r in group if r.source_uri not in covered], len(covered)
-
-
-async def _purge_batch(
-    org: str, namespace: str, group: list[Removal], pass_id: str
-) -> tuple[int, int, int]:
-    """One batch: defer what a legal hold covers, purge, repair what is still live,
-    check the residue, record. Answers (purged, left, deferred); a namespace whose holds
-    cannot be read purges nothing and counts its addresses deferred."""
+) -> document_removals.Purged:
+    """`document_removals.purge_batch`; for a batch that raised, none purged and its
+    addresses left but for those a hold deferred first."""
+    deferrals: list[int] = []
     try:
-        group, deferred = await _defer_held(org, namespace, group, pass_id)
-    except HoldsUnreadable as e:
-        log.warning(
-            "knowledge_document_purge: legal holds of %s/%s unread, nothing purged there: %s",
-            log_value(org),
-            log_value(namespace),
-            e,
+        return await document_removals.purge_batch(
+            org, namespace, group, pass_id, deferrals=deferrals
         )
-        return 0, 0, len({r.source_uri for r in group})
-    if not group:
-        return 0, 0, deferred
-    uris = sorted({r.source_uri for r in group})
-    removed_ids, removed_at = _doc_ids_by_uri(group), _removed_at(group)
-    stamps = [r.changed_at for r in group if r.changed_at is not None]
-    due_by = min(stamps) + PURGE_DUE_BY if stamps else None
-    result = await document_purge.purge_documents(
-        org,
-        namespace,
-        uris,
-        removed_doc_ids=removed_ids,
-        removed_at=removed_at,
-        vectors="window",
-        due_by=due_by,
-    )
-    more = 0  # addresses a hold placed since the batch began defers before the repair
-    if result.unremoved:
-        unremoved = set(result.unremoved)
-        again = [r for r in group if r.source_uri in unremoved]
-        try:
-            again, more = await _defer_held(org, namespace, again, pass_id)
-        except HoldsUnreadable:
-            again = []  # left `removed` for the next walk
-        if again and await document_removals.tombstone_again(
-            org, namespace, again, actor=PURGE_ACTOR, pass_id=pass_id
-        ):
-            second = await document_purge.purge_documents(
-                org,
-                namespace,
-                sorted({r.source_uri for r in again}),
-                removed_doc_ids=removed_ids,
-                removed_at=removed_at,
-                vectors="window",
-                due_by=due_by,
-            )
-            result = _merged(result, second)
-    left = await document_purge.residue_by_uri(
-        org, namespace, result.done, removed_doc_ids=removed_ids, removed_at=removed_at
-    )
-    clean = {u for u in result.done if not any(left.get(u, {}).values())}
-    # a record another writer moved since the walk read it (a hold's deferral) is left
-    written = await document_removals.set_state(
-        org, namespace, [r for r in group if r.source_uri in clean], "purged", pass_id=pass_id
-    )
-    purged = {r.source_uri for r in written}
-    await removal_audit.audit_removed(
-        _rows(org, namespace, group, purged),
-        event_type=removal_audit.PURGED,
-        pass_id=pass_id,
-        actor=PURGE_ACTOR,
-    )
-    unpurged = len(uris) - len(purged) - more
-    metrics.record_document_purge(purged=len(purged), left=unpurged)
-    return len(purged), unpurged, deferred + more
-
-
-async def _batch_or_left(
-    org: str, namespace: str, group: list[Removal], pass_id: str
-) -> tuple[int, int, int]:
-    """`_purge_batch`; for a batch that raised, none purged and its addresses left: noted
-    on the pass, its records still `removed` for the next walk."""
-    try:
-        return await _purge_batch(org, namespace, group, pass_id)
     # PassStopped is a BaseException and passes through.
     except Exception as e:  # noqa: BLE001 — one batch must not hold back every later org's purge
-        pass_context.note_failure(e, "document purge batch")
-        log.warning(
-            "knowledge_document_purge: a batch of %s/%s failed: %s",
-            log_value(org),
-            log_value(namespace),
-            type(e).__name__,
-        )
-        left = len({r.source_uri for r in group})
-        metrics.record_document_purge(purged=0, left=left)
-        return 0, left, 0
+        deferred = sum(deferrals)
+        left = len({r.source_uri for r in group}) - deferred
+        _note_failed(e, org, namespace, left)
+        return document_removals.Purged(org, namespace, deferred=deferred, left=left)
+
+
+async def _record(batch: document_removals.Purged, pass_id: str) -> Counter[str]:
+    """Write the records of a purged batch (`document_removals.record_org`). A batch whose
+    records were not written is noted, none purged and its addresses no hold deferred
+    left."""
+    (answer,) = await document_removals.record_org([batch], pass_id)
+    if isinstance(answer, Exception):
+        left = len({r.source_uri for r in batch.group}) - batch.more
+        _note_failed(answer, batch.org, batch.namespace, left)
+        answer = (0, left, batch.deferred)
+    purged, left, deferred = answer
+    return Counter(purged=purged, left=left, deferred=deferred)
 
 
 def _by_namespace(
@@ -356,10 +229,8 @@ async def run_pass() -> dict[str, Any]:
                 stopped = "mutations"
                 break
             postings_sent = True
-            purged, left, deferred = await _batch_or_left(org, namespace, group, pass_id)
-            counts["purged"] += purged
-            counts["left"] += left
-            counts["deferred"] += deferred
+            batch = await _purge_or_left(org, namespace, group, pass_id)
+            counts.update(await _record(batch, pass_id))
             handled += 1
             last = group[-1]
             after = (org, namespace, last.address_sha256, last.removal_id)

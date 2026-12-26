@@ -87,9 +87,7 @@ export function sharedHealth(): Promise<Record<string, unknown> | null> {
  *  badge polls it every 30 s and the Usage page reads it on load — one answer to one
  *  question. */
 export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Promise<BudgetStatus> {
-  return shared(`budget:${id.org}/${id.namespace}`, 25_000, () =>
-    getBudgetStatus({ org: id.org, namespace: id.namespace }),
-  );
+  return shared(`budget:${id.org}/${id.namespace}`, 25_000, () => getBudgetStatus(id));
 }
 
 // The Review queue counts read since the last decision, by name; null before any. The next
@@ -117,7 +115,7 @@ export function resetReviewWork(): void {
 export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
   const scope = `${id.org}/${id.namespace}`;
   return shared(`review_work:${scope}`, 25_000, () =>
-    readAfterDecision(scope, (fresh) => readReviewWork({ org: id.org, namespace: id.namespace }, { fresh })),
+    readAfterDecision(scope, (fresh) => readReviewWork(id, { fresh })),
   );
 }
 

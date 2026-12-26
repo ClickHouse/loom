@@ -239,6 +239,59 @@ async def test_a_slack_copy_reads_back_its_counts_and_keys() -> None:
         assert doc["import_job"] == ""
 
 
+@pytest.mark.asyncio
+async def test_a_copy_reads_back_when_it_was_derived() -> None:
+    """Fails when a rolling source's turn cannot tell a copy's age: each read of the
+    copies answers the `derived_at` its write stamped, and "" for a copy with none."""
+    derived = "2026-03-02T09:00:00+00:00"
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _row("angle", DOCS["angle"]),
+        _row("rolled", "# R\n\nKept for a window.\n").replace(
+            '"source_revision": "r1"}', f'"source_revision": "r1", "derived_at": "{derived}"}}'
+        ),
+    )
+    for rows in (
+        await store.source_revisions("o", "ns", source_tag("drive"), searchable_only=False, ch=ch),
+        await store.every_copy("o", "ns", source_tag("drive"), ch=ch),
+    ):
+        assert {r["file_id"]: r["derived_at"] for r in rows} == {"rolled": derived, "angle": ""}
+
+
+def _chunk_tagged(name: str, version: int, tags: list[str], *, namespace: str = "ns") -> str:
+    """A chunk of `name`'s address, written at `version` with `tags`."""
+    listed = ", ".join(f"'{t}'" for t in tags)
+    return (
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, doc_version,"
+        f" embedding_model, embedding_dim, embedding, tags) VALUES ('o', '{namespace}',"
+        f" '{_uri(name)}', 0, 'x', {version}, 'm', 3072,"
+        f" arrayWithConstant(3072, toBFloat16(0)), [{listed}])"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_address_another_writer_wrote_to_is_found() -> None:
+    """Fails when a rolling source purges what it did not write, or never purges: an
+    address whose chunks all carry the source's tag, at every version, is its own alone,
+    and one holding a chunk without the tag, at any version, is another writer's too."""
+    tag = source_tag("drive")
+    ch = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _chunk_tagged("own", 1, [tag]),
+        _chunk_tagged("own", 2, ["source-kind:design_doc", tag]),
+        _chunk_tagged("shared", 1, ["source-kind:upload"]),
+        _chunk_tagged("shared", 2, [tag]),
+        # Another namespace's text at the same address is not this one's.
+        _chunk_tagged("own", 1, [], namespace="other"),
+    )
+    asked = [_uri("own"), _uri("shared"), _uri("unwritten")]
+    assert await store.written_by_others("o", "ns", tag, asked, ch=ch) == {_uri("shared")}
+
+
 def _uri(name: str) -> str:
     return f"https://docs.example.com/document/d/{name}/edit"
 
@@ -378,7 +431,8 @@ async def test_a_keyed_read_answers_the_named_copies_in_batches(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when a keyed read answers a copy it was not asked for, misses one it was,
-    or sends more addresses in one statement than a page holds."""
+    reads a copy's permission list unasked or leaves it out when asked, or sends more
+    addresses in one statement than a page holds."""
     monkeypatch.setattr(store, "REVISIONS_PAGE", 2)
     kept = _Recorded(
         tmp_path,
@@ -390,9 +444,15 @@ async def test_a_keyed_read_answers_the_named_copies_in_batches(
     asked = [_uri("c"), _uri("a"), _uri("d"), _uri("absent"), _uri("a")]
     only = await store.revisions_at("o", "ns", source_tag("drive"), asked, ch=kept)  # type: ignore[arg-type]
     assert [r["file_id"] for r in only] == ["a", "c"]  # "d" has no live chunks
+    assert not any("access_json" in r for r in only)
     assert len(kept.copy_reads()) == 2  # four distinct addresses, two a statement
+    assert not any("access_json" in sql for sql in kept.copy_reads())
+    lists = await store.revisions_at("o", "ns", source_tag("drive"), asked, access=True, ch=kept)  # type: ignore[arg-type]
+    assert [r["file_id"] for r in lists] == ["a", "c"]
+    assert all(r["access_json"] == "" for r in lists)  # outside a mirror a copy holds none
+    assert all("access_json" in sql for sql in kept.copy_reads()[2:])
     assert await store.revisions_at("o", "ns", source_tag("drive"), [], ch=kept) == []  # type: ignore[arg-type]
-    assert len(kept.copy_reads()) == 2  # the empty read sent nothing
+    assert len(kept.copy_reads()) == 4  # the empty read sent nothing
 
 
 @pytest.mark.asyncio

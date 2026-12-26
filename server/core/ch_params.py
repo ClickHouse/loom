@@ -8,16 +8,19 @@ does it); an `execute` keeps them in the URL, which holds 1 MiB at most
 statement that binds a list whole (keys to read, groups to order last) takes it in chunks
 that each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
-needs, one term each (`none_of`, `one_of`, `has_one_of`), and so is a string longer than one
-field (`text`).
+needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`), and so is a string
+longer than one field (`text`) and a tuple of such strings (`text_tuple`).
 
-A parameter is sent only when UTF-8 can encode every string it holds (`encodes`).
+A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
+measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
+that refuses it, with 422.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
+from urllib.parse import quote
 
 from clickhouse_connect.driver.binding import format_bind_value
 
@@ -26,13 +29,33 @@ from server.core.hashing import valid_unicode
 # Half the server's default field limit: room for the driver's quoting and for a
 # server configured lower.
 FIELD_BYTES = 64 * 1024  # not a setting: follows ClickHouse's default field limit
+# The bytes one statement's parameters may take in its URL, percent-encoded: half of
+# ClickHouse's `http_max_uri_size` (1 MiB), which leaves room for the statement's text, its
+# other parameters and a server configured lower.
+URL_PARAM_BYTES = 512 * 1024  # not a setting: follows ClickHouse's default URI limit
+
+
+def _utf8_len(text: str) -> int:
+    """The bytes of `text` in UTF-8, a lone surrogate counted as the three bytes a code
+    point of its range takes. A parameter holding one is never sent: `ch.driver_params`
+    refuses it with a ValidationError (422), which a UnicodeEncodeError raised while
+    measuring would turn into an internal error."""
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def rendered_width(value: object) -> int:
     """The bytes `value` adds to a bound list parameter: its rendering, and the `, `
     that separates it from its neighbour. Bytes, as the field is measured: a CJK
     character is three of them."""
-    return len(format_bind_value(value, top_level=False).encode()) + 2
+    return _utf8_len(format_bind_value(value, top_level=False)) + 2
+
+
+def url_width(value: object) -> int:
+    """The bytes `value` adds to a bound list parameter that rides a URL: its rendering and
+    the `, ` that separates it from its neighbour, every byte but an unreserved one
+    percent-encoded, as no client encodes more."""
+    text = format_bind_value(value, top_level=False) + ", "
+    return len(quote(text.encode("utf-8", "surrogatepass"), safe=""))
 
 
 def chunks_multi[T](
@@ -69,7 +92,22 @@ def chunks[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> Iterator[list
     """`values` in order, in lists whose rendered parameter (`[v1, v2, ...]`) is at
     most `limit` bytes of UTF-8; a value longer than `limit` on its own is a chunk
     alone."""
-    return chunks_multi(values, widths=lambda value: (rendered_width(value),), limit=limit)
+    return _cut(values, map(rendered_width, values), limit)
+
+
+def _cut[T](values: Iterable[T], widths: Iterable[int], limit: int) -> Iterator[list[T]]:
+    """`chunks_multi` for one parameter, by each value's width (`rendered_width`) in
+    `widths`: a loop of additions, where the general one builds lists for every value."""
+    chunk: list[T] = []
+    size = 2  # the brackets
+    for value, width in zip(values, widths, strict=True):
+        if chunk and size + width > limit:
+            yield chunk
+            chunk, size = [], 2
+        chunk.append(value)
+        size += width
+    if chunk:
+        yield chunk
 
 
 def bound_rows(
@@ -100,7 +138,7 @@ def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:
 
 def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
     """Whether one parameter of at most `limit` bytes carries all of `values`."""
-    return len(format_bind_value(list(values)).encode()) <= limit
+    return _utf8_len(format_bind_value(list(values))) <= limit
 
 
 def _terms[T](
@@ -109,8 +147,11 @@ def _terms[T](
     """`{before}{parameter}{after}` for each parameter's worth of `values`, and the
     parameters: `name`, then `name_1`, `name_2`, ... A list that fits one parameter
     (`fits`) is bound whole, the empty list included; a longer one is cut by `chunks`. One
-    list is bound the same way on every call."""
-    parts = [list(values)] if fits(values) else list(chunks(values))
+    list is bound the same way on every call. Each value is rendered once: a list renders
+    as wide as its values' widths summed, so their sum says whether it fits."""
+    widths = [rendered_width(value) for value in values]
+    fit = sum(widths) <= FIELD_BYTES
+    parts = [list(values)] if fit else list(_cut(values, widths, FIELD_BYTES))
     names = [name, *(f"{name}_{i}" for i in range(1, len(parts)))]
     terms = [f"{before}{{{n}:Array({of})}}{after}" for n in names]
     return terms, dict(zip(names, parts, strict=True))
@@ -147,6 +188,16 @@ def one_of[T](
     return _joined(terms, "OR"), params
 
 
+def one_of_by_statement[T](
+    column: str, values: Sequence[T], name: str, *, of: str = "String"
+) -> Iterator[tuple[str, dict[str, list[T]]]]:
+    """`one_of` over `values` cut into as few statements as carry them in their URL
+    (`URL_PARAM_BYTES`), for a statement whose parameters ride it, such as a mutation: the
+    SQL and the parameters of each, in order. No values yield none."""
+    for part in chunks_multi(values, widths=lambda v: (url_width(v),), limit=URL_PARAM_BYTES):
+        yield one_of(column, part, name, of=of)
+
+
 def has_one_of[T](
     array: str, values: Sequence[T], name: str, *, of: str = "String"
 ) -> tuple[str, dict[str, list[T]]]:
@@ -156,23 +207,48 @@ def has_one_of[T](
     return _joined(terms, "OR"), params
 
 
+def any_one_of[T](
+    array: str, values: Sequence[T], name: str, *, of: str = "String"
+) -> tuple[str, dict[str, list[T]]]:
+    """`has_one_of` for a list of thousands: `arrayExists(v -> v IN {name:Array(of)}, array)`
+    terms, over the same parameters. `hasAny` compares each element a row holds with its
+    list value by value, so a row that holds none of 10,000 values costs 10,000 compares an
+    element, where `IN` builds one set from its list for the statement. A bloom filter
+    index on `array` prunes for `hasAny` alone, and a list this long passes nearly every
+    granule anyway."""
+    terms, params = _terms(values, name, of, "arrayExists(v -> v IN ", f", {array})")
+    return _joined(terms, "OR"), params
+
+
 def text(value: str, name: str, *, limit: int = FIELD_BYTES) -> tuple[str, dict[str, str]]:
     """SQL for the string `value`, and its parameters: `{name:String}` when it fits one
     form field, else `concat({name_0:String}, {name_1:String}, ...)` over parts that each
     render within `limit` bytes. A part ends between two characters, and concat joins the
     parts back byte for byte."""
-    if len(format_bind_value(value).encode()) <= limit:
+    if _utf8_len(format_bind_value(value)) <= limit:
         return f"{{{name}:String}}", {name: value}
     parts: list[str] = []
     start = 0
     while start < len(value):
         end = min(len(value), start + limit)
-        while end > start + 1 and len(format_bind_value(value[start:end]).encode()) > limit:
+        while end > start + 1 and _utf8_len(format_bind_value(value[start:end])) > limit:
             end = start + (end - start) // 2
         parts.append(value[start:end])
         start = end
     params = {f"{name}_{i}": part for i, part in enumerate(parts)}
     return f"concat({', '.join(f'{{{n}:String}}' for n in params)})", params
+
+
+def text_tuple(values: Sequence[str], name: str) -> tuple[str, dict[str, str]]:
+    """SQL for the tuple of the strings `values`, and its parameters: each element bound by
+    `text` as `{name}{i}`, so a tuple of strings of any length compares as one."""
+    terms: list[str] = []
+    params: dict[str, str] = {}
+    for i, value in enumerate(values):
+        term, bound = text(value, f"{name}{i}")
+        terms.append(term)
+        params |= bound
+    return f"tuple({', '.join(terms)})", params
 
 
 def encodes(value: object) -> bool:

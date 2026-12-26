@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { dockAssistant, installApi } from "./fixtures";
+import { dockAssistant, installApi, ORG_SOURCE_ERROR } from "./fixtures";
 
 // The Health page's sections as a browser lays them out: a link to a section, what a row
 // opens to, by keyboard, with no sideways scroll at desktop and phone width and beside the
@@ -277,3 +277,48 @@ test.describe("Workers", () => {
     expect(await violations(page)).toEqual([]);
   });
 });
+
+/** Health → Sources opened by its link, on the fixture's sources. */
+async function openSources(page: Page): Promise<Locator> {
+  await installApi(page);
+  await page.goto("/admin/health?tab=sources");
+  await expect(page.getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
+  const table = page.getByRole("table", { name: "Synced sources" });
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  await expect(page.getByRole("table", { name: "Live sources" }).locator("tbody tr")).toHaveCount(1);
+  return table;
+}
+
+for (const width of [1400, 375]) {
+  test.describe(`Sources at ${width} px`, () => {
+    test.use({ viewport: { width, height: 900 } });
+    test("a source's last error opens in full by keyboard", async ({ page }) => {
+      const table = await openSources(page);
+      const row = table.locator("tbody tr").filter({ hasText: "handbook" });
+      const more = row.locator("summary", { hasText: "Show all" });
+      await expect(row.locator("details")).not.toHaveAttribute("open");
+      await more.focus();
+      await more.press("Enter");
+      await expect(row.locator("details")).toHaveAttribute("open");
+      await expect(row).toContainText(ORG_SOURCE_ERROR.slice(120));
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("the State filter lists the sources of one state, under the org's totals", async ({ page }) => {
+      const table = await openSources(page);
+      await expect(page.getByText("2 sources · 1 failing")).toBeVisible();
+      const row = table.locator("tbody tr").filter({ hasText: "handbook" });
+      await expect(row).toContainText("2h 0m / 3h 0m");
+      await expect(row).toContainText("3 failed (item) · 12 failed (dependency) · 5 queued");
+      await expect(row).toContainText("Failed ×3: credential refused");
+      await page.getByLabel("State", { exact: true }).click();
+      await page.getByRole("dialog").getByText("Not syncing", { exact: true }).click();
+      await expect(table.locator("tbody tr")).toHaveCount(1);
+      await expect(table.locator("tbody tr")).toContainText("handbook");
+      await expect(page.getByText("2 sources · 1 failing")).toBeVisible();
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    });
+  });
+}

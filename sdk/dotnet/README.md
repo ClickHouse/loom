@@ -19,7 +19,8 @@ Against a single-user install on this machine (`http://localhost:7777`, `dev/loc
 using ClickHouse.Loom;
 
 using var loom = new LoomClient(new LoomClientOptions { BaseUrl = "http://localhost:7777", Org = "dev", Namespace = "local", Agent = "dotnet-demo" });
-await loom.SetAsync("seat_pref", "Prefers an aisle seat on long flights.");
+// wait_for_verdict: answers once a search finds the memory
+await loom.SetAsync("seat_pref", "Prefers an aisle seat on long flights.", new Dictionary<string, object?> { ["wait_for_verdict"] = true });
 Console.WriteLine((await loom.GetAsync("seat_pref")).Value);
 foreach (var hit in (await loom.SearchAsync("which seat should I book?", 5)).Hits) Console.WriteLine(hit.MemoryKey);
 await loom.DeleteAsync("seat_pref");
@@ -194,6 +195,14 @@ on the message. `Category` says whose move it is (`input`, `auth`, `capacity`, `
 `Status` 0 and is a retryable `dependency` error: code `UNREACHABLE` when the server could not be
 reached, `TIMEOUT` when the call ran past `Timeout` (30 s by default). Cancelling through your own
 `CancellationToken` throws `OperationCanceledException`, as elsewhere in .NET.
+
+A save sent with `private` true, through `SetAsync` or as `memory.set` or `memory.pin` through
+`CallAsync`, throws `LoomException` with code `PRIVATE_NOT_KEPT` when the answer does not say
+`private: true`. A server that keeps no
+[private notes](../../docs/features/namespaces-and-sharing.md#private-notes), such as an older
+build during a rolling upgrade, stored the text for everyone who reads the namespace. The message
+names the namespace and the key, and `Detail` is the answer. The client deletes nothing: delete
+the memory there or tell the person. The error is not retryable, and a `dry_run` is not checked.
 
 ```csharp
 try

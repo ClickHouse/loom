@@ -1,0 +1,246 @@
+// The Library's Catalogue tab over a fake `fetch`: what a viewer and a namespace admin see
+// of the same catalogue and what each read asks for, the empty state's words and Show
+// Sources for each answer of who adds a source, the reads again on Refresh and after an
+// Edit card dialog closes, a failed read with its request id, a server without the op,
+// every page read through `next.cursor`, and the read again after a move of a card's mode
+// advice is applied, and a composite read's card left to the Composite reads section. The
+// pages are the server-written answers of catalog.fixture.json.
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
+import fixture from "../api/catalog.fixture.json";
+import { axeViolations } from "../test/axe";
+import { cleanup, render, screen, within } from "../test/rtl";
+import { Catalogue, CATALOGUE_CUT, LINT_ABSENT, type WhoAdds } from "./Catalogue";
+
+// The dialog has its own tests: here it only has to open and close.
+vi.mock("../flows/SourceCardDialog", () => ({
+  SourceCardDialog: ({ name, onClose }: { name: string; onClose: () => void }) => (
+    <div role="dialog" aria-label={`Edit card: ${name}`}>
+      <button type="button" onClick={onClose}>
+        Close
+      </button>
+    </div>
+  ),
+}));
+
+// The section reads its own list and has its own tests: here it only has to be rendered.
+vi.mock("./CatalogueComposites", () => ({
+  CatalogueComposites: () => <section aria-label="Composite reads" />,
+}));
+
+const ADMIN: KnowledgeCatalogOutput = fixture.admin;
+const COMPOSITE: CatalogCard = fixture.composite;
+const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
+const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
+const WAIT = { timeout: 5000 };
+
+// Each call's answer in order; the last answers every later call. An applied move's update
+// is taken as sent.
+let answers: Array<() => Response>;
+const UPDATE = "/v1/knowledge.source.update";
+const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
+  if (path === UPDATE) return Response.json({ name: "runbooks" });
+  if (path !== "/v1/knowledge.catalog") throw new Error(`unexpected call: ${path}`);
+  const next = (answers.length > 1 ? answers.shift() : answers[0]) ?? page(EMPTY);
+  return next();
+});
+const page = (body: KnowledgeCatalogOutput) => () => Response.json(body);
+/** The bodies sent, without the label the client puts on every call. */
+const sent = () =>
+  fetchMock.mock.calls.map(([, init]) => {
+    const { consumer: _label, ...body } = JSON.parse(init.body) as Record<string, unknown>;
+    return body;
+  });
+
+const onApplied = vi.fn();
+const onAbsent = vi.fn();
+const onShowSources = vi.fn();
+const show = (admin: boolean, whoAdds: WhoAdds = null) =>
+  render(
+    <main>
+      <Catalogue
+        org="acme"
+        namespace="eng"
+        admin={admin}
+        noun="namespace"
+        whoAdds={whoAdds}
+        onShowSources={onShowSources}
+        onApplied={onApplied}
+        onAbsent={onAbsent}
+      />
+    </main>,
+  );
+
+beforeEach(() => vi.stubGlobal("fetch", fetchMock));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("the Catalogue tab", () => {
+  // Fails when a viewer's tab shows an admin's spend, rate or lint, or asks for lint, or a
+  // mirrored item the viewer may not read shows.
+  it("shows a viewer the cards without spend, rate or lint", async () => {
+    answers = [page(VIEWER)];
+    const { baseElement } = show(false);
+    expect(await screen.findByRole("region", { name: "runbooks" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(/Last 30 days/)).toBeNull();
+    expect(screen.queryByText(/^Rate:/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "Lint findings" })).toBeNull();
+    expect(screen.queryByText("p", { exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit card…" })).toBeNull();
+    expect(sent()).toEqual([{ org: "acme", namespace: "eng", lint: false }]);
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when an admin's tab leaves out the spend, rate or lint the answer carries, or
+  // does not ask for lint.
+  it("shows an admin the spend, rate and lint the answer carries", async () => {
+    answers = [page(ADMIN)];
+    const { baseElement } = show(true);
+    const card = await screen.findByRole("region", { name: "runbooks" }, WAIT);
+    expect(within(card).getByText(/Last 30 days: \$0\.42 embedding/)).toBeInTheDocument();
+    expect(within(card).getByText(/^Rate:/)).toBeInTheDocument();
+    expect(within(card).getByRole("list", { name: "Lint findings" })).toHaveTextContent("missing_limits");
+    expect(within(card).getByRole("button", { name: "Edit card…" })).toBeInTheDocument();
+    expect(screen.getByText("p", { exact: true })).toBeInTheDocument();
+    expect(sent()).toEqual([{ org: "acme", namespace: "eng", lint: true }]);
+    expect(screen.queryByText(LINT_ABSENT)).toBeNull();
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when the empty state names the operation instead of the step in words, offers Show
+  // Sources to a reader the Sources tab offers no Add a source, words an instruction while
+  // adding is turned off, or makes Show Sources a second primary on the Library page.
+  it.each([
+    ["you", "Add a source from the Sources tab.", true],
+    ["others", "The namespace's writers and admins add sources.", false],
+    [null, null, false],
+  ] as const)("says how a source is added when there is none (who adds: %s)", async (whoAdds, line, offered) => {
+    answers = [page(EMPTY)];
+    const { baseElement } = show(false, whoAdds);
+    expect(await screen.findByText("No source in this namespace", {}, WAIT)).toBeInTheDocument();
+    if (line) expect(screen.getByText(line)).toBeVisible();
+    for (const other of ["Add a source from the Sources tab.", "The namespace's writers and admins add sources."])
+      if (other !== line) expect(screen.queryByText(other)).toBeNull();
+    expect(screen.queryByText(/knowledge\.source\.add/)).toBeNull();
+    const button = screen.queryByRole("button", { name: "Show Sources" });
+    expect(!!button).toBe(offered);
+    if (button) {
+      expect(button.className).toMatch(/secondary/);
+      await userEvent.click(button);
+      expect(onShowSources).toHaveBeenCalledTimes(1);
+    }
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when Refresh, or a closed Edit card dialog, does not read the catalogue again.
+  it("reads again on Refresh and when the Edit card dialog closes", async () => {
+    answers = [page(ADMIN)];
+    const user = userEvent.setup();
+    show(true);
+    const card = await screen.findByRole("region", { name: "runbooks" }, WAIT);
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await user.click(within(card).getByRole("button", { name: "Edit card…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit card: runbooks" }, WAIT);
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // Fails when an applied move does not read the tab again or tell the page, or the card
+  // still shows the advice the server cleared, or another card's part is lost in the read,
+  // or the focus leaves with the panel rather than staying on the card's name.
+  it("reads again once a move of a card's advice is applied, and the move is gone", async () => {
+    const [runbooks, ...rest] = ADMIN.sources;
+    answers = [page(ADMIN), page({ ...ADMIN, sources: [{ ...runbooks, mode_advice: null }, ...rest] })];
+    const user = userEvent.setup();
+    show(true);
+    const card = await screen.findByRole("region", { name: "runbooks" }, WAIT);
+    await user.click(within(card).getByRole("button", { name: "Apply" }));
+    await user.click(within(card).getByRole("button", { name: "Confirm" }));
+    await vi.waitFor(() => expect(within(card).queryByRole("heading", { name: "Mode advice" })).toBeNull());
+    const calls = fetchMock.mock.calls.map(([path]) => path);
+    expect(calls).toEqual(["/v1/knowledge.catalog", UPDATE, "/v1/knowledge.catalog"]);
+    expect(onApplied).toHaveBeenCalledTimes(1);
+    expect(sent()[1]).toEqual({
+      org: "acme",
+      namespace: "eng",
+      name: "runbooks",
+      modes: { documents: runbooks.mode_advice?.moves[0].to },
+    });
+    expect(within(card).getByText(/^Rate:/)).toBeInTheDocument();
+    expect(within(card).getByRole("heading", { name: "runbooks" })).toHaveFocus();
+  });
+
+  // Fails when a failed read hides its request id or shows an empty catalogue.
+  it("shows a failed read with its request id", async () => {
+    answers = [() => Response.json({ detail: "boom" }, { status: 500, headers: { "X-Request-Id": "req-123" } })];
+    show(true);
+    expect(await screen.findByText(/req-123/, {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText("No source in this namespace")).toBeNull();
+    expect(onAbsent).not.toHaveBeenCalled();
+  });
+
+  // Fails when a server without the op shows an error in place of dropping the tab.
+  it("calls onAbsent for a server without the op", async () => {
+    answers = [() => Response.json({ detail: { code: "UNKNOWN_OP" } }, { status: 404 })];
+    show(false);
+    await vi.waitFor(() => expect(onAbsent).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when a cut answer's next page is not read with its cursor, or a card the second
+  // page continues shows twice.
+  it("reads every page through next.cursor", async () => {
+    const header = {
+      ...ADMIN.sources[0],
+      continued: true,
+      items: [{ ...ADMIN.sources[0].items[0], key: "folder:more", name: "More runbooks" }],
+    };
+    answers = [page({ ...ADMIN, next: { arguments: { cursor: "c2" } } }), page({ ...EMPTY, sources: [header] })];
+    show(true);
+    expect(await screen.findByText("More runbooks", {}, WAIT)).toBeInTheDocument();
+    expect(screen.getAllByRole("region", { name: "runbooks" })).toHaveLength(1);
+    expect(sent()).toEqual([
+      { org: "acme", namespace: "eng", lint: true },
+      { org: "acme", namespace: "eng", lint: true, cursor: "c2" },
+    ]);
+    expect(screen.queryByText(CATALOGUE_CUT, { exact: false })).toBeNull();
+  });
+
+  // Fails when an approved composite read renders as a card in the grid as well as in its
+  // own section.
+  it("leaves a composite read's card to the Composite reads section", async () => {
+    answers = [page({ ...VIEWER, sources: [...VIEWER.sources, COMPOSITE] })];
+    show(false);
+    expect(await screen.findByRole("region", { name: "runbooks" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: COMPOSITE.name })).toBeNull();
+    expect(screen.getAllByRole("region", { name: "Composite reads" })).toHaveLength(1);
+  });
+
+  // Fails when a namespace whose only card is a composite read loses its empty line.
+  it("shows the empty line when the only card is a composite read", async () => {
+    answers = [page({ ...EMPTY, sources: [COMPOSITE] })];
+    show(true);
+    expect(await screen.findByText("No source in this namespace", {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: COMPOSITE.name })).toBeNull();
+    expect(screen.getByRole("region", { name: "Composite reads" })).toBeInTheDocument();
+  });
+
+  // Fails when an admin is not told that the server sent no lint, or a viewer is.
+  it("says when the server ignored lint", async () => {
+    answers = [page({ ...ADMIN, ignored_args: ["lint"] })];
+    show(true);
+    expect(await screen.findByText(LINT_ABSENT, {}, WAIT)).toBeInTheDocument();
+    cleanup();
+    answers = [page({ ...VIEWER, ignored_args: ["lint"] })];
+    show(false);
+    expect(await screen.findByRole("region", { name: "runbooks" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(LINT_ABSENT)).toBeNull();
+  });
+});

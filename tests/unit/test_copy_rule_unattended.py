@@ -173,8 +173,8 @@ async def test_the_run_function_reads_no_request_state(
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
-    async def unlabelled(*_: Any) -> LabelSet:
-        return LabelSet((), (), "bot", "workload")
+    async def unlabelled(*_: Any, **__: Any) -> LabelSet:
+        return LabelSet((), (), "person", "person")
 
     async def emit(**named: Any) -> str:
         audits.append(named)

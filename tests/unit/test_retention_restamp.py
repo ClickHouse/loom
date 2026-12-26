@@ -1,7 +1,8 @@
 """The retention restamp and backfill (`server/erasure/workers/retention_restamp.py`,
 `server/erasure/workers/retention_backfill.py`): which changes a run takes and in what
-order, the statements it sends and their size, when a daily or a hold run starts, and the
-backfill's statement on a real table."""
+order, the statements it sends and their size, when a daily or a hold run starts, which
+path a pass takes and what its gauges report, and the backfill's statement on a real
+table."""
 
 from __future__ import annotations
 
@@ -15,8 +16,11 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.core import backup_groups, backup_points, datetimes, patch_parts, replicas
 from server.core.errors import BackendTimeoutError
+from server.core.patch_parts import Mutation
 from server.core.retention_stamps import EPOCH, STATEMENT_BYTES
+from server.core.schema import block_columns
 from server.erasure.domain import retention_restamp as plan
 from server.erasure.domain.retention_restamp import Entry
 from server.erasure.store import retention_backfill as backfill_store
@@ -26,6 +30,7 @@ from server.erasure.workers import retention_restamp as worker
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
 from server.storage.retention_state import RETENTION, TableState
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 NOW = datetime(2026, 6, 1, 12, 0, 0)
@@ -179,7 +184,6 @@ def test_a_finished_mutation_restamp_also_covers_the_lowering_it_applied() -> No
     [
         ("retention_hold_restamp_interval_s", 3_599),
         ("retention_restamp_rewrite_interval_s", 86_399),
-        ("retention_patch_fold_age_s", 86_399),
         ("retention_hold_pairs_per_org", 2_001),
         ("namespace_retention_cache_ttl_s", 301),
         ("retention_restamp_statements_per_run", 501),
@@ -261,6 +265,75 @@ async def test_a_backfill_range_sets_every_rows_stamps_to_the_directorys(tmp_pat
     ]
 
 
+def _written_at(monkeypatch: pytest.MonkeyPatch, when: datetime) -> None:
+    """The time each ledger writer stamps as the row's version."""
+    for module in (ledger, backfill_store, datetimes):
+        monkeypatch.setattr(module, "naive_utc_now", lambda: when)
+
+
+def _ledger_state(table: str, done: datetime) -> TableState:
+    """A table whose default was lowered and recalculated, and whose runs started."""
+    return TableState(
+        table, 30, default_lowered_at=done, recalc_lowered_at=done, daily_at=done, hold_at=done
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_a_restore_resets_each_ledger_entry_written_after_its_group_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry written after the point of its table's group may record a write that the
+    restored rows lack: it reads as never run, and its table keeps the default its TTL
+    carries, so a lowered one is due again. An entry written before stays. The governance
+    point here is half an hour older than the memory one, so of two entries written between
+    them the audit log's is reset and the memory one's stays. The content point is an hour
+    newer than the memory one, so a content table's entry written between them is no newer
+    than its rows: its table, recalculated a day before, whose run times moved after the
+    memory point, is not due again."""
+    ledgers = ("retention_restamps", "retention_backfills", "retention_tables")
+    ch = KeptCH(tmp_path, *(ddl(t) for t in ledgers))
+    done = NOW - timedelta(days=1)
+    written = {
+        "loom.audit_log": -1,
+        "loom.memory": -1,
+        "loom.read_receipts": 1,
+        "loom.chunks": 1,
+        "loom.documents": 61,
+    }
+    for table, minutes in written.items():
+        _written_at(monkeypatch, NOW + timedelta(minutes=minutes))
+        entry = _entry("o", "a", 1_440, done_changed_at=done, recalc_lowered_at=done)
+        await ledger.record(table, [entry], ch=ch)
+        marker = backfill_store.Marker(table, RETENTION, done, done, next_org="o")
+        await backfill_store.write_marker(marker, ch=ch)
+        await retention_state.write_table_state(ch, _ledger_state(table, done))
+    cuts = {
+        "governance": NOW - timedelta(minutes=30),
+        "memory": NOW,
+        "content": NOW + timedelta(hours=1),
+    }
+    restore = backup_groups.Restore(dict.fromkeys(backup_groups.GROUPS, backup_groups.LAYOUT))
+    await retention_state.reset_after_restore(ch, cuts, restore)
+    reset = {"loom.audit_log", "loom.read_receipts", "loom.documents"}
+
+    rows = await ch.query_all(
+        "SELECT table_name, done_changed_at, recalc_lowered_at FROM loom.retention_restamps FINAL"
+    )
+    assert {r["table_name"]: (r["done_changed_at"], r["recalc_lowered_at"]) for r in rows} == {
+        t: (EPOCH, EPOCH) if t in reset else (done, done) for t in written
+    }
+    markers = await backfill_store.markers(ch=ch)
+    assert {t for t in written if not markers[(t, RETENTION)].finished} == reset
+    assert all(markers[(t, RETENTION)] == backfill_store.Marker(t, RETENTION) for t in reset)
+    states = await retention_state.table_states(ch)
+    assert states == {
+        t: TableState(t, 30, default_lowered_at=done) if t in reset else _ledger_state(t, done)
+        for t in written
+    }
+    assert {t for t, state in states.items() if state.default_due} == reset
+
+
 class _Inserts:
     def __init__(self) -> None:
         self.rows: dict[str, list[dict[str, Any]]] = {}
@@ -280,8 +353,11 @@ async def test_the_marker_and_table_state_writes_carry_every_column() -> None:
     await backfill_store.write_marker(backfill_store.Marker("loom.conversations", RETENTION), ch=ch)
     await retention_state.write_table_state(ch, _state())
     await ledger.record("loom.conversations", [_entry("o", "a", 1)], ch=ch)
+    # `fold_at` stays in the schema for the builds that still write it; nothing reads it.
+    unwritten = {"loom.retention_tables": {"fold_at"}}
     for table, (row,) in ch.rows.items():
-        assert set(row) == set(columns(table.removeprefix("loom."))), table
+        expected = set(columns(table.removeprefix("loom."))) - unwritten.get(table, set())
+        assert set(row) == expected, table
     assert set(ch.rows) == {
         "loom.retention_backfills",
         "loom.retention_tables",
@@ -328,6 +404,7 @@ async def test_an_org_default_row_carries_every_column(monkeypatch: pytest.Monke
     (row,) = written
     assert set(row) == set(columns("org_retention"))
     assert out.retention_days == 30 and row["retention_changed_at"] == row["updated_at"]
+    assert out.changed is True
     # 0 -> 30 days keeps rows for less than forever: a lowering, not a lengthening.
     assert row["retention_lowered_at"] == row["updated_at"]
     assert row["retention_lengthened_at"] == EPOCH
@@ -343,6 +420,7 @@ class _World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, **counts: int) -> None:
         self.counts = counts or {"p1": 10}
+        self.counts_of: dict[str, dict[str, int]] = {}  # a namespace's rows, if not `counts`
         self.patch = (0, 0)
         self.limit = 1_000_000
         self.updates: list[str | None] = []
@@ -353,15 +431,19 @@ class _World:
         self.submitted: list[dict[str, Any]] = []
         self.mutations: dict[str, dict[str, Any]] = {}
         self.killed: list[str] = []
-        self.patched: list[str] = []
-        self.old_patches = True
+        self.backups: set[str] = set()  # the table groups a backup runs of
+        self.holding: tuple[str, ...] = ("content",)  # the groups whose backups hold the table
+        self.pending: list[Mutation] = []  # the table's unfinished mutations
+        self.pending_reads = 0
         self.recalculated: set[str] = set()
         for module, name in (
             (store, "matched_rows"),
             (store, "lightweight_update"),
             (store, "patch_bytes"),
             (store, "patch_limit"),
-            (store, "patched_partitions"),
+            (backup_points, "backup_running"),
+            (replicas, "cluster"),
+            (patch_parts, "pending_mutations"),
             (ledger, "record"),
             (ledger, "check_or_submit_recalculation"),
             (retention_state, "write_table_state"),
@@ -371,7 +453,9 @@ class _World:
             monkeypatch.setattr(worker, name, getattr(self, name))
 
     async def matched_rows(self, table: str, where: str, params: Any, **_: Any) -> dict[str, int]:
-        return dict(self.counts)
+        # The namespace of the statement's first (org, namespace) pair; '' for an org default.
+        namespace = params["pairs"][0][1] if params.get("pairs") else ""
+        return dict(self.counts_of.get(namespace, self.counts))
 
     async def lightweight_update(
         self, table: str, set_clause: str, where: str, params: Any, **kw: Any
@@ -382,7 +466,8 @@ class _World:
             raise BackendTimeoutError("the statement ran past its deadline")
         partition = kw.get("partition")
         self.updates.append(partition)
-        rows = self.counts[partition] if partition else sum(self.counts.values())
+        counts = await self.matched_rows(table, where, params)
+        rows = counts[partition] if partition else sum(counts.values())
         self.patch = (self.patch[0] + rows * 32, self.patch[1] + rows)
 
     async def patch_bytes(self, table: str, **_: Any) -> tuple[int, int]:
@@ -391,10 +476,17 @@ class _World:
     async def patch_limit(self, table: str, **_: Any) -> int:
         return self.limit
 
-    async def patched_partitions(self, table: str, **kw: Any) -> list[str]:
-        if kw.get("older_than_s") is not None and not self.old_patches:
-            return []
-        return list(self.patched)
+    async def backup_running(self, group: str, *, ch: Any = None) -> bool:
+        assert group in self.holding
+        return group in self.backups
+
+    async def cluster(self, ch: Any) -> str:
+        return "loom"
+
+    async def pending_mutations(self, tables: Any, *, cluster: str, **_: Any) -> list[Mutation]:
+        assert cluster == "loom"
+        self.pending_reads += 1
+        return list(self.pending)
 
     async def record(self, table: str, rows: list[Entry], **_: Any) -> None:
         self.ledger.update({(e.org, e.namespace): e for e in rows})
@@ -505,35 +597,135 @@ async def test_a_restamp_refused_for_patch_size_folds_and_is_counted(
 
 
 @pytest.mark.asyncio
-async def test_a_fold_recalculates_each_patched_partition_before_the_next_run(
+async def test_a_run_sends_no_lightweight_update_while_a_backup_of_its_group_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = _World(monkeypatch)
-    world.patched = ["p1", "p2"]
-    await worker._start_fold(None, TABLE, _state(), NOW)
-    assert world.states[-1].fold_at == NOW and world.recalculated == {"p1", "p2"}
+    world.backups = {"content"}
+    run = worker._run_lightweight
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {
+        "restamped": 0,
+        "paused_for_backup": 1,
+    }
+    assert world.updates == [] and world.ledger == {}
+    # A backup of another group copies none of this table's parts.
+    world.backups = {"governance", "memory"}
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
+    assert world.updates == [None]
 
-    async def nothing_pending(table: str, **_: Any) -> list[Entry]:
-        return []
 
-    async def no_recalc(table: str, **_: Any) -> bool:
-        return False
+LABELS = "loom.namespace_label_settings"  # a declared move (`backup_groups.MOVES`)
 
-    monkeypatch.setattr(store, "pending", nothing_pending)
-    monkeypatch.setattr(store, "recalc_in_flight", no_recalc)
-    folding = _state(fold_at=NOW, daily_at=NOW)
-    gauges: dict[str, Any] = defaultdict(dict)
-    world.recalculated = {"p1"}
-    step = worker.restamp_table
-    assert await step(
-        None, TABLE, COLUMNS, folding, lightweight=frozenset({TABLE}), gauges=gauges
-    ) == {"folding": 1}
-    world.states, world.old_patches = [], False
-    assert (
-        await step(None, TABLE, COLUMNS, folding, lightweight=frozenset({TABLE}), gauges=gauges)
-        == {}
-    )
-    assert world.states[0].fold_at == EPOCH  # the fold finished: runs may start again
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", backup_groups.groups_holding(LABELS))
+async def test_a_run_on_a_moved_table_pauses_while_a_backup_of_any_group_holding_it_runs(
+    monkeypatch: pytest.MonkeyPatch, running: str
+) -> None:
+    """A moved table is in the backups of each group holding it: a patch written while any
+    of them runs makes that backup take the table again."""
+    holding = backup_groups.groups_holding(LABELS)
+    assert len(holding) == 2
+    world = _World(monkeypatch)
+    world.holding = holding
+    world.backups = {running}
+    run = worker._run_lightweight
+    assert await run(None, LABELS, [_statement("a")], COLUMNS, NOW) == {
+        "restamped": 0,
+        "paused_for_backup": 1,
+    }
+    assert world.updates == [] and world.ledger == {}
+    # A backup of a group that does not hold it copies none of its parts.
+    world.backups = set(backup_groups.GROUPS) - set(holding)
+    assert await run(None, LABELS, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
+    assert world.updates == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_backup_that_starts_mid_run_stops_it_before_the_next_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch)
+    update = world.lightweight_update
+
+    async def then_a_backup_starts(*args: Any, **kwargs: Any) -> None:
+        await update(*args, **kwargs)
+        world.backups = {"content"}
+
+    monkeypatch.setattr(store, "lightweight_update", then_a_backup_starts)
+    statements = [_statement("a"), _statement("b"), _statement("c")]
+    assert await worker._run_lightweight(None, TABLE, statements, COLUMNS, NOW) == {
+        "restamped": 1,
+        "paused_for_backup": 1,
+    }
+    assert world.updates == [None] and set(world.ledger) == {("o", "a")}
+
+
+@pytest.mark.asyncio
+async def test_a_run_writes_no_patch_into_a_partition_an_unfinished_mutation_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A fold of a patch in p1 would run only after the erasure's mutation: none is written
+    # there, and the statement whose rows are all in p2 goes out.
+    world = _World(monkeypatch, p1=10)
+    world.counts_of = {"b": {"p2": 5}}
+    created = NOW - timedelta(minutes=1)
+    world.pending = [Mutation(TABLE, "0000000007", created, None, frozenset({"p1"}))]
+    run = worker._run_lightweight
+    statements = [_statement("a"), _statement("b")]
+    assert await run(None, TABLE, statements, COLUMNS, NOW) == {
+        "restamped": 1,
+        "waiting_for_mutation": 1,
+    }
+    assert world.updates == [None] and set(world.ledger) == {("o", "b")}
+    # A fold unfinished holds back no patch: the next fold runs after it.
+    world.pending = [Mutation(TABLE, "0000000008", created, "p1", frozenset({"p1"}))]
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_run_reads_the_held_partitions_again_only_after_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch)
+    update = world.lightweight_update
+    created = NOW - timedelta(minutes=1)
+
+    async def then_an_erasure_starts(*args: Any, **kwargs: Any) -> None:
+        await update(*args, **kwargs)
+        world.pending = [Mutation(TABLE, "0000000009", created, None, frozenset({"p1"}))]
+
+    monkeypatch.setattr(store, "lightweight_update", then_an_erasure_starts)
+    statements = [_statement("a"), _statement("b"), _statement("c")]
+    assert await worker._run_lightweight(None, TABLE, statements, COLUMNS, NOW) == {"restamped": 3}
+    assert world.pending_reads == 1
+    # Read before each statement, the mutation holds back the ones after it.
+    world.pending, world.pending_reads, world.ledger = [], 0, {}
+    monkeypatch.setattr(worker, "_HELD_READ_S", 0)
+    assert await worker._run_lightweight(None, TABLE, statements, COLUMNS, NOW) == {
+        "restamped": 1,
+        "waiting_for_mutation": 2,
+    }
+    assert world.pending_reads == 3 and set(world.ledger) == {("o", "a")}
+
+
+@pytest.mark.asyncio
+async def test_a_table_past_the_guard_waits_for_the_fold_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch)
+    world.limit = 2 * 32 * 10
+    world.patch = (32 * 11, 11)  # past half the limit: nothing goes out
+    run = worker._run_lightweight
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"waiting_for_fold": 1}
+    assert world.updates == [] and world.recalculated == set() and world.states == []
+    # A statement ClickHouse refuses for patch size stops the run until the fold.
+    world.patch, world.refuse = (0, 0), True
+    assert await run(None, TABLE, [_statement("a"), _statement("b")], COLUMNS, NOW) == {
+        "restamped": 0,
+        "waiting_for_fold": 1,
+    }
+    assert world.recalculated == set() and world.states == []
 
 
 @pytest.mark.asyncio
@@ -567,6 +759,124 @@ async def test_a_submitted_restamp_is_checked_by_its_tag_at_the_next_pass(
         again = world.ledger[("o", namespace)]
         assert again.issued_tag == "" and again.done_changed_at == EPOCH
     assert ("o", "d") not in world.ledger and ("o", "e") not in world.ledger
+
+
+KEY = (("table", TABLE),)
+OLDEST = "restamp_oldest_change_time_seconds"
+DAY = 24 * 60  # in the minutes `_entry` counts
+Gauges = dict[str, dict[tuple[tuple[str, str], ...], float]]
+
+
+def _gauges(entries: list[Entry], *, rewrite: bool) -> dict[str, float]:
+    gauges: Gauges = defaultdict(dict)
+    worker._measure(TABLE, entries, gauges, NOW, rewrite=rewrite)
+    return {name: values[KEY] for name, values in gauges.items()}
+
+
+def test_the_oldest_change_is_reported_once_it_is_older_than_two_of_its_tables_intervals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a change that waits for its table's next run reads as behind: on a table
+    whose restamp rewrites its parts, one run a week, `LoomRetentionRestampBehind` would
+    fire while the worker runs on time."""
+    monkeypatch.setattr(settings, "retention_restamp_interval_s", 86_400)
+    monkeypatch.setattr(settings, "retention_restamp_rewrite_interval_s", 604_800)
+    young, old = _entry("o", "a", 2 * DAY - 1), _entry("p", "b", 2 * DAY + 1)
+    assert _gauges([young], rewrite=False)[OLDEST] == 0.0
+    assert _gauges([young, old], rewrite=False)[OLDEST] == (old.changed_at - EPOCH).total_seconds()
+    # The same change waits for the week's run of a rewritten table, and is still counted.
+    waiting = _gauges([young, old], rewrite=True)
+    assert waiting[OLDEST] == 0.0
+    assert (waiting["restamp_pending_pairs"], waiting["restamp_orgs_waiting"]) == (2, 2)
+    late = _entry("o", "c", 14 * DAY + 1)
+    assert _gauges([old, late], rewrite=True)[OLDEST] == (late.changed_at - EPOCH).total_seconds()
+    assert _gauges([], rewrite=False)[OLDEST] == 0.0
+
+
+def _server(
+    monkeypatch: pytest.MonkeyPatch, entries: list[Entry], versions: tuple[str, ...]
+) -> Gauges:
+    """A deployment under the Postgres authority, at NOW, whose one backfilled table is
+    TABLE with `entries` pending on it, on a ClickHouse whose replicas run `versions` with
+    lightweight updates on and the block-number columns on TABLE. Returns the gauges a
+    pass publishes."""
+    ch = (
+        RecordingCH()
+        .on("SELECT version()", [{"version()": version} for version in versions])
+        .on("name = 'enable_lightweight_update'", [{"value": "1"}])
+        .on(block_columns.CARRIERS_SQL, [{"name": TABLE.removeprefix("loom.")}])
+        .on("FROM loom.retention_tables", [])
+    )
+    published: Gauges = {}
+
+    async def backfilled(ch: Any, *, fresh: bool = False) -> frozenset[tuple[str, str]]:
+        return frozenset({(TABLE, RETENTION)})
+
+    async def no_warm_volume(ch: Any, settings_obj: Any) -> frozenset[str]:
+        return frozenset()
+
+    async def pending(table: str, **_: Any) -> list[Entry]:
+        return entries
+
+    async def no(*_: Any, **__: Any) -> bool:
+        return False
+
+    def publish(name: str, gauge: str, values: dict[tuple[tuple[str, str], ...], float]) -> None:
+        published[gauge] = values
+
+    monkeypatch.setattr(worker, "get_client", lambda: ch)
+    monkeypatch.setattr(worker, "naive_utc_now", lambda: NOW)
+    monkeypatch.setattr(retention_state, "stamped_clauses", lambda: True)
+    monkeypatch.setattr(retention_state, "older_build_live", no)
+    monkeypatch.setattr(retention_state, "backfilled", backfilled)
+    monkeypatch.setattr(retention_overrides, "warm_volume_tables", no_warm_volume)
+    monkeypatch.setattr(retention_state, "publish", publish)
+    monkeypatch.setattr(store, "pending", pending)
+    monkeypatch.setattr(store, "recalc_in_flight", no)
+    return published
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
+async def test_a_pass_patches_a_table_whose_replicas_all_take_a_patch_of_a_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch)
+    change = _entry("o", "a", 3 * DAY, days=7)
+    published = _server(monkeypatch, [change], ("26.11.18.10", "26.11.18.10"))
+    assert await worker.run_pass() == {TABLE: {"restamped": 1}}
+    assert world.updates == [None] and world.submitted == []
+    assert world.ledger[("o", "a")].done_changed_at == change.changed_at
+    # Three days is past two daily runs.
+    assert published[OLDEST] == {KEY: (change.changed_at - EPOCH).total_seconds()}
+    assert published["patch_bytes"] == {KEY: 0}
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "versions",
+    [("26.12.2.9",), ("26.11.18.10", "26.12.7.8")],
+    ids=["refusing", "one-replica-upgraded"],
+)
+async def test_a_pass_rewrites_every_table_once_a_replica_refuses_a_patch_of_a_stamp(
+    monkeypatch: pytest.MonkeyPatch, versions: tuple[str, ...]
+) -> None:
+    """Fails when the pass asks which tables take a lightweight UPDATE at all
+    (`lightweight_tables`) instead of which a restamp may patch (`restamp_patches`):
+    every pass of the table would then end on the replica's refusal."""
+    world = _World(monkeypatch)
+    change = _entry("o", "a", 3 * DAY, days=7)
+    published = _server(monkeypatch, [change], versions)
+    assert await worker.run_pass() == {TABLE: {"restamp_submitted": 1}}
+    (sent,) = world.submitted
+    assert world.updates == [] and sent["mutation"].startswith("UPDATE retention_days")
+    assert world.ledger[("o", "a")].issued_tag == sent["tag"]
+    # The one run of a rewritten table does the daily and the hold work.
+    (state,) = world.states
+    assert state.daily_at == state.hold_at == NOW
+    # Three days is inside the week between two runs, and no patch part is measured.
+    assert published[OLDEST] == {KEY: 0.0} and "patch_bytes" not in published
 
 
 def _marker(**kw: Any) -> backfill_store.Marker:

@@ -7,21 +7,34 @@ they changed or are an hour old. It changes no method: an admin does, from the r
 A scope is reported under the address its control sets it by. A mirror's rows go under
 the namespace that owns it, with scope `mirror`, its slots kept under the mirror's own
 name; a derived shadow's go under its target, with scope `derived`, slots and all. A code
-store's rows have no control of their own and are left out, as is a scope serving a
-method no share is measured for (`ivf`). Memory's `chunks` scope has no graph table, so
-no recommendation names `hnsw` for it.
+store's rows have no control of their own and are left out. Memory's `chunks` scope has
+no graph table, so no recommendation names `hnsw` for it. A scope serving `ivf` is
+judged by the clusters and probes its serving generation's `generation` row records.
 
 A recommendation names the class's scan as it reads (`codes_first` where the base column
-carries a codec, else `exact`), and never `hnsw` where a graph would be refused on the
-facts `knowledge.vector_search_set` refuses it on: a process below the index's migration,
-a ClickHouse release below the floor or unread, a namespace's documents with fewer live
-chunks of the serving model than the graph minimum, or under a chunk retention. The slot
-names the refusal in `graph_refused` instead. The live chunks are counted only for a
-namespace a pass would tell `hnsw`.
+carries a codec, else `exact`), and never `hnsw` where `knowledge.vector_search_set`
+would refuse the graph: every index turned off, a process below the migration a set of
+it waits for, a ClickHouse release below the floor or unread, or a graph past the memory
+budget or the org's share of it beside the graphs already held. The slot names the
+refusal in `graph_refused` instead. `ivf` is never named with every index off or below
+the set's migration, and while the namespace's partitions may still hold a graph
+(`methods.graph_in_place_from`), which the set refuses it for, the slot names the step it
+waits for in `ivf_refused` instead: a set of the scan, which drops the graph, or the drop
+itself. A set weighs a namespace's document graph by its live chunks of the serving
+model and a memory graph, which one build fills for both the `private` and the `shared`
+scope, by the rows its build copies; the pass weighs them so, and reads them only for a
+namespace it would tell `hnsw`. A scope whose own `method` row set a graph that serves
+nothing yet names the build's phase in `pending_build`: a set changes nothing then, but
+for a failed build, which a set starts again.
+
+A scope's slots are written while they say something a reader acts on
+(`Judgement.kept`): it is listed, or a dry run of `hnsw` warns that it is rarely served.
+A scope with nothing to report writes its slots once, as it turns so, and they expire.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections import defaultdict
@@ -40,7 +53,7 @@ from server.core.repo_base import _CHClient
 from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, methods, thresholds
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
+from server.core.vectors.index.classes import VECTOR_CLASSES, Method, VectorClass
 from server.core.vectors.index.domain import ReportSlot
 from server.embedding import get_embedder
 from server.identity.app import retention_stamp
@@ -48,9 +61,10 @@ from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_method_report as report
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import mirrors
-from server.knowledge.store import vector_index as index_repo
+from server.knowledge.store import vector_index as chunk_index
 from server.knowledge.store import vector_method_watch as store
-from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
+from server.memory.app import vector_index_build as memory_vector_index_build
+from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX, state_spec
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -64,10 +78,14 @@ LEASE_TTL_S: Final = 600.0
 MAX_PASS_SECONDS: Final = 200
 # The ledger window the rates and the conflict check's p95 are read over.
 WINDOW_S: Final = 3600
-# The reads of the orgs' states, or of the namespaces' live chunks, in flight at once.
+# The reads of the orgs' states, or of the namespaces' graph rows, in flight at once.
 _STATE_READS: Final = 8
+# The graph refusals that refuse a set of `ivf` too: its router needs the memory budget,
+# and the set waits for the same migration.
+_IVF_REFUSALS: Final[frozenset[report.GraphRefusal]] = frozenset({"indexes_off", "fleet_upgrading"})
 
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
+GraphKey = tuple[VectorClass, str, str]  # (class, org, namespace): one graph build
 _CLASS_OF: Final[Mapping[str, VectorClass]] = {c: c for c in VECTOR_CLASSES}
 
 
@@ -121,6 +139,7 @@ def _thresholds(graph_memory: int) -> report.Thresholds:
         min_rows=settings.knowledge_vector_index_min_chunks,
         graph_memory=graph_memory,
         part_budget=settings.vector_index_part_budget,
+        ivf_probes=settings.vector_ivf_probes,
     )
 
 
@@ -133,60 +152,81 @@ async def _graph_memory(ch: _CHClient | None) -> int:
 
 async def _refused_graphs(ch: _CHClient) -> dict[VectorClass, report.GraphRefusal]:
     """Each class whose graphs are refused everywhere now, with the first fact
-    `knowledge.vector_search_set` refuses `hnsw` on: a live process below the class's
-    index migration, then the oldest ClickHouse replica below Loom's floor or unread."""
+    `knowledge.vector_search_set` refuses `hnsw` on: every index turned off, a live
+    process below the migration the set waits for (the method slots' or the class's
+    index migration, the later), then the oldest ClickHouse replica below Loom's floor
+    or unread."""
+    graphed = [cls for cls in VECTOR_CLASSES if "hnsw" in methods.SERVED[cls]]
+    if budget.switched_off():
+        return dict.fromkeys(graphed, "indexes_off")
     try:
         floor = preflight.floor_refusal(await preflight.oldest_replica_version(ch))
     except Exception as e:  # noqa: BLE001 — an unread release refuses graphs, never fails the pass
         log.warning("vector method watch: ClickHouse release unread: %s", error_summary(e))
         floor = "unread"
     out: dict[VectorClass, report.GraphRefusal] = {}
-    for cls in VECTOR_CLASSES:
-        if "hnsw" not in methods.SERVED[cls]:
-            continue
-        if not await fleet_at(ch, state_spec(cls).migration):
+    for cls in graphed:
+        if not await fleet_at(ch, max(methods.METHOD_SLOTS_MIGRATION, state_spec(cls).migration)):
             out[cls] = "fleet_upgrading"
         elif floor:
             out[cls] = "clickhouse_release"
     return out
 
 
+async def _graph_rows(keys: Sequence[GraphKey], ch: _CHClient | None) -> list[int]:
+    """The rows of each (class, org, namespace)'s graph as the set prices it: the
+    namespace's live document chunks of the serving model, those not past their expiry
+    where its chunks expire, read under the size reads' bounds; a memory graph's rows its
+    build copies (`vector_index_build.graph_rows`)."""
+    docs = {(org, ns) for cls, org, ns in keys if cls == "documents"}
+    days = await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, docs) if docs else {}
+    model = get_embedder().model_name
+    return await bounded_gather(
+        _STATE_READS,
+        [
+            chunk_index.live_chunks(
+                org, ns, model=model, days=days[org, ns], settings=store.SIZE_SETTINGS, ch=ch
+            )
+            if cls == "documents"
+            else memory_vector_index_build.graph_rows(org, ns)
+            for cls, org, ns in keys
+        ],
+    )
+
+
 async def _namespace_refusals(
-    keys: Collection[tuple[str, str]], min_rows: int, ch: _CHClient | None
-) -> dict[tuple[str, str], report.GraphRefusal]:
-    """The refusal of a graph of each (org, namespace)'s documents on its own facts, as
-    `knowledge.vector_search_set` reads them: fewer live chunks of the serving model than
-    `min_rows`, the graph minimum, then a chunk retention of the deployment, the
-    namespace or its org. A namespace with neither is left out."""
+    keys: Collection[GraphKey], widths: Mapping[bool, int], ch: _CHClient | None
+) -> dict[GraphKey, report.GraphRefusal]:
+    """The refusal of each (class, org, namespace)'s graph on its own size, as
+    `knowledge.vector_search_set` weighs it: its rows (`_graph_rows`) at the plane's
+    width (`widths`, True for memory) past the memory budget or the org's share of it
+    beside the graphs already held (`budget.refusal`). A graph that fits is left out."""
     if not keys:
         return {}
     ordered = sorted(keys)
-    model = get_embedder().model_name
-    live = await bounded_gather(
-        _STATE_READS,
-        [index_repo.live_chunks(org, ns, model=model, ch=ch) for org, ns in ordered],
+    rows = await _graph_rows(ordered, ch)
+    sized = [
+        budget.BuildRequest(org, ns, cls, rows=n, dim=widths[cls == "memory"])
+        for (cls, org, ns), n in zip(ordered, rows, strict=True)
+    ]
+    passed = await bounded_gather(
+        _STATE_READS, [budget.refusal(b, specs=INDEX_SPECS, ch=ch) for b in sized]
     )
-    every = settings.retention_chunks_days > 0
-    stamps = {} if every else await retention_stamp.stamps(set(ordered))
-    out: dict[tuple[str, str], report.GraphRefusal] = {}
-    for key, n in zip(ordered, live, strict=True):
-        stamp = stamps.get(key)
-        if n < min_rows:
-            out[key] = "below_minimum"
-        elif every or (stamp is not None and (stamp.retention_days or stamp.org_retention_days)):
-            out[key] = "chunk_retention"
-    return out
+    return {
+        (b.cls, b.org, b.namespace): "memory_budget"
+        for b, setting in zip(sized, passed, strict=True)
+        if setting
+    }
 
 
 def _pending_build(state: methods.MethodState) -> report.PendingBuild | None:
     """The phase of the graph the scope's own `method` row set, while it serves nothing
     yet: a set of `hnsw` changes nothing then. None otherwise, and on a failed build,
     which a set starts again."""
-    if state.source != "override" or state.serving == "hnsw":
+    if state.source != "override" or state.configured != "hnsw" or state.serving == "hnsw":
         return None
-    phase = state.phase
-    match phase:
-        case "queued" | "building" | "held":
+    match state.phase:
+        case "queued" | "building" | "held" as phase:
             return phase
     return None
 
@@ -244,43 +284,132 @@ async def _loaded(org: str, memory: bool, ch: _CHClient | None) -> dict[str, int
     return {s.namespace: b for s in found if (b := s.loaded_bytes()) is not None}
 
 
-def _estimate(rows: int, dims: int) -> reference.Estimate:
-    return reference.estimate(
-        chunks=rows,
-        dims=dims,
+async def _loaded_by(
+    keys: Collection[tuple[str, bool]], ch: _CHClient | None
+) -> dict[tuple[str, bool], dict[str, int]]:
+    """`_loaded` of each (org, plane), True for memory, read `_STATE_READS` at a time."""
+    ordered = sorted(keys)
+    found = await bounded_gather(_STATE_READS, [_loaded(org, m, ch) for org, m in ordered])
+    return dict(zip(ordered, found, strict=True))
+
+
+async def _routes(ch: _CHClient | None) -> dict[tuple[str, str], tuple[int, int]]:
+    """The clusters of each documents namespace's serving `ivf` generation and the probes
+    its reads take, the larger of the settings' and its build's recall check's, from its
+    `generation` row."""
+    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], ch=ch)
+    probes = settings.vector_ivf_probes
+    return {
+        (str(r["org"]), str(r["namespace"])): (
+            int(r["detail"].get("clusters") or 0),
+            max(probes, int(r["detail"].get("probes") or 0)),
+        )
+        for r in rows
+        if methods.generation_of(str(r["value"] or ""))
+    }
+
+
+async def _widths(ch: _CHClient | None) -> dict[bool, int]:
+    """The vector width of each plane's index, True for memory: the declared one, else
+    the embedder's."""
+    memory, documents = await asyncio.gather(
+        index_state.declared_width(MEMORY_INDEX, ch=ch),
+        index_state.declared_width(DOCUMENT_INDEX, ch=ch),
+    )
+    return {True: memory or settings.embedding_dim, False: documents or settings.embedding_dim}
+
+
+def _dry_run(method: Method, cls: VectorClass, rows: int, dims: int) -> reference.DryRun:
+    """What a set of `method` costs a scope of `rows` vectors of `dims` dimensions with
+    no graph or clusters yet, as the method op's dry run figures it (`reference.dry_run`)."""
+    scope = reference.Scope(
+        cls=cls,
+        scope="",
+        rows=rows,
+        written_7d=0,
+        dim=dims,
         quantization=vector_index_ddl.quantization(dims),
         connections=vector_index_ddl.MAX_CONNECTIONS,
+        own_parts=0,
+        table_parts=0,
+        dead_rows_share=0.0,
+        dead_rows_seconds=None,
+        expiry_days=0,
+        ttl_grace_s=0,
+    )
+    return reference.dry_run(
+        method,
+        scope,
+        budget=None,
+        platform_admin=False,
+        part_budget=settings.vector_index_part_budget,
+        min_chunks=settings.knowledge_vector_index_min_chunks,
+        scan_rows=thresholds.scan_rows(cls),
+        scan_setting=thresholds.setting(cls),
+        target_cluster_rows=settings.vector_ivf_target_cluster_rows,
     )
 
 
-def _cost(j: report.Judgement, rows: int, dims: int) -> dict[str, int] | None:
-    """What a change to the first recommended method takes: an HNSW index's estimate;
-    None for a scan, which builds nothing, and with no recommendation."""
-    if j.listed and j.recommended and j.recommended[0] == "hnsw":
-        return _estimate(rows, dims)._asdict()
+def _estimate(dry: reference.DryRun) -> report.BuildEstimate:
+    return report.BuildEstimate(
+        storage_bytes=dry.storage_bytes,
+        memory_bytes=dry.memory_bytes,
+        build_seconds=dry.build_seconds,
+    )
+
+
+def _cost(j: _Judged) -> dict[str, int] | None:
+    """What a change to the first recommended method takes: the graph's or the clusters'
+    estimate of the scope's rows; None for a scan, which builds nothing, and with no
+    recommendation."""
+    verdict = j.judgement
+    first = verdict.recommended[0] if verdict.listed and verdict.recommended else None
+    if first == "hnsw":
+        return j.estimate.model_dump()
+    if first == "ivf":
+        return _estimate(_dry_run("ivf", j.facts.cls, j.facts.rows, j.width)).model_dump()
     return None
 
 
-def _prev(rows: Mapping[str, store.SlotRow], cls: VectorClass, scope: str) -> report.Prev:
+def _prev(
+    rows: Mapping[str, store.SlotRow], cls: VectorClass, scope: str, now: datetime
+) -> report.Prev:
+    """What the scope's slots said before this pass; nothing once they are
+    `report.EXPIRED_S` old, which every reader takes as never evaluated."""
     held = rows.get(store.slot(store.THRESHOLD, cls, scope))
     hurt = rows.get(store.slot(store.NOT_HELPING, cls, scope))
+    found = [r for r in (held, hurt) if r is not None]
+    if not found:
+        return report.Prev()
+    newest = max(found, key=lambda r: r.written_at)
+    if (now - newest.written_at).total_seconds() >= report.EXPIRED_S:
+        return report.Prev()
     state: report.ReportState = "clear"
     match held.value if held is not None else "":
         case "report":
             state = "report"
         case "over":
             state = "over"
-    return report.Prev(state, hurt is not None and hurt.value == report.OPEN)
+    not_helping = hurt is not None and hurt.value == report.OPEN
+    return report.Prev(state, not_helping, newest.detail.get("rarely_served") is True)
 
 
 def _due(rows: Mapping[str, store.SlotRow], j: _Judged, now: datetime) -> bool:
-    """Whether the scope's slots are written this pass: its state or its advice (the
-    methods recommended, the phase of a graph still to serve, the refusal of a graph
-    withheld) changed, so a set shows at the next pass, or its slots exist and are
-    `report.REWRITE_S` old. A scope never listed holds none."""
-    s, verdict = j.scope, j.judgement
-    if (verdict.state, verdict.not_helping) != (j.prev.state, j.prev.not_helping):
+    """Whether the scope's slots are written this pass: what they say changed (its state,
+    its graph's help, whether it is rarely served), or the scope is kept
+    (`Judgement.kept`) and its advice (the methods recommended, the phase of a graph
+    still to serve, the refusal of a graph or of `ivf` withheld) changed, so a set shows
+    at the next pass, or its slots are `report.REWRITE_S` old. A scope with nothing to
+    report writes none, and the slots it holds expire."""
+    s, verdict, prev = j.scope, j.judgement, j.prev
+    if (verdict.state, verdict.not_helping, verdict.rarely_served) != (
+        prev.state,
+        prev.not_helping,
+        prev.rarely_served,
+    ):
         return True
+    if not verdict.kept:
+        return False
     held = [
         r
         for k in (store.THRESHOLD, store.NOT_HELPING)
@@ -290,6 +419,7 @@ def _due(rows: Mapping[str, store.SlotRow], j: _Judged, now: datetime) -> bool:
         "recommended": list(verdict.recommended),
         "pending_build": j.facts.pending_build,
         "graph_refused": verdict.graph_refused,
+        "ivf_refused": verdict.ivf_refused,
     }
     return any(
         (now - r.written_at).total_seconds() >= report.REWRITE_S
@@ -303,7 +433,10 @@ class _Judged(NamedTuple):
     facts: report.ScopeFacts
     prev: report.Prev
     judgement: report.Judgement
-    dims: int
+    # A graph of the scope's rows, as a dry run of `hnsw` figures it.
+    estimate: report.BuildEstimate
+    # The vector width of the scope's plane.
+    width: int
 
 
 async def run_once(*, ch: _CHClient | None = None) -> dict[str, int]:
@@ -331,53 +464,48 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         slots[r.org, r.namespace][r.slot] = r
     values = await _values({s.org for s in scopes})
     no_graph = await _refused_graphs(ch or get_client())
-    widths = {
-        True: await index_state.declared_width(MEMORY_INDEX, ch=ch) or settings.embedding_dim,
-        False: await index_state.declared_width(DOCUMENT_INDEX, ch=ch) or settings.embedding_dim,
-    }
-    loaded: dict[tuple[str, bool], dict[str, int]] = {}
+    widths = await _widths(ch)
+    served = _served(scopes, values, graphs)
+    graphed = {(v.scope.org, v.scope.cls == "memory") for v in served if v.graph is not None}
+    loaded = await _loaded_by(graphed, ch)
+    routes = await _routes(ch) if any(v.serving == "ivf" for v in served) else {}
     judged: list[_Judged] = []
-    for s in scopes:
+    now = utc_now()
+    for v in served:
+        s, at, graph = v.scope, v.scope.at, v.graph
         memory = s.cls == "memory"
-        found = values[s.org, memory]
-        if found is None:  # an unread state says nothing of the scope's method
-            continue
-        at = s.at
-        state = methods.method_from(found, s.namespace, s.cls, s.scope)
-        configured, serving = state.configured, state.serving
-        pending = _pending_build(state) if s.graphed else None
-        if at.kind == "mirror":
-            configured = serving = methods.class_scan(s.cls)
-            pending = None
-        if serving not in report.JUDGED:  # no share is measured for it (`JUDGED`)
-            continue
-        graph = graphs.get((s.cls, s.org, s.namespace, s.scope)) if serving == "hnsw" else None
         rows = graph.rows if graph is not None else s.rows
         n, filtered = reads.get((s.cls, s.org, at.slot_namespace, at.slot_scope), (0, 0))
-        dims = widths[memory]
-        est = _estimate(rows, dims)
+        width = widths[memory]
+        est = _estimate(_dry_run("hnsw", s.cls, rows, width))
         loaded_bytes = 0
         if graph is not None:
-            if (s.org, memory) not in loaded:
-                loaded[s.org, memory] = await _loaded(s.org, memory, ch)
             held = loaded[s.org, memory].get(s.namespace)
             loaded_bytes = (
                 est.memory_bytes if held is None else _part_of(held, s, graph, namespace_graphs)
             )
+        clusters, probes = routes.get((s.org, s.namespace), (0, 0)) if v.generation else (0, 0)
+        ivf_settable = (
+            "ivf" in methods.SERVED[s.cls]
+            and at.kind == "namespace"
+            and no_graph.get(s.cls) not in _IVF_REFUSALS
+        )
         f = report.ScopeFacts(
             org=s.org,
             namespace=at.namespace,
             cls=s.cls,
             scope=at.scope,
             kind=at.kind,
-            configured=configured,
-            serving=serving,
+            configured=v.configured,
+            serving=v.serving,
             scan=methods.class_scan(s.cls),
             graphed=s.graphed and "hnsw" in methods.SERVED[s.cls],
             graph_refused=no_graph.get(s.cls),
             rows=rows,
-            graph_built=serving == "hnsw",
-            pending_build=pending,
+            graph_built=v.serving == "hnsw",
+            pending_build=v.pending,
+            ivf_settable=ivf_settable,
+            graph_in_place=v.graph_in_place,
             reads=n,
             filtered=filtered,
             conflict_p95_ms=conflicts.get((s.org, s.namespace)) if s.scope == "private" else None,
@@ -385,18 +513,21 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             parts=graph.parts if graph is not None else 0,
             rebuild_s=float(est.build_seconds),
             model_bytes=est.memory_bytes,
+            clusters=clusters,
+            probes=probes,
+            ivf_build_clusters=_ivf_build_clusters(s.cls, rows, width, t) if ivf_settable else 0,
             rate_source="ledger" if n >= report.MIN_READS else "default",
         )
-        prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope)
-        judged.append(_Judged(s, f, prev, report.judge(f, t, prev), dims))
-    judged = await _withhold_refused(judged, t, ch)
+        prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope, now)
+        judged.append(_Judged(s, f, prev, report.judge(f, t, prev), est, width))
+    judged = await _withhold_refused(judged, t, widths, ch)
     shares = report.scan_cpu_shares(
         {
             i: j.judgement.cpu_ms_per_search * report.reads_per_hour(j.facts, WINDOW_S)
             for i, j in enumerate(judged)
         }
     )
-    writes = _writes(judged, shares, slots, utc_now())
+    writes = _writes(judged, shares, slots, now)
     if writes:
         await store.write_slots(writes, ch=ch)
     thresholds.record_levels(_levels(judged))
@@ -407,23 +538,80 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
     }
 
 
-def _told_graph(j: _Judged) -> tuple[str, str] | None:
-    """The (org, namespace) of a namespace's documents the pass tells `hnsw`; None for
-    any other scope."""
+class _Served(NamedTuple):
+    """One scope with the method it is judged on."""
+
+    scope: Scope
+    configured: Method
+    serving: Method
+    # The phase of the graph its own `method` row set, while it serves nothing yet.
+    pending: report.PendingBuild | None
+    # The `ivf` generation it reads; 0 for none.
+    generation: int
+    # Its graph's rows and parts while it serves `hnsw`.
+    graph: store.Graph | None
+    # Its partitions of the graph table may still hold a graph's rows, which refuses a
+    # set of `ivf` (`methods.graph_in_place_from`).
+    graph_in_place: bool
+
+
+def _served(
+    scopes: Iterable[Scope],
+    values: Mapping[tuple[str, bool], index_state.SlotValues | None],
+    graphs: Mapping[ScopeKey, store.Graph],
+) -> list[_Served]:
+    """Each scope whose org's state was read, with its configured and serving method
+    (`methods.method_from`): an unread state says nothing of the scope's method. A
+    mirror's method is fixed: the class's scan."""
+    out: list[_Served] = []
+    for s in scopes:
+        found = values[s.org, s.cls == "memory"]
+        if found is None:
+            continue
+        if s.at.kind == "mirror":
+            scan = methods.class_scan(s.cls)
+            out.append(_Served(s, scan, scan, None, 0, None, False))
+            continue
+        state = methods.method_from(found, s.namespace, s.cls, s.scope)
+        graph = (
+            graphs.get((s.cls, s.org, s.namespace, s.scope)) if state.serving == "hnsw" else None
+        )
+        pending = _pending_build(state) if s.graphed else None
+        in_place = methods.graph_in_place_from(found, s.namespace, s.cls, s.scope)
+        out.append(
+            _Served(s, state.configured, state.serving, pending, state.generation, graph, in_place)
+        )
+    return out
+
+
+def _ivf_build_clusters(cls: VectorClass, rows: int, dims: int, t: report.Thresholds) -> int:
+    """The clusters an `ivf` build of `rows` vectors of `dims` dimensions trains, as the
+    method op's dry run counts them; 0 below the scan threshold, where the copy reads as
+    one cluster."""
+    found = reference.clusters(
+        "ivf",
+        rows=rows,
+        dim=dims,
+        scan_rows=t.scan_rows[cls],
+        target=settings.vector_ivf_target_cluster_rows,
+    )
+    return found or 0
+
+
+def _told_graph(j: _Judged) -> GraphKey | None:
+    """The graph build of a scope the pass tells `hnsw`: its (class, org, namespace);
+    None for a scope told no graph."""
     s = j.scope
-    if s.cls == "documents" and s.at.kind == "namespace" and "hnsw" in j.judgement.recommended:
-        return s.org, s.namespace
-    return None
+    return (s.cls, s.org, s.namespace) if "hnsw" in j.judgement.recommended else None
 
 
 async def _withhold_refused(
-    judged: list[_Judged], t: report.Thresholds, ch: _CHClient | None
+    judged: list[_Judged], t: report.Thresholds, widths: Mapping[bool, int], ch: _CHClient | None
 ) -> list[_Judged]:
-    """`judged`, with each namespace's documents told `hnsw` judged again where its own
-    facts refuse the graph (`_namespace_refusals`): the graph is withheld and the refusal
-    named."""
+    """`judged`, with each scope told `hnsw` judged again where its graph's own size is
+    refused (`_namespace_refusals`): the graph is withheld and the refusal named."""
     told = {k for j in judged if (k := _told_graph(j)) is not None}
-    refusals = await _namespace_refusals(told, t.min_rows, ch)
+    refusals = await _namespace_refusals(told, widths, ch)
     out: list[_Judged] = []
     for j in judged:
         key = _told_graph(j)
@@ -448,9 +636,7 @@ def _writes(
         held = slots.get((s.org, s.at.slot_namespace), {})
         if not _due(held, j, now):
             continue
-        detail = json.dumps(
-            _detail(j.facts, verdict, shares[i], j.dims, now), sort_keys=True, separators=(",", ":")
-        )
+        detail = json.dumps(_detail(j, shares[i], now), sort_keys=True, separators=(",", ":"))
         for kind, value in (
             (store.THRESHOLD, verdict.state),
             (store.NOT_HELPING, report.OPEN if verdict.not_helping else report.CLEAR),
@@ -484,11 +670,10 @@ def _part_of(
     return held * graph.rows // total if total else held
 
 
-def _detail(
-    f: report.ScopeFacts, j: report.Judgement, scan_share: float, dims: int, now: datetime
-) -> dict[str, Any]:
+def _detail(judged: _Judged, scan_share: float, now: datetime) -> dict[str, Any]:
     """What both of a scope's slots record of the pass. A mirror's method is fixed: it
     carries no recommendation and no cost."""
+    f, j = judged.facts, judged.judgement
     return {
         "vector_class": f.cls,
         "namespace": f.namespace,
@@ -498,6 +683,7 @@ def _detail(
         "serving": f.serving,
         "pending_build": f.pending_build,
         "graph_refused": j.graph_refused,
+        "ivf_refused": j.ivf_refused,
         "share": j.share,
         "binding": j.binding,
         "recommended": list(j.recommended),
@@ -508,7 +694,8 @@ def _detail(
         "scope_vectors": f.rows,
         "rate_source": f.rate_source,
         "scan_cpu_share": scan_share,
-        "cost": _cost(j, f.rows, dims),
+        "rarely_served": j.rarely_served,
+        "cost": _cost(judged),
         "evaluated_at": now.isoformat(),
     }
 

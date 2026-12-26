@@ -101,6 +101,7 @@ def _switches(ch_client: Any, org: str) -> list[dict[str, Any]]:
     return [subject for subject in subjects if subject.get("switch")]
 
 
+@pytest.mark.usefixtures("mirrored_sources")
 @pytest.mark.asyncio
 async def test_a_narrowing_withholds_the_namespace_copies_then_sends_every_document_mirrored(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
@@ -144,6 +145,7 @@ async def test_a_narrowing_withholds_the_namespace_copies_then_sends_every_docum
         "created": False,
         "changed": True,
         "switch": "narrow",
+        "contract": None,  # the call sets no contract field
     }
     # Withheld from the namespace's readers, and still stored until the entry clears.
     assert await within_cache_life(lambda: uri not in _listed(control_plane_url, viewer, org))
@@ -200,6 +202,7 @@ async def test_a_narrowing_withholds_the_namespace_copies_then_sends_every_docum
     assert uri not in _listed(control_plane_url, viewer, org)
 
 
+@pytest.mark.usefixtures("mirrored_sources")
 @pytest.mark.asyncio
 async def test_a_narrowed_source_removed_before_its_copies_retire_keeps_them_withheld(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
@@ -239,7 +242,7 @@ async def test_a_narrowed_source_removed_before_its_copies_retire_keeps_them_wit
         await ch.connect()
         # A process that kept no stamp reads the switch's entry, not the removed row.
         copy_freshness.reset()
-        assert (await copy_freshness.withheld(org, [HOME])).hides(HOME, uri)
+        assert await copy_freshness.hidden(org, HOME, uri)
         entry = queue.Retirement(org, HOME, "notes", source_id, "mcp", HOME, queue.ACCESS_CHANGED)
         await queue.write(_aged(entry), pending=True)
         with _scan_from(entry):
@@ -262,6 +265,7 @@ async def test_a_narrowed_source_removed_before_its_copies_retire_keeps_them_wit
     assert uri not in _listed(control_plane_url, viewer, org)
 
 
+@pytest.mark.usefixtures("mirrored_sources")
 def test_a_removal_for_good_of_a_narrowed_source_purges_its_namespace_copies(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:

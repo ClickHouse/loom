@@ -16,14 +16,17 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch_errors import error_code
+from server.core.datetimes import parse_iso_aware
 from server.core.event_source import ALL_EVENTS
-from server.core.naming import not_reserved_sql
+from server.core.leg_work import SEARCH_LEGS
+from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.vectors.index import warm
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
+from server.observability.store import request_health
 from server.settings import settings
 from server.workers import leader as _leader
 
@@ -276,7 +279,9 @@ _SLI_LAG_SQL = """
 # two only adds to `rolled`: never a false miss, though that probe can hide a
 # real one in those minutes until the next. A ledger row erasure removed makes
 # a minute read short, never long. Marked requests are deliberately absent
-# from both measurement populations; they are not missing rollup rows.
+# from both measurement populations; they are not missing rollup rows. Each org
+# is compared apart: an absorbed org's minutes were copied with its ledger rows,
+# which carry the epoch (`consolidate_ch.RESET`) and so sit outside the window.
 _SLI_MISSED_SQL = f"""
         WITH (SELECT max(ingested_hwm) FROM loom_telemetry.sli_minute
               WHERE slo_class = '' AND minute >= toStartOfMinute(now() - toIntervalDay(31))
@@ -284,19 +289,19 @@ _SLI_MISSED_SQL = f"""
              toStartOfMinute(now() - toIntervalDay(1)) AS since
         SELECT sum(greatest(toInt64(ledger.n) - toInt64(rolled.n), 0))
         FROM (
-            SELECT toStartOfMinute(ts) AS minute, count() AS n
+            SELECT toStartOfMinute(ts) AS minute, org, count() AS n
             FROM loom.agent_events
             WHERE kind = 'request' AND slo_class != '' AND ts >= since
               AND mirror_marked = 0 AND {not_reserved_sql()}
               AND ingested_at > mark - toIntervalDay(1) AND ingested_at <= mark
-            GROUP BY minute
+            GROUP BY minute, org
         ) AS ledger
         LEFT JOIN (
-            SELECT minute, sum(requests) AS n
+            SELECT minute, org, sum(requests) AS n
             FROM loom_telemetry.sli_minute
             WHERE slo_class != '' AND minute >= since
-            GROUP BY minute
-        ) AS rolled USING (minute)
+            GROUP BY minute, org
+        ) AS rolled USING (minute, org)
 """
 
 
@@ -339,24 +344,25 @@ _COST_MISSED_SQL = f"""
 
 
 # Paid ledger spend (USD) of the three hours before the spend rollup's mark that
-# neither the rollup nor the cap reads' tail counts (docs/architecture/cost-budgets.md).
+# neither the rollup nor the cap reads' tail counts (docs/architecture/cost-budgets.md),
+# each org apart, as the SLI probe compares them.
 _SPEND_MISSED_SQL = f"""
         WITH ({SPEND_MARK_SQL}) AS mark,
              toStartOfHour(mark - toIntervalHour(3)) AS since
         SELECT sum(greatest(ledger.usd - rolled.usd, 0))
         FROM (
-            SELECT toStartOfHour(ts) AS hour, sum(upstream_cost_usd) AS usd
+            SELECT toStartOfHour(ts) AS hour, org, sum(upstream_cost_usd) AS usd
             FROM {ALL_EVENTS}
             WHERE upstream_cost_usd > 0 AND ts >= since
               AND ingested_at > mark - toIntervalHour(3) AND ingested_at <= mark
-            GROUP BY hour
+            GROUP BY hour, org
         ) AS ledger
         LEFT JOIN (
-            SELECT hour, sum(cost_usd) AS usd
+            SELECT hour, org, sum(cost_usd) AS usd
             FROM loom.agent_spend_hourly
             WHERE scope = 'n' AND hour >= since
-            GROUP BY hour
-        ) AS rolled USING (hour)
+            GROUP BY hour, org
+        ) AS rolled USING (hour, org)
 """
 
 
@@ -455,17 +461,23 @@ def hold_slack_follow(rows: list[tuple[str, str, str]]) -> None:
 
 
 def _slack_follow_fresh() -> bool:
-    """Whether this process holds a reading of the source sync worker's no older than
-    twice the longest gap between the ends of two passes: the longer of the sync interval
-    and the idle interval, plus a whole pass. Only the process that runs the worker does
-    (the workers child by default)."""
+    """Whether this process holds a reading of the source sync worker's Slack follow times
+    that is still fresh (`_sync_reading_fresh`)."""
     held = _slack_follow
+    return held is not None and _sync_reading_fresh(held[1])
+
+
+def _sync_reading_fresh(read_at: float) -> bool:
+    """Whether a reading the source sync worker took at `read_at` (time.monotonic()) is no
+    older than twice the longest gap between the ends of two passes: the longer of the sync
+    interval and the idle interval, plus a whole pass. Only a process that runs the worker
+    holds one: every workers pod, else the workers child, each reading every source."""
     gap = max(
         settings.knowledge_source_sync_interval_seconds,
         settings.knowledge_source_sync_idle_interval_seconds,
     )
     gap += settings.knowledge_source_sync_max_pass_seconds
-    return held is not None and time.monotonic() - held[1] <= 2 * gap
+    return time.monotonic() - read_at <= 2 * gap
 
 
 def _slack_follow_reading(now: Any = None) -> _Series | None:
@@ -496,6 +508,162 @@ def _probe_slack_follow(now: Any = None) -> _Series:
     rows = list(_probe_client().query(_SLACK_FOLLOW_SQL).result_rows)
     now = now or _dt.datetime.now(_dt.UTC)
     return {"slack_follow_lag_s": _slack_follow_series(rows, now, notice_bound_s=_notice_bound_s())}
+
+
+# When each active page store source passes its unshare bound (`unshare.due_by`), a paused
+# one among them, since it still serves its copies. ClickHouse only: under the Postgres
+# authority the source sync worker reads the times after each pass (`hold_unshare`).
+# not a setting: a bound on one gauge's read, far above any deployment's page store sources.
+UNSHARE_LIMIT = 100_000
+_UNSHARE_SQL = f"""
+        SELECT JSONExtractString(detail, 'unshare', 'due_by') AS due_by
+        FROM loom.code_index_state FINAL
+        WHERE startsWith(state_key, 'knowledge_source:')
+          AND (org, namespace, state_key) IN (
+              SELECT org, namespace, concat('knowledge_source:', name)
+              FROM loom.knowledge_sources FINAL
+              WHERE active AND source_kind = 'notion')
+        LIMIT {UNSHARE_LIMIT}
+"""
+
+
+def _unshare_series(dues: list[str], now: Any) -> list[tuple[float, dict[str, str]]]:
+    """The most seconds a source is past its unshare bound at `now`, 0 when every one is
+    inside it; no point when no source holds a readable time."""
+    over: list[float] = []
+    for due in dues:
+        if (at := parse_iso_aware(due)) is not None:
+            over.append(max(0.0, (now - at).total_seconds()))
+    return [(max(over), {})] if over else []
+
+
+# Under the Postgres authority, the times the source sync worker read after its last pass
+# (`hold_unshare`), with when it read them.
+_unshare: tuple[list[str], float] | None = None
+
+
+def hold_unshare(dues: list[str]) -> None:
+    """Under the Postgres authority, each active page store source's `unshare.due_by`, as
+    the source sync worker read them from Postgres after a pass."""
+    global _unshare
+    _unshare = (dues, time.monotonic())
+
+
+def _unshare_fresh() -> bool:
+    held = _unshare
+    return held is not None and _sync_reading_fresh(held[1])
+
+
+def _unshare_reading(now: Any = None) -> _Series | None:
+    """Under the Postgres authority, `loom.knowledge.unshare_pass_overdue_seconds` from the
+    worker's reading while it is fresh, against `now`; None (no observation) otherwise."""
+    import datetime as _dt
+
+    held = _unshare
+    if not settings.knowledge_source_sync_enabled or held is None or not _unshare_fresh():
+        return None
+    return {"unshare_overdue_s": _unshare_series(held[0], now or _dt.datetime.now(_dt.UTC))}
+
+
+setattr(_unshare_reading, "reads_here", _unshare_fresh)  # noqa: B010 — a function declares no field
+
+
+def _probe_unshare(now: Any = None) -> _Series:
+    """Under ClickHouse alone, `loom.knowledge.unshare_pass_overdue_seconds` from the
+    sources' sync state, against `now`; nothing while source sync is off."""
+    import datetime as _dt
+
+    if not settings.knowledge_source_sync_enabled:
+        return {"unshare_overdue_s": []}
+    dues = [str(r[0]) for r in _probe_client().query(_UNSHARE_SQL).result_rows]
+    return {"unshare_overdue_s": _unshare_series(dues, now or _dt.datetime.now(_dt.UTC))}
+
+
+# not a setting: a bound on one gauge's read, far above any deployment's recording sources.
+_RECORDING_STALL_LIMIT = 100_000
+# How long the active recording sources that read by scope have listed no window to its
+# end, in full-listing intervals. An id list walks no windows, and its config names no
+# scope. ClickHouse-only, as the Slack follow lag: under the Postgres authority both tables'
+# rows are the first boot's frozen copy, so no gauge is registered there.
+_RECORDING_STALL_SQL = f"""
+        SELECT JSONExtractString(detail, 'window_advanced_at') AS advanced
+        FROM loom.code_index_state FINAL
+        WHERE startsWith(state_key, 'knowledge_source:')
+          AND (org, namespace, state_key) IN (
+              SELECT org, namespace, concat('knowledge_source:', name)
+              FROM loom.knowledge_sources FINAL
+              WHERE active AND source_kind = 'recording'
+                AND JSONExtractString(config_json, 'scope') NOT IN ('', 'ids'))
+        LIMIT {_RECORDING_STALL_LIMIT}
+"""
+
+
+def _recording_stall_series(
+    rows: list[tuple[Any, ...]], now: Any, *, interval_s: float
+) -> list[tuple[float, dict[str, str]]]:
+    """The largest time since a row's `window_advanced_at`, in `interval_s` units; no point
+    when no row holds a readable time."""
+    import datetime as _dt
+
+    ratios: list[float] = []
+    for (advanced,) in rows:
+        try:
+            at = _dt.datetime.fromisoformat(str(advanced or ""))
+        except ValueError:
+            continue
+        if at.tzinfo is not None:
+            ratios.append(max(0.0, (now - at).total_seconds()) / interval_s)
+    return [(max(ratios), {})] if ratios else []
+
+
+def _probe_recording_stall(now: Any = None) -> _Series:
+    """Under ClickHouse alone, `loom.knowledge.recording_window_stall_ratio` from the
+    sources' rows and sync state, against `now` and the live full-listing interval; nothing
+    while source sync is off."""
+    import datetime as _dt
+
+    if not settings.knowledge_source_sync_enabled:
+        return {"recording_window_stall": []}
+    rows = list(_probe_client().query(_RECORDING_STALL_SQL).result_rows)
+    now = now or _dt.datetime.now(_dt.UTC)
+    interval_s = float(settings.knowledge_source_sync_full_interval_seconds)
+    return {"recording_window_stall": _recording_stall_series(rows, now, interval_s=interval_s)}
+
+
+def _probe_namespace_health() -> _Series:
+    """The check time distinguishes a healthy zero from a cached or missing probe."""
+    try:
+        reading = _probe_client().query(request_health.FLEET_SQL, settings=request_health.LIMITS)
+        ((failing, slow, failing_orgs, slow_orgs, checked),) = reading.result_rows
+    except Exception as e:  # noqa: BLE001 — a failed check leaves the other storage gauges intact
+        log.debug("namespace health probe failed: %s", e)
+        return {}
+    return {
+        "sli_degraded_namespaces": [
+            (float(failing), {"reason": "server"}),
+            (float(slow), {"reason": "latency"}),
+        ],
+        "sli_degraded_orgs": [
+            (float(failing_orgs), {"reason": "server"}),
+            (float(slow_orgs), {"reason": "latency"}),
+        ],
+        "sli_namespace_check_time": [(float(checked), {})],
+    }
+
+
+# The entity catalogue partitions the removal guard holds across the deployment: one
+# figure with no label, so no tenant value reaches a series.
+_HELD_CATALOGUES_SQL = """
+        SELECT sum(JSONLength(detail, 'held')) FROM loom.code_index_state FINAL
+        WHERE startsWith(state_key, 'entity_catalog:')
+        LIMIT 1
+"""
+
+
+def _probe_held_catalogues(client: Any) -> list[tuple[float, dict[str, str]]]:
+    """`loom.knowledge.entity_catalog_held_partitions`: always one point, 0 with none."""
+    rows = client.query(_HELD_CATALOGUES_SQL).result_rows
+    return [(float((rows[0][0] if rows else 0) or 0), {})]
 
 
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -539,6 +707,11 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("spend rollup missed-usd probe failed: %s", e)
     else:
         series["budget_rollup_missed_usd"] = [(float(spend_missed[0][0] or 0), {})]
+    try:
+        series["entity_catalog_held"] = _probe_held_catalogues(client)
+    except Exception as e:  # noqa: BLE001 — one reading must not cost the others
+        log.debug("held catalogue partitions probe failed: %s", e)
+    series.update(_probe_namespace_health())
     return series
 
 
@@ -681,39 +854,216 @@ def _probe_agent_trusts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+# The sources whose newest catalogue contract row says a qualification run lost a word.
+# A contract row is written on a change, and rewritten daily while it is set, so a row
+# older than REQUALIFY_FRESH_S is a source the catalogue no longer refreshes: removed, or
+# no longer assigned. ClickHouse-only also keeps to the active registry rows, so a removed
+# source stops counting at once; under the Postgres authority that table's rows are the
+# first boot's frozen copy, and the age alone decides.
+# not a setting: twice the daily rewrite of a set contract row.
+REQUALIFY_FRESH_S = 2 * 86_400
+
+
+def _requalify_sql(active: str) -> str:
+    """The count, of the newest contract rows that `active`, a further filter, keeps."""
+    return f"""
+        SELECT countIf(JSONExtractRaw(body, 'requalify') NOT IN ('', 'null')) AS sources
+        FROM (
+            SELECT argMax(body, computed_at) AS body
+            FROM loom.knowledge_source_stats
+            WHERE kind = 'contract'{active}
+            GROUP BY org, namespace, source_id
+            HAVING max(computed_at) >= now64(3) - toIntervalSecond({REQUALIFY_FRESH_S})
+        )
+"""
+
+
+_REQUALIFY_PG_SQL = _requalify_sql("")
+_REQUALIFY_SQL = (
+    _requalify_sql(
+        """
+              AND (org, namespace, source_id) IN (
+                  SELECT org, namespace, toString(source_id)
+                  FROM loom.knowledge_sources FINAL
+                  WHERE active)"""
+    )
+    + f"        SETTINGS {integrity_census.FINAL_SINGLE_PASS}\n"
+)
+
+
+def _probe_requalify() -> _Series:
+    """The sources whose qualification lost a word, deployment-wide; cached five
+    minutes."""
+    sql = _REQUALIFY_PG_SQL if pg.enabled() else _REQUALIFY_SQL
+    rows = _probe_client().query(sql).result_rows
+    return {"requalify_sources": [(float(rows[0][0] if rows else 0), {})]}
+
+
+# The permission rechecks of the last 15 minutes by source kind: the verify legs' live.leg
+# rows, which only a recheck files under a mirror. A leg ends other than `searched` when
+# the upstream failed and when the caller's access could not be verified, since the access
+# step runs inside the leg. Legs that say the kind cannot be rechecked for the caller are
+# left out, and a kind with fewer than `min_legs` legs gives no row, so the gauge carries a
+# share and never a volume.
+_PERMISSION_RECHECK_SQL = f"""
+SELECT JSONExtractString(subject, 'operation_id') AS kind,
+       countIf(JSONExtractString(subject, 'state') != 'searched') / count() AS unavailable
+FROM loom.audit_log
+WHERE ts > now() - INTERVAL 15 MINUTE
+  AND event_type = 'live.leg'
+  AND {mirror_name_sql("namespace")}
+  AND JSONExtractString(subject, 'engine') = 'native'
+  AND JSONExtractString(subject, 'state') != 'not_found'
+  AND NOT (JSONExtractString(subject, 'state') = 'skipped'
+           AND JSONExtractString(subject, 'reason') = 'identity')
+GROUP BY kind
+HAVING count() >= {{min_legs:UInt32}}
+ORDER BY kind
+LIMIT 1000
+"""
+# not a setting: below it a share says nothing (the live leg alert's floor)
+RECHECK_SHARE_MIN_LEGS = 20
+
+
+def _probe_permission_recheck() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The share of permission rechecks that could not be checked live, by source kind;
+    cached five minutes."""
+    rows = (
+        _probe_client()
+        .query(_PERMISSION_RECHECK_SQL, parameters={"min_legs": RECHECK_SHARE_MIN_LEGS})
+        .result_rows
+    )
+    return {
+        "permission_recheck_unavailable": [
+            (float(share), {"kind": str(kind)}) for kind, share in rows
+        ]
+    }
+
+
 # Ops' reads of the document vector index in the last ten minutes, and their vector index
 # cache misses, per replica (`warm.OPS_READ`: the build's reads stay out, as they do of
 # the build's own count of misses). `system.query_log` is per server, so the read goes
 # through every replica of LOOM_CH_CLUSTER, a name its pattern keeps to [A-Za-z0-9_.-].
-_INDEX_CACHE_SQL = f"""
-SELECT hostName() AS replica,
-       count() AS reads,
-       sum({warm.CACHE_MISSES}) AS misses
-FROM {{source}}
-WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE)
-  AND event_time > now() - INTERVAL 10 MINUTE
-  AND {warm.OPS_READ}
-  AND has(tables, concat({{loom_db:String}}, '.chunk_vectors'))
-GROUP BY replica
-SETTINGS skip_unavailable_shards = 1
-"""
+_INDEX_CACHE_SQL = (
+    f"SELECT hostName() AS replica, count() AS reads, sum({warm.CACHE_MISSES}) AS misses "
+    "FROM {source} "
+    "WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE) "
+    "AND event_time > now() - INTERVAL 10 MINUTE "
+    f"AND {warm.OPS_READ} "
+    "AND has(tables, concat({{loom_db:String}}, '.chunk_vectors')) "
+    "GROUP BY replica SETTINGS skip_unavailable_shards = 1"
+)
 
 
-def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
-    """The document index reads and their cache misses, by replica. With no
-    LOOM_CH_CLUSTER, or one this server does not know, this server's alone."""
+def _query_log_rows(sql: str, parameters: dict[str, Any] | None = None) -> list[Any]:
+    """The rows of `sql` with `{source}` read as every replica's query log over
+    LOOM_CH_CLUSTER, or as this server's alone with no cluster or one it does not know."""
     client = _probe_client()
     cluster = settings.ch_cluster
     source = f"clusterAllReplicas('{cluster}', system.query_log)" if cluster else "system.query_log"
     try:
-        rows = client.query(_INDEX_CACHE_SQL.replace("{source}", source)).result_rows
+        rows: list[Any] = client.query(sql.format(source=source), parameters=parameters).result_rows
     except Exception as e:
         if not cluster or error_code(e) != CLUSTER_DOESNT_EXIST:
             raise
-        rows = client.query(_INDEX_CACHE_SQL.replace("{source}", "system.query_log")).result_rows
+        local = sql.format(source="system.query_log")
+        rows = client.query(local, parameters=parameters).result_rows
+    return rows
+
+
+def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The document index reads and their cache misses, by replica."""
+    rows = _query_log_rows(_INDEX_CACHE_SQL)
     return {
         "document_index_reads": [(float(n), {"replica": str(r)}) for r, n, _ in rows],
         "document_index_cache_misses": [(float(m or 0), {"replica": str(r)}) for r, _, m in rows],
+    }
+
+
+def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Each table group's age from its newest restorable backup, and its recovery point:
+    one read of loom.backup_points (`backup_groups.restorable_set`)."""
+    from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
+
+    result = _probe_client().query(backup_points.RESTORABLE_SQL)
+    rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    reading = backup_groups.restorable_set(backup_points.head_rows(rows))
+    return backup_groups.age_series(reading, naive_utc_now())
+
+
+def _probe_restore_drill() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Whether the newest restore drill failed, no point while none is recorded: its status
+    alone, read apart from the backup ages, so a drill row that does not read never
+    silences them."""
+    from server.core import backup_points
+
+    rows = _probe_client().query(backup_points.LATEST_DRILL_STATUS_SQL).result_rows
+    return {"restore_drill_failed": [(float(status != "completed"), {}) for (status,) in rows]}
+
+
+def _probe_replicas() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The ClickHouse replicas of the read receipts' table that are not active
+    (`replica_shape`): 0 on one server and on shared storage, no point when the shape
+    cannot be told."""
+    from server.core import replica_shape
+    from server.core.ch_names import database
+
+    result = _probe_client().query(replica_shape.SHAPE_SQL, parameters={"db": database()})
+    shape = replica_shape.classify(
+        [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    )
+    if shape.kind == "unknown":
+        return {"replicas_inactive": []}
+    inactive = (
+        0 if shape.kind in ("single_server", "shared_storage") else shape.replicas - shape.active
+    )
+    return {"replicas_inactive": [(float(max(0, inactive)), {})]}
+
+
+# The ClickHouse CPU of each search's statements of a leg over the last ten minutes, and
+# its median and 95th percentile per leg. A leg's statements end their `log_comment` with
+# `leg:<leg>:<search>` (`leg_work.comment_word`), so a statement without one, a build's
+# before it, counts nowhere, and only the named legs make a series. The CPU expression is
+# the usage rollup's. It sums every statement that ran: one that a cut, a deadline or
+# `max_execution_time` stopped is logged as `ExceptionWhileProcessing` with the CPU it
+# spent, and one refused before it started spent none.
+_SEARCH_LEG_CPU_SQL = """
+SELECT leg,
+       count() AS searches,
+       quantileExact(0.5)(cpu_s) AS p50,
+       quantileExact(0.95)(cpu_s) AS p95
+FROM (
+    SELECT extract(log_comment, '(?:^| )leg:([a-z_]+):') AS leg,
+           extract(log_comment, '(?:^| )leg:[a-z_]+:([0-9a-f]+)') AS search,
+           sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])
+               / 1e6 AS cpu_s
+    FROM {source}
+    WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE)
+      AND event_time > now() - INTERVAL 10 MINUTE
+      AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+      AND query_kind = 'Select'
+      AND position(log_comment, 'leg:') > 0
+    GROUP BY leg, search
+)
+WHERE leg IN {{legs:Array(String)}} AND search != ''
+GROUP BY leg
+ORDER BY leg
+SETTINGS skip_unavailable_shards = 1
+"""
+
+
+def _probe_search_legs() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Each search leg's searches of the last ten minutes and the median and 95th
+    percentile of their ClickHouse CPU seconds."""
+    rows = _query_log_rows(_SEARCH_LEG_CPU_SQL, {"legs": list(SEARCH_LEGS)})
+    return {
+        "search_leg_cpu_seconds": [
+            (float(cpu or 0), {"leg": str(leg), "quantile": quantile})
+            for leg, _, p50, p95 in rows
+            for quantile, cpu in (("0.5", p50), ("0.95", p95))
+        ],
+        "search_leg_searches": [(float(n), {"leg": str(leg)}) for leg, n, _, _ in rows],
     }
 
 
@@ -731,11 +1081,21 @@ def _state_gauge_probes() -> dict[str, Any]:
             _agent_trusts_read if pg.enabled() else _census_only(_probe_agent_trusts)
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
+        "backup_probe": _census_only(_probe_backups),
+        "restore_drill_probe": _census_only(_probe_restore_drill),
+        "replicas_probe": _census_only(_probe_replicas),
+        "search_leg_probe": _census_only(_probe_search_legs),
         # Under the Postgres authority the source sync worker's reading, exported where that
         # worker runs.
         "slack_follow_probe": (
             _slack_follow_reading if pg.enabled() else _census_only(_probe_slack_follow)
         ),
+        "unshare_probe": _unshare_reading if pg.enabled() else _census_only(_probe_unshare),
+        # Both tables stay in ClickHouse under either authority.
+        "requalify_probe": _census_only(_probe_requalify),
+        "recording_stall_probe": None if pg.enabled() else _census_only(_probe_recording_stall),
+        # The audit log is in ClickHouse under either authority.
+        "permission_recheck_probe": _census_only(_probe_permission_recheck),
     }
 
 

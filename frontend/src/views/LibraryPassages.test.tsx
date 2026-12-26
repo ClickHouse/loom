@@ -13,15 +13,18 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   searchKnowledge: vi.fn(),
 }));
-// The panel's read of the place's sources, for its live sources control: none here
-// (LibraryPassages.live.test.tsx holds the control's tests).
+// The panel's read of the place's sources, for its live sources control and its Source
+// filter: none unless a test sets them (LibraryPassages.live.test.tsx holds the live
+// control's tests).
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
-  listKnowledgeSources: async () => ({ sources: [], enabled: false }),
+  listKnowledgeSources: vi.fn(async () => ({ sources: [], enabled: false })),
 }));
 import { type KnowledgeHit, type KnowledgeSearchResult, passageFilterFields, searchKnowledge } from "../api";
 import { dayBound } from "../components/DateRange";
 import { ApiError } from "../lib/errors";
+import { listKnowledgeSources } from "../api/knowledgeSources";
+import type { KnowledgeSource, KnowledgeSourceList } from "../lib/knowledgeSources";
 import { NO_MATCH, SEVERAL_PLACES, TIE_LINE } from "../lib/passageWords";
 import { navigationHref, useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -246,10 +249,11 @@ describe("LibraryPassages", () => {
     expect(screen.getByText(/^Searches the documents in this place that carry every tag chosen\./)).toBeVisible();
   });
 
-  // Fails when the order by date is offered in a mode with a vector leg, which the server
-  // refuses, or at a record time, which takes no order by date; when every word, the exact
-  // text or the folder is offered in one mode alone; or when the row changes its order.
-  it("the order control shows only in word mode", async () => {
+  // Fails when the order by date is left out of a mode, offered at a record time, which
+  // takes no order by date, or loses its note that it matches by words; when every word,
+  // the exact text or the folder is offered in one mode alone; or when the row changes its
+  // order.
+  it("the order control shows in both modes, but not at a record time", async () => {
     const user = userEvent.setup();
     const panel = (knownAsOf: string | null = null) => (
       <main>
@@ -270,10 +274,16 @@ describe("LibraryPassages", () => {
     const follows = (controls: HTMLElement[]) =>
       controls.slice(1).every((c, i) => controls[i].compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(row.getByRole("radio", { name: "Meaning and words" })).toBeChecked();
-    expect(row.queryByRole("radiogroup", { name: "Order" })).toBeNull();
+    expect(row.getByRole("radiogroup", { name: "Order" })).toHaveAccessibleDescription(
+      "Newest first matches by words only.",
+    );
     expect(follows(inBothModes())).toBe(true);
     await user.click(row.getByRole("radio", { name: "Words" }));
-    const order = within(row.getByRole("radiogroup", { name: "Order" }));
+    const group = row.getByRole("radiogroup", { name: "Order" });
+    const note = screen.getByText("Newest first matches by words only.");
+    expect(note).toBeVisible();
+    expect(group.getAttribute("aria-describedby")?.split(" ")).toContain(note.id);
+    const order = within(group);
     expect(order.getByRole("radio", { name: "Most relevant" })).toBeChecked();
     expect(order.getByRole("radio", { name: "Newest at the source" })).not.toBeChecked();
     // Order sits beside Match, before All words.
@@ -287,13 +297,13 @@ describe("LibraryPassages", () => {
     expect(follows(inBothModes())).toBe(true);
     rerender(panel());
     await user.click(row.getByRole("radio", { name: "Meaning and words" }));
-    expect(row.queryByRole("radiogroup", { name: "Order" })).toBeNull();
+    expect(row.getByRole("radiogroup", { name: "Order" })).toBeInTheDocument();
     expect(follows(inBothModes())).toBe(true);
   });
 
-  // Fails when the order chosen in word mode is still sent after the mode is left, or when
-  // every word or the exact text stops being sent with it.
-  it("sends the order in word mode alone, and every word and the exact text in both", async () => {
+  // Fails when the order is sent in one mode alone, or when every word or the exact text
+  // stops being sent with it.
+  it("sends the order, every word and the exact text in both modes", async () => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], next_cursor: null });
     const { user } = await openAndFind("events");
     await screen.findByRole("list", { name: "Passages found" });
@@ -303,6 +313,9 @@ describe("LibraryPassages", () => {
     await waitFor(() => expect(sentFields()).toEqual({ search_mode: "lexical", order: "recent", match: "all" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^1 passage, newest first$/));
     await user.click(within(filterRow()).getByRole("radio", { name: "Meaning and words" }));
+    // Served in any mode: the server orders through the words and names that in its answer.
+    await waitFor(() => expect(sentFields()).toEqual({ order: "recent", match: "all" }));
+    await user.click(within(filterRow()).getByRole("radio", { name: "Most relevant" }));
     await waitFor(() => expect(sentFields()).toEqual({ match: "all" }));
     await user.type(within(filterRow()).getByLabelText("Exact text"), "ERR-4012");
     await waitFor(() => expect(sentFields()).toEqual({ match: "all", contains: "ERR-4012" }));
@@ -350,16 +363,12 @@ describe("LibraryPassages", () => {
     );
     await user.click(within(filterRow()).getByRole("radio", { name: "Newest at the source" }));
     const order = await within(filterRow()).findByRole("radiogroup", {
-      description: "Put a word to match in the query.",
+      description: "Put a word to match in the query. Newest first matches by words only.",
     });
     expect(order).toHaveAccessibleName("Order");
     // The hits it would have replaced stay, and the panel raises no general failure.
     expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
     expect(screen.queryByText(/Not accepted/)).toBeNull();
-
-    vi.mocked(searchKnowledge).mockRejectedValue(refusal("ORDER_RECENT_NEEDS_LEXICAL", "Set search_mode to lexical"));
-    await find();
-    await within(filterRow()).findByRole("radiogroup", { description: "Set search_mode to lexical." });
 
     vi.mocked(searchKnowledge).mockRejectedValue(refusal("DATE_RANGE_EMPTY", "until is earlier than since"));
     await find();
@@ -367,7 +376,9 @@ describe("LibraryPassages", () => {
     expect(await range.findByRole("alert")).toHaveTextContent("until is earlier than since.");
     expect(range.getByLabelText("To")).toHaveAccessibleDescription("until is earlier than since.");
     expect(await axeViolations(document.body)).toEqual([]);
-    expect(within(filterRow()).getByRole("radiogroup", { name: "Order" })).not.toHaveAccessibleDescription();
+    expect(within(filterRow()).getByRole("radiogroup", { name: "Order" })).toHaveAccessibleDescription(
+      "Newest first matches by words only.",
+    );
 
     vi.mocked(searchKnowledge).mockRejectedValue(refusal("TOO_MANY_TOKENS", "Shorten the query to 32 words"));
     await find();
@@ -413,8 +424,9 @@ describe("LibraryPassages", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Passage to find"));
   });
 
-  // Fails when hits a server did not filter show as the filtered ones, or offer more.
-  it("an answer that ignored a filter says so and offers no more", async () => {
+  // Fails when hits a server did not filter show as the filtered ones, read as no match, or
+  // offer more.
+  it("an answer that ignored a filter says so, lists none and offers no more", async () => {
     vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(10) });
     await openAndFind("events");
     await screen.findByRole("button", { name: "Show more" });
@@ -424,7 +436,9 @@ describe("LibraryPassages", () => {
     setDay("From", "2026-03-01");
     expect(await screen.findByText("Not every filter was applied. Search again.")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-    expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull();
+    expect(countLine()).toBeEmptyDOMElement();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(10), ignored_args: ["consumer"] });
     setDay("To", "2026-03-31");
     await waitFor(() => expect(screen.queryByText("Not every filter was applied. Search again.")).toBeNull());
@@ -443,7 +457,7 @@ describe("LibraryPassages", () => {
     expect(await screen.findByText("Not every filter was applied. Search again.")).toBeVisible();
     expect(sentFields()).toEqual({ match: "all" });
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-    expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull();
   });
 
   // Fails when a page by date is asked for as a larger first page, replaces the hits it
@@ -602,7 +616,7 @@ describe("LibraryPassages", () => {
     expect(screen.getByLabelText("Passage to find")).toHaveAccessibleDescription(/whatever the tag filter/);
     // Opened from a toolbar that stays put as the list scrolls: the field takes the focus.
     expect(document.activeElement).toBe(screen.getByLabelText("Passage to find"));
-    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    expect(countLine()).toBeEmptyDOMElement();
   });
 
   it("claims no places searched while the places could not be read", () => {
@@ -729,6 +743,28 @@ describe("LibraryPassages", () => {
     await waitFor(() => expect(document.activeElement).toBe(rows[90]));
   });
 
+  // Fails when Show more keeps asking past a lowered `search_top_k_max`, or shows its refusal
+  // instead of the server's most.
+  it("asks for the server's most when Show more is refused past its setting, then offers no more", async () => {
+    const limited = new ApiError({
+      status: 422,
+      code: "VALIDATION_FAILED",
+      message: "top_k: 20 sent, at most 15 (setting search_top_k_max).",
+      detail: { reason: "limit_exceeded", field: "top_k", setting: "search_top_k_max", limit: 15, sent: 20 },
+    });
+    vi.mocked(searchKnowledge)
+      .mockResolvedValueOnce({ results: page(10) })
+      .mockRejectedValueOnce(limited)
+      .mockResolvedValueOnce({ results: page(15) });
+    const { user } = await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 10 passages"));
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 15 passages"));
+    expect(vi.mocked(searchKnowledge).mock.calls.map((call) => call[2])).toEqual([10, 20, 15]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
   it("keeps the hits on screen when Show more fails", async () => {
     const page = Array.from({ length: 10 }, (_, i) => ({ ...HIT, chunk_idx: i }));
     vi.mocked(searchKnowledge)
@@ -816,7 +852,7 @@ describe("LibraryPassages", () => {
     // The address of a copy is a hash: the title stands for it.
     expect(row).not.toHaveTextContent("source-doc:");
     const open = within(row).getByRole("button", { name: OPENS });
-    expect(open).toHaveAccessibleName("Open Tide tables, from notes, checked 3h ago, revision 2");
+    expect(open).toHaveAccessibleName("Open Tide tables, synced from notes, checked 3h ago, revision 2");
     const current = within(row).getByRole("link", { name: "Source link: Tide tables (opens in a new tab)" });
     expect(current).toHaveAttribute("href", link);
     expect(current).toHaveAttribute("target", "_blank");
@@ -848,7 +884,7 @@ describe("LibraryPassages", () => {
     const [row] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
     expect(row).toHaveTextContent("from notes, checked 3h ago, source not syncing");
     expect(within(row).getByRole("button", { name: OPENS })).toHaveAccessibleName(
-      "Open Tide tables, from notes, checked 3h ago, source not syncing, revision 2",
+      "Open Tide tables, synced from notes, checked 3h ago, source not syncing, revision 2",
     );
     expect(await axeViolations(document.body)).toEqual([]);
   });
@@ -871,7 +907,7 @@ describe("LibraryPassages", () => {
     for (const row of rows.slice(0, 4)) {
       expect(row).toHaveTextContent("from notes, checked 3h ago");
       expect(within(row).getByRole("button", { name: OPENS })).toHaveAccessibleName(
-        "Open Tide tables, from notes, checked 3h ago, revision 2",
+        "Open Tide tables, synced from notes, checked 3h ago, revision 2",
       );
     }
     for (const row of rows) expect(row).not.toHaveTextContent("not syncing");
@@ -1068,16 +1104,19 @@ describe("LibraryPassages", () => {
     expect(await engineTip()).toHaveTextContent(`Vector search method: ${label}.`);
   });
 
-  // Fails when an indexed namespace is scanned and the page does not say why.
+  // Fails when a namespace is scanned rather than ranked by its method and the page does
+  // not say why.
   it.each([
     ["building", "index building"],
     ["merging", "index merging"],
     ["filtered", "filtered search"],
+    ["permission", "label removals"],
     ["page_size", "large page"],
+    ["version_resolved", "past record time"],
     ["requested", "brute force requested"],
     ["unverified", "index not verified"],
     ["failed", "index failed"],
-  ])("shows why an indexed namespace was scanned: %s", async (reason, words) => {
+  ])("shows why a namespace was scanned: %s", async (reason, words) => {
     vi.mocked(searchKnowledge).mockResolvedValue({
       results: [HIT],
       vector_methods: ["brute_force"],
@@ -1147,6 +1186,60 @@ describe("LibraryPassages", () => {
     await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
     expect(await engineTip()).toHaveTextContent(label);
+  });
+
+  // Fails when the page hides which endpoint ordered the hits, or rewrites the server's
+  // sentence for a skipped rerank instead of showing it as sent.
+  it.each([
+    [{ reranked_by: "ranker" }, "Reranked by ranker."],
+    [
+      {
+        coverage: {
+          complete: true,
+          summary: "",
+          legs: [
+            {
+              leg: "knowledge",
+              rerank: {
+                endpoint: "ranker",
+                state: "skipped" as const,
+                reason: "timeout",
+                words: "Rerank skipped: timed out.",
+              },
+            },
+          ],
+        },
+      },
+      "Rerank skipped: timed out.",
+    ],
+  ])("shows the reranker of the answer: %j", async (ranked, label) => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], ...ranked });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(await engineTip()).toHaveTextContent(label);
+  });
+
+  // Fails when an answer no reranker touched is labelled with one.
+  it("shows no rerank label when the answer names none", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [HIT],
+      reranked_by: "",
+      coverage: { complete: true, summary: "", legs: [{ leg: "knowledge", rerank: null }] },
+    });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(within(screen.getByRole("status")).queryByRole("note")).toBeNull();
+    expect(screen.queryByText(/Rerank score/)).toBeNull();
+  });
+
+  // Fails when a reranked passage hides the score that placed it.
+  it("shows the score the reranker gave a passage", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [{ ...HIT, rerank_score: 0.91234 }],
+      reranked_by: "ranker",
+    });
+    await openAndFind("events");
+    expect(await screen.findByText("Rerank score 0.912")).toBeInTheDocument();
   });
 
   it("shows no label when nothing was found", async () => {
@@ -1584,5 +1677,253 @@ describe("LibraryPassages", () => {
     await waitFor(() => expect(notesRegion()).toBeNull());
     expect(screen.queryByText(LEAD_IN)).toBeNull();
     expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
+  });
+});
+
+/** The place's sources, by name, as `knowledge.source.list` answers a reader. */
+const sourcesListed = (...names: string[]): KnowledgeSourceList => ({
+  sources: names.map((name) => ({ name, kind: "notion" }) as KnowledgeSource),
+  enabled: true,
+});
+
+describe("LibraryPassages: whole identifier, sources, dates and evidence", () => {
+  afterEach(() => {
+    cleanup();
+    vi.resetAllMocks();
+    history.replaceState(null, "", "/");
+  });
+
+  // Fails when a source or the creation date goes under another field, is sent unchosen, or
+  // brings any other field with it.
+  it("a source and Created send sources and date with the fields already chosen", async () => {
+    vi.mocked(listKnowledgeSources).mockResolvedValue(sourcesListed("drive", "wiki"));
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(sentFields()).toEqual({});
+    setDay("From", "2026-03-01");
+    await waitFor(() => expect(sentFields()).toEqual({ since: dayBound("2026-03-01") }));
+    await user.click(await within(filterRow()).findByRole("checkbox", { name: "wiki" }));
+    await waitFor(() => expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), sources: ["wiki"] }));
+    await user.click(within(filterRow()).getByRole("radio", { name: "Created" }));
+    await waitFor(() =>
+      expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), sources: ["wiki"], date: "created" }),
+    );
+    expect(new URLSearchParams(window.location.search).get("passage_source")).toBe("wiki");
+    expect(new URLSearchParams(window.location.search).get("passage_date")).toBe("created");
+    expect(navigationHref("knowledge")).toContain("passage_source=wiki");
+  });
+
+  // Fails when a search at a record time, which refuses a source and the creation date,
+  // sends either or offers its control, or when the address loses them for the present.
+  it("at a record time the row offers neither Source nor Dates by and sends neither", async () => {
+    history.replaceState(null, "", "/?passage_from=2026-03-01&passage_source=wiki&passage_date=created");
+    vi.mocked(listKnowledgeSources).mockResolvedValue(sourcesListed("wiki"));
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [HIT],
+      coverage: {
+        clock: "record",
+        known_as_of: "2026-01-01T00:00:00Z",
+        namespace: "docs",
+        complete: true,
+        gaps: [],
+        summary: "",
+      },
+    });
+    const props = { identity, navEnabled: true, onHitsShown: vi.fn(), onOpen: vi.fn() };
+    const { rerender } = render(<LibraryPassages {...props} knownAsOf="2026-01-01T00:00:00Z" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Passage to find"), "events");
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(sentFields()).toEqual({ since: dayBound("2026-03-01") });
+    expect(within(filterRow()).queryByRole("radiogroup", { name: "Dates by" })).toBeNull();
+    expect(within(filterRow()).queryByRole("group", { name: "Source" })).toBeNull();
+    expect(listKnowledgeSources).not.toHaveBeenCalled();
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    rerender(<LibraryPassages {...props} />);
+    await waitFor(() =>
+      expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), sources: ["wiki"], date: "created" }),
+    );
+  });
+
+  // Fails when Whole identifier is sent without the text it applies to, or its hits are not
+  // the answer's.
+  it("Exact text with Whole identifier sends contains_whole and lists the answer's hits", async () => {
+    const hits = [
+      { ...HIT, chunk_idx: 0, content: "Order x-ab-12 shipped." },
+      { ...HIT, chunk_idx: 1, content: "See x-ab-12." },
+    ];
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: hits });
+    const { user } = await openAndFind("x-ab-12");
+    await screen.findByRole("list", { name: "Passages found" });
+    await user.type(within(filterRow()).getByLabelText("Exact text"), "x-ab-12");
+    await waitFor(() => expect(sentFields()).toEqual({ contains: "x-ab-12" }));
+    await user.click(within(filterRow()).getByRole("checkbox", { name: "Whole identifier" }));
+    await waitFor(() => expect(sentFields()).toEqual({ contains: "x-ab-12", contains_whole: true }));
+    const rows = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent?.includes("x-ab-12"))).toEqual([true, true]);
+  });
+
+  // Fails when Whole identifier is disabled or out of the tab order without a text, loses
+  // its help, or is sent alone.
+  it("Whole identifier stays enabled without a text, says it waits for one, and is not sent", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("list", { name: "Passages found" });
+    const whole = within(filterRow()).getByRole("checkbox", { name: "Whole identifier" });
+    expect(whole).toBeEnabled();
+    expect(whole).toHaveAccessibleDescription(
+      "Match x-ab-12 but not x-ab-123 Applies to Exact text: type a value to use it.",
+    );
+    within(filterRow()).getByLabelText("Exact text").focus();
+    await user.tab();
+    expect(document.activeElement).toBe(whole);
+    await user.click(whole);
+    expect(whole).toBeChecked();
+    await act(() => new Promise((done) => setTimeout(done, 300)));
+    expect(sentFields()).toEqual({});
+    await user.type(within(filterRow()).getByLabelText("Exact text"), "x-ab-12");
+    await waitFor(() => expect(sentFields()).toEqual({ contains: "x-ab-12", contains_whole: true }));
+    expect(whole).toHaveAccessibleDescription("Match x-ab-12 but not x-ab-123");
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when the date basis is no radio group of its own name, Default sends a basis or
+  // loses its help, the arrows do not move it, or Modified and Created are not sent.
+  it("Dates by is a radio group the arrows move: Default sends no date, Modified and Created send theirs", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    history.replaceState(null, "", "/?passage_from=2026-03-01");
+    const { user } = await openAndFind("events");
+    await screen.findByRole("list", { name: "Passages found" });
+    const group = within(filterRow()).getByRole("radiogroup", { name: "Dates by" });
+    const unset = within(group).getByRole("radio", { name: "Default" });
+    const modified = within(group).getByRole("radio", { name: "Modified" });
+    const created = within(group).getByRole("radio", { name: "Created" });
+    expect(unset).toHaveAttribute("aria-checked", "true");
+    expect(unset).toHaveAccessibleDescription("Meetings by their start, everything else by its last change");
+    expect(modified).toHaveAttribute("aria-checked", "false");
+    expect(sentFields()).toEqual({ since: dayBound("2026-03-01") });
+    await user.click(modified);
+    await waitFor(() => expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), date: "modified" }));
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(created).toHaveAttribute("aria-checked", "true"));
+    await user.keyboard("{/ArrowRight}");
+    expect(modified).toHaveAttribute("aria-checked", "false");
+    await waitFor(() => expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), date: "created" }));
+  });
+
+  // Fails when the Source choice lists another place's sources, or keeps them when the
+  // place shown changes.
+  it("the Source choice lists the sources of the place shown, read again when it changes", async () => {
+    vi.mocked(listKnowledgeSources).mockImplementation(async (id) =>
+      sourcesListed(...(id.namespace === "docs" ? ["wiki"] : ["tickets"])),
+    );
+    const props = { navEnabled: true, onHitsShown: vi.fn(), onOpen: vi.fn() };
+    const { rerender } = render(<LibraryPassages identity={identity} {...props} />);
+    expect(await within(filterRow()).findByRole("checkbox", { name: "wiki" })).toBeInTheDocument();
+    expect(listKnowledgeSources).toHaveBeenCalledWith({ org: "o", namespace: "docs" }, expect.anything());
+    rerender(<LibraryPassages identity={{ org: "o", namespace: "ops" }} {...props} />);
+    expect(await within(filterRow()).findByRole("checkbox", { name: "tickets" })).toBeInTheDocument();
+    expect(within(filterRow()).queryByRole("checkbox", { name: "wiki" })).toBeNull();
+    expect(listKnowledgeSources).toHaveBeenLastCalledWith({ org: "o", namespace: "ops" }, expect.anything());
+  });
+
+  // Fails when the list's load, failure or emptiness is not said, or Retry reads nothing.
+  it("the Source choice says it loads, names a failed read with Retry, and says when there is none", async () => {
+    // The live sources control reads the same list: every read answers alike.
+    let land: (list: KnowledgeSourceList) => void = () => {};
+    const pending = new Promise<KnowledgeSourceList>((resolve) => (land = resolve));
+    vi.mocked(listKnowledgeSources).mockImplementation(() => pending);
+    const props = { identity, navEnabled: true, onHitsShown: vi.fn(), onOpen: vi.fn() };
+    render(<LibraryPassages {...props} />);
+    const source = () => within(filterRow()).getByRole("group", { name: "Source" });
+    expect(within(source()).getByRole("status", { name: "Loading sources" })).toBeInTheDocument();
+    await act(async () => land(sourcesListed()));
+    expect(await within(source()).findByText("No sources you can read")).toBeVisible();
+    expect(source()).toBeDisabled();
+    cleanup();
+
+    let down = true;
+    vi.mocked(listKnowledgeSources).mockImplementation(async () => {
+      if (down) throw new ApiError({ status: 503, code: "UNAVAILABLE", message: "try later", requestId: "req-7f3a" });
+      return sourcesListed("wiki");
+    });
+    render(<LibraryPassages {...props} />);
+    expect(await within(source()).findByText(/Request id req-7f3a\./)).toBeVisible();
+    const reads = vi.mocked(listKnowledgeSources).mock.calls.length;
+    down = false;
+    await userEvent.setup().click(within(source()).getByRole("button", { name: "Retry" }));
+    expect(await within(source()).findByRole("checkbox", { name: "wiki" })).toBeInTheDocument();
+    expect(vi.mocked(listKnowledgeSources).mock.calls.length).toBe(reads + 1);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a hit's creation, origin or grade is left out, or an unrated hit is badged.
+  it("a hit says when its item was created, where it was synced from and its grade", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [
+        {
+          ...IMPORTED,
+          created_at: "2026-01-03T09:00:00Z",
+          authority: "primary",
+          synced_from: { ...SYNCED, kind: "notion", synced_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() },
+        },
+        { ...HIT, created_at: null, authority: "unrated" },
+      ],
+    });
+    await openAndFind("sluice");
+    const [copy, plain] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(copy).toHaveTextContent("Created");
+    expect(within(copy).getByRole("time")).toHaveAttribute("datetime", "2026-01-03T09:00:00.000Z");
+    expect(copy).toHaveTextContent("synced from notes, checked 3h ago");
+    expect(within(copy).getByText("Authority: primary")).toBeVisible();
+    expect(plain).not.toHaveTextContent("Created");
+    expect(plain).not.toHaveTextContent("Authority");
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  const BEHIND = "Source wiki is behind: its newest changes may be missing.";
+
+  // Fails when an answer whose coverage is not complete reads as matching nothing, or its
+  // sentence is not the server's.
+  it("an empty answer that is not complete counts none and says why, never no match", async () => {
+    history.replaceState(null, "", "/?passage_folder=drafts/");
+    answers({ results: [], coverage: { complete: false, summary: BEHIND } });
+    await openAndFind("events");
+    await waitFor(() => expect(countLine().textContent).toBe("0 passages"));
+    expect(screen.getAllByText(BEHIND)).toHaveLength(1);
+    expect(screen.getByText(BEHIND)).toHaveAttribute("role", "status");
+    expect(screen.queryByText("No passage matches these filters.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  });
+
+  // Fails when the server's sentence is shown for a complete answer, or missing, shown
+  // twice or above the passages for one that is not.
+  it("says the coverage sentence once for an answer that is not complete, and none for one that is", async () => {
+    const cut = "The words leg was cut off: more passages may match.";
+    answers({ results: [HIT], coverage: { complete: false, summary: BEHIND } });
+    const { user } = await openAndFind("events");
+    const list = await screen.findByRole("list", { name: "Passages found" });
+    expect(screen.getAllByText(BEHIND)).toHaveLength(1);
+    expect(list.compareDocumentPosition(screen.getByText(BEHIND)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    answers({ results: [HIT], coverage: { complete: false, summary: cut } });
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    expect(await screen.findByText(cut)).toBeVisible();
+    expect(screen.queryByText(BEHIND)).toBeNull();
+    answers({ results: [HIT], coverage: { complete: true, summary: "Every source read is current." } });
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await waitFor(() => expect(screen.queryByText(cut)).toBeNull());
+    expect(screen.queryByText("Every source read is current.")).toBeNull();
+  });
+
+  // Fails when a server that ignored Whole identifier has its hits shown as matching it.
+  it("an answer that ignored contains_whole says so and lists no hit", async () => {
+    history.replaceState(null, "", "/?passage_text=x-ab-12&passage_whole=whole");
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: page(3), ignored_args: ["contains_whole"] });
+    await openAndFind("x-ab-12");
+    expect(await screen.findByText("Not every filter was applied. Search again.")).toBeVisible();
+    expect(sentFields()).toEqual({ contains: "x-ab-12", contains_whole: true });
+    expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull();
   });
 });

@@ -75,7 +75,7 @@ async def test_a_trashed_page_reads_gone_and_asks_its_sync(
             transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
         ) as client:
             for op, body in (
-                ("namespace.register", {"owner_email": "owner@example.com"}),
+                ("namespace.register", {"owner_email": "test-suite"}),
                 (
                     "knowledge.source.add",
                     {
@@ -100,7 +100,6 @@ async def test_a_trashed_page_reads_gone_and_asks_its_sync(
             stored_revision="2026-02-01T09:00:00.000Z",
             stored_sha256="",
             mirrored=False,
-            range=None,
             source_uri=uri,
         )
         got = await fresh.verify(item, reach(org=org), deadline=time.monotonic() + 10)

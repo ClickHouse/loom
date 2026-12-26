@@ -100,6 +100,34 @@ async def test_an_upload_reads_back_with_every_field(dsn: str) -> None:
     assert await pg_uploads.get("o\x00", "docs", row["upload_id"]) is None
 
 
+async def test_a_source_worker_s_put_finds_only_an_unexpired_upload_of_the_sync(
+    dsn: str,
+) -> None:
+    """Fails when a put of a source worker's original reads a person's upload, an expired
+    one, or one of another namespace or org as the file it names (`ingest.find_upload`)."""
+    from server.knowledge.app import ingest
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+
+    past = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    sync = {"agent": "-", "user_id": "-", "session_id": "-", "source_class": "imported"}
+    claimed = _upload(actor=SYNC_WORKER_ACTOR, **sync)
+    expired = _upload(actor=SYNC_WORKER_ACTOR, expires_at=past, **sync)
+    person = _upload()
+    for row in (claimed, expired, person):
+        await pg_uploads.insert(row)
+
+    found = await ingest.find_upload("o", "docs", claimed["upload_id"], actor=SYNC_WORKER_ACTOR)
+
+    assert found is not None and (found["sha256"], found["size"]) == ("a" * 64, 12)
+    for org, ns, upload_id in (
+        ("o", "docs", expired["upload_id"]),
+        ("o", "docs", person["upload_id"]),
+        ("o", "elsewhere", claimed["upload_id"]),
+        ("o2", "docs", claimed["upload_id"]),
+    ):
+        assert await ingest.find_upload(org, ns, upload_id, actor=SYNC_WORKER_ACTOR) is None
+
+
 async def test_a_batch_read_answers_the_namespace_s_uploads_by_id(dsn: str) -> None:
     past = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
     first, expired = _upload(size=10), _upload(size=20, sha256="b" * 64, expires_at=past)
@@ -149,6 +177,24 @@ async def test_a_user_erasure_keeps_an_original_another_user_s_unexpired_upload_
         ("docs", "a" * 64),
         ("docs", "c" * 64),
     }
+
+
+async def test_a_user_s_release_reads_the_originals_the_user_s_unexpired_uploads_hold(
+    dsn: str,
+) -> None:
+    past = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    await pg_uploads.insert(_upload(sha256="a" * 64, user_id="alice"))
+    await pg_uploads.insert(_upload(sha256="b" * 64, user_id="alice", expires_at=past))
+    await pg_uploads.insert(_upload(sha256="c" * 64, user_id="bob"))
+    await pg_uploads.insert(_upload(sha256="d" * 64, user_id="alice", namespace="elsewhere"))
+    await pg_uploads.insert(_upload(sha256="e" * 64, user_id="alice", org="o2"))
+
+    unstored = await steps_pg.users_unstored_originals("o", "alice", "docs")
+
+    # Not the expired one, another user's, another namespace's or another org's.
+    assert unstored == [{"namespace": "docs", "sha": "a" * 64}]
+    # A user Postgres cannot store holds no row.
+    assert await steps_pg.users_unstored_originals("o", "al\x00ice", "docs") == []
 
 
 async def _no_documents(*_: Any, **__: Any) -> AsyncIterator[list[tuple[str, str]]]:

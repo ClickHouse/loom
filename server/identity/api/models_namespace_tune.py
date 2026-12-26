@@ -12,10 +12,12 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from server.code.domain.index.remote import READ_REFERENCE
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_findings import FindingEvidence
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 # The settings a proposal can change. Extraction rules are drafted as the per-request
@@ -41,7 +43,7 @@ def _memories() -> list[TuneSource]:
     return ["memories"]
 
 
-class NamespaceTuneInput(ReplyChars, AudienceInput):
+class NamespaceTuneInput(ReplyChars, PerItemInput, AudienceInput):
     """Draft changes to a namespace's rules, categories, guide, ontology and document
     settings. The rules, categories and guide come from what its rows and the audit show,
     the ontology from its entity graph, and the chunking and extractor settings from its
@@ -74,11 +76,14 @@ class NamespaceTuneInput(ReplyChars, AudienceInput):
     # documents; the default) and "code" (entity types from the domain types in the
     # namespace's indexed repositories, with code refs; no model call).
     sources: list[TuneSource] = Field(default_factory=_memories, min_length=1, max_length=2)
-    # Entity types drafted from code, most used first, 0 to 50 (default 20).
+    # Entity types drafted from code, 0 to 50 (default 20), highest first by
+    # max(weight * log2(2 + uses)) of their code refs: 3 for a schema type, 2 for a struct
+    # or record, 1 for a class, enum, type or interface used from 5+ places outside tests.
     max_code_proposals: int = Field(default=20, ge=0, le=50)
-    # The repositories to draft from code, at most 8, in any form `--repo` takes; empty:
-    # the namespace's repositories.
-    code_repos: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+    # The repositories to draft from code, at most 8, each repo:<id>, owner/name,
+    # host/owner/name, a git remote URL or a code namespace; empty: the namespace's
+    # repositories.
+    code_repos: list[Annotated[str, Field(min_length=1, max_length=500), READ_REFERENCE]] = Field(
         default_factory=list, max_length=8
     )
 
@@ -274,7 +279,7 @@ class TuneCodeSkip(BaseModel):
     # `not_indexed` (a repository has no index yet), `all_taken` (every name the code
     # suggests is registered) or `none_qualify` (no domain type qualifies).
     reason: TuneCodeSkipReason
-    # The repository the cause names, as owner/name or as `code_repos` wrote it; "" when
+    # The repository the cause names, as owner/name or as `code_repos` read it; "" when
     # it names none.
     repo: str = ""
 
@@ -362,6 +367,17 @@ class TuneUndo(BaseModel):
     expected_revision: int
 
 
+class TuneCategoryUndo(BaseModel):
+    # The guarded removal that takes an applied category draft back, sent with the draft's
+    # name. It is refused while a memory is filed under the category, and when the
+    # category's description changed since the draft registered it.
+    # The op to call: `namespace.remove_category`.
+    op: str
+    # The SHA-256 of the description the draft registered, which the undo sends as
+    # `if_match_sha256`.
+    if_match_sha256: str
+
+
 TuneApplyStatus = Literal["applied", "noop", "refused", "not_proposed", "not_applicable", "failed"]
 
 
@@ -384,6 +400,8 @@ class TuneApplyResult(BaseModel):
     revision: int | None = None
     # For an applied guide draft, the write that undoes it; else null.
     undo: TuneUndo | None = None
+    # For an applied category draft, the removal that undoes it; else null.
+    undo_category: TuneCategoryUndo | None = None
 
 
 class NamespaceTuneApplyOutput(BaseModel):

@@ -16,7 +16,7 @@ Record an experiment: what was tried, under which conditions, and its result. te
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -34,6 +34,7 @@ Record an experiment: what was tried, under which conditions, and its result. te
 | `status` | `Literal['planned', 'done']` | required | planned or done. |
 | `tests` | `list[TestedHypothesis]` | *(computed)* | The hypotheses it tests, each with its outcome; a planned experiment takes only inconclusive. |
 | `evidence_refs` | `list[str]` | *(computed)* | Links, run ids or file paths behind the result. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

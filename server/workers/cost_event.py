@@ -14,8 +14,15 @@ from __future__ import annotations
 import dataclasses
 import logging
 import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from server.core.naming import named
+
+if TYPE_CHECKING:
+    from server.observability.cost_accumulator import _Accumulator
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +52,7 @@ def emit_worker_event(
     agent: str = "-",
     user_id: str = "-",
     session_id: str = "-",
+    run_id: str = "",
 ) -> None:
     """One `kind='worker'` AgentEvent carrying `snap`'s spend (a drained
     accumulator, or None for none), and the same spend on the cost counters.
@@ -65,6 +73,7 @@ def emit_worker_event(
         agent=agent,
         user_id=user_id,
         session_id=session_id,
+        run_id=run_id,
     )
     get_emitter().emit(event)
     metrics.record_cost(
@@ -126,10 +135,12 @@ def _worker_event(
     agent: str = "-",
     user_id: str = "-",
     session_id: str = "-",
+    run_id: str = "",
 ) -> Any:
     from server.core import source_context
     from server.observability.events import AgentEvent
     from server.observability.ledger import turn_identity
+    from server.observability.run_context import clean_run_id
 
     # Work inside a source's turn books to the source, under the turn's id: its statements'
     # query-log CPU joins the row by that id.
@@ -137,6 +148,8 @@ def _worker_event(
     args = dict(args or {})
     if source_turn is not None:
         args.setdefault("source_id", source_turn.source_id)
+    if getattr(snap, "cost_estimated", False):
+        args["out_cost_estimated"] = "true"
     cost = float(getattr(snap, "cost_usd", 0.0) or 0.0)
     embed_tokens = int(getattr(snap, "embed_tokens", 0) or 0)
     llm_in = int(getattr(snap, "llm_input_tokens", 0) or 0)
@@ -151,6 +164,7 @@ def _worker_event(
         agent=agent,
         user_id=user_id,
         session_id=session_id,
+        run_id=clean_run_id(run_id),
         prompt_id=turn.prompt_id,
         tool_call_id=turn.tool_call_id,
         bot=turn.bot,
@@ -182,15 +196,16 @@ def emit_worker_cost_event_for(
     agent: str = "-",
     user_id: str = "-",
     session_id: str = "-",
+    run_id: str = "",
     always: bool = False,
     success: bool = True,
     error_code: str = "",
 ) -> None:
     """Drain the active cost accumulator into a worker event tagged with a
     real (org, namespace), when it holds any spend (with `always`, also when it holds
-    none: a source turn's one row), with the work's outcome, and with the agent, user and
-    session of the request the work was for when the worker knows them. Fail-quiet: a
-    cost-event insert failing must never interrupt the worker."""
+    none: a source turn's one row), with the work's outcome, and with the agent, user,
+    session and run of the request the work was for when the worker knows them. Fail-quiet:
+    a cost-event insert failing must never interrupt the worker."""
     try:
         from server.observability import cost_accumulator
 
@@ -209,15 +224,158 @@ def emit_worker_cost_event_for(
             agent=agent,
             user_id=user_id,
             session_id=session_id,
+            run_id=run_id,
         )
     except Exception:
         log.warning("cost-event emit failed for %s", operation, exc_info=True)
 
 
-async def write_private_cost_event_for(
-    *, org: str, namespace: str, operation: str, started: float
+@dataclass(frozen=True, slots=True)
+class SpendPart:
+    """Who one share of a bill belongs to, and its weight in the split."""
+
+    org: str
+    namespace: str
+    agent: str = "-"
+    user_id: str = "-"
+    session_id: str = "-"
+    run_id: str = ""
+    input_tokens: int = 0
+
+
+# not a setting: counting tokens holds the event loop, tens of milliseconds at this length.
+_COUNTED_CHARS = 200_000
+
+
+def parts_of_rows(
+    rows: Sequence[Mapping[str, Any]], billed: Callable[[int], Sequence[str]]
+) -> list[SpendPart]:
+    """One part for each scope and run among the memory `rows` of one model call, weighed by
+    the texts the provider billed for them: `billed(i)` gives row i's, and a row with none
+    takes no share. Past `_COUNTED_CHARS` in all, every part is weighed by the length of its
+    texts."""
+    from server.observability.run_context import clean_run_id
+
+    groups: dict[SpendPart, list[str]] = {}
+    for i, r in enumerate(rows):
+        texts = billed(i)
+        if not texts:
+            continue
+        part = SpendPart(
+            org=str(r["org"]),
+            namespace=str(r.get("namespace") or "-"),
+            agent=str(r.get("agent") or "-"),
+            user_id=str(r.get("user_id") or "-"),
+            session_id=str(r.get("session_id") or "-"),
+            run_id=clean_run_id(r.get("run_id")),
+        )
+        groups.setdefault(part, []).extend(texts)
+    if len(groups) == 1:  # one part takes the bill whole: nothing to weigh
+        return list(groups)
+    counted = sum(len(t) for own in groups.values() for t in own) <= _COUNTED_CHARS
+    measure = weight if counted else _length_weight
+    return [
+        dataclasses.replace(part, input_tokens=sum(map(measure, own)))
+        for part, own in groups.items()
+    ]
+
+
+def one_value(values: Iterable[str]) -> str:
+    """The one value that `values` name, '' when they name none or several."""
+    found = {v for v in values if named(v)}
+    return found.pop() if len(found) == 1 else ""
+
+
+def weight(text: str) -> int:
+    """`text`'s tokens, for a share of a bill; by its length for a text the tokenizer
+    refuses (one that spells a special token, such as `<|endoftext|>`)."""
+    from server.embedding._provider import count_tokens
+
+    try:
+        return count_tokens(text)
+    except ValueError:
+        return _length_weight(text)
+
+
+def _length_weight(text: str) -> int:
+    """`text`'s tokens at about four characters each."""
+    return len(text) // 4 + 1
+
+
+def split_by_tokens(
+    snap: _Accumulator, parts: Sequence[SpendPart]
+) -> list[tuple[SpendPart, _Accumulator]]:
+    """`snap` shared out by the input tokens of each of `parts`, adding up to it."""
+    if len(parts) == 1:
+        return [(parts[0], snap)]
+    return list(zip(parts, snap.split([p.input_tokens for p in parts]), strict=True))
+
+
+# not a setting: a bill's rows reach the emitter at once, and its queue drops those past 10,000.
+_MAX_PARTS = 1_000
+
+
+def _heaviest(parts: Sequence[SpendPart], whole: SpendPart) -> Sequence[SpendPart]:
+    """`parts`, or past `_MAX_PARTS` of them the heaviest, with the rest as one of `whole`'s."""
+    if len(parts) <= _MAX_PARTS:
+        return parts
+    ranked = sorted(parts, key=lambda p: p.input_tokens, reverse=True)
+    kept, rest = ranked[: _MAX_PARTS - 1], ranked[_MAX_PARTS - 1 :]
+    return [*kept, dataclasses.replace(whole, input_tokens=sum(p.input_tokens for p in rest))]
+
+
+def emit_split_cost_events(
+    parts_of: Callable[[], Sequence[SpendPart]],
+    *,
+    whole: SpendPart,
+    operation: str,
+    started: float,
 ) -> None:
-    """Drain one mirror's spend directly to its ledger, with bounded best-effort I/O."""
+    """Drain the active cost accumulator, when it holds any spend, into one worker event for
+    each part of the work it paid for (`parts_of`), marked `split` when there are several:
+    `estimated`, or `estimated_unpriced` when a call had no price, since that call is
+    counted on one part alone. No parts, or parts that cannot be worked out, leave the
+    bill to `whole`, and so do the lightest past `_MAX_PARTS`.
+    Fail-quiet, as `emit_worker_cost_event_for`."""
+    try:
+        from server.observability import cost_accumulator
+
+        acc = cost_accumulator.current()
+        snap = acc.drain() if acc is not None else None
+        if snap is None or not spent(snap):
+            return
+        try:
+            shares = split_by_tokens(snap, _heaviest(parts_of() or [whole], whole))
+            args = {}
+        except Exception:
+            log.warning("cost split failed for %s", operation, exc_info=True)
+            shares, args = [(whole, snap)], {"split": "estimated"}
+        if len(shares) > 1:
+            args = {"split": "estimated_unpriced" if snap.unpriced_calls else "estimated"}
+        for part, share in shares:
+            if spent(share):
+                emit_worker_event(
+                    share,
+                    org=part.org,
+                    namespace=part.namespace,
+                    operation=operation,
+                    started=started,
+                    args=args,
+                    agent=part.agent,
+                    user_id=part.user_id,
+                    session_id=part.session_id,
+                    run_id=part.run_id,
+                )
+    except Exception:
+        log.warning("cost-event emit failed for %s", operation, exc_info=True)
+
+
+async def write_private_cost_event_for(
+    *, org: str, namespace: str, operation: str, started: float, source_id: str = ""
+) -> None:
+    """Drain one mirror's spend directly to its ledger, with bounded best-effort I/O. With
+    `source_id`, the row books to that source (`args['source_id']`), which the catalogue's
+    cost line of a platform admin sums."""
     import asyncio
 
     from server.observability import cost_accumulator
@@ -232,7 +390,12 @@ async def write_private_cost_event_for(
         async with asyncio.timeout(5.0):
             await write_private_event(
                 _worker_event(
-                    snap, org=org, namespace=namespace, operation=operation, started=started
+                    snap,
+                    org=org,
+                    namespace=namespace,
+                    operation=operation,
+                    started=started,
+                    args={"source_id": source_id} if source_id else None,
                 )
             )
     except Exception:  # noqa: BLE001 — telemetry failure must not fail a private turn

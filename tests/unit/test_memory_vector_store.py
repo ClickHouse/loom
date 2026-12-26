@@ -9,9 +9,8 @@ no longer holds) counted live, or a live head counted dead; a recall check that 
 the vector's own key or reads across the scopes' partitions; partition rows not
 told apart by scope; a key row for a head whose key vector has another width, a key row
 that carries the value vector, a recall check that mixes the legs, a spread that leaves
-the smaller leg out, a search's candidates that read another scope or return a key
-once per row, and a candidate read this process gives up on before ClickHouse's own
-limit ends it.
+the smaller leg out, and a search's candidates that read another scope or return a key
+once per row.
 """
 
 from __future__ import annotations
@@ -22,9 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core.ch import statement_timeout_var
 from server.core.vectors.index import warm
-from server.core.vectors.index.domain import SEARCH_READ_MARGIN_SECONDS
 from server.memory.store import vector_index as repo
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -246,7 +243,6 @@ def test_a_head_with_a_key_vector_of_the_width_takes_a_key_row(tmp_path: Path) -
     ch.row("plain", 1)
     params = _params("", _all()["upto"])
     assert int(ch.run(repo.MISSING, **params)[0]["n"]) == 4
-    assert int(ch.run(repo._VALUE_READS[False].missing, **params)[0]["n"]) == 3
     ch.run(repo.FILL, **params, rows=9)
     rows = ch.run(_LEGS)
     assert [(r["memory_key"], r["leg"], r["first"], r["third"]) for r in rows] == [
@@ -299,36 +295,3 @@ def test_a_searchs_candidates_are_one_scopes_keys_once_each(tmp_path: Path) -> N
     query = [1.0] + [0.0] * (WIDTH - 1)
     rows = ch.run(repo.CANDIDATES, org="o", ns="n", model="m", scope="private", q=query, c=10)
     assert [(r["memory_key"], int(r["n"])) for r in rows] == [("both", 2), ("value", 1)]
-
-
-async def test_a_searchs_candidate_read_is_ended_by_clickhouse_before_this_process() -> None:
-    """The read sends its `seconds` as ClickHouse's `max_execution_time` and waits
-    `SEARCH_READ_MARGIN_SECONDS` longer itself, so the server's limit ends a slow read."""
-    seen: dict[str, Any] = {}
-
-    class _Client:
-        async def query_all(
-            self, sql: str, params: dict[str, Any], *, settings: dict[str, Any]
-        ) -> list[dict[str, Any]]:
-            seen.update(sql=sql, settings=settings, waits=statement_timeout_var.get())
-            return []
-
-    rows = await repo.candidates(
-        "o",
-        "n",
-        model="m",
-        scope="private",
-        vector=[1.0],
-        count=10,
-        candidate_list=256,
-        seconds=1.0,
-        ch=_Client(),  # type: ignore[arg-type]
-    )
-    assert rows == [] and seen["sql"] == repo.CANDIDATES
-    assert seen["settings"] == {
-        "vector_search_with_rescoring": 1,
-        "hnsw_candidate_list_size_for_search": 256,
-        "max_execution_time": 1.0,
-        "max_limit_for_vector_search_queries": 10,
-    }
-    assert seen["waits"] == 1.0 + SEARCH_READ_MARGIN_SECONDS

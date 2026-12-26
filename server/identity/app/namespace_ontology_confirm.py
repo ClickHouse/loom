@@ -13,7 +13,6 @@ from __future__ import annotations
 import shlex
 from collections.abc import Sequence
 from datetime import datetime
-from hashlib import sha256
 from typing import Any, Final
 
 from server.code.app.index import erasing
@@ -30,6 +29,7 @@ from server.identity.api.models_ontology_confirm import (
     NamespaceConfirmOntologyInput,
     NamespaceConfirmOntologyOutput,
 )
+from server.identity.app import vocabulary
 from server.identity.app.namespace_ontology import (
     KIND_WORD,
     RefView,
@@ -39,14 +39,16 @@ from server.identity.app.namespace_ontology import (
 )
 from server.identity.app.ontology_refs import lease_name, writer_leases
 from server.identity.domain.code_refs import shown_ref, split_stored
+from server.identity.domain.ontology_layers import refs_live
 from server.identity.store import ontology as ontology_store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow, ref_row
 
-# not settings: a follow slice holds a repository at most REPO_SLICE_S (20 s) and then
-# leaves it free for a few seconds, and a waiting writer polls at most every 2 s, so a
-# confirm rarely waits; one retry after a busy answer covers a whole slice
+# not a setting: sized to the follow's slice. A slice holds a repository for
+# REPO_SLICE_S (20 s) and its owed tail and then leaves it free for a few seconds, and a
+# waiting writer polls at most every 2 s, so a confirm rarely waits
 LEASE_WAIT_S: Final = 10.0
+# not a setting: with the wait above, one retry after a busy answer covers a whole slice
 BUSY_RETRY_S: Final = 10
 
 _TEXT: Final = {
@@ -111,6 +113,7 @@ async def handle_namespace_confirm_ontology(
             if confirmed:
                 held.sending()
                 await refs_store.insert(confirmed)
+                vocabulary.forget(org, ns)  # this process's next pack drops the marker
     except leases.LeaseBusy as e:
         raise _busy(e.name, org, first, view) from None
     by_ref = {r["declared"]: r for r in confirmed}
@@ -119,10 +122,10 @@ async def handle_namespace_confirm_ontology(
 
 async def _accepted(input: NamespaceConfirmOntologyInput) -> dict[str, Any]:
     """The stored entry; 422 when it is not accepted: only an accepted term's refs are
-    followed."""
+    followed, a seed relation's row that applies included (`ontology_layers.refs_live`)."""
     with sequential_reads():
         entry = await ontology_store.read_entry(input.org, input.namespace, input.kind, input.name)
-    if entry is None or entry["status"] != "accepted":
+    if entry is None or not refs_live(str(entry["status"])):
         text = _TEXT["ontology_not_accepted"].format(
             kind_word=KIND_WORD[input.kind], name=input.name
         )
@@ -243,14 +246,14 @@ def _answer(
 def confirm_audit_subject(
     input: NamespaceConfirmOntologyInput, response: dict[str, Any]
 ) -> dict[str, Any]:
-    """What a confirmation's audit row records, never the note: the entry, the commits sent
-    and covered, the refs cleared, and the note's hash and length."""
+    """What a confirmation's audit row records, never the note nor a hash of it, which
+    would confirm a guess of a short one: the entry, the commits sent and covered, the
+    refs cleared, and the note's length."""
     return {
         "kind": input.kind,
         "name": input.name,
         "seen_commits": list(input.seen_commits),
         "commits": list(response.get("commits") or []),
         "cleared": int(response.get("cleared") or 0),
-        "note_sha256": sha256(input.note.encode()).hexdigest(),
         "note_chars": len(input.note),
     }

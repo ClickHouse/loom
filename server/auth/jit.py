@@ -33,6 +33,7 @@ from server.auth import login
 from server.auth.directory import directory
 from server.core import leases, pg, pg_grants, pg_registry, write_deadline
 from server.core.ch import get_client
+from server.core.errors import OrgNotFoundError, OrgSuspendedError
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
 if TYPE_CHECKING:
@@ -43,8 +44,9 @@ log = logging.getLogger(__name__)
 
 async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     """The registry row of `namespace`, active or not, read as of every write
-    that landed (a concurrent first sign-in may have just written it)."""
-    from server.core.ch import own_write_reads
+    that landed (a concurrent first sign-in may have just written it). A decision
+    statement: `free_name` takes a name it answers None for."""
+    from server.core.ch import decision_reads, own_write_reads
 
     if pg.enabled():
         head = await pg_registry.row(org, namespace, ("active", "contact_email", "password_hash"))
@@ -55,7 +57,7 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
             "contact_email": head["contact_email"],
             "sso": not head["password_hash"],
         }
-    with own_write_reads():
+    with own_write_reads(), decision_reads():
         row = await get_client().query_one(
             """
             SELECT active, toString(contact_email) AS contact_email, password_hash = '' AS sso
@@ -71,8 +73,9 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
 async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     """Every registry row in `org` whose contact is `ident`, active or not
     (deleted ones keep it; a released one has it cleared), read as of every
-    write that landed."""
-    from server.core.ch import own_write_reads
+    write that landed. A decision statement: a sign-in admits, finishes or provisions an
+    account by what it answers."""
+    from server.core.ch import decision_reads, own_write_reads
 
     if pg.enabled():
         rows = await pg_registry.select(
@@ -91,7 +94,7 @@ async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
             }
             for r in rows
         ]
-    with own_write_reads():
+    with own_write_reads(), decision_reads():
         rows = await get_client().query_all(
             """
             SELECT namespace, toString(owner_email) AS owner, active, tags,
@@ -112,18 +115,23 @@ JIT_TAG = "oidc-jit"
 async def _finish_provisioning(org: str, accounts: list[dict[str, Any]]) -> None:
     """Write the owner grant of an active JIT account that never got one: its
     provisioning wrote the namespace row and failed before the grant. A grant
-    revoked or lowered since leaves a row, so it is never given back here."""
+    revoked or lowered since leaves a row, so it is never given back here. The org is
+    checked first, as for a new account (`_provision_jit`)."""
+    from server.auth import tenancy
     from server.auth.self_signup import insert_owner_grant
 
     for a in accounts:
         if a["active"] and JIT_TAG in a["tags"] and not await _ever_granted(org, a):
+            write_deadline.start()  # before the check that admits the org
+            await tenancy.ensure_held(org, None)
             log.info("oidc jit: finishing %s/%s, whose owner grant never landed", org, a["owner"])
             await insert_owner_grant(org, a["namespace"], a["owner"])
 
 
 async def _ever_granted(org: str, account: dict[str, Any]) -> bool:
-    """Whether any grant row, live, revoked or pending, names the owner."""
-    from server.core.ch import own_write_reads
+    """Whether any grant row, live, revoked or pending, names the owner. A decision
+    statement: the owner grant is written when it answers False."""
+    from server.core.ch import decision_reads, own_write_reads
 
     if pg.enabled():
         return await pg_grants.exists(
@@ -133,7 +141,7 @@ async def _ever_granted(org: str, account: dict[str, Any]) -> bool:
             account["owner"],
         )
 
-    with own_write_reads():
+    with own_write_reads(), decision_reads():
         row = await get_client().query_one(
             """
             SELECT 1 AS x FROM loom.namespace_grants
@@ -185,6 +193,8 @@ async def jit_provision_for_email(
     than oidc_jit_org. Under `oidc_jit_org_mode=personal`: in `platform_org` alone, and
     only on an admission (the module docstring; `hd` is the verified ID token's claim),
     except an org's own connection, which provisions in its org for anyone it admits.
+    Raises `OrgSuspendedError` or `OrgNotFoundError` for an org a call is refused in, and
+    `SignInUnavailable` for a failure a retry may fix.
     """
     from server.auth import identity_index, org_connections
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
@@ -236,7 +246,7 @@ async def jit_provision_for_email(
                 platform_org=platform_org,
                 hd=hd,
             )
-    except login.SignInUnavailable:
+    except (login.SignInUnavailable, OrgSuspendedError, OrgNotFoundError):
         raise
     except Exception as e:  # a read or write that failed or ran out of time: retryable
         log.error("oidc jit: sign-up of %r in %s failed: %s", ident, org, e, exc_info=True)
@@ -249,7 +259,8 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
     of the sign-in's own connection; '' for the deployment's IdP, a no-op when its JIT is
     off, its org has a serving connection or an org host's sign-in names another org
     (`platform_org`). Under `oidc_jit_org_mode=personal` the org the sign-in names, and a
-    no-op with none. Raises `SignInUnavailable` when it cannot read."""
+    no-op with none. Raises `SignInUnavailable` when it cannot read, and `OrgSuspendedError`
+    or `OrgNotFoundError` for an org a call is refused in."""
     from server.auth import identity_index, org_connections
     from server.settings import settings as _settings
 
@@ -266,6 +277,8 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
             return
     try:
         await _finish_provisioning(org, await accounts_naming(org, ident))
+    except (OrgSuspendedError, OrgNotFoundError):
+        raise
     except Exception as e:  # a read or write that failed or ran out of time: retryable
         log.error("oidc jit: finishing %r in %s failed: %s", ident, org, e, exc_info=True)
         raise login.SignInUnavailable from e

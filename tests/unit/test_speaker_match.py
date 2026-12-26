@@ -170,6 +170,19 @@ def test_clear_and_hashed_people_match_alike() -> None:
     assert _match(clear, m, text, frozenset({clear.selection_key("Ana R.")})) == _match(
         hashed, m, text, frozenset({hashed.selection_key("Ana R.")})
     )
+    of_clear = sm.HashedPerson.of_clear("acme", clear)
+    assert (of_clear.emails, of_clear.slack_ids, of_clear.names, of_clear.uids) == (
+        hashed.emails,
+        hashed.slack_ids,
+        hashed.names,
+        frozenset(),
+    )
+
+
+def test_a_clear_persons_upstream_ids_are_hashed_and_a_blank_one_dropped() -> None:
+    person = sm.ClearPerson(frozenset(), frozenset(), frozenset({" "}), frozenset({"gh:ana"}))
+    hashed = sm.HashedPerson.of_clear("acme", person)
+    assert hashed.names == frozenset() and hashed.has_uid("gh", "ana")
 
 
 def test_a_turn_hash_ignores_spacing_and_case_and_not_a_word() -> None:
@@ -198,8 +211,11 @@ def test_a_label_hash_is_keyed_by_the_org_and_blank_for_a_blank_label() -> None:
 
 def test_a_decision_quotes_the_person_from_eight_words_on() -> None:
     runs = sm.quote_runs(["one two three four five six seven eight nine"])
-    assert sm.quotes_person(["x one two three four five six seven eight y"], runs)
-    assert not sm.quotes_person(["one two three four five six seven"], runs)
+    assert sm.quoted_runs(["x one two three four five six seven eight y"], runs) == {
+        ("one", "two", "three", "four", "five", "six", "seven", "eight")
+    }
+    assert sm.quoted_runs(["one two three four five six seven"], runs) == frozenset()
+    assert sm.quoted_runs(["one two three four five six seven eight"], set()) == frozenset()
 
 
 def test_a_label_resembles_a_given_name() -> None:

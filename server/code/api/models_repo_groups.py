@@ -24,10 +24,11 @@ from server.code.domain.repo_groups import (
 )
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 
-class CodeRepoGroupSetInput(AudienceInput):
+class CodeRepoGroupSetInput(PerItemInput, AudienceInput):
     """A maintainer (admin) of every member, old and new, creates or replaces a repository
     group: a named set of 2 to 16 code namespaces of one org."""
 
@@ -55,7 +56,7 @@ class CodeRepoGroupDeleteInput(BaseModel):
     repo_group: str = Field(pattern=GROUP_NAME_RE)
 
 
-class CodeRepoGroupListInput(ReplyChars, AudienceInput):
+class CodeRepoGroupListInput(ReplyResume, PerItemInput, AudienceInput):
     """The repository groups the caller can see: those with a member the caller reads."""
 
     org: str = ""

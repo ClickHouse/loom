@@ -31,12 +31,14 @@ def _approval(source_id: str, generation: str, *, org: str = "org") -> tuple[str
         expires_at=2,
         creator="original-creator",
     )
+    sealed = dataclasses.asdict(claims)
+    del sealed["bot_flags"], sealed["ceiling_bound"]  # a bot's flags are never sealed
     plain = json.dumps(
         {
             "format": 1,
             "scope": dataclasses.asdict(scope),
             "registrant": "registrant",
-            "claims": dataclasses.asdict(claims),
+            "claims": sealed,
         },
         sort_keys=True,
     )
@@ -59,9 +61,9 @@ async def _history(monkeypatch):
 
 
 def _rotate(monkeypatch):
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
     monkeypatch.setattr(
-        settings, "jwt_secret", "replacement-root-sealing-secret-which-is-long-enough"
+        settings, "sealing_secret", "replacement-root-sealing-secret-which-is-long-enough"
     )
 
 
@@ -73,7 +75,7 @@ async def test_approval_reseal_reaches_every_raw_version_and_retains_exact_sourc
     plaintext = [unseal(registration.PURPOSE, r["approval_enc"]) for r in before[:4]]
     _rotate(monkeypatch)
     assert await crawl_reseal.approvals(dry_run=False, ch=world) == (3, [])
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     for old, row, plain in zip(before[:4], world.sources[:4], plaintext, strict=True):
         assert row["approval_enc"] != old["approval_enc"]
         assert unseal(registration.PURPOSE, row["approval_enc"], warn=False) == plain
@@ -104,6 +106,27 @@ async def test_approval_reseal_dry_run_counts_old_envelopes_without_writing_hist
     assert world.sources == before and not world.executed and not world.retirements
 
 
+async def test_a_name_whose_envelopes_are_all_under_the_seal_root_takes_no_lease(monkeypatch):
+    """A reseal runs on every chart upgrade once a sealing root is set: a name whose every
+    envelope is already under the current seal root is read once, and no lease is taken."""
+    world = await _history(monkeypatch)
+    leased: list[tuple[str, str]] = []
+    lease = crawl_reseal.source_ops.sources_lease
+
+    def counted(org, namespace, *args, **kwargs):
+        leased.append((org, namespace))
+        return lease(org, namespace, *args, **kwargs)
+
+    monkeypatch.setattr(crawl_reseal.source_ops, "sources_lease", counted)
+    _rotate(monkeypatch)
+    assert await crawl_reseal.approvals(dry_run=False, ch=world) == (3, [])
+    assert leased
+    leased.clear()
+    after = copy.deepcopy(world.sources)
+    assert await crawl_reseal.approvals(dry_run=False, ch=world) == (0, [])
+    assert leased == [] and world.sources == after
+
+
 async def test_unreadable_approval_is_reported_without_resetting_its_source(monkeypatch):
     world = _HistoryWorld(monkeypatch)
     monkeypatch.setattr(crawl_reseal, "get_client", lambda: world)
@@ -124,7 +147,7 @@ async def test_an_unreadable_approval_does_not_hide_a_readable_one_under_its_nam
     _rotate(monkeypatch)
     assert await crawl_reseal.approvals(dry_run=True, ch=world) == (1, ["org/namespace/documents"])
     assert await crawl_reseal.approvals(dry_run=False, ch=world) == (1, ["org/namespace/documents"])
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     stored = sorted(row["approval_enc"] for row in world.sources)
     assert stored[0] == "!unreadable-ciphertext"
     assert stored[1] != readable and unseal(registration.PURPOSE, stored[1], warn=False)

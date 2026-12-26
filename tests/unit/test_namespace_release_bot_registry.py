@@ -108,6 +108,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Org `acme` with the active namespaces `payroll` and `triage`, and org `globex`
     with `payroll`. `state["ended"]` holds each (subject, by, reason) whose tokens were
     ended and `state["tables"]` the two tables."""
+    from server.auth import consent
     from server.insights.app import admin_routes
     from server.observability import audit
 
@@ -133,6 +134,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(claim_release, "get_client", lambda: tables)
     monkeypatch.setattr(namespaces, "_default_client", lambda: tables)
     monkeypatch.setattr(account_admin, "end_tokens", end_tokens)
+    monkeypatch.setattr(consent, "revoke_bot", nothing)  # these bots hold no consent
     monkeypatch.setattr(revocation, "wait_out", nothing)
     monkeypatch.setattr(revocation, "revoked_outright", none_revoked)
     monkeypatch.setattr(revocation, "subjects_revoked", none_revoked)
@@ -165,7 +167,7 @@ async def _release(namespace: str = "payroll", *, by: str = "nsadmin") -> Any:
 def _listed() -> dict[str, dict[str, Any]]:
     """The bots as `POST /v1/admin/bots.list` answers a platform admin, by name."""
     app = FastAPI()
-    app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     token = mint_token(subject="ops", org="acme", namespaces=["*"], roles=["platform_admin"])
     answer = TestClient(app).post(
         "/v1/admin/bots.list", headers={"Authorization": f"Bearer {token}"}

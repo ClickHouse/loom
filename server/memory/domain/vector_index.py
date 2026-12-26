@@ -8,7 +8,7 @@ holds a row for every version that met the row predicate when it was written or
 filled, and for each one whose key vector has the build's width a second row of that
 vector (`leg` 'key'), so a row's 7-tuple (scope, agent, user_id, session_id,
 memory_key, version, leg) names one row, and the index needs no `FINAL`. Key rows are
-written once every live process runs `KEY_LEG_MIGRATION`.
+written once every live process runs `KEY_LEG_MIGRATION`, the index's migration.
 
 Pure: no I/O.
 """
@@ -24,20 +24,25 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_statuses
 
+# The migration that adds `leg` to the index table and its staging table. No write sends a
+# key row until every live process runs it, since a build of the release before counts a
+# key row as a second row of its key. It is the index's migration too: a process below it
+# writes memories with no key row, so no build begins or vouches for an index while one is
+# live, a search reads no index vouched for before one's last beat, and the first pass
+# after it builds such an index again with both legs. A build's fill therefore always
+# copies both legs. It is the staging table's gate as well, which it changes: a gate is no
+# earlier than the index's (`instances.read_below_both`).
+# tests/unit/test_memory_vector_legs.py ties it to the file.
+KEY_LEG_MIGRATION: Final = 450
+
 MEMORY_INDEX: Final = IndexSpec(
     index_table="loom.memory_vectors",
     state_table="loom.memory_vector_state",
-    migration=174,  # tests/unit/test_memory_vector_writes.py ties it to the file
+    migration=KEY_LEG_MIGRATION,
     worker="memory_vector_index",
     staging_table="loom.memory_vectors_staging",
-    staging_migration=382,  # tests/unit/test_vector_staging_structure.py ties it to the file
+    staging_migration=KEY_LEG_MIGRATION,  # tests/unit/test_vector_staging_structure.py
 )
-
-# The migration that adds `leg` to the index table and its staging table: no key row is
-# written, by a write or by a build's fill, until every live process runs it, since a
-# build of the release before counts a key row as a second row of its key.
-# tests/unit/test_memory_vector_legs.py ties it to the file.
-KEY_LEG_MIGRATION: Final = 396
 
 # Every index of the deployment. Their graphs share ClickHouse's vector index cache, so
 # the memory budget counts the graphs of all of them, for a build and for

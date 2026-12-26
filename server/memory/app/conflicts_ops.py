@@ -33,6 +33,7 @@ from server.memory.api.models_conflicts import (
     ConflictsResolveInput,
     ConflictsResolveOutput,
     _AllowlistRow,
+    _ClaimOrder,
     _ConflictBulkResult,
     _ConflictCandidateMemory,
     _ConflictRevisionSuggestion,
@@ -42,10 +43,11 @@ from server.memory.app import capture_review, definition_allow, webhooks
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
-from server.memory.domain import review_policy
+from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
+from server.memory.store import protection_gate
 from server.memory.store.rows import stored_value_text
 from server.observability import degradations
 from server.operations.read_projection import project_rows
@@ -61,12 +63,15 @@ _Pairs = dict[tuple[str, str], tuple[str, str] | None]
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
-# Keyed by (org, namespace, scope, with the backlog split, the caller's credential): (read
-# at, ticket, counts), kept the TTL from the read's start; the setting is live, so a reader
-# checks the age too. The proposals counted leave out the captures another writer's review
-# holds, unless the namespace is the caller's own (`capture_review.visible_to`).
+# Keyed by (org, namespace, scope, with the backlog split, the caller's credential, the
+# principal set it reads as): (read at, ticket, counts), kept the TTL from the read's start;
+# the setting is live, so a reader checks the age too. The proposals counted leave out the
+# captures another writer's review holds, unless the namespace is the caller's own
+# (`capture_review.visible_to`, decided for the credential). The label scope each count is
+# read under follows the request's audience and the roles its token wields on this host,
+# which the principal set holds (`context.principal_of`).
 _count_cache: TtlCache[
-    tuple[str, str, ReadFilters, bool, tuple[str, str]],
+    tuple[str, str, ReadFilters, bool, tuple[str, str], str],
     tuple[float, int, tuple[int, int, int, dict[str, dict[str, int]] | None]],
 ] = TtlCache(
     lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_counts", maxsize=1024
@@ -110,11 +115,21 @@ async def _review_counts_cached(
     fresh: bool = False,
     backlog: bool = False,
 ) -> tuple[int, int, int, dict[str, dict[str, int]] | None]:
-    """Review counts per read scope and caller: conflicted rows, pending proposals and open
-    conflicts (`count_review`), with the row backlog split when `backlog` asks for it
-    (`conflicts.list count_only`); a decision's count reads no split. Whose captures the
-    caller sees is read on a miss only, so a cached count costs no read."""
-    key = (org, namespace, scope, backlog, capture_review.credential())
+    """Review counts per read scope, caller and audience: conflicted rows, pending
+    proposals and open conflicts (`count_review`), with the row backlog split when
+    `backlog` asks for it (`conflicts.list count_only`); a decision's count reads no
+    split. Whose captures the caller sees is read on a miss only, so a cached count costs
+    no read."""
+    from server.auth.context import current_auth, principal_of
+
+    key = (
+        org,
+        namespace,
+        scope,
+        backlog,
+        capture_review.credential(),
+        principal_of(current_auth()),
+    )
     hit = _count_cache.get(key)
     now = time.monotonic()
     if not fresh and hit is not None and now - hit[0] < settings.memory_conflicts_count_ttl_s:
@@ -141,20 +156,21 @@ async def conflict_backlog(
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
     repo: Any = None,
+    label: label_scope.LabelScope | None = None,
     ch: Any = None,
     op: str = "conflicts.list",
 ) -> dict[str, dict[str, int]] | None:
-    """The conflicted rows by resolver state and source (`mentor.brief` reads it too); None
-    when the read fails, noted under `op`."""
+    """The conflicted rows by resolver state and source, under the label scope `label`, or
+    the request's with none (`mentor.brief` reads it too, under its own, from the store
+    with `ch`); None when the read fails, noted under `op`."""
     from server.memory.store import conflicts as conflicts_repo
 
+    reads = repo if repo is not None else conflicts_repo
     try:
-        if repo is not None:
-            split: dict[str, dict[str, int]] = await repo.count_conflict_backlog(
-                org, namespace, scope=scope
-            )
-            return split
-        return await conflicts_repo.count_conflict_backlog(org, namespace, scope=scope, ch=ch)
+        split: dict[str, dict[str, int]] = await reads.count_conflict_backlog(
+            org, namespace, scope=scope, label=label, ch=ch
+        )
+        return split
     except Exception as e:  # noqa: BLE001 — the counts beside the split still answer
         degradations.partial(op, "backlog_unread", e)
         log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)
@@ -164,8 +180,8 @@ async def conflict_backlog(
 async def conflicted_count(org: str, namespace: str) -> int | None:
     """The live conflicted rows in the caller's read scope: the count the session primer's
     conflicts line reads, from the count the Review queue's Conflicts tab reads (which shows
-    its open conflicts, `open_conflicts`), cached per read scope for
-    `memory_conflicts_count_ttl_s` in an entry of its own (theirs holds the backlog
+    its open conflicts, `open_conflicts`), cached per read scope, credential and principal
+    set for `memory_conflicts_count_ttl_s` in an entry of its own (theirs holds the backlog
     split too). None when it cannot be read, noted as `conflicted_unread`."""
     from server.memory.store import conflicts as conflicts_repo
 
@@ -178,6 +194,65 @@ async def conflicted_count(org: str, namespace: str) -> int | None:
         log.warning("memory.health: conflicted count failed for %s/%s: %s", org, namespace, e)
         return None
     return total
+
+
+async def _attach_claim_order(
+    input: ConflictsListInput, raw: list[dict[str, Any]], rows: list[_ConflictRow]
+) -> None:
+    """Date the current values of visible pairs together. A metadata edit
+    changes the version without changing when a fact was asserted."""
+    from server.memory.app import conflict_resolver
+    from server.memory.domain import conflict_resolution
+
+    if input.fields and "claim_order" not in input.fields:
+        return
+    claims = [
+        {
+            "memory_id": row.memory_id,
+            "version": row.version,
+            "content_sha256": row.content_sha256,
+            "valid_at": data.get("valid_at"),
+        }
+        for data, row in zip(raw, rows, strict=True)
+        if row.conflict_with and row.content_sha256 and not row.pinned and row.sensitivity != HIGH
+    ]
+    if not claims:
+        return
+    try:
+        # not a setting: a listing waits this long for the claim dates a bulk update needs;
+        # without them it answers, and each pair is decided on its own
+        async with asyncio.timeout(0.75):
+            order = await conflict_resolver._assertion_order(input.org, input.namespace, claims)
+    except Exception as e:  # noqa: BLE001 — manual review stays available without a bulk suggestion
+        degradations.partial("conflicts.list", "claim_order_unread", e)
+        return
+    visible = {r.memory_id: r for r in rows}
+    restored: dict[str, dict[str, int]] = {}
+    for undo in order.undos:
+        item = visible.get(undo.memory_id)
+        if (
+            not item
+            or item.content_sha256 != undo.content_sha256
+            or undo.superseded_by not in item.conflict_with
+        ):
+            continue
+        peers = restored.setdefault(item.memory_id, {})
+        peers[undo.superseded_by] = max(peers.get(undo.superseded_by, 0), undo.version)
+    for data, row in zip(raw, rows, strict=True):
+        times = order.when.get(row.memory_id)
+        if times:
+            holds, asserted = times
+            dated = data.get("valid_at")
+            row.claim_order = _ClaimOrder(
+                effective_ns=str(holds),
+                restored={
+                    peer: str(v)
+                    for peer, v in restored.get(row.memory_id, {}).items()
+                    if v > asserted
+                },
+                asserted_ns=str(asserted),
+                dated_day=conflict_resolution.written_at(holds, dated) if dated is not None else "",
+            )
 
 
 async def handle_conflicts_list(
@@ -193,9 +268,9 @@ async def handle_conflicts_list(
         return ConflictsListOutput(rows=[], keys=keys)
     if input.count_only:
         # Every open Conflicts tab and session primer asks for these numbers. One count per
-        # (org, namespace) per `memory_conflicts_count_ttl_s` serves them all, and the count
-        # reads no value column — reading the rows costs ~33 MB per read on a large namespace.
-        # The same read counts the pending proposals.
+        # namespace, caller and audience per `memory_conflicts_count_ttl_s` serves them all,
+        # and the count reads no value column — reading the rows costs ~33 MB per read on a
+        # large namespace. The same read counts the pending proposals.
         total, proposals, open_conflicts, backlog = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, scope, fresh=input.fresh, backlog=True
         )
@@ -206,13 +281,15 @@ async def handle_conflicts_list(
             proposals=proposals,
             backlog=None if backlog is None else ConflictBacklog.model_validate(backlog),
         )
-    rows = await conflicts_repo.list_conflicted(
-        input.org,
-        input.namespace,
-        before_version=input.before_version,
-        limit=input.limit + 1,
-        scope=scope,
-    )
+    # A decision can settle peers on a page the reviewer has yet to read.
+    with sequential_reads() if input.fresh else nullcontext():
+        rows = await conflicts_repo.list_conflicted(
+            input.org,
+            input.namespace,
+            before_version=input.before_version,
+            limit=input.limit + 1,
+            scope=scope,
+        )
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
@@ -228,6 +305,7 @@ async def handle_conflicts_list(
             memory_type=r["memory_type"],
             value=parse_memory_value(r["value"]),
             version=int(r["version"]),
+            version_text=str(r["version"]),
             pinned=bool(r["pinned"]),
             created_at=r["created_at"],
             conflict_with=[str(p) for p in r["conflict_with"]],
@@ -238,6 +316,8 @@ async def handle_conflicts_list(
         )
         for r in served
     ]
+    with sequential_reads() if input.fresh else nullcontext():
+        await _attach_claim_order(input, served, out_rows)
     # The review queue answers within its budget: a decision's trust read gets 40 ms.
     await apply_page_trust(
         input.org,
@@ -248,7 +328,11 @@ async def handle_conflicts_list(
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )
-    return ConflictsListOutput(rows=out_rows, next_before_version=next_before)
+    return ConflictsListOutput(
+        rows=out_rows,
+        next_before_version=next_before,
+        next_version_cursor=str(next_before) if next_before is not None else None,
+    )
 
 
 async def handle_conflicts_propose_revision(
@@ -352,8 +436,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "The memories share a key, so this one, when it is the newer, usually "
-                    "replaces the others."
+                    "At least one other memory shares this key. Compare their sources and "
+                    "dates. Keep this memory only if it replaces the other claims."
                 ),
             )
         )
@@ -364,8 +448,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "The memories have different keys and may both hold: allow both if they "
-                    "can stand together."
+                    "Different keys can still describe the same fact. Check the project, team "
+                    "and dates. Allow these claims together only if they can all be true."
                 ),
             )
         )
@@ -404,7 +488,7 @@ def _awaits_decision(head: Any) -> bool:
     return str(getattr(head, "status", "") or "") == "conflicted" and not pending_review(head)
 
 
-def _judge(head: Any, *, losing: frozenset[str]) -> bool:
+def _judge(head: Any, *, losing: frozenset[str], affected_versions: dict[str, str]) -> bool:
     """`settle`'s `skip`, on the heads the write reads: a row that no longer awaits a
     decision leaves the write unmade, and a lock on a row it would retire refuses it
     (423), as it refuses `memory.delete`. An agent settles its own namespace with a
@@ -415,6 +499,8 @@ def _judge(head: Any, *, losing: frozenset[str]) -> bool:
         return True
     if str(head.memory_id) in losing:
         lock.assert_unlocked(head, "delete", op="conflicts.resolve")
+    # The write can read a later head than the one that identified the pair.
+    affected_versions[str(head.memory_id)] = str(head.version)
     return False
 
 
@@ -552,6 +638,8 @@ async def _resolve_conflict(
                 "cannot be recorded; nothing was written"
             )
 
+    affected_versions: dict[str, str] = {}
+
     def skip(head: Any) -> bool:
         if expected_sha256 is not None:
             if head.pinned or str(head.sensitivity or "") == "high":
@@ -562,7 +650,7 @@ async def _resolve_conflict(
                 if write_fence_locked is not None:
                     write_fence_locked.add(str(head.memory_id))
                 return True
-        return _judge(head, losing=frozenset(losing))
+        return _judge(head, losing=frozenset(losing), affected_versions=affected_versions)
 
     retired = await conflicts_repo.settle(
         input.org,
@@ -586,8 +674,6 @@ async def _resolve_conflict(
             for row in retired
         ]
     )
-    affected = [*losing, *kept]
-
     # The badge's cached counts are stale now.
     forget_review_counts(input.org, input.namespace)
     if input.decision == "allow":
@@ -597,20 +683,21 @@ async def _resolve_conflict(
         # hides the conflict from every later write. When this insert fails the rows are
         # active with no pair, and the next write that conflicts flags them again.
         await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
-    if expected_sha256 is not None:
-        # A bulk item: the bulk caller reads no per-item count.
-        return ConflictsResolveOutput(
-            resolved=True, decision=input.decision, affected_memory_ids=affected, resolved_at=now
-        )
-    total, open_conflicts = await _counts_after_resolve(conflicts_repo, input)
+    # A bulk decision needs only one count for the whole batch.
+    total, open_conflicts = (
+        (None, None)
+        if expected_sha256 is not None
+        else await _counts_after_resolve(conflicts_repo, input)
+    )
     return ConflictsResolveOutput(
         resolved=True,
         decision=input.decision,
-        affected_memory_ids=affected,
+        affected_memory_ids=[*losing, *kept],
+        affected_versions=affected_versions,
         resolved_at=now,
         total=total,
         open_conflicts=open_conflicts,
-        ignored_args=definition_allow.unused_args(input),
+        ignored_args=definition_allow.unused_args(input) if expected_sha256 is None else [],
     )
 
 
@@ -647,13 +734,17 @@ async def handle_conflicts_bulk_accept(
     results: list[_ConflictBulkResult] = []
     for item in input.items:
         try:
-            result = await _accept_bulk_item(input, item)
+            with review_policy.known():
+                result = await _accept_bulk_item(input, item)
         except Exception as e:  # noqa: BLE001 — one item's failure must not stop the others
             from server.memory.store.pg_memory import AdmissionContendedError
 
             if review_policy.refused(e):
                 # The rule's answer for this item, in its words: no failure of the call.
-                results.append(_bulk_accept_result(item, "failed", review_policy.REVIEW_REQUIRED))
+                results.append(_bulk_accept_result(item, "failed", e.message))
+                continue
+            if isinstance(e, protection.MemoryProtectedError):
+                results.append(_bulk_accept_result(item, "failed", protection.REASON))
                 continue
             degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
             if isinstance(e, AdmissionContendedError):
@@ -672,6 +763,7 @@ async def handle_conflicts_bulk_accept(
         resolved=sum(r.status == "resolved" for r in results),
         stale=sum(r.status == "stale" for r in results),
         failed=sum(r.status == "failed" for r in results),
+        skipped_protected=sum(r.reason == protection.REASON for r in results),
     )
 
 
@@ -735,6 +827,10 @@ async def _resolve_reviewed_pair(
         winner, loser = await _bulk_memory_pair(memory_repo, input, item)
         if not _bulk_pair_is_current(winner, loser, item):
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
+        # First: it counts a person's pin, which the test after it refuses too.
+        leaves = await protection_gate.skipper(input.org, input.namespace, "retire")
+        if leaves(winner) or leaves(loser):
+            return _bulk_accept_result(item, "failed", protection.REASON)
         if _bulk_pair_is_protected(winner, loser):
             return _bulk_accept_result(item, "failed", "A memory is protected from bulk acceptance")
         # The resolver's own order and standing checks: a pair it would not retire is a

@@ -123,3 +123,32 @@ def test_a_route_bounds_its_grant_issuer() -> None:
     for issuer in ("", "i" * 256, "é"):
         with pytest.raises(ValueError, match="invalid source worker route"):
             replace(route, issuer=issuer)
+
+
+_LIVE = "4" * 64
+
+
+@pytest.mark.asyncio
+async def test_a_live_profile_runs_live_operations_and_serves_no_source() -> None:
+    """Fails when a live profile could back a document source, be listed as one, or
+    take an account's enrollment, or when another profile could run live operations."""
+    route = replace(
+        _route(),
+        profiles=(
+            WorkerProfile("org", _PROFILE, frozenset({"live"})),
+            WorkerProfile("org", _LIVE, frozenset({"live"}), live_ops=True),
+        ),
+        enrollment_verifier=Ed25519PrivateKey.generate().public_key(),
+    )
+    async with open_worker_routes((route,)) as routes:
+        worker = route.worker_id
+        assert routes.live_ops_permits(worker, "org", _LIVE)
+        assert not routes.live_ops_permits(worker, "org", _PROFILE)
+        assert not routes.live_ops_permits(worker, "other", _LIVE)
+        assert not routes.live_ops_permits(uuid4(), "org", _LIVE)
+        assert not routes.permits(worker, "org", _LIVE, "live", False)
+        assert routes.permits(worker, "org", _PROFILE, "live", False)
+        items, more = routes.provisioned_page("org", after=None, limit=10)
+        assert [profile.digest for _, profile, _ in items] == [_PROFILE] and not more
+        assert routes.enrollment_route(worker, "org", "docs", _LIVE, 17) is None
+        assert routes.enrollment_route(worker, "org", "docs", _PROFILE, 17) is not None

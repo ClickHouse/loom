@@ -23,6 +23,7 @@ MENTION = re.compile(rf"`{COLUMN}`")
 PATHS = [
     *sorted((ROOT / "server" / "core" / "vectors").rglob("*.py")),
     ROOT / "server" / "knowledge" / "store" / "vector_index.py",
+    ROOT / "server" / "knowledge" / "store" / "vector_copy.py",
     ROOT / "server" / "memory" / "store" / "vector_index.py",
 ]
 

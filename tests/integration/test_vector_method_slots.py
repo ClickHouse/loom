@@ -1,9 +1,9 @@
 """Vector method slots this build reads but does not write, on a real ClickHouse (and
 Postgres under the Postgres authority) and through the server: the status reports the
 default method of every vector class; a namespace with no `method` row is scanned
-although the documents default is `hnsw`; a method a newer build may store (`ivf`, a
-slot of another class, a word no build knows) is searched by the exact scan; and a
-`brute_force` set over such a row writes `brute_force`.
+although the documents default is `hnsw`; a method a newer build may store (`ivf` of a
+class other than documents, a slot of another class, a word no build knows) is searched
+by the exact scan; and a `brute_force` set over such a row writes the class's scan.
 
 A defect these fail on: a status that drops a class or its default, or names a table
 read exactly that the deployment holds coded (or the reverse); a search that reads a
@@ -52,6 +52,12 @@ def _documents() -> list[dict[str, str]]:
         for s in SUBJECTS
         for p in PLACES
     ]
+
+
+def _scope(status: dict[str, Any], cls: str, scope: str = "") -> dict[str, Any]:
+    """One scope of a status answer; {} when its class lists none of that id."""
+    (block,) = [c for c in status["classes"] if c["vector_class"] == cls]
+    return next((s for s in block["scopes"] if s["scope"] == scope), {})
 
 
 def _ranked(answer: dict[str, Any]) -> list[tuple[float, str, int]]:
@@ -119,19 +125,20 @@ async def test_a_fresh_deployment_reports_a_default_for_every_class(
 ) -> None:
     ns = _Namespace(http, "vm-defaults", mint_test_token)
     status = await ns.op("knowledge.vector_search_status")
-    assert status["method"] == "brute_force"
     exact = await _exact_tables()
-    assert status["class_defaults"] == [
-        {
-            "vector_class": cls,
-            "method": "hnsw" if cls == "documents" else "codes_first",
-            "exact_tables": [] if cls == "documents" else exact[cls],
-        }
+    assert [(c["vector_class"], c["default"], c["exact_tables"]) for c in status["classes"]] == [
+        (
+            cls,
+            "hnsw" if cls == "documents" else "codes_first",
+            [] if cls == "documents" else exact[cls],
+        )
         for cls in classes.VECTOR_CLASSES
     ]
+    # An empty namespace holds no vectors and no state row: no class lists a scope.
+    assert [c["scopes"] for c in status["classes"]] == [[]] * len(classes.VECTOR_CLASSES)
     # Neither table has a codec on any deployment.
     assert "code_chunks_prefix" in exact["code"]
-    assert {"events", "query_nodes"} <= set(exact["other"])
+    assert "query_nodes" in exact["other"]
 
     # The documents default is reported, and no search reads it: a namespace whose
     # method no row sets is scanned.
@@ -142,7 +149,7 @@ async def test_a_fresh_deployment_reports_a_default_for_every_class(
 
 @pytest.mark.parametrize(
     ("cls", "scope", "method"),
-    [("documents", "", "ivf"), ("code", "repo@main", "ivf"), ("documents", "", "graph9")],
+    [("code", "repo@main", "ivf"), ("documents", "", "graph9")],
 )
 async def test_a_method_this_build_does_not_serve_reads_as_the_exact_scan(
     http: httpx.AsyncClient,
@@ -160,7 +167,8 @@ async def test_a_method_this_build_does_not_serve_reads_as_the_exact_scan(
         exact = await ns.search(query, brute_force=True)
         assert _ranked(served) == _ranked(exact) and len(_ranked(served)) == 5, query
     status = await ns.op("knowledge.vector_search_status")
-    assert (status["method"], status["serving"]) == ("brute_force", False), status
+    for held in (_scope(status, "documents"), _scope(status, cls, scope)):
+        assert held["serving"] in ("exact", "codes_first"), status
     if cls == "documents":  # the row the searches read, as written
         assert await _methods(ns.org) == [method]
 
@@ -172,7 +180,10 @@ async def test_brute_force_set_replaces_a_stored_unknown_method(
     ns = _Namespace(http, "vm-replace", mint_test_token)
     await _write(ns.org, "documents", "", method)
     replaced = await ns.op("knowledge.vector_search_set", method="brute_force")
-    assert (replaced["changed"], replaced["method"]) == (True, "brute_force"), replaced
-    assert await _methods(ns.org) == [vi.BRUTE_FORCE]
+    (applied,) = replaced["applied"]
+    assert replaced["changed"] is True and applied["requested"] == "brute_force", replaced
+    assert applied["served"] in ("exact", "codes_first"), replaced
+    assert _scope(replaced, "documents")["configured"] == applied["served"], replaced
+    assert await _methods(ns.org) == [applied["served"]]
     again = await ns.op("knowledge.vector_search_set", method="brute_force")
     assert again["changed"] is False, again

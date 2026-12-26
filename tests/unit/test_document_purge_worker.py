@@ -4,11 +4,17 @@ repair of an address still live, and the delete of finished records."""
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
+from server.core import governance_journal, pg
 from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.knowledge.app import document_removals
+from server.knowledge.domain.removals import Removal
+from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.workers import document_purge as worker
 from server.settings import settings
 from server.workers.registry import pass_deadline_seconds, worker_spec
@@ -173,6 +179,47 @@ async def test_a_pass_cut_past_a_failing_batch_runs_again_soon(
     assert ran.after[0] == "o15" and ran.wait == 30
 
 
+def _journal(
+    monkeypatch: pytest.MonkeyPatch, removals: FakeRemovals, purge: FakePurge
+) -> list[tuple[str, str]]:
+    """The pass's purges and record writes in order, as (step, org). Called before
+    `install`, which binds the fakes."""
+    events: list[tuple[str, str]] = []
+    purge_documents, set_state = purge.purge_documents, removals.set_state
+
+    async def purged(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
+        events.append(("purge", org))
+        return await purge_documents(org, ns, uris, **kw)
+
+    async def written(
+        org: str, ns: str, records: Sequence[Removal], state: str, **kw: Any
+    ) -> list[Removal]:
+        events.append((state, org))
+        return await set_state(org, ns, records, state, **kw)
+
+    monkeypatch.setattr(purge, "purge_documents", purged)
+    monkeypatch.setattr(removals, "set_state", written)
+    return events
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_each_batch_is_recorded_before_the_next_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: FakeClock,
+    removals: FakeRemovals,
+    purge: FakePurge,
+    postgres: bool,
+) -> None:
+    """Under either authority, so a pass cut between two batches has written the records
+    of the first."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    removals.add_removed("acme", "team", _uris("a", 1500), clock.now())
+    events = _journal(monkeypatch, removals, purge)
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    await run()
+    assert events == [("purge", "acme"), ("purged", "acme")] * 2
+
+
 @pytest.mark.parametrize("failing", ["fail_select", "fail_delete"])
 async def test_a_failed_finished_records_sweep_keeps_the_interval_of_a_cut_pass(
     monkeypatch: pytest.MonkeyPatch,
@@ -230,6 +277,46 @@ async def test_the_vector_window_closes_by_the_oldest_removal(
     run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
     await run()
     assert purge.calls[0]["due_by"] == oldest + PURGE_DUE_BY
+
+
+async def test_a_purge_given_its_own_due_time_closes_the_window_by_it(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """Fails when `purge_batch`, which a revocation purge runs too, closes the vector
+    window by the records' age rather than the due time its caller names, or when
+    `record_purged` does not record the batch purged."""
+    removals.add_removed("acme", "team", ["a.md", "b.md"], clock.now() - timedelta(hours=3))
+    install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    due = clock.now() + timedelta(minutes=40)
+    group = [r for _, _, r in removals.records]
+    with governance_journal.not_journalled("knowledge.document_purge"):
+        batch = await document_removals.purge_batch("acme", "team", group, "p", due_by=due)
+        counts = await document_removals.record_purged(batch, "p")
+    assert counts == (2, 0, 0)
+    assert [c["due_by"] for c in purge.calls] == [due]
+    assert removals.states == [("purged", ["a.md", "b.md"])]
+
+
+async def test_a_batch_names_the_erasures_that_wrote_its_records(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """A speaker erasure's records the worker purges before the erasure's own purge runs:
+    the purge names that erasure, whose receipt then counts the keys it deletes, and no
+    other cause's record and no pass id that is not an erasure's."""
+    import dataclasses
+
+    erasure = "0b6a1a4e-6f1c-4a52-9d8e-2f3b6c1d7e90"
+    removals.add_removed("acme", "team", ["a.md", "b.md", "c.md"], clock.now())
+    for i, (cause, pass_id) in enumerate(
+        [("erasure", erasure), ("erasure", "p_0123456789ab"), ("retention", erasure)]
+    ):
+        org, ns, r = removals.records[i]
+        removals.records[i] = (org, ns, dataclasses.replace(r, cause=cause, pass_id=pass_id))
+    install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    group = [r for _, _, r in removals.records]
+    with governance_journal.not_journalled("knowledge.document_purge"):
+        await document_removals.purge_batch("acme", "team", group, "p")
+    assert [c["sagas"] for c in purge.calls] == [[erasure]]
 
 
 async def test_each_address_is_purged_with_its_newest_removal_time(

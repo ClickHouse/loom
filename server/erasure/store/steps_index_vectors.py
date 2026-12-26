@@ -40,6 +40,11 @@ CHUNK_STAGING = "loom.chunk_vectors_staging"
 MEMORY_STAGING = "loom.memory_vectors_staging"
 # The staging table of each index table.
 STAGING_OF = {CHUNK_TABLE: CHUNK_STAGING, MEMORY_TABLE: MEMORY_STAGING}
+# The tables that hold vector copies of a document's chunks, in the order a read of what
+# they store takes them: a build's swap copies its staging rows into the index table and
+# then drops its own, so rows a swap moves between the two reads are where the second
+# finds them.
+CHUNK_COPIES = (CHUNK_STAGING, CHUNK_TABLE)
 
 
 # Every namespace of the org that holds a row of the user.
@@ -148,10 +153,13 @@ async def namespaces_of_user(
 ) -> list[str]:
     """Every namespace of the org whose index in `table`, or its staging table, holds a
     row of the user: the namespaces a user erasure drops. The other rows of their
-    partitions leave too: they are copies of rows the source table still holds."""
+    partitions leave too: they are copies of rows the source table still holds. The
+    staging table is read first: a build's rows move from it into the index table (the
+    swap copies them, then the build drops its own), so a swap and a drop that land
+    between the two reads leave the rows where the second read finds them."""
     client = ch or _default_client()
     found: set[str] = set()
-    for of in (table, STAGING_OF[table]):
+    for of in (STAGING_OF[table], table):
         rows = await client.query_all(_STATEMENTS[of][0], params={"org": org, "uid": user_id})
         found.update(str(row["namespace"]) for row in rows)
     return sorted(found)

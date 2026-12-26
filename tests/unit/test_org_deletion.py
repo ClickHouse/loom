@@ -210,10 +210,52 @@ async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -
     await org_scope.delete_pg_batch(deleted, "acme", registry, None, 100)
     (_, (lock, _), (change, args)) = deleted.sent
     assert lock == pg_code_repos._CHANGE_LOCK
-    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == ("acme",)
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == (["acme"],)
     for conn, batch in ((Conn(0), registry), (Conn(2), org_scope.PG_ORG_BATCHES[0])):
         await org_scope.delete_pg_batch(conn, "acme", batch, None, 100)
         assert len(conn.sent) == 1, batch.table
+
+
+async def test_the_key_batches_mark_the_org_and_count_the_key_tables_deletes() -> None:
+    """The content keys' batch marks the org, as every transaction that deletes keys does;
+    the retirement row's batch, whose delete deletes the org's wraps, and the answer keys'
+    batch count a delete on their table of keys, so the `key_tables_rewrite` worker drops
+    the org's rows from those tables' files. A batch that deleted nothing does neither."""
+    from server.core import content_keys
+    from server.erasure.store import key_tables
+
+    class Conn:
+        def __init__(self, n: int) -> None:
+            self.n = n
+            self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            self.sent.append((sql, args))
+            return {"n": self.n, "left_s": None, "last": None}
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            self.sent.append((sql, args))
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            self.sent.append((sql, args))
+            return 1
+
+    batches = {b.table: b for b in org_scope.PG_ORG_BATCHES}
+    order = list(batches)
+    assert order.index("loom.content_keys") < order.index("loom.content_key_retirements")
+    assert order.index("loom.content_key_retirements") < order.index(key_tables.WRAPS)
+    expected = {
+        "loom.content_keys": (content_keys._MARK, ("acme", [])),
+        key_tables.WRAPS: (key_tables._COUNT_DELETE, (key_tables.WRAPS,)),
+        key_tables.ANSWER_KEYS: (key_tables._COUNT_DELETE, (key_tables.ANSWER_KEYS,)),
+        "loom.content_key_retirements": (key_tables._COUNT_DELETE, (key_tables.WRAPS,)),
+    }
+    for name, sent in expected.items():
+        deleted, none = Conn(2), Conn(0)
+        await org_scope.delete_pg_batch(deleted, "acme", batches[name], None, 100)
+        await org_scope.delete_pg_batch(none, "acme", batches[name], None, 100)
+        assert deleted.sent[1:] == ([sent] if sent else []), name
+        assert len(none.sent) == 1, name
 
 
 def test_the_batch_moves_audit_rows_by_the_deliveries_audit_bit() -> None:
@@ -575,6 +617,7 @@ def job(local: _Reads, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Store
     monkeypatch.setattr(org_scope, "object_residue", _no_objects)
     monkeypatch.setattr(org_scope, "delete_objects", _none)
     monkeypatch.setattr(org_delete, "drop_instance_transfers", _none)
+    monkeypatch.setattr(org_delete, "delete_check_cursors_by_org", _none)
     monkeypatch.setattr(org_delete.backends, "all_backends", lambda: [])
 
     async def _mark(org: str) -> dict[str, Any]:
@@ -884,7 +927,11 @@ async def test_an_org_the_pre_copy_may_still_hold_is_not_closed_and_ends_stuck(
     else:
         doing = "removing org 'acme' from" if step == "delete" else "counting org 'acme' in"
         why = f"{doing} the pre-copy failed: LOOM_PG_DSN does not"
-        fix = "fix what keeps this worker from the `loom authority migrate` pre-copy first (most often LOOM_PG_DSN unset"
+        fix = (
+            "fix what keeps this worker from the `loom authority migrate` pre-copy first "
+            "(most often LOOM_PG_DSN unset or naming another Postgres, or an unfinished "
+            "`--abort`), then `loom org erase` runs it again"
+        )
     assert why in caplog.text
     assert f"is stuck after 3 rounds (RuntimeError); {fix}" in caplog.text
     assert store.closed == []

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import string
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
+from server.core.ascii_case import ascii_lower
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
@@ -103,14 +103,6 @@ async def active_spelled_on(
     folded = sorted({ascii_lower(spelling) for spelling in spellings})
     rows = await conn.fetch(_ACTIVE_SPELLED, org, namespace, source_id, folded)
     return {row["subject"]: _row_link(row) for row in rows}
-
-
-def ascii_lower(text: str) -> str:
-    """`text` with its ASCII capitals in lower case and every other letter unchanged."""
-    return text.translate(_ASCII_LOWER)
-
-
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 def _link(row: Record | None) -> Link | None:

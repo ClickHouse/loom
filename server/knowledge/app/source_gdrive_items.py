@@ -15,13 +15,31 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.clients import gdrive
-from server.clients._checked_access import Credential
+from server.clients._checked_access import CheckedAccess, Credential
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
     MAX_WALK_FOLDERS,
+    KnowledgeSource,
+    include_media_prefixes,
     include_mime_types,
+    reads_mime,
     unread_file_note,
 )
+
+
+async def drive_token(src: KnowledgeSource, *, deadline: float) -> Credential | None:
+    """The source's Drive credential, checked out by `deadline`: a connected account's
+    checkout as it is, else a token for its shared service account; None when the stored
+    credential no longer opens. ValidationError (the credential mode is unavailable) and
+    TimeoutError (the checkout did not answer by `deadline`) as
+    `source_ops.credential_for` raises them, and the token exchange's VendorError."""
+    credential = await source_ops.credential_for(src, deadline=deadline)
+    if not credential:
+        return None
+    if isinstance(credential, CheckedAccess):
+        return credential
+    return await gdrive.access_token(gdrive.parse_service_account(credential))
 
 
 @dataclass
@@ -42,15 +60,17 @@ class Listing:
     folders: set[str] = field(default_factory=set)
     drives: set[str] = field(default_factory=set)
     file_ids: set[str] = field(default_factory=set)
-    # Each filter with the file types it reads: `include` narrowed to its `kinds`.
-    filters: list[tuple[dict[str, Any], list[str]]] = field(default_factory=list)
+    # Each filter with the file types it reads: `include` narrowed to its `kinds`, the
+    # exact types and the media-type prefixes of its media kinds.
+    filters: list[tuple[dict[str, Any], list[str], list[str]]] = field(default_factory=list)
     mime_types: list[str] = field(default_factory=list)
+    prefixes: list[str] = field(default_factory=list)
 
     def reads_kind(self, state: dict[str, Any]) -> bool:
         """Whether `include` names the file's kind; a file whose kind the store did not
         say counts as read."""
         mime = state.get("mimeType")
-        return not mime or mime in self.mime_types
+        return not mime or reads_mime(str(mime), self.mime_types, self.prefixes)
 
     def reaches(self, file_id: str, state: dict[str, Any]) -> bool:
         """Whether a file, as `gdrive.file_state` reads it, is still one an item
@@ -64,11 +84,15 @@ class Listing:
         parents = {str(p) for p in state.get("parents") or []}
         if parents & self.folders:
             return True
-        return any(_matches(f, mime_types, state) for f, mime_types in self.filters)
+        return any(
+            _matches(f, mime_types, prefixes, state) for f, mime_types, prefixes in self.filters
+        )
 
 
-def _matches(item: dict[str, Any], mime_types: list[str], state: dict[str, Any]) -> bool:
-    if str(state.get("mimeType") or "") not in mime_types:
+def _matches(
+    item: dict[str, Any], mime_types: list[str], prefixes: list[str], state: dict[str, Any]
+) -> bool:
+    if not reads_mime(str(state.get("mimeType") or ""), mime_types, prefixes):
         return False
     name = str(state.get("name") or "").lower()
     if "name_contains" in item and item["name_contains"].lower() not in name:
@@ -150,7 +174,7 @@ async def list_items(
     not whole."""
     if limit is not None and (type(limit) is not int or limit <= 0):
         raise ValueError("listing file bound refused")
-    out = Listing(mime_types=include_mime_types(include))
+    out = Listing(mime_types=include_mime_types(include), prefixes=include_media_prefixes(include))
     files: dict[str, dict[str, Any]] = {}
 
     def add(found: list[dict[str, Any]], whole: bool = True) -> None:
@@ -174,6 +198,7 @@ async def list_items(
         token,
         sorted(out.folders),
         out.mime_types,
+        prefixes=out.prefixes,
         modified_after=modified_after,
         fields=fields,
         pace_s=pace_s,
@@ -190,7 +215,7 @@ async def list_items(
             try:
                 found, whole = await gdrive.list_query(
                     token,
-                    gdrive.drive_query(out.mime_types),
+                    gdrive.drive_query(out.mime_types, out.prefixes),
                     drive_id=item["id"],
                     modified_after=modified_after,
                     fields=fields,
@@ -206,10 +231,11 @@ async def list_items(
         elif item["type"] == "filter":
             # Add and update refuse a filter whose kinds share none with include.
             mime_types = include_mime_types(include, item.get("kinds"))
-            out.filters.append((item, mime_types))
+            prefixes = include_media_prefixes(include, item.get("kinds"))
+            out.filters.append((item, mime_types, prefixes))
             found, whole = await gdrive.list_query(
                 token,
-                gdrive.filter_query(item, mime_types),
+                gdrive.filter_query(item, mime_types, prefixes),
                 modified_after=modified_after,
                 fields=fields,
                 pace_s=pace_s,
@@ -240,10 +266,10 @@ async def _file_item(
     if meta.get("trashed"):
         out.notes.append(f"item {n}: in the trash")
         return None
-    if meta.get("mimeType") not in out.mime_types:
+    if not reads_mime(str(meta.get("mimeType") or ""), out.mime_types, out.prefixes):
         out.notes.append(f"item {n}: {unread_file_note(str(meta.get('mimeType') or ''))}")
         return None
     return meta
 
 
-__all__ = ["Listing", "list_items", "walk"]
+__all__ = ["Listing", "drive_token", "list_items", "walk"]

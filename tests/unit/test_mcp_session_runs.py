@@ -141,7 +141,7 @@ def test_a_brief_save_that_names_no_run_is_labelled_and_fills_none(ledger: _Ledg
     asyncio.run(_run())
 
 
-def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
+def test_writes_stamp_reads_label_and_the_ledger_and_code_writes_never() -> None:
     ops = OPERATIONS_BY_NAME
     assert mcp_runs.stamps_run(ops["memory.set"])
     assert mcp_runs.stamps_run(ops["memory.update"])
@@ -150,11 +150,24 @@ def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
     for name in ("memory.search", "memory.ask", "memory.get"):
         assert mcp_runs.takes_run(ops[name]), name
         assert not mcp_runs.stamps_run(ops[name]), name
-    # The ledger's own verbs and the code plane are outside the session run.
-    for name in ("run.begin", "run.complete", "run.get"):
+    # The ledger's own verbs are outside the session run, and so is the code plane but for
+    # the reads that write a read receipt, which it labels and never stamps: `run.get` is
+    # one, its `run_id` naming the run it reads.
+    for name in ("run.begin", "run.complete"):
         assert not mcp_runs.takes_run(ops[name]), name
+    assert mcp_runs.takes_run(ops["run.get"]) and not mcp_runs.stamps_run(ops["run.get"])
     code = [o for n, o in ops.items() if n.startswith("code.")]
-    assert code and not any(mcp_runs.takes_run(o) for o in code)
+    assert code and not any(mcp_runs.stamps_run(o) for o in code)
+    assert {o.name for o in code if mcp_runs.takes_run(o)} == {
+        "code.search",
+        "code.symbol",
+        "code.edit_context",
+        "code.trace",
+        "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
+    }
     # A question is asked on the run the call names or claims, never the session's.
     assert not mcp_runs.takes_run(ops["question.ask"])
 
@@ -340,7 +353,7 @@ def test_a_call_with_no_session_carries_no_label(ledger: _Ledger) -> None:
 
 def test_an_assistant_call_carries_no_session_label() -> None:
     """An assistant call opens no session run: its reads are filed under its answer."""
-    from server.transport.assistant_call import set_answer_run, set_assistant_call
+    from server.observability.assistant_call import set_answer_run, set_assistant_call
 
     async def _run() -> tuple[str, str]:
         set_assistant_call(True)
@@ -1190,7 +1203,8 @@ class _Session:
             @read_receipts.records_receipts()
             async def handler(input: Any, base: Any = base) -> Any:
                 read_receipts.note_document("n", "doc://a", revision=3)
-                return base.output_model.model_construct()
+                # A document answer's serializer reads `found`, which has no default.
+                return base.output_model.model_construct(found=True)
 
             op = dataclasses.replace(base, handler=handler)
             monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
@@ -1352,8 +1366,9 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     a user field, and the call has no caller there. Where the token's scope is not
     `own_session`, the gate serves the call on an op that takes the session's run, has
     no such field and may be called by a token narrowed below the namespace: on each of
-    these five the caller is the pin. `knowledge.search` is one: every listing that
-    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run."""
+    these seven the caller is the pin. `knowledge.search` is one: every listing that
+    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run.
+    `memory.suggest_change` is another: a memory outside the pin's scope reads as missing."""
     from server.identity.domain.read_scope import honours_read_scope
 
     reached = {
@@ -1365,9 +1380,11 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     }
     assert reached == {
         "knowledge.get",
+        "knowledge.grep",
         "knowledge.list",
         "knowledge.search",
         "memory.get_by_id",
+        "memory.suggest_change",
         "search.query",
     }
     pinned = _token(read_scope="own_user", read_user_id="erin")

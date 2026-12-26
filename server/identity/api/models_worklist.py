@@ -12,15 +12,17 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_anchors import OpenDraftOut
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplaced
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.record_kinds import Kind
-from server.memory.domain.worklist import STALE_SECTION
+from server.memory.domain.worklist import ENTITY_SUGGESTION, STALE_SECTION
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class NamespaceWorklistInput(ReplyChars, AudienceInput):
+class NamespaceWorklistInput(ReplyResume, PerItemInput, AudienceInput):
     """List what waits for a person's decision in one namespace, by kind.
 
     An item names one memory row and carries no memory value; an entry names one waiting
@@ -57,7 +59,9 @@ class WorklistKind(BaseModel):
     # True when the kind holds more than `limit`, or, on an assistant connection, when rows
     # of it were dropped to fit the tool result bound.
     truncated: bool
-    # Why a row of this kind waits.
+    # Why a row of this kind waits. On an assistant connection, an answer that lists rows
+    # leaves this field, the three after it and each null field out of every kind it lists
+    # no row of.
     reason: str
     # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
@@ -66,13 +70,17 @@ class WorklistKind(BaseModel):
     listing_role: str = "viewer"
     # True when the kind's read stopped at a scan cap: `total` is a floor.
     capped: bool = False
-    # Under `upstream_changed`, the changed upstream keys with an open note, a floor when
+    # Under `upstream_changed`, the changed upstream keys with an open note; under
+    # `names_replaced`, the replaced decisions its memories are listed under. A floor when
     # `capped`; None under every other kind.
     groups_total: int | None = None
     # Under `conflict`, the open conflicts, what a person decides: two conflicted rows that
     # name each other are one, and a conflicted row that none names back is one on its own.
     # None under every other kind.
     open_conflicts: int | None = None
+    # Under `entity_suggestion`, the open suggestions across its entity kinds, whose number
+    # is `total`; None under every other kind.
+    open_total: int | None = None
     # Under `link_suggestion`, why no new suggestions are being made: `off` (switched off,
     # or no model call can be made) or `cost_cap` (the suggestions' cost limit is reached:
     # their share of the namespace's daily cost cap, the cap's last share spent by other
@@ -148,13 +156,15 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
 
 
 class WorklistEntry(BaseModel):
-    """One waiting thing that is not a memory row. It carries no count and no value or
-    text of the thing it names."""
+    """One waiting thing that is not a memory row. It carries no value or text of the
+    thing it names, and no count but an entity kind's open suggestions."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source) or `ontology` (a
-    # vocabulary term; its key is `<kind>/<name>`).
+    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # vocabulary term; its key is `<kind>/<name>`), `entity_kind` (its key is the kind),
+    # `answer` (an assistant answer; its key is the run id), or `labelled_rows` or
+    # `declared_complete` (its key is the target, its ref the run).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.
@@ -183,8 +193,9 @@ class WorklistEntry(BaseModel):
     # stewards could not be read.
     steward_problem: str | None = ""
     # Under `upstream_changed`, the rest of the row's writer identity: with `target_key`
-    # and `agent` it addresses the row that rests on the change, whose id is `ref`. This
-    # field and the six after it are absent under every other kind.
+    # and `agent` it addresses the row that rests on the change, whose id is `ref`. Under
+    # `names_replaced`, that of the memory: of this field and the six after it, only this one
+    # and `session_id` are set. Under every other kind all seven are absent.
     user_id: str | None = None
     session_id: str | None = None
     # Under `upstream_changed`, the newest change on the edge the entry names: the
@@ -203,11 +214,21 @@ class WorklistEntry(BaseModel):
     # Under `upstream_changed`, the resting row's own state when it is refuted or set
     # aside; absent otherwise.
     dependent_state: Literal["refuted", "set_aside"] | None = None
+    # Under `names_replaced`, what the memory names that a decision was about and the memory
+    # to open: the newest replacement that marks it, as a search hit carries it; absent under
+    # every other kind.
+    replaced: NamesReplaced | None = None
+    # Under `names_replaced`, the memory's source class: over MCP the mark of a memory
+    # copied from outside Loom is fenced as its text is; absent under every other kind.
+    source_class: str | None = None
     # On a `stale_section` entry, to a writer of the namespace: the document's open
     # drafts, each with the sections publishing it clears (leave those to the draft).
     # Null to another reader and when the drafts could not be read; absent under every
     # other kind.
     open_drafts: list[OpenDraftOut] | None = None
+    # Under `entity_suggestion`, the entity kind's open suggestions; absent under every
+    # other kind.
+    open_count: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_other_kinds_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -216,26 +237,30 @@ class WorklistEntry(BaseModel):
         if self.upstream is None:
             for name in _UPSTREAM_FIELDS:
                 data.pop(name, None)
+        if self.upstream is None and self.replaced is None:
+            for name in _IDENTITY_FIELDS:
+                data.pop(name, None)
         for name in _UNLESS_SET:
             if data.get(name) is None:
                 data.pop(name, None)
         if self.kind != STALE_SECTION:
             data.pop("open_drafts", None)
+        if self.kind != ENTITY_SUGGESTION:
+            data.pop("open_count", None)
         return data
 
 
+_IDENTITY_FIELDS = ("user_id", "session_id")
 _UPSTREAM_FIELDS = (
-    "user_id",
-    "session_id",
     "upstream",
     "upstream_changed_rows",
     "upstream_dependents_flagged",
     "dependent_kind",
     "dependent_state",
 )
-# Upstream fields absent from an entry when unset, so a row of no kind answers the JSON a
-# server without them answers.
-_UNLESS_SET = ("dependent_kind", "dependent_state")
+# Fields absent from an entry when unset, so a row without them answers the JSON a server
+# that does not know them answers.
+_UNLESS_SET = ("dependent_kind", "dependent_state", "replaced", "source_class")
 
 
 class WorklistNotListed(BaseModel):
@@ -268,7 +293,8 @@ class NamespaceWorklistOutput(AudienceEcho):
     # `upstream_changed` the entries are spread across the upstream keys: the keys by
     # their newest change, newest first, then by key, one entry of each key, then a
     # second each, until the limit; one key's entries together, by the upstream version
-    # their row stood behind, then by key.
+    # their row stood behind, then by key. Under `names_replaced` the entries of one decision
+    # stand together, the newest replacement first, then by key.
     entries: list[WorklistEntry] = Field(default_factory=list)
     # The kinds that were not read for the caller, in the fixed order, each with its
     # cause.

@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a `recording` source by scope (`RECORDING_SCOPE_MIGRATION` in
+-- server/knowledge/domain/recording_scope.py). knowledge.source.add and
+-- knowledge.source.update write a `recording` source that is not a plain id list only once
+-- every live process runs this version (`machines.fleet_at`): an older build would read
+-- such a source as an id list.

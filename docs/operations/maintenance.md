@@ -51,16 +51,25 @@ before ClickHouse applies it; watch `system.mutations`.
   ([session commands](../reference/cli.md)). It re-embeds one namespace's memories from
   their stored values: those with no vector of the configured model (another model's, or
   a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
-  one with `force:=true`. Each call reads up to `limit` memories, newest first; pass its
-  `next_cursor` back as `cursor` until it comes back null. A memory whose text the model
-  does not take (too long by Loom's own count, or refused by the provider with a 400,
-  403, 413 or 422) is left as it was and counted in `left_out`, and the walk goes on past
-  it. Any other failure, or a provider that refuses a short probe word too, fails the
-  call: run it again with the same `cursor` once the cause is fixed. A page that would
-  outlast the call's [write deadline](../architecture/failure-and-recovery.md#the-write-deadline)
-  ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
-  there. One that neither embedded nor left out a memory by then, or that would start with a
-  minute or less left, fails with 504: run it again, with a smaller `limit` if it fails again.
+  one with `force:=true`, newest first; then, in key order, the memories and shared copies
+  whose vector of that model embeds an excerpt that holds a non-ASCII character as its
+  JSON escape (`\u00e9` where a write cuts `é`). It writes search documents only, never a
+  memory version. Each call reads up to `limit` rows, and in the second part the excerpts
+  of up to 50,000 vectors in key order, so a page can come back short or empty before the
+  walk ends; pass its `next_cursor` back as `cursor` until it comes back null. A memory
+  whose text the model does not take (too long by Loom's own count, or refused by the
+  provider with a 400, 403, 413 or 422) is left as it was and counted in `left_out`, and
+  the walk goes on past it. Any other failure, or a provider that refuses a short probe
+  word too, fails the call: run it again with the same `cursor` once the cause is fixed. A
+  page that would outlast the call's
+  [write deadline](../architecture/failure-and-recovery.md#the-write-deadline) ends early,
+  at the last memory it embedded or left out, and its `next_cursor` goes on from there.
+  One that neither embedded nor left out a memory by then, or that would start with a
+  minute or less left, fails with 504: run it again, with a smaller `limit` if it fails
+  again. To check one memory after `loom reembed` or `memory.reindex`, read it with
+  `loom call memory.get --org <org> --namespace <ns> memory_key=<key> include_embedding_models:=true`:
+  `embedding_models` lists the models holding a vector of its current text, and vector
+  search finds it only when the configured model is among them.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded
@@ -117,10 +126,34 @@ before ClickHouse applies it; watch `system.mutations`.
   `set_from_messages` transcripts through a running server's current extractor into
   another namespace (`--token` is a writer token for `DST`, else `$LOOM_API_KEY`, else
   `~/.loom/token`). The source is only read, so you can compare the two namespaces before
-  switching readers. `--dry-run` lists the sessions; `--limit-sessions N` replays a
-  sample. After its report it prints, on standard error, one line for each distinct list
-  of fields the server did not apply and one for each part an answer could not read, with
-  the number of calls that carried it:
+  switching readers. A session is the turns one agent and user wrote under one session id.
+  Each turn replays with the class it was stored with
+  ([provenance](../features/provenance.md)): turns stored `derived`, `external` or
+  `imported` replay declaring it, and turns stored `extracted` declare nothing. Turns an
+  older build stored with no class are judged by the request that sent them: the stored
+  turns keep no id of it, but the evidence write stamps all of a request's turns with
+  the second it wrote them. Such a request declares the strictest class of the facts
+  linked to any of its turns in its own session, nothing when those facts are
+  `extracted`, and `imported` when no fact is linked to any of them or the links cannot
+  be read. A second whose turns repeat an index, or hold a turn with no index, may hold
+  two requests, so each of its turns is judged alone. A session replays as parts sent one
+  after another in the order of each part's earliest turn: one part per stored class,
+  and one per run of consecutive requests or turns stored with no class that declare one
+  class. Each part is cut into 400-turn requests that carry the part's earliest day, and
+  none when the session's turns carry only the ingest minute. The server takes a
+  declared class only with `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` on, and
+  `imported` only into a namespace that records conversations (`conversation.set_logging`
+  turns recording on); otherwise it refuses that request, the report names it, and the
+  session's other requests are still sent. The report counts the failed calls and the
+  sessions they belong to, the sessions that declare each class, those holding turns
+  stored with no class, and the turns that declare `imported` because no fact was found
+  linked to them; the command exits 1 when every session failed. Its lines name a
+  session by its id, agent and user. `--dry-run` lists each call with its session, its
+  number of messages, its date and the class it stores (`extracted` for a call that
+  declares none); `--limit-sessions N` replays the first N sessions whole. After its
+  report it prints, on standard error, one line for each distinct list of fields the
+  server did not apply and one for each part an answer could not read, with the number
+  of calls that carried it:
   `not applied by the server: <field>, ... (in <n> calls)` or
   `degraded: <entry> (in <n> calls)`.
 - **`loom recalibrate`** re-probes the embedder and recomputes the adaptive similarity
@@ -165,7 +198,8 @@ shows the items (`item` holds a key or field name, never used as a metric label)
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
 `chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered) and `conflict.deferred`.
+write answered), `set.verdict` (a new key's step after its answer that failed,
+`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -205,16 +239,33 @@ WHERE status != 'completed' ORDER BY requested_at DESC LIMIT 20;
 ```
 
 `loom erasure-re-verify --org ORG` prints each failed saga's last reason and a fresh
-census of its scope, read-only (`--id` for one saga). `--resume` re-runs failed sagas
-from their checkpoint, past the recovery worker's attempts budget; a step that owns a
-table the last census found rows in runs again even if the checkpoint lists it as done.
+census of its scope, read-only (`--id` for one saga). A user saga's census needs the
+user's directory and, when the user has a verified email, the entity hash key; a user
+saga whose directory or key cannot be read is reported and skipped, and the run exits 1.
+A speaker saga's census plans the person's entity rows, with the key when its scope
+holds an email. A speaker saga whose census fails is reported as `census failed (...)`
+and skipped, and the run exits 1: the entity hash key or its lease is unavailable, or the
+person's entity rows pass a bound of the plan, as in `the person's entity records exceed
+10000; nothing was erased` ([the bounds](../architecture/entity-identity.md#erasure)).
+`--resume` re-runs failed sagas from their checkpoint, past the recovery worker's
+attempts budget; a step that owns a table the last census found rows in runs again even
+if the checkpoint lists it as done, and so do a user erasure's rewrite of the user's name
+on other writers' documents (`document_people.scrub`) and the record of the documents the
+steps skipped under a legal hold (`erasure_hold_waits.record`).
+Under the Postgres authority a run again of an abandoned saga also runs each Postgres
+step the erasure's Postgres ledger row does not record, and `idempotency.delete`, a user
+erasure's `namespaces.forget_optout_adder` and a namespace erasure's
+`label_reached.erase`, which mark nothing.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
 census ran at or after that time instead of the failed ones (UTC unless the timestamp
 names an offset): after a rollout, the erasures the previous build ran, and any erasure
-whose census a read receipt landed after. For those it counts, and with `--resume`
-deletes, three things in the saga's scope: the orphan row links (rows of
+whose census a read receipt landed after. The command selects an erasure by the time of
+its census, which precedes its completion. To reach the erasures completed since a
+moment, pass a time well before it: an earlier time only re-verifies more erasures,
+oldest first. For those it counts, and with `--resume`
+deletes, these in the saga's scope: the orphan row links (rows of
 `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
 row and no row written since the saga's census), the read receipts that landed after the
 census: a namespace's stamped before the second its census finished in, a user's stamped
@@ -226,19 +277,43 @@ namespace's rows, or the rows of the copies promoted from a user's memories. The
 receipts leave through the saga's `read_receipts.delete` step and the history rows
 through its `shared_versions.delete` step, each bounded to that time; no other step
 runs again, so data written after the erasure stays, even once `memory.delete` has
-tombstoned it. A user saga's receipt count reads every receipt of
-the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
-`--resume`, when it finds rows, the step's delete and a recount read them again:
-`--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
-and skipped, and the run exits 1. With `--completed-since`, a count that exceeds its
-deadline, or a delete still running after `LOOM_ERASURE_MUTATION_WAIT_S`
-(`MutationStillRunning`), ends the run with that error at that saga: sagas are taken
-oldest request first, and those after it are not checked. Run the command again: it
-finds a receipt delete that is still running and waits for it. When a user saga's
-receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the command. `--org`
-and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. If a saga
-cannot be recovered, issue the same `erasure.request` again; the operation is
-idempotent.
+tombstoned it. For a user saga it also counts the documents of other writers that name
+the user as their publisher, protector or hidden-passage reviewer with a name set before
+the census: ClickHouse's versions, but those of the held documents its rewrite with
+`--resume` leaves out, and, under the Postgres authority, the heads and owed rows, but
+those of a held document the erasure waits on or that ClickHouse still names the user
+on. A held document both stores name the user on keeps the name in both while its hold
+is in force; where the erasure holds no `waiting` row for it, the same command run with
+`--resume` after the hold is released counts the document in both stores and rewrites
+it. With `--resume` it rewrites them to `<erased>` under the saga's
+`document_people.scrub`, the heads and owed rows first, when either store counts one.
+Both rewrites run beside one read of the user's held documents, made after the count and
+before the first rewrite, so a held document both stores name the user on at that read
+keeps the name in both, and the count of what is left leaves out the held documents that
+read's filter keeps.
+The line's `rewrote` adds ClickHouse's versions and the values rewritten in Postgres,
+one per person column of a head or owed row, so it can be larger than the count.
+For a saga whose copy step was run by a build that did not re-centre the clusters
+(`chunk_ivf.delete` in its `steps_completed`, where this build's step is
+`chunk_ivf.recentre`), it also counts the clustered document copies of the scope (of
+every namespace of the org, for a user) whose centroids were all last trained, or
+re-centred whole, before the census, and those that still hold a copy row of the scope
+written before it: such an erasure may have left them computed from erased vectors.
+With `--resume` each is re-centred from the rows left, one namespace at a time under
+its clusters lease and beside the documents a legal hold covers, and those rows are deleted
+([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+A user saga's receipt count reads every receipt of the org under the DDL deadline
+(`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when it finds rows, the
+step's delete and a recount read them again: `--org` and `--id` narrow a run. A user
+saga whose directory cannot be read is reported and skipped, and the run exits 1. With
+`--completed-since`, a count that exceeds its deadline, or a delete still running after
+`LOOM_ERASURE_MUTATION_WAIT_S` (`MutationStillRunning`), ends the run with that error at
+that saga: sagas are taken oldest request first, and those after it are not checked. Run
+the command again: it finds a receipt delete that is still running and waits for it.
+When a user saga's receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the
+command. `--org` and `--id`, with ids read from `loom.erasure_requests`, reach the other
+sagas. If a saga cannot be recovered, issue the same `erasure.request` again; the
+operation is idempotent.
 
 While a [`loom authority migrate`](../architecture/authority-migration.md) pre-copy exists,
 `--completed-since` with `--resume` also takes each completed user saga's namespaces out of
@@ -246,6 +321,30 @@ the pre-copy, as the saga's own copy step does, even when it finds no document n
 user left to rewrite; the next pass copies them again. The step writes to the copy's
 Postgres, so such a run needs `LOOM_PG_DSN`, and without it ends with that error at the
 first completed user saga.
+
+For a completed user saga, `--completed-since` also counts the memories of any writer that
+name the user from before the census as their verifier, the holder of their lock or who
+settled a conflict over them, or as the writer of a version of a memory not their own,
+which an erasure run by a build without `memory_principals.scrub` left, and with
+`--resume` rewrites them to `<erased>` through the saga's `pg_memory_principals.scrub` and
+`memory_principals.scrub` steps, bounded to that time
+([the saga](../features/memory/retention-and-erasure.md#the-saga)). Every user erasure
+such a build completed left them, so after upgrading run it from the oldest completed user
+saga the ledger holds, at most 90 days back. A user erasure older than that is reached
+only by issuing its `erasure.request` again, which starts a new saga: it erases
+everything the user holds then, what they wrote after the first erasure included. The
+command judges whose memory it is when it runs, as the saga did: when another principal
+revised a memory after the erasure left it as the user's own, the memory is that
+principal's, and the user's versions of it are counted and rewritten too. Nothing else
+rewrites them: they keep the user's name until a run after that revision, and only while
+the ledger holds the saga.
+
+The repair reads the user's spellings from the directory when it runs, as the saga's
+census does, and once a user saga has run `personal.retire` the directory ties the user to
+their user id alone. A name on a memory or in a document under another spelling
+the person used, such as the address they signed in with, is then neither counted nor
+rewritten by `--completed-since`. Issue an `erasure.request` with that spelling as its
+`user_id` to reach it: that saga also erases what is filed under the spelling.
 
 `--purge` takes the completed sagas an older build may have tombstoned rather than deleted:
 those whose ledger row says `purge` false, and a single namespace's that completed before
@@ -256,7 +355,9 @@ the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a 
 `--resume` deletes them: what the saga hid. A user's rows are deleted by the user steps as
 they find them, limited to those stamps. A row written since, served or stamped later,
 stays, so a scope used again after its erasure is cleaned too. Postgres needs nothing, as
-its steps always deleted. The orphan links and late read receipts are `--completed-since`'s.
+its steps always deleted, but for a user's name on the heads and owed rows of other
+writers' documents, which `--completed-since` counts and rewrites. The orphan links and
+late read receipts are `--completed-since`'s too.
 The ledger keeps a saga for 90 days, so an erasure older than that is not found.
 
 ### ClickStack erasure index
@@ -328,6 +429,33 @@ no partition key, so its `OPTIMIZE … FINAL` is one merge of the whole table: i
 and needs free disk about the size of the table, and where there is less the server refuses
 it and the command reports the error. Compact it in an announced window. Bulk passes compact
 on their own after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows.
+
+A merge keeps the newest row of every key, so a prefix twin also keeps a tombstone for each
+chunk the index dropped. The ingest pass purges a namespace's twin every
+`LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours; 0 turns it off) once its rows reach
+`LOOM_CODE_TWIN_PURGE_MIN_RATIO` times its live keys: it rewrites each served chunk's row
+older than the interval and deletes every row older than that with a lightweight `DELETE`,
+logged as `purged twin`. Only the ingest worker purges, so with
+`LOOM_CODE_INGEST_ENABLED=false` nothing does. A twin on a self-hosted replicated engine
+(`Replicated*`) is never purged, since its copy could read a replica that has not fetched
+every part: compact it instead. A purge waits while a mutation on the twin queued more than
+an interval ago is not done, since each copy adds the live rows once more and only its own
+delete takes them away. A twin whose engine `system.tables` does not show, which means the
+purge looked in the wrong place, is never purged either. Each of the three is logged as
+`not purged`: the engine at info, a missing engine and the mutation count as warnings. A
+`loom code vector-twin` fill that runs around a purge can lose rows to its delete; run it
+again afterwards, or run it with the purge off. The copy and the delete each end within
+`LOOM_CH_TIMEOUT_DDL_S` (300 s) and halfway through the tail the pass budget leaves before
+the pass's deadline, so the pass has the rest to finish in. A purge can start just before
+the budget's stop, which leaves it about 110 s at the defaults, half the 225 s tail: at
+about 14,000 keys a second, the slowest copy measured, that covers a twin of about 1.5
+million live keys. A larger namespace needs a longer `LOOM_CODE_INGEST_MAX_PASS_SECONDS`,
+with the interval at least as long, and one past about four million keys, what the DDL
+deadline's 300 s covers, a longer `LOOM_CH_TIMEOUT_DDL_S` too. A copy its deadline cuts
+leaves the rows it wrote until a purge finishes, so a namespace whose copy is cut at every
+purge grows its twin by those rows each interval. A failed purge is a pass error naming
+`twin_purge`, retried an interval later ([embeddings and vector
+tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
 
 **Changing a table's sort key, partition key or vector codec** is a rebuild, never an
 `ALTER`: `scripts/ops/table_rebuild.py` and `scripts/ops/vector_codec_rebuild.py` copy
@@ -495,6 +623,37 @@ each consistency check (after the copy or the repair, before the swap, and after
 reads every row of both tables, vectors included, so set the timeout to cover one full
 read of the table.
 
+### Moving `chunks` off the codec
+
+A fresh install creates `chunks.embedding` plain: it holds the vectors of access
+mirrors' and derived shadows' chunks alone, every other document chunk's vector being in
+`chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized codec
+keeps it coded, and a coded column cannot store an empty array: each chunk write keeps a
+placeholder as wide as a vector there, and the `chunk_vector_clear` worker empties
+nothing. Rebuild the column plain in a maintenance window, after the upgrade that
+applied migration 441:
+
+```bash
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --dry-run
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --yes
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --drop-pre-rebuild --yes
+```
+
+The twin declares the column `Array(BFloat16) CODEC(NONE)`, as a fresh install does,
+and keeps the vector of an access mirror's and a derived shadow's chunks; every other
+row is copied with an empty array, its `embedding_dim` kept. The copy runs one partition
+a statement, so the abort file stops it between two. The consistency gate hashes the
+source's vectors as the twin stores them and compares each kept vector bit for bit;
+there is no recall gate, since the twin holds no codes. Besides the preconditions above,
+the run refuses (exit 3) until the migration ledger records `chunk_vectors_in_copy.sql`,
+and while a live server process of any deployment runs an older release or the
+processes cannot be read: an older release reads the chunks' vectors. Keep every server
+stopped for the window. The twin needs free disk for the table without the emptied
+vectors (its other columns, the kept vectors and the arrays' offsets), and the swap
+keeps the old table, every vector included, as `chunks_pre_rebuild` until
+`--drop-pre-rebuild`, so keep erasure stopped until then. Without `--plain`, a rebuild
+of `chunks` exits 2.
+
 ### What the checks after a swap find
 
 The run after the swap fails its postcondition (exit 7) and `--drop-pre-rebuild`
@@ -511,23 +670,27 @@ line's `next` carries the step.
 | After a rollback, a change only the new-layout copy holds, or a mutation on it since its creation                                                                                    | keep both tables and inspect the difference by hand                                                                                                         |
 | The checks could not run: a failed drain or sync, a read past the timeout, or a replica that has not caught up                                                                       | fix the grant, connect directly to one replica, or raise `--statement-timeout-s`, and rerun the action that refused (`--drop-pre-rebuild`, or `--rollback`) |
 
-`--rollback` copies back only the rows the old table lacks: on a table with a version
-column, the versions above the old table's highest, and on `chunks`, which has none, the
-keys the old table lacks. A lightweight `UPDATE` or `DELETE` or an erasure tombstone on
-the live table keeps its key and version, and a version written below the old table's
-highest is never copied back, so `--rollback` would lose such a change. It runs the
-checks above before its exchange and refuses (exit 3), exchanging nothing, on every
-finding whose next step is not `--rollback`. It starts the
-old table's merges again, so an unfinished mutation on the rollback copy applies after
-it, and the `--drop-pre-rebuild` that follows shows the keys it touched as differing at
-one version. An unfinished `ALTER UPDATE` on the new-layout copy after a rollback does
-not show under `FINAL`, which is why a mutation on it counts. A rollback that succeeds
-names the next step in its summary: keep writers and erasure stopped and run
-`--drop-pre-rebuild --yes`, which checks the two tables before it drops the new-layout
-copy. A second `--rollback` refuses (exit 3) and names that step: the live table is no
-longer the new layout.
-A delete in the live table leaves its keys only in the rollback copy, so the first row
-names `--rollback` only while the live table has no mutation since the copy started.
+`--rollback` copies back only the rows the old table may lack: on a table with a version
+column, the versions above the old table's highest, read before its exchange, in each of
+its two passes, and on `chunks`, which has none, the keys the old table lacks. The rows at
+the old table's highest version stay out: the checks before its exchange found no row the
+new table holds that the old one lacks, and a copy of one would land past a mutation
+pending on the old table, which would then leave the copy in place of the row it deletes
+or changes. A lightweight `DELETE` on the live table leaves no row to copy back, a
+lightweight `UPDATE` or an erasure tombstone there at or below that version keeps its key
+and version, and a version written at or below the old table's highest is never copied
+back, so `--rollback` would lose such a change. It runs the checks above before its
+exchange and refuses (exit 3), exchanging nothing, on every finding whose next step is not
+`--rollback`. It starts the old table's merges again, so an unfinished mutation on the
+rollback copy applies after it, and the `--drop-pre-rebuild` that follows shows the keys
+it touched as differing at one version. An unfinished `ALTER UPDATE` on the new-layout
+copy after a rollback does not show under `FINAL`, which is why a mutation on it counts. A
+rollback that succeeds names the next step in its summary: keep writers and erasure
+stopped and run `--drop-pre-rebuild --yes`, which checks the two tables before it drops
+the new-layout copy. A second `--rollback` refuses (exit 3) and names that step: the live
+table is no longer the new layout. A delete in the live table leaves its keys only in the
+rollback copy, so the first row names `--rollback` only while the live table has no
+mutation since the copy started.
 
 To inspect a difference by hand, keep writers and erasure stopped and list each key the
 two tables hold differently, with both sides' version column. `<version>` is the

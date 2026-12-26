@@ -21,17 +21,18 @@ LOOM_INSTANCE_LABEL=local:integration \
 LOOM_BASE_URL=http://localhost:7777 pytest tests/integration -q \
   --ignore=tests/integration/test_mirror_checked_search_http.py \
   --ignore=tests/integration/test_mirror_checked_list_http.py \
+  --ignore=tests/integration/test_per_item_reads.py \
   --ignore=tests/integration/test_cross_principal_leakage.py \
   --ignore=tests/integration/test_read_scope_isolation.py
 ```
 
 The CI job (`.github/workflows/ci.yml`, job `integration`) sets these
 variables. Use it as the reference environment. The signed mirror search and list
-HTTP modules require the authenticated profile and assert that prerequisite. CI runs
-them in its auth-on isolation steps under both storage authorities; the ordinary
-profile above excludes them rather than weakening their permission assertions. The two
-tenant-isolation files run whole against a server with `LOOM_AUTH_REQUIRED=true`, in
-CI's `tenant-isolation` job, once per storage mode.
+HTTP modules and the per-item read module require the authenticated profile and assert
+that prerequisite. CI runs them in its auth-on isolation steps under both storage
+authorities; the ordinary profile above excludes them rather than weakening their
+permission assertions. The two tenant-isolation files run whole against a server with
+`LOOM_AUTH_REQUIRED=true`, in CI's `tenant-isolation` job, once per storage mode.
 
 ## Dependencies
 
@@ -40,6 +41,7 @@ CI's `tenant-isolation` job, once per storage mode.
 | Loom server        | `LOOM_BASE_URL`                                                                             | skipped when unset; failed when set but `/v1/health` is not 200                                          |
 | ClickHouse         | `LOOM_CH_HOST/PORT/USER/PASSWORD/DATABASE/SECURE`; the host must be explicit                | every test that builds a client, calls handlers in-process or runs a ClickHouse-reading `dev/` CLI skips |
 | JWT signing        | `LOOM_JWT_SECRET` in the test process, the same value as the server's                       | minted tokens are rejected (401)                                                                         |
+| Sealing root       | `LOOM_SEALING_SECRET` in the test process, the same value as the server's                   | in-process seals raise; values the server sealed do not open                                             |
 | Real embedder      | server `LOOM_EMBEDDING_MODEL` (read from `/v1/health.fake_embedding`)                       | search-quality tests skip (`require_real_embedder`)                                                      |
 | Real LLM           | server `LOOM_LLM_PROVIDER` (read from `/v1/health.fake_llm`)                                | extraction-dependent tests skip (`require_real_llm`)                                                     |
 | Self-signup        | server `LOOM_SELF_SIGNUP=open`                                                              | signup-based tests skip                                                                                  |

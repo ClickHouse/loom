@@ -21,6 +21,7 @@ vi.mock("../api", async (importOriginal) => ({
   knowledgeIngestStatus: vi.fn(),
   addKnowledge: vi.fn(),
   cancelIngestion: vi.fn(),
+  retryIngestion: vi.fn(),
   listKnowledge: vi.fn(),
   liveRevision: vi.fn(),
   listCollections: vi.fn(),
@@ -51,6 +52,7 @@ import {
   listCollections,
   listKnowledge,
   liveRevision,
+  retryIngestion,
   uploadKnowledgeFile,
 } from "../api";
 import { readSuiteResults } from "../api/suiteResults";
@@ -287,6 +289,100 @@ describe("AddDocumentDialog", () => {
     expect(onAdded).not.toHaveBeenCalled();
   });
 
+  // Fails when a failed job's id is not shown, Copy does not write it, or a writer is
+  // offered a Retry the server refuses them.
+  it("shows a failed job's id with Copy and names the admin to anyone who cannot retry it", async () => {
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue(
+      status("failed", { error_code: "retries_exhausted", error_message: "the extractor failed" }),
+    );
+    const { dialog } = mount();
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    const user = await pick("spec.pdf");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Job job-1");
+    expect(alert).toHaveTextContent("An admin of n can retry it by its id.");
+    expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+    await user.click(within(alert).getByRole("button", { name: "Copy the job id job-1" }));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("job-1"));
+  });
+
+  // Fails when an admin's Retry sends the file again instead of re-running the job by its
+  // id, or does not follow the job to its end.
+  it("lets a namespace admin retry a failed job by its id and follows it again", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "a@example.com", org: "o", roles: ["USER"] },
+      myNamespaces: [
+        {
+          namespace: "n",
+          role: "admin",
+          status: "active",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    vi.mocked(knowledgeIngestStatus)
+      .mockResolvedValueOnce(
+        status("failed", { error_code: "retries_exhausted", error_message: "the extractor failed" }),
+      )
+      .mockResolvedValue(status("ready", { revision: 2 }));
+    vi.mocked(retryIngestion).mockResolvedValue({ found: true, state: "pending", retried: true });
+    const { dialog, onAdded } = mount();
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    const user = await pick("spec.pdf");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "To retry later: loom call knowledge.ingest_retry --namespace n ingestion_id=job-1",
+    );
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(retryIngestion).toHaveBeenCalledWith(identity, "job-1");
+    expect(uploadKnowledgeFile).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith("Added spec.pdf: revision 2", "ok");
+    useStore.setState({ myNamespaces: null });
+  });
+
+  // Fails when a Retry the server refused for good is offered again.
+  it("takes Retry away once the server refuses it for a reason a second try keeps", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "a@example.com", org: "o", roles: ["USER"] },
+      myNamespaces: [
+        {
+          namespace: "n",
+          role: "admin",
+          status: "active",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue(
+      status("failed", { error_code: "retries_exhausted", error_message: "the extractor failed" }),
+    );
+    vi.mocked(retryIngestion).mockRejectedValue(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "the uploaded original is no longer stored; upload the file again with knowledge.ingest",
+        detail: { reason: "original_gone" },
+      }),
+    );
+    const { dialog } = mount();
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    const user = await pick("spec.pdf");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    await user.click(within(await within(dialog).findByRole("alert")).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("The uploaded file has expired:"));
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).toBeNull();
+    useStore.setState({ myNamespaces: null });
+  });
+
   it("a refused document keeps the form and shows the suite and the hash", async () => {
     const sha = "51".repeat(32);
     const message = `'docs/refunds.md' is held by required regression suite 'finance' (revision 3, failed).`;
@@ -339,7 +435,11 @@ describe("AddDocumentDialog", () => {
     // Typing leaves the notice; an administrator of the place is offered the suite's page.
     await user.type(screen.getByLabelText(/^Title/), " policy");
     expect(within(dialog).getByRole("alert")).toHaveTextContent(sha);
-    act(() => useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } }));
+    act(() =>
+      useStore.setState({
+        whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"], namespaces: ["*"], reads_org: true },
+      }),
+    );
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
       "Record passing results for this hash from a runner, under the document's address, then add again.",
     );
@@ -462,7 +562,9 @@ describe("AddDocumentDialog", () => {
     // next act is theirs and offered cases the server refuses, or if a role that is not
     // read yet is taken for an administrator's.
     it("on a collection the collection's own role decides", async () => {
-      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } });
+      useStore.setState({
+        whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"], namespaces: ["*"], reads_org: true },
+      });
       let listed: (page: { collections: CollectionEntry[]; next_cursor: null }) => void = () => {};
       vi.mocked(listCollections).mockReturnValue(new Promise((resolve) => (listed = resolve)));
       const { dialog, notice } = await refusedInCollection();
@@ -500,7 +602,9 @@ describe("AddDocumentDialog", () => {
 
     // Fails if a handed row is taken for an administrator's whatever role it names.
     it("a handed role below administrator is offered nothing", async () => {
-      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } });
+      useStore.setState({
+        whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"], namespaces: ["*"], reads_org: true },
+      });
       vi.mocked(listCollections).mockResolvedValue(FIRST_PAGE);
       const { dialog, notice } = await refusedInCollection(handbook("writer"));
       expect(notice).toHaveTextContent(OTHERS);

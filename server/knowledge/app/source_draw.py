@@ -11,7 +11,9 @@ leg, and the renewal of its hits, draw on the same budget (`key_parts`) at the s
 declared rate in the scope the live broker opens. `knowledge.source.add` draws before the
 source exists, on `adding_scope`, at the rate it declares. Each source draws from its own
 budgets, and the sources of one account connection from the connection's: two sources
-holding copies of one credential have a budget each. A namespace administrator may
+holding copies of one credential have a budget each, except recording sources, which draw
+from their store account and app's, read from the credential at a scope's first draw. A
+namespace administrator may
 declare a source's rate (`declared_of`), which replaces its client's documented rate for
 each method class it covers; every scope on the source's budget carries it, since each
 draw stores the limit it ran at. A class with neither runs at the unknown-limit rate
@@ -24,15 +26,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from functools import partial
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from server.auth.single_user import acting_subject
-from server.clients import slack, upstream_draw
+from server.clients import github_issues, recording, slack, upstream_draw
 from server.core import upstream_budget
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, ValidationError
 from server.core.upstream_budget import Declared
 from server.knowledge.domain import rate_budget
 from server.knowledge.domain.sources import KnowledgeSource, is_assigned
@@ -46,7 +49,12 @@ ANONYMOUS = "anonymous"
 # The method classes each kind's client draws its budget as; a kind not named draws one,
 # `default`.
 METHOD_CLASSES: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
-    {"slack": slack.METHOD_CLASSES}
+    {
+        "github": github_issues.METHOD_CLASSES,
+        "slack": slack.METHOD_CLASSES,
+        # A PromQL live source's runner draws a range query and an instant one apart.
+        "promql": frozenset({"promql.range", "promql.instant"}),
+    }
 )
 _DEFAULT_CLASSES: Final = frozenset({"default"})
 
@@ -86,6 +94,23 @@ def check_rate_budget(kind: str, budget: Mapping[str, Any]) -> None:
         )
 
 
+def cadence_refusal(
+    smallest_s: int, what: str, *, binds: Literal["turns", "rate"] | None = None
+) -> ValidationError:
+    """The refusal of a cadence or bound a source cannot meet: 422 `cadence_unmeetable`,
+    naming the smallest one it meets, `smallest_s` seconds, in `detail.smallest_s`. `what`
+    names the field refused and what keeps it from a smaller one, and the text ends with
+    the value to set. `binds`, when given, says in `detail.binds` what sets that smallest
+    one: the source's rate budget (`rate`) or the sync turns it runs in (`turns`)."""
+    named = {} if binds is None else {"binds": binds}
+    return ValidationError(
+        f"{what}; set at least {smallest_s:,} s",
+        reason="cadence_unmeetable",
+        smallest_s=smallest_s,
+        **named,
+    )
+
+
 def declared_of(
     src: KnowledgeSource, detail: Mapping[str, Any] | None = None
 ) -> dict[str, Declared]:
@@ -98,6 +123,12 @@ def declared_of(
         else src.rate_budget
     )
     return _declared(src.kind, stored or {})
+
+
+def default_rps(src: KnowledgeSource, documented: Declared) -> float:
+    """The requests a second the source's calls of no named class run at: the rate it
+    declares, else `documented`, the store's published one."""
+    return (declared_of(src).get("default") or documented).rps
 
 
 def _declared(kind: str, budget: Mapping[str, Any]) -> dict[str, Declared]:
@@ -116,12 +147,47 @@ def key_parts(src: KnowledgeSource) -> tuple[str, str]:
     """(credential id, upstream) of the budgets `src`'s calls draw from. A source assigned
     to a worker is read through the worker subject's own connection (`connection_id`, the
     subject's id for it), so its subject names the connection too, by its digest: every
-    turn on one worker connection shares one budget, and no subject is stored in clear."""
+    turn on one worker connection shares one budget, and no subject is stored in clear. A
+    recording source holding its own credential draws on its store account and app
+    (`_account`)."""
+    credential = _credential_ref(src)
+    if _on_account(src, credential):
+        credential = _account(src, credential)
+    return credential, src.kind
+
+
+def _credential_ref(src: KnowledgeSource) -> str:
     connection = src.connection_id
     if is_assigned(src):
         connection = f"{upstream_budget.share_key(src.worker_subject)}/{connection}"
-    credential = upstream_draw.credential_ref(connection_id=connection, source_id=src.source_id)
-    return credential, src.kind
+    return upstream_draw.credential_ref(connection_id=connection, source_id=src.source_id)
+
+
+def _on_account(src: KnowledgeSource, credential: str) -> bool:
+    return src.kind == "recording" and credential.startswith("source:")
+
+
+def _account(src: KnowledgeSource, credential: str) -> str:
+    """The budget of the store account and app `src`'s own credential belongs to
+    (`recording.credential_key`), so a rate limit one source meets pauses every source on
+    that account and app; `credential`, the source's own, when its credential does not
+    open (the turn fails credential_invalid on it)."""
+    from server.knowledge.app.sources import credential_of  # sources imports this module
+
+    try:
+        return "account:" + recording.credential_key(credential_of(src, warn=False))
+    except recording.CredentialRefused:
+        return credential
+
+
+def _scope_key(src: KnowledgeSource) -> str | Callable[[], str]:
+    """`key_parts`'s credential id for a scope on `src`; one read from the source's
+    sealed credential is read at the scope's first draw, so an op that opens its scope
+    before it authorizes the caller unseals nothing for a caller it refuses."""
+    credential = _credential_ref(src)
+    if _on_account(src, credential):
+        return partial(_account, src, credential)
+    return credential
 
 
 @contextmanager
@@ -130,12 +196,11 @@ def sync_scope(
 ) -> Iterator[upstream_draw.DrawScope]:
     """The scope of a background turn on `src` that waits for the budget until
     `deadline` (time.monotonic())."""
-    credential, upstream = key_parts(src)
     with upstream_draw.scope(
         src.org,
         "sync",
-        credential_id=credential,
-        upstream=upstream,
+        credential_id=_scope_key(src),
+        upstream=src.kind,
         principal=principal,
         declared=declared_of(src),
         deadline=deadline,
@@ -151,11 +216,10 @@ def live_scope(
     """The scope of a caller's read of `src`, drawn as `principal` (the caller's subject
     by default). It waits out each refusal for `upstream_draw.LIVE_WAIT_S` at most;
     `deadline` (time.monotonic()), when one is given, bounds the total wait."""
-    credential, upstream = key_parts(src)
     with _live(
         src.org,
-        credential,
-        upstream,
+        _scope_key(src),
+        src.kind,
         deadline=deadline,
         principal=principal,
         declared=declared_of(src),
@@ -196,7 +260,7 @@ def adding_scope(
 @contextmanager
 def _live(
     org: str,
-    credential: str,
+    credential: str | Callable[[], str],
     upstream: str,
     *,
     deadline: float | None,

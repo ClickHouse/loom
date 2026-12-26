@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import from_outside, unique_org
 
 AGENT = "release-bot"
 NS = "support"
@@ -90,8 +90,10 @@ def _setup(url: str, mint_test_token: Any) -> tuple[str, dict[str, str]]:
 
 
 def _propose(url: str, token: str, base: dict[str, str], key: str, value: str, **more: Any) -> str:
-    """Write `value` as a proposal under `key` and return its memory id."""
-    body = {**base, "agent": AGENT, "memory_key": key, "value": value, "proposed": True, **more}
+    """Write `value` as a proposal under `key` and return its memory id: content from
+    outside Loom (`labels: []`) unless `more` declares otherwise. Each token reads NS alone."""
+    body = {**base, "agent": AGENT, "memory_key": key, "value": value, "proposed": True}
+    body = from_outside("memory.set", {**body, **more})
     wrote = _ok(url, token, "memory.set", body)
     assert wrote["status"] == "proposed", wrote
     return str(wrote["memory_id"])

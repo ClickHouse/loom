@@ -1,11 +1,12 @@
 """Every token the server mints names its credential kind (the `ck` claim), which decides
 the label rules its writes follow (`server.memory.domain.labels.writer_of`): each mint,
-delegation and hand-built delegation in `server/` passes `credential_kind=`, and the claim
-survives a round trip while an unknown kind reads as none."""
+delegation and hand-built delegation in `server/` passes `credential_kind=` by name, and
+the claim survives a round trip while an unknown kind reads as none."""
 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import time
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 
 from server.auth import keyring
 from server.auth.jwt import mint_token, verify_token
+from server.memory.app import run_reads
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,7 +35,8 @@ def _missing() -> list[str]:
         for node in ast.walk(ast.parse(path.read_text(), str(path))):
             if not isinstance(node, ast.Call) or _called(node) not in MINTERS:
                 continue
-            if not any(k.arg in ("credential_kind", None) for k in node.keywords):
+            # By name: a `**` splat could leave it out unseen.
+            if not any(k.arg == "credential_kind" for k in node.keywords):
                 out.append(f"{path.relative_to(ROOT)}:{node.lineno} {_called(node)}")
     return out
 
@@ -81,3 +84,28 @@ def test_a_kind_no_build_knows_is_refused_at_mint_and_read_as_none() -> None:
     }
     token = pyjwt.encode(claims, _SECRET, algorithm="HS256")
     assert verify_token(token).credential_kind == ""
+
+
+@pytest.mark.parametrize(
+    ("kind", "acting_for", "asker"),
+    [
+        ("person", "", "person"),
+        ("", "", "person"),
+        # A caller acting for a person follows the bot rules, whatever its token names.
+        ("person", "sa:gateway", "registered_bot"),
+        ("workload", "sa:gateway", "workload"),
+    ],
+)
+def test_an_answer_token_names_the_kind_its_asker_writes_as(
+    kind: str, acting_for: str, asker: str
+) -> None:
+    token = mint_token(
+        subject="p1",
+        org="acme",
+        namespaces=["c"],
+        roles=["writer"],
+        is_service_account=False,
+        credential_kind=kind,
+    )
+    auth = dataclasses.replace(verify_token(token), impersonated_by=acting_for)
+    assert run_reads.credential_kind(auth) == asker

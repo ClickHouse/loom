@@ -14,9 +14,10 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, Final, NamedTuple, Protocol
 
+from server.core.ttl_cache import memo
+from server.memory.domain import prompt_fence
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.lineage import FLAGS_MAX, CheckFlag, Quote
 
@@ -210,27 +211,35 @@ class _Words:
     suggestion: str
 
 
-def check_line(flags_of_text: Sequence[FlagWords], at: str) -> str:
+def check_line(flags_of_text: Sequence[FlagWords], at: str, *, fence: bool = False) -> str:
     """One agent line for the open flags of one text: "Check the number 18 at <at>"; a
     name or term with a near-term flag on the same text reads ", it may be <suggestion>",
     and a lone near-term flag reads "term". No "at" clause when `at` is ''. `at` is the
     first flag's served `offset_text`, built from its own quote's recording file, so no
-    offset is formatted here."""
+    offset is formatted here. With `fence`, the words cut from the decision and the
+    suggestion are each fenced as data on the line (`prompt_fence.fenced_line`) whatever
+    the decision's class, as `check_flags[].text` and `.suggestion` are over MCP: the words
+    come from a meeting's text and the suggestion is a glossary term or alias, either of
+    which may be copied, and the flag keeps no class of them."""
     lead = next((f for f in flags_of_text if f.category != "term_near"), flags_of_text[0])
     word = _CATEGORY_WORDS.get(lead.category, _OTHER_WORD)
-    line = f"Check the {word} {' '.join(lead.text.split())}"
+    words = " ".join(lead.text.split())
+    if fence:
+        words = prompt_fence.fenced_line("text", words)
+    line = f"Check the {word} {words}"
     if at:
         line += f" at {at}"
     near = next((f.suggestion for f in flags_of_text if f.category == "term_near"), "")
-    if near.strip():
-        line += f", it may be {' '.join(near.split())}"
+    if near := " ".join(near.split()):
+        line += f", it may be {prompt_fence.fenced_line('suggestion', near) if fence else near}"
     return line
 
 
-def check_lines(flags: Iterable[Any]) -> list[str]:
+def check_lines(flags: Iterable[Any], *, fence: bool = False) -> list[str]:
     """One `check_line` per text of the open flags among `flags` (served CheckFlagOut
     models, or their JSON objects), in the flags' order: a flag a confirm or an edit
-    reviewed prints none."""
+    reviewed prints none. `fence` fences the line's quoted words and suggestion as
+    `check_line` says, for a block a client pastes into a prompt as served."""
     groups: dict[str, list[_Words]] = {}
     ats: dict[str, str] = {}
     for f in flags:
@@ -244,7 +253,7 @@ def check_lines(flags: Iterable[Any]) -> list[str]:
         key = fold(words.text)
         ats.setdefault(key, str(_get(f, "offset_text") or ""))
         groups.setdefault(key, []).append(words)
-    return [check_line(group, ats[key]) for key, group in groups.items()]
+    return [check_line(group, ats[key], fence=fence) for key, group in groups.items()]
 
 
 def _get(flag: Any, name: str) -> Any:
@@ -451,7 +460,7 @@ def _osa(a: str, b: str, cap: int) -> int:
     return prev[-1]
 
 
-@lru_cache(maxsize=16)
+@memo(maxsize=16)
 def _speaker_patterns(speakers: tuple[str, ...]) -> _Speakers:
     """`names`: each speaker label and participant name that names somebody, and each of
     its words of two or more letters that is no generic label word, a full name winning
@@ -486,7 +495,7 @@ def _phrase_pattern(phrases: Iterable[str]) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![\w])(?:{alternatives})(?![\w])", re.IGNORECASE)
 
 
-@lru_cache(maxsize=16)
+@memo(maxsize=16)
 def _glossary(terms: tuple[str, ...]) -> tuple[re.Pattern[str] | None, _Near]:
     """The glossary's exact-term pattern (whole words, any case, the longest first) and
     its near-term buckets: built once per run, whose decisions share it."""

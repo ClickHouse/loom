@@ -197,7 +197,7 @@ async def test_a_draft_is_read_by_number_with_its_text_unserved(store: Skills) -
         files[1].text,
         len(files[1].text.encode()),
     )
-    assert "not reviewed" in got.notice
+    assert "is a draft. Read its text to review it" in got.notice
     assert got.description == "How this team deploys."
     assert (got.author, got.contributors) == ("human:alice@example.com", ["alice@example.com"])
     assert got.origin.source.model_dump() == source

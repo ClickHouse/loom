@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { displaySubject, isServiceSubject, namesMe, subjectLabel } from "./grantSubject";
+import { displaySubject, isServiceSubject, namesMe } from "./grantSubject";
+import { subjectLabel } from "./subjectLabel";
 
 describe("grant subjects", () => {
   it("names the person under any spelling, in any case, as the gate matches", () => {
@@ -16,6 +17,11 @@ describe("grant subjects", () => {
     expect(subjectLabel("user:bob")).toBe("user bob");
     expect(subjectLabel("bob")).toBe("bob");
     expect(subjectLabel("everyone", "acme")).toBe("Everyone in acme");
+  });
+
+  it("reads the public as readable outside the org, never as a link", () => {
+    expect(subjectLabel("public", "acme")).toBe("Public: readable outside the org");
+    expect(subjectLabel("public").toLowerCase()).not.toContain("link");
   });
 });
 

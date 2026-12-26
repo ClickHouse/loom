@@ -10,10 +10,10 @@ from __future__ import annotations
 import ast
 import json
 import re
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from server.llm import customer
-from server.llm.client import LLMResult
+from server.llm.client import LLMKeyMissing, LLMResult
 
 _EXTRACTION_ANCHOR = "evidence-bound memory extractor"
 # The assistant-rules block (server.memory.domain.extraction_prompts).
@@ -47,9 +47,16 @@ _PLAIN_FIELD_RE = re.compile(r"-\s+(?P<name>\w+):\s+(?P<type>[\w\s]+)$", re.M)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 # A sentence end or a line break: the parts the fake decision answer is cut into.
 _SENTENCE_OR_LINE_RE = re.compile(r"(?<=[.!?])\s+|\n")
-# server.memory.domain.decision_extract's read prompt and its support check.
+# server.memory.domain.decision_extract's read prompts and their support checks: a design
+# document's, and a conversation's (DISCUSSION_SYSTEM), whose reply takes the first
+# category its prompt lists.
 _DECISION_ANCHOR = "You read a design document and list the design decisions"
-_SUPPORT_ANCHOR = "You check claims extracted from a design document"
+_DISCUSSION_ANCHOR = "You read a conversation (a meeting transcript"
+_SUPPORT_ANCHORS = (
+    "You check claims extracted from a design document",
+    "You check claims extracted from a conversation",
+)
+_CATEGORIES_RE = re.compile(r"^- category: exactly one of (\[[^\]]*\])", re.M)
 _CLAIM_ID_RE = re.compile(r'"id": "(\d+\.[a-z]\d*)"')
 # server.knowledge.domain.answer_plan's plan prompt: the fake's plan counts the rows.
 _PLAN_ANCHOR = "You turn a question about tabular datasets into a calculation plan"
@@ -58,9 +65,17 @@ _SECTION_RE = re.compile(
     r"^\[section: (?P<name>[^\]]*)\]\n\n(?P<body>.*?)(?=\n\n\[section: |\Z)", re.M | re.S
 )
 _CAMEL_RE = re.compile(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b")
-# server.memory.app.consolidate's merge prompt, and one entry line of its user text.
+# A transcript or chat line's speaker ("Ana Ruiz: ..."), and a capitalised word.
+_SPEAKER_RE = re.compile(r"^([A-Z][a-z]+(?: [A-Z][a-z]+)?): ")
+_CAPITALISED_RE = re.compile(r"\b[A-Z][a-z]+\b")
+# server.memory.app.consolidate's merge prompt, and one entry of its user text: the key
+# line, then the value inside its memory fence.
 _MERGE_ANCHOR = "You merge several memories about the same subject"
-_MERGE_ENTRY_RE = re.compile(r"^\s*\[\d+\] key=(?P<key>.+?), value=(?P<value>.+)$", re.M)
+_MERGE_ENTRY_RE = re.compile(
+    r"^\s*\[\d+\] key=(?P<key>.+?), value:\n<<memory \S+ (?P<nonce>[0-9a-f]+)>>\n"
+    r"(?P<value>.*?)\n<</memory (?P=nonce)>>$",
+    re.M | re.S,
+)
 
 
 def _merged(user: str) -> dict[str, str]:
@@ -71,20 +86,38 @@ def _merged(user: str) -> dict[str, str]:
     values: list[str] = []
     for m in _MERGE_ENTRY_RE.finditer(user):
         try:
-            key, value = ast.literal_eval(m["key"]), ast.literal_eval(m["value"])
+            key = ast.literal_eval(m["key"])
         except (ValueError, SyntaxError):
             continue  # not an entry line
         keys.append(str(key))
-        if str(value) not in values:
-            values.append(str(value))
+        if m["value"] not in values:
+            values.append(m["value"])
     if not keys:
         return {}
     return {"canonical_key": "merged_" + keys[0], "canonical_value": " ".join(values)}
 
 
-def _decisions_from_sections(user: str) -> dict[str, object]:
-    """One decision per section of two sentences or lines or more: the first sentence or
-    line as the outcome and its quote, the next as the reason and its quote."""
+def _named(line: str) -> list[str]:
+    """The fake's entities of one line: its speaker, then each capitalised word after the
+    first word of what was said. "Ben: We ship the export on Friday." names Ben and Friday;
+    a line of prose with no name after its first word names none."""
+    speaker = _SPEAKER_RE.match(line)
+    said = line[speaker.end() :] if speaker else line
+    _first, _, rest = said.partition(" ")
+    return ([speaker[1]] if speaker else []) + _CAPITALISED_RE.findall(rest)
+
+
+def _listed_category(system: str) -> str:
+    """The first category a conversation's read prompt lists; `other` when it lists none."""
+    m = _CATEGORIES_RE.search(system)
+    listed = json.loads(m[1]) if m else []
+    return str(listed[0]) if listed else "other"
+
+
+def _decisions_from_sections(user: str, category: str = "design:fake") -> dict[str, object]:
+    """One decision per section of two sentences or lines or more, in `category`: the
+    first sentence or line as the outcome and its quote, the next as the reason and its
+    quote, and the names of both lines as its entities."""
     out: list[dict[str, object]] = []
     for m in _SECTION_RE.finditer(user):
         body = m["body"].strip()
@@ -94,7 +127,7 @@ def _decisions_from_sections(user: str) -> dict[str, object]:
         first, second = parts[0], parts[1]
         out.append(
             {
-                "category": "design:fake",
+                "category": category,
                 "scenario": m["name"],
                 "outcome": first[:120],
                 "evidence": [first],
@@ -103,6 +136,7 @@ def _decisions_from_sections(user: str) -> dict[str, object]:
                 "is_constraint": False,
                 "stage": "decided",
                 "mentions": _CAMEL_RE.findall(f"{first} {second}"),
+                "entities": _named(first) + _named(second),
             }
         )
     return {"decisions": out}
@@ -344,7 +378,9 @@ class FakeLLMClient:
             synthesized = json.dumps(_fill_profile(system, user))
         elif _DECISION_ANCHOR in system:
             synthesized = json.dumps(_decisions_from_sections(user))
-        elif _SUPPORT_ANCHOR in system:
+        elif _DISCUSSION_ANCHOR in system:
+            synthesized = json.dumps(_decisions_from_sections(user, _listed_category(system)))
+        elif any(anchor in system for anchor in _SUPPORT_ANCHORS):
             synthesized = json.dumps(_support_verdicts(user))
         elif _MERGE_ANCHOR in system:
             synthesized = json.dumps(_merged(user))
@@ -367,3 +403,23 @@ class FakeLLMClient:
             provider=self.provider,
             model=self.model,
         )
+
+
+class KeylessLLMClient(FakeLLMClient):
+    """A model whose provider has no key while the main model has its own: each call is
+    refused and nothing is sent. A fake by type and provider, so a job that skips the fake
+    skips this model too; `model` is the model's own name, which the response cache keys
+    on, so no echo stored under a fake's label is served for it."""
+
+    usage_reporter: ClassVar[str] = ""
+
+    def __init__(self, provider: str, model: str) -> None:
+        super().__init__(model)
+        self._key_provider = provider
+
+    def refusal(self) -> LLMKeyMissing:
+        return LLMKeyMissing(self._key_provider, self.model)
+
+    async def complete(self, *_args: Any, **_kwargs: Any) -> LLMResult:
+        await customer.require()
+        raise self.refusal()

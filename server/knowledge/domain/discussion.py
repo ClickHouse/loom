@@ -49,8 +49,10 @@ AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
 # The prefixes of a speaker key, each a kind a person hash takes.
 SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
 # The source kinds whose map builders set `Participant.store_kind`: a participant's store
-# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
-UID_KINDS: tuple[str, ...] = ("slack",)
+# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`. It is a chat
+# member id under the chat kind, and a user id under the others (USER_ID_KINDS).
+USER_ID_KINDS: tuple[str, ...] = ("github", "linear", "notion")
+UID_KINDS: tuple[str, ...] = ("slack", *USER_ID_KINDS)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
 # The author a hit names for a passage with no speaker label.
 UNKNOWN_AUTHOR = "unknown"
@@ -75,9 +77,17 @@ class Participant:
     # The source kind `store_id` is an upstream author id of (one of UID_KINDS); '' when
     # the map's builder keeps none.
     store_kind: str = ""
-    # The last editor of a passage another author created, and of no passage of their own
-    # there: the source attributes the edit to that passage's author.
+    # The last editor of a passage another author created: the source credits the edit to
+    # that author, and a speaker preview counts it only for a person with no passage of
+    # their own there.
     edits_unattributed: bool = False
+    # The participant's person identity: the sorted person keys (`keyed_hash.person_key`)
+    # of its own verified identifiers; () when none is known.
+    person_keys: tuple[str, ...] = ()
+    # The composer's word that the upstream attests `email` (an email a workspace's member
+    # directory says its member confirmed, an account the store authenticated), never what
+    # a profile, a file or a header claims: only such an email keys the participant.
+    email_verified: bool = False
 
     @property
     def upstream_id(self) -> str:
@@ -149,6 +159,11 @@ class TurnMap:
                 keys.add(speaker_key("slack_id", p.store_id))
         keys.discard("")
         return tuple(sorted(keys))
+
+    def person_keys(self) -> tuple[str, ...]:
+        """The distinct person keys of every participant, sorted: the row's `person_keys`
+        column, which a speaker preview's identity lookup reads."""
+        return tuple(sorted({k for p in self.participants for k in p.person_keys}))
 
     def overlapping(self, char_start: int, char_end: int) -> tuple[Turn, ...]:
         """The turns that share at least one char with `[char_start, char_end)`."""
@@ -256,14 +271,15 @@ class DiscussionSource(Protocol):
 
 
 def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
-    """`meeting` for a transcript, `chat` for a Slack document, an issue thread or an email
-    thread, else '': the one test of whether a document is a discussion."""
-    if doc_metadata.get("ingested_format") == "transcript":
-        return "meeting"
-    if (
-        doc_metadata.get("source_kind") == "slack"
-        or doc_metadata.get(source_fields.ITEM_TYPE_KEY) in THREAD_ITEM_TYPES
+    """`meeting` for a transcript or a page holding a meeting's notes, `chat` for a Slack
+    document, an issue thread or an email thread, else '': the one test of whether a
+    document is a discussion."""
+    item_type = doc_metadata.get(source_fields.ITEM_TYPE_KEY)
+    if doc_metadata.get("ingested_format") == "transcript" or (
+        doc_metadata.get("source_kind") == "notion" and item_type == "meeting_transcript"
     ):
+        return "meeting"
+    if doc_metadata.get("source_kind") == "slack" or item_type in THREAD_ITEM_TYPES:
         return "chat"
     return ""
 
@@ -272,8 +288,24 @@ _THREAD_TYPES_SQL = ", ".join(f"'{t}'" for t in THREAD_ITEM_TYPES)
 # `discussion_kind` as a SQL condition on a stored document row's `metadata`.
 DISCUSSION_DOC_SQL = (
     "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
+    "OR (JSONExtractString(metadata, 'source_kind') = 'notion' "
+    "AND JSONExtractString(metadata, 'source_item_type') = 'meeting_transcript') "
     "OR JSONExtractString(metadata, 'source_kind') = 'slack' "
     f"OR JSONExtractString(metadata, 'source_item_type') IN ({_THREAD_TYPES_SQL}))"
+)
+
+
+def turn_mapped_doc(doc_metadata: Mapping[str, Any]) -> bool:
+    """Whether the document's turn map names who wrote its passages: a discussion, or any
+    page of a page store, whose map holds a turn per run of blocks of one creator. The
+    speaker reads find a person's documents by it; a hit and a move keep to
+    `discussion_kind`, so a page that is no meeting names no speaker in its hits."""
+    return bool(discussion_kind(doc_metadata)) or doc_metadata.get("source_kind") == "notion"
+
+
+# `turn_mapped_doc` as a SQL condition on a stored document row's `metadata`.
+TURN_MAPPED_DOC_SQL = (
+    f"({DISCUSSION_DOC_SQL} OR JSONExtractString(metadata, 'source_kind') = 'notion')"
 )
 
 
@@ -510,7 +542,9 @@ __all__ = [
     "TIME_PRECISIONS",
     "TURNS_CURSOR_CHARS",
     "TURNS_PAGE",
+    "TURN_MAPPED_DOC_SQL",
     "UID_KINDS",
+    "USER_ID_KINDS",
     "AuthorKind",
     "CitedSpan",
     "DiscussionItem",
@@ -538,4 +572,5 @@ __all__ = [
     "speaker_key",
     "speakers_of",
     "strip_passcode",
+    "turn_mapped_doc",
 ]

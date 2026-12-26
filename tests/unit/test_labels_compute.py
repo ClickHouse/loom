@@ -8,13 +8,21 @@ import asyncio
 import pytest
 
 from server.core import ch
-from server.memory.domain.labels import Evidence, LabelSet, TargetFacts, compute, ns_of
+from server.core.label_scope import entry_namespace, entry_parts, removal_parts
+from server.memory.domain.labels import Evidence, LabelSet, TargetFacts, compute
 from tests.unit.label_cases import CASES, Case
 
 
 @pytest.mark.parametrize("case", [pytest.param(c, id=c.id) for c in CASES])
 def test_each_case(case: Case) -> None:
-    got = compute(case.evidence, case.target, case.rule, case.kind, max_namespaces=case.max)
+    got = compute(
+        case.evidence,
+        case.target,
+        case.rule,
+        case.kind,
+        max_namespaces=case.max,
+        family=case.family,
+    )
     assert got == case.expect
 
 
@@ -27,8 +35,8 @@ def test_compute_is_pure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asyncio, "new_event_loop", no_io)
     for case in CASES:
         args = (case.evidence, case.target, case.rule, case.kind)
-        first = compute(*args, max_namespaces=case.max)
-        assert compute(*args, max_namespaces=case.max) == first
+        first = compute(*args, max_namespaces=case.max, family=case.family)
+        assert compute(*args, max_namespaces=case.max, family=case.family) == first
 
 
 def test_a_namespace_an_item_already_removed_adds_nothing() -> None:
@@ -39,9 +47,15 @@ def test_a_namespace_an_item_already_removed_adds_nothing() -> None:
         "bot",
         "registered_bot",
         max_namespaces=16,
+        family="sa:x",
     )
     empty = compute(
-        Evidence(labels_given=True), TargetFacts("c"), "bot", "registered_bot", max_namespaces=16
+        Evidence(labels_given=True),
+        TargetFacts("c"),
+        "bot",
+        "registered_bot",
+        max_namespaces=16,
+        family="sa:x",
     )
     assert declared == empty
 
@@ -51,4 +65,8 @@ def test_a_label_names_its_entries_and_their_set() -> None:
     assert label.names == ("r1", "r2", "user:ana@example.com")
     assert label.label_set_id != 0
     assert LabelSet((), (), "bot", "registered_bot").label_set_id == 0
-    assert ns_of("team#12") == "team" and ns_of("user:ana@example.com") == "user:ana@example.com"
+    assert entry_namespace("team#12") == "team"
+    assert entry_namespace("user:ana@example.com") == "user:ana@example.com"
+    assert entry_parts("team#12") == ("team", 12)
+    assert entry_parts("user:ana@example.com") == ("user:ana@example.com", 0)
+    assert removal_parts("code-a#0:org_readable") == ("code-a", 0, "org_readable")

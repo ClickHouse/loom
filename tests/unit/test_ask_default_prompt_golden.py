@@ -144,13 +144,25 @@ async def test_synthesis_prompt_keeps_cyrillic_memory_readable() -> None:
     [
         json.dumps(r"Path contains \u044f") + " (#code_word)",
         r"Plain text contains \u044f",
-        r'"\u044f incomplete',
         r'"\ud800" (#code_word)',
-        r'"\u044f" (#another_key)',
     ],
 )
-def test_memory_prompt_preserves_literal_or_incomplete_escapes(excerpt: str) -> None:
+def test_memory_prompt_preserves_literal_escapes(excerpt: str) -> None:
     assert rendering._memory_text(_hit("code_word", excerpt)) == excerpt
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "shown"),
+    [
+        # An excerpt clipped inside its value, and one up to an escape the clip cut short.
+        (r'"\u044f incomplete', '"я incomplete'),
+        (r'"\u044f\u04', '"я\\u04'),
+        # A promoted copy's excerpt ends in its source's key.
+        (r'"\u044f" (#another_key)', '"я" (#another_key)'),
+    ],
+)
+def test_memory_prompt_reads_a_clipped_or_copied_excerpt(excerpt: str, shown: str) -> None:
+    assert rendering._memory_text(_hit("code_word", excerpt)) == shown
 
 
 def test_unicode_preview_keeps_json_quotes_and_its_key() -> None:

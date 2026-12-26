@@ -16,10 +16,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
-# schemas/migrations/324_branch_inheritance.sql, which adds the column. Readers apply
+# schemas/migrations/339_branch_inheritance.sql, which adds the column. Readers apply
 # inheritance only once every live process runs it (`machines.fleet_at`): an older build
 # applies none, which is narrower.
-INHERITANCE_MIGRATION: Final = 324
+INHERITANCE_MIGRATION: Final = 339
 # The column's values: 0 no, 1 yes, 2 undecided (a row an older build wrote).
 NO: Final = 0
 YES: Final = 1
@@ -28,8 +28,18 @@ UNDECIDED: Final = 2
 # A join rule's strictness, least first.
 _JOIN_RANK: Final[Mapping[str, int]] = {"open": 0, "approval": 1, "closed": 2}
 
-# Why a branch keeps its own readers, as `code.repos` names it.
-Blocked = Literal["", "field", "undecided", "classification", "join_policy", "unknown"]
+# Why a branch keeps its own readers, as `code.repos` names it. `several_trunks` and
+# `newer_trunk` are the entry index's (`repos.entry_index`), never `blocked_by`'s.
+Blocked = Literal[
+    "",
+    "field",
+    "undecided",
+    "classification",
+    "join_policy",
+    "unknown",
+    "several_trunks",
+    "newer_trunk",
+]
 
 
 @dataclass(frozen=True)

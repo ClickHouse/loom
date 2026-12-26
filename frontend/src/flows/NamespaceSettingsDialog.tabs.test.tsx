@@ -40,28 +40,36 @@ const info: NamespaceInfo = {
   proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0 },
   curator_mode: "off",
   review_policy: "off",
+  writer_proposals: "off",
+  memory_protection: "off",
+  clean_up_auto: "",
   archived_on: null,
   preferred_namespaces: [],
+  facet_person_grouping: "allow",
+  assistant_default_namespaces: [],
+  assistant_max_namespaces: 16,
   attribution_opt_out: [],
+  label_person_writes: false,
+  decision_categories: [],
   label_settings: null,
   created_at: "",
   updated_at: "",
 };
 
 const STATUS: VectorSearchStatus = {
-  method: "brute_force",
-  state: "off",
-  serving: false,
-  detail: "",
-  chunks_live: 1_200,
-  chunks_indexed: 0,
-  checked_recall: null,
-  index_bytes: 0,
-  memory_bytes: 0,
-  estimate: { storage_bytes: 8_053_063, memory_bytes: 790_835, build_seconds: 2 },
-  reference: null,
-  eligible: true,
-  refusal: "",
+  classes: [
+    {
+      vector_class: "documents",
+      default: "hnsw",
+      exact_tables: [],
+      embedding_model: "m",
+      embedding_dim: 1536,
+      vector_copy: null,
+      scopes: [{ scope: "", configured: "hnsw", serving: "codes_first", phase: "queued", source: "default" }],
+    },
+  ],
+  can_change_defaults: false,
+  org_budget: null,
 };
 
 const dialog = () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />;
@@ -97,28 +105,26 @@ describe("NamespaceSettingsDialog tabs", () => {
       ]);
       expect(view.getByTestId("settings-locked")).toHaveTextContent("Needs admin on team.");
       expect(view.getByLabelText("Description")).toBeDisabled();
-      // The methods read-only: the rows, and no Change.
       const vector = view.getByRole("region", { name: "Vector search" });
-      expect(await within(vector).findByRole("table", { name: "Documents" })).toBeInTheDocument();
-      expect(within(vector).queryAllByRole("button")).toEqual([]);
+      expect(await within(vector).findByLabelText("Vector search method")).toBeDisabled();
+      expect(within(vector).queryAllByRole("button", { name: /index/ })).toEqual([]);
     });
   });
 
-  // Fails when Answers shows a control, Governance misses its rows, the Vector search tab
-  // is not the method's control, or a tab switch reads a tab's settings again.
+  // Fails when Answers misses the default answer set, Governance misses its rows, the
+  // Vector search tab is not the method's control, or a tab switch reads a tab's settings
+  // again.
   it("each tab holds its own body, and a tab switch reads nothing again", async () => {
     useStore.setState(roleState("admin"));
     const { baseElement } = render(dialog());
     await settle();
     const panel = (name: string) => screen.getByRole("tabpanel", { name });
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Answers" }));
-    expect(panel("Answers")).toHaveTextContent("Nothing to set here yet.");
+    expect(within(panel("Answers")).getByRole("group", { name: "Default answer set" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
     expect(within(panel("Governance")).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
-    expect(
-      await within(panel("Vector search")).findByRole("button", { name: "Change method: Documents, Whole namespace" }),
-    ).toBeInTheDocument();
+    expect(await within(panel("Vector search")).findByLabelText("Vector search method")).toBeInTheDocument();
     expect(panel("General")).toHaveAttribute("data-state", "inactive");
     fireEvent.mouseDown(screen.getByRole("tab", { name: "General" }));
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));

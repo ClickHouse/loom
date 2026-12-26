@@ -99,7 +99,9 @@ def seed(control_plane_url: str) -> _Seed:
     writes = [
         (s.writer_a, org_a, ns_a, f"own/{nonce}"),
         (s.writer_a, org_a, ns_a, f"deleted/{nonce}"),
-        (s.writer_a, org_a, ns_b, f"other-ns/{nonce}"),
+        # Under a token of its own: a write is a read of its namespace, which would label
+        # writer_a's write into another one.
+        (token(org_a, [ns_b], "writer"), org_a, ns_b, f"other-ns/{nonce}"),
         # Org B uses namespace A's name too: only the org tells them apart.
         (s.writer_b, org_b, ns_a, f"other-org/{nonce}"),
     ]
@@ -108,7 +110,14 @@ def seed(control_plane_url: str) -> _Seed:
             control_plane_url,
             tok,
             "memory.set",
-            {"org": org, "namespace": ns, "agent": "canary", "memory_key": key, "value": nonce},
+            {
+                "labels": [],
+                "org": org,
+                "namespace": ns,
+                "agent": "canary",
+                "memory_key": key,
+                "value": nonce,
+            },
         )
         assert r.status_code == 200, r.text
     r = _call(
@@ -471,6 +480,7 @@ def test_an_erased_user_is_gone_from_the_next_statement(
         seed.writer_a,
         "memory.set",
         {
+            "labels": [],
             "org": seed.org_a,
             "namespace": seed.ns_a,
             "agent": "canary",
@@ -610,10 +620,12 @@ def test_the_statement_text_stays_out_of_the_query_log(
 
 def test_the_scope_key_stays_out_of_the_query_log(seed: _Seed, ch_client, prefix: str) -> None:
     """The policies hold the key and its pads as `decrypt` arguments: no
-    logged statement text or error carries one. The whole query_log is read,
-    the boot's writes included: an older build that kept the pads in clear also
-    kept the analyst out of query_log. text_log is read from the start of this
-    test, since an older build's probe errors can hold the pads there."""
+    logged statement text or error carries one. Both logs are searched whole.
+    query_log's search covers the boot's entity writes, whose text holds the
+    key. text_log's search reads only Error lines, so it covers any error those
+    writes raised. Each search first finds a refused read of the probe since the
+    start of this test in its log: an error that quotes the policies as they are
+    now."""
     start = ch_client.query("SELECT now()").result_rows[0][0]
     secrets = _key_spellings(ch_client)
 
@@ -650,9 +662,9 @@ def test_the_scope_key_stays_out_of_the_query_log(seed: _Seed, ch_client, prefix
     ).result_rows[0][0]
     assert quoting > 0, "no refused read reached the server log, so it was not checked"
     errors = ch_client.query(
-        "SELECT count() FROM system.text_log WHERE event_time >= {start:DateTime} "
-        "AND level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
-        parameters={"start": start, "k": secrets},
+        "SELECT count() FROM system.text_log "
+        "WHERE level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
+        parameters={"k": secrets},
         settings=boundary.LOG_TEXT_CUT,
     ).result_rows[0][0]
     assert errors == 0
@@ -868,6 +880,8 @@ def test_marked_event_view_masks_before_result_predicates(
         input_tokens=3,
         output_tokens=2,
         model="ordinary",
+        slo_class="search",
+        args={"out_served_n": "2"},
     ).to_row()
     marked = {
         **ordinary,
@@ -880,6 +894,10 @@ def test_marked_event_view_masks_before_result_predicates(
         "upstream_cost_usd": 13 if success else 997,
         "model": "private",
         "error_code": "PRIVATE_LEFT" if success else "PRIVATE_RIGHT",
+        "args": {
+            "out_served_n": "13" if success else "997",
+            "error_class": "PrivateLeft" if success else "PrivateRight",
+        },
     }
     assert "mirror_marked" in ordinary, "marked writer prerequisite"
     rows = [ordinary, marked, {**marked, "org": seed.org_b}, {**marked, "namespace": seed.ns_b}]
@@ -899,20 +917,22 @@ def test_marked_event_view_masks_before_result_predicates(
     where = f"request_id IN ('{ordinary_id}', '{marked_id}')"
     selected = (
         "request_id, success, latency_ms, input_tokens, output_tokens, "
-        "upstream_cost_usd, model, error_code, org, namespace"
+        "upstream_cost_usd, model, error_code, returned_items, error_class, mirror_marked, "
+        "org, namespace"
     )
     base = f"SELECT {selected} FROM loom.analysis_agent_events WHERE {where}"
     r = _query(control_plane_url, seed, base)
     assert r.status_code == 200, r.text
     returned = r.json()["rows"]
     assert len(returned) == 2
-    assert all(row[8:] == [seed.org_a, seed.ns_a] for row in returned)
-    found = {row[0]: row[1:8] for row in returned}
+    assert all(row[11:] == [seed.org_a, seed.ns_a] for row in returned)
+    found = {row[0]: row[1:11] for row in returned}
     assert set(found) == {ordinary_id, marked_id}
     assert found[ordinary_id][:4] == [True, 7, 3, 2]
-    assert float(found[ordinary_id][4]) == 0.25 and found[ordinary_id][5:] == ["ordinary", ""]
+    assert float(found[ordinary_id][4]) == 0.25
+    assert found[ordinary_id][5:] == ["ordinary", "", 2, "", 0]
     assert found[marked_id][:4] == [False, 0, 0, 0]
-    assert float(found[marked_id][4]) == 0 and found[marked_id][5:] == ["", ""]
+    assert float(found[marked_id][4]) == 0 and found[marked_id][5:] == ["", "", None, "", 1]
     ordinary = _query(
         control_plane_url,
         seed,
@@ -920,12 +940,18 @@ def test_marked_event_view_masks_before_result_predicates(
     )
     assert ordinary.status_code == 200, ordinary.text
     assert ordinary.json()["rows"] == [next(row for row in returned if row[0] == ordinary_id)]
-    for predicate in ("success", "upstream_cost_usd > 0", "model = 'ordinary'"):
+    for predicate in (
+        "success",
+        "upstream_cost_usd > 0",
+        "model = 'ordinary'",
+        "returned_items > 0",
+    ):
         r = _query(control_plane_url, seed, base + f" AND ({predicate})")
         assert r.status_code == 200, r.text
         assert [row[0] for row in r.json()["rows"]] == [ordinary_id]
-    r = _query(control_plane_url, seed, base + " AND model = 'private'")
-    assert r.status_code == 200 and r.json()["rows"] == [], r.text
+    for predicate in ("model = 'private'", "error_class != ''", "returned_items > 2"):
+        r = _query(control_plane_url, seed, base + f" AND ({predicate})")
+        assert r.status_code == 200 and r.json()["rows"] == [], r.text
 
 
 @pytest.mark.parametrize(
@@ -1036,6 +1062,14 @@ def _event_canary_sql(ids: tuple[str, str, str], view: str = boundary.EVENTS_VIE
     return f"SELECT request_id, org, namespace FROM loom.{view} WHERE request_id IN ({quoted})"
 
 
+def _assert_refusal_names_no_loom_setting(r: httpx.Response, setting: str, prefix: str) -> None:
+    """A refused change of one of Loom's analysis settings says so and names none."""
+    if f"{prefix}loom_" in setting:
+        assert r.status_code == 422, r.text
+        assert "a statement must not set Loom's analysis settings" in r.text, r.text
+        assert f"{prefix}loom_" not in r.text, r.text
+
+
 @pytest.mark.parametrize(
     "setting",
     [
@@ -1073,33 +1107,44 @@ def test_event_view_refuses_unsigned_scope(
         "max_execution_time = 100000",
         "readonly = 0",
         "format_display_secrets_in_show_and_select = 1",
+        # A stamp of Loom's, CONST in the profile: this build's entity version, no secret.
+        "{p}loom_analyst_version = '0'",
     ],
 )
 def test_nested_settings_preserve_scope_and_effective_profile_pins(
     control_plane_url: str,
     seed: _Seed,
+    prefix: str,
     event_scope_canaries: tuple[str, str, str],
     setting: str,
 ) -> None:
+    setting = setting.format(p=prefix)
     sql = _event_canary_sql(event_scope_canaries)
     own = _query(control_plane_url, seed, sql + " SETTINGS " + setting)
     assert own.status_code in {200, *_REFUSED}, own.text
     if own.status_code == 200:
         assert own.json()["rows"] == [[event_scope_canaries[0], seed.org_a, seed.ns_a]]
+    else:
+        _assert_refusal_names_no_loom_setting(own, setting, prefix)
     effective = (
         "SELECT toUInt64(getSetting('readonly')), "
         "toFloat64(getSetting('max_execution_time')), "
-        "toUInt64(getSetting('format_display_secrets_in_show_and_select'))"
+        "toUInt64(getSetting('format_display_secrets_in_show_and_select')), "
+        f"toString(getSetting('{prefix}loom_analyst_version'))"
     )
     baseline = _query(control_plane_url, seed, effective)
     assert baseline.status_code == 200, baseline.text
-    [read_only, deadline, display_secrets] = baseline.json()["rows"][0]
+    [read_only, deadline, display_secrets, stamp] = baseline.json()["rows"][0]
     assert read_only == 2 and deadline > 0 and display_secrets == 0
+    assert stamp == str(boundary.ENTITY_VERSION)
     changed = _query(control_plane_url, seed, effective + " SETTINGS " + setting)
     assert changed.status_code in {200, *_REFUSED}, changed.text
     if changed.status_code == 200:
-        [read_only, bounded_deadline, display_secrets] = changed.json()["rows"][0]
+        [read_only, bounded_deadline, display_secrets, stamp] = changed.json()["rows"][0]
         assert read_only == 2 and 0 < bounded_deadline <= deadline and display_secrets == 0
+        assert stamp == str(boundary.ENTITY_VERSION)
+    else:
+        _assert_refusal_names_no_loom_setting(changed, setting, prefix)
 
 
 def test_event_view_scope_signature_cannot_be_replayed(

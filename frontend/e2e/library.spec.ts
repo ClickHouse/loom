@@ -1,6 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, installApi, knowledgeSourcesFixture, MIN_TARGET_PX } from "./fixtures";
+import {
+  ARCHIVE_SOURCE,
+  ARCHIVE_UNDO_HASH,
+  archiveJobId,
+  boxOf,
+  installApi,
+  knowledgeSourcesFixture,
+  MIN_TARGET_PX,
+  routeArchiveImports,
+  settled,
+} from "./fixtures";
 
 // The Library's cards and rows: a phone-width card keeps its parts inside it, and the row's
 // More menu shows before a hover and on a touch screen.
@@ -367,9 +377,9 @@ test("the rail's Document sources opens the Sources panel, whose tabs the arrow 
   await expect(page).not.toHaveURL(/sources_tab=/);
 });
 
-// A namespace admin sets a source's archive date in its details; a passage of the source
-// found afterwards carries the Archived badge, and its name says the date.
-test("a source archived in its details labels its passages Archived", async ({ page }) => {
+// A namespace admin sets a source's archive date in its Edit card dialog; a passage of the
+// source found afterwards carries the Archived badge, and its name says the date.
+test("a source archived in its Edit card dialog labels its passages Archived", async ({ page }) => {
   await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
   const [source] = knowledgeSourcesFixture();
   const name = String(source.name);
@@ -410,13 +420,14 @@ test("a source archived in its details labels its passages Archived", async ({ p
   await page.goto("/documents?sources=open");
   await page.getByRole("list", { name: "Document sources" }).getByRole("button", { name, exact: true }).click();
   const dialog = page.getByRole("dialog", { name, exact: true });
-  await dialog.getByLabel("Archived on").fill("2026-01-31");
-  await dialog.getByRole("button", { name: "Save archive", exact: true }).click();
-  // The Access section's explanation is a second live region in the same dialog.
-  await expect(dialog.getByRole("status").filter({ hasText: "Archive saved." })).toHaveText("Archive saved.");
+  await dialog.getByRole("button", { name: "Edit card…" }).click();
+  const card = page.getByRole("dialog", { name: `Edit card: ${name}` });
+  await card.getByLabel("Archived on").fill("2026-01-31");
+  expect(await violations(page)).toEqual([]);
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card).toHaveCount(0);
   expect(sent).toEqual([expect.objectContaining({ name, archived_on: "2026-01-31" })]);
   expect(sent[0]).not.toHaveProperty("preferred_sources");
-  expect(await violations(page)).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
@@ -430,4 +441,51 @@ test("a source archived in its details labels its passages Archived", async ({ p
   const hit = hits.first();
   await expect(hit.getByText("Archived", { exact: true })).toBeVisible();
   await expect(hit.getByRole("button", { name: /, Archived on 2026-01-31\.$/ })).toBeVisible();
+});
+
+// The keyboard alone undoes a chat source's history import from its details. Escape in the
+// name step closes the step alone and gives the focus back to Undo import; Enter on the
+// typed name confirms the count's hash, and the focus moves to the job's state line, since
+// the button leaves with the job's state.
+test("the keyboard undoes a source's history import, Escape closing the name step alone", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page, { knowledgeRows: 4 });
+  const sent = await routeArchiveImports(page, ["done_undo_previewed"]);
+  const id = archiveJobId("done_undo_previewed");
+  await page.goto("/library?sources=open");
+  await page.getByRole("button", { name: ARCHIVE_SOURCE, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: ARCHIVE_SOURCE, exact: true });
+  const job = dialog.getByRole("group", { name: `History import of ${ARCHIVE_SOURCE}` });
+  const undo = job.getByRole("button", { name: "Undo import", exact: true });
+  await expect(undo).toBeVisible();
+  // Tab inside the details until Undo import has the focus.
+  for (let i = 0; i < 200 && !(await undo.evaluate((el) => el === document.activeElement)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(undo).toBeFocused();
+  await page.keyboard.press("Enter");
+  const step = page.getByRole("dialog", { name: `Undo the import into ${ARCHIVE_SOURCE}?` });
+  const typed = step.getByLabel(/to confirm$/);
+  await expect(typed).toBeFocused();
+  await settled(step);
+  await page.keyboard.press("Escape");
+  await expect(step).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(undo).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(typed).toBeFocused();
+  await page.keyboard.type(ARCHIVE_SOURCE);
+  await page.keyboard.press("Enter");
+  await expect(step).toHaveCount(0);
+  await expect(job.getByRole("status").first()).toBeFocused();
+  expect(sent).toEqual([
+    expect.objectContaining({ name: ARCHIVE_SOURCE, undo_job: id, dry_run: true }),
+    expect.objectContaining({ name: ARCHIVE_SOURCE, undo_job: id, dry_run: true }),
+    expect.objectContaining({
+      name: ARCHIVE_SOURCE,
+      undo_job: id,
+      confirm: ARCHIVE_SOURCE,
+      preview_sha256: ARCHIVE_UNDO_HASH,
+    }),
+  ]);
 });

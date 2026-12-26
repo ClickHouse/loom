@@ -23,6 +23,7 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.store import MemoryRow
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
 _ID = "51c3cdf5-7ea2-4b79-9d34-a6b5d7a9a2b2"
@@ -68,51 +69,63 @@ def _set(value: str, **kw: Any) -> MemorySetInput:
 # ---- the guard ----------------------------------------------------------------
 
 
-def test_a_changed_value_over_a_pinned_row_is_a_409() -> None:
+@pytest.mark.asyncio
+async def test_a_changed_value_over_a_pinned_row_is_a_409() -> None:
     with pytest.raises(HTTPException) as e:
-        _mw._guard_existing_row(_row(), _set("Release branches are cut on Fridays"), "")
+        await _mw._guard_existing_row(_row(), _set("Release branches are cut on Fridays"), "")
     assert e.value.status_code == 409
     assert e.value.detail["code"] == "PINNED_CONFLICT"
     assert e.value.detail["pinned_blocker_id"] == _ID
-    assert "memory.update" in e.value.detail["message"]
+    assert f"`{_KEY}` is pinned and was not changed" in e.value.detail["message"]
 
 
-def test_a_dry_run_answers_rejected_instead_of_raising() -> None:
-    restated, out = _mw._guard_existing_row(
+@pytest.mark.asyncio
+async def test_a_dry_run_answers_rejected_instead_of_raising() -> None:
+    """Fails when the dry run raises, or answers without the detail of the 409 its write
+    raises, which a bulk entry written alone answers as that write's refusal."""
+    restated, out = await _mw._guard_existing_row(
         _row(), _set("Release branches are cut on Fridays", dry_run=True), ""
     )
     assert restated is False
     assert out is not None
     assert out.conflict_verdict == "rejected" and out.dry_run and out.noop
     assert out.version == 0 and out.memory_id == _ID
+    with pytest.raises(HTTPException) as e:
+        await _mw._guard_existing_row(_row(), _set("Release branches are cut on Fridays"), "")
+    assert out._refusal == e.value.detail
 
 
-def test_a_restatement_keeps_the_pin() -> None:
+@pytest.mark.asyncio
+async def test_a_restatement_keeps_the_pin() -> None:
     inp = _set(_OLD)
-    restated, out = _mw._guard_existing_row(_row(), inp, "")
+    restated, out = await _mw._guard_existing_row(_row(), inp, "")
     assert restated is True and out is None
     assert inp.pinned is True, "a restated pinned row is written pinned again"
 
 
-def test_a_pinning_write_replaces_a_pinned_value() -> None:
+@pytest.mark.asyncio
+async def test_a_pinning_write_replaces_a_pinned_value() -> None:
     inp = _set("Release branches are cut on Fridays", pinned=True)
-    assert _mw._guard_existing_row(_row(), inp, "") == (False, None)
+    assert await _mw._guard_existing_row(_row(), inp, "") == (False, None)
 
 
-def test_an_unpinned_row_takes_the_new_value() -> None:
+@pytest.mark.asyncio
+async def test_an_unpinned_row_takes_the_new_value() -> None:
     inp = _set("Release branches are cut on Fridays")
-    assert _mw._guard_existing_row(_row(pinned=False), inp, "") == (False, None)
+    assert await _mw._guard_existing_row(_row(pinned=False), inp, "") == (False, None)
     assert inp.pinned is False
 
 
-def test_no_live_row_is_a_first_write() -> None:
-    assert _mw._guard_existing_row(None, _set("x"), "") == (False, None)
+@pytest.mark.asyncio
+async def test_no_live_row_is_a_first_write() -> None:
+    assert await _mw._guard_existing_row(None, _set("x"), "") == (False, None)
 
 
-def test_the_lock_is_still_met_before_the_pin() -> None:
+@pytest.mark.asyncio
+async def test_the_lock_is_still_met_before_the_pin() -> None:
     locked = _row(lock_mode="read_only", lock_reason="freeze", locked_by="human:a")
     with pytest.raises(HTTPException) as e:
-        _mw._guard_existing_row(locked, _set("Release branches are cut on Fridays"), "")
+        await _mw._guard_existing_row(locked, _set("Release branches are cut on Fridays"), "")
     assert e.value.status_code == 423
 
 
@@ -149,6 +162,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: MemoryRow | None) -> _CH:
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
+    pair_read_from(monkeypatch, _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     import server.memory.app.blacklist_guard as _bl

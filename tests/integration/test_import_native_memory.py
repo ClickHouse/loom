@@ -1,7 +1,7 @@
 """`loom import-native-memory` against a running server: an applied import serves its
 notes, a re-import writes only what changed, an undo removes exactly its batch and a
 re-import after it needs `--include-deleted`, and under a namespace's independent review
-the writes are proposals that the undo withdraws.
+the writes are proposals that the undo retracts.
 
 The command runs in this process over HTTP, with a temporary home holding a Claude Code
 auto memory folder and a token minted with the server's secret. The review cases start a
@@ -216,12 +216,11 @@ def strict(control_plane_url: str) -> Iterator[str]:
         yield url
 
 
-@pytest.mark.lite_zero_server_uuid  # starts a second Loom server
 def test_independent_review_turns_writes_into_proposals(
     machine: Machine, mint_test_token: Callable[..., str], strict: str
 ) -> None:
     """A service account's import into a namespace under independent review stores
-    proposals, says who can accept them, and its undo withdraws them."""
+    proposals, says who can accept them, and its undo retracts them."""
     person = mint_test_token(
         org=machine.org, roles=["admin"], subject=ALICE, is_service_account=False
     )
@@ -249,6 +248,6 @@ def test_independent_review_turns_writes_into_proposals(
     keys = {machine.key("a", bot_sub), machine.key("b", bot_sub)}
     assert {p["memory_key"] for p in queued["proposals"]} == keys
     rc, out = machine.run("--undo", _batch(out), "--apply", token=bot)
-    assert rc == 0 and "0 removed, 2 withdrawn" in out, out
+    assert rc == 0 and "0 removed, 2 retracted" in out, out
     queued = machine.call("memory.proposals", {"prefix": "native/claude-code/"}, token=person)
     assert queued["proposals"] == []

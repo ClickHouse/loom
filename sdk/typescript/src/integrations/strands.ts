@@ -5,7 +5,7 @@
  * Strands' `MemoryManager` consumes any object with the store fields and
  * `search()` (plus `add()` when writable) and folds the results into the
  * model input. This adapter gives a Strands agent loom's memory — dedup on
- * write, conflict detection, bitemporal validity, calibrated abstention —
+ * write, conflict detection, validity dates, calibrated abstention —
  * through the SDK's own `Agent`. No dependency on `@strands-agents/sdk`: the
  * protocol shape is structural.
  *
@@ -20,6 +20,7 @@ import type { Agent, Scope } from "../agent.js";
 import { LoomError } from "../errors.js";
 import type { MemorySearchInput } from "../generated/ops.js";
 import { trimSlashes } from "../slashes.js";
+import { writeFromOutside } from "./outside.js";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -82,7 +83,10 @@ export class LoomMemoryStore {
     this.scope = opts.scope ?? {};
   }
 
-  /** One `memory.set` under a content-derived key, so adding the same fact twice writes one row. */
+  /**
+   * One `memory.set` under a content-derived key, so adding the same fact twice writes one row;
+   * sent once more with `labels: []` when refused because the agent's run read nothing in Loom.
+   */
   async add(content: string, metadata?: Record<string, JsonValue>): Promise<void> {
     const text = content.trim();
     if (!text) return;
@@ -91,11 +95,14 @@ export class LoomMemoryStore {
       const v = metadata?.[k];
       if (typeof v === "string" && v && v.length <= 64) tags.push(`${k}:${v}`);
     }
-    await this.agent.remember(`${this.keyPrefix}/${await sha256Hex20(text)}`, text, {
+    const key = `${this.keyPrefix}/${await sha256Hex20(text)}`;
+    const opts = {
       ...this.scope,
       memory_type: this.memoryType,
+      wait_for_verdict: true, // a search right after the add finds the memory
       ...(tags.length ? { tags } : {}),
-    });
+    };
+    await writeFromOutside(opts, (declared) => this.agent.remember(key, text, declared));
   }
 
   /** `memory.search` limited to this store's tags and type; empty when loom abstains, and without hits below the floor, unless `honourAbstain` is false. */
@@ -104,7 +111,7 @@ export class LoomMemoryStore {
     const out = await this.agent.recall(query, {
       ...this.scope,
       top_k: topK,
-      // Unpinned, a large top_k serves excerpts (above 15 by default) and drops each hit's explanation.
+      // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
       bodies: "full",
       explain: false,
       memory_type: this.memoryType,

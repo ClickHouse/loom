@@ -37,6 +37,14 @@ ID_PATTERN = r"[a-z0-9][a-z0-9._@-]{0,127}"
 _ID = re.compile(ID_PATTERN)
 
 
+# An identity label a bot declares (`reads_as`), which a namespace administrator maps, on
+# a mirrored source, to principals the source's lists name; at most READS_AS_MAX_LABELS
+# on a bot and in a source's mapping.
+READS_AS_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+READS_AS_LABEL_RULE = "lower-case letters, digits, '.', '_' or '-', at most 64 characters"
+READS_AS_MAX_LABELS = 16  # not a setting: the bot and mapping wire contract
+
+
 def is_principal_id(ident: str) -> bool:
     """Whether `ident` is a well-formed principal id (lowercase, as `_ID`)."""
     return _ID.fullmatch(ident) is not None
@@ -68,6 +76,15 @@ NUL_SUBJECT = "a token subject may not contain a NUL character"
 SENTINEL_SUBJECT = f"a token subject may not be {SENTINEL!r}, which stands for no caller"
 
 
+def bot_of(subject: str) -> str:
+    """The registered name of the bot whose subject `subject` is, or one of whose agents
+    (`x` for `sa:x` and `sa:x:<agent>`), the inverse of `machines.subject`; '' for a
+    subject that is no bot's."""
+    if not subject.startswith(SERVICE_ACCOUNT):
+        return ""
+    return subject.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
+
+
 def has_aliases(subject: str) -> bool:
     """Whether `subject` may be a person's spelling the directory ties to others:
     not empty, `*`, a one-spelling principal (`ONE_SPELLING`) or `everyone`."""
@@ -82,6 +99,14 @@ def is_reserved_subject(subject: str) -> bool:
     none at all, so the erasure statements read an `unmapped:` value as no Loom user id."""
     lowered = subject.lower().rpartition("/")[2]
     return lowered.startswith(RESERVED_PREFIXES) or lowered in (EVERYONE, PUBLIC)
+
+
+def is_public(subject: str) -> bool:
+    """Whether `subject` spells the reserved subject `public`, the public principal, in
+    any case or padding: the one test of every writer that refuses or leaves out a grant
+    under it, and of every reader that tells the public principal's rows from a
+    person's."""
+    return subject.strip().lower() == PUBLIC
 
 
 def subject_refusal(subject: str) -> str | None:
@@ -129,12 +154,6 @@ def is_principal(subject: str) -> bool:
     return subject == EVERYONE or any(principal_id(subject, p) for p in PRINCIPAL_PREFIXES)
 
 
-def is_public(subject: str) -> bool:
-    """Whether `subject` spells the public principal, in any case and with any whitespace
-    around it."""
-    return subject.strip().lower() == PUBLIC
-
-
 # A collection's name starts with this (server/auth/sharing.py).
 COLLECTION_PREFIX = "col-"
 # A user's personal collection: named from the org and the user, so its name
@@ -168,7 +187,13 @@ def revocation_refusal(subject: str) -> str | None:
     if "\x00" in subject:  # the prefixed keys are an operator cutoff's and SCIM's
         return "a subject may not contain a NUL character"
     stripped = subject.strip()  # as `subject_revocation.record` keys it
-    if is_reserved_subject(stripped) and not org_of_end_user_revocation(stripped):
+    # `public` is reserved for writes alone: the tokens of an account an older build gave
+    # that handle stay revocable by it, as `account_address_refusal` keeps its address.
+    if (
+        is_reserved_subject(stripped)
+        and not org_of_end_user_revocation(stripped)
+        and not is_public(stripped)
+    ):
         # No token's sub is a bare principal, and an end user's key is built from
         # a lowercase id under a named org: any other spelling cuts off no one.
         return (

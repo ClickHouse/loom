@@ -8,27 +8,37 @@ a row deleted one by one (which stops the graph of its part), an
 it, a drop inside a fill statement's time limit, a user erasure that reads which
 namespaces hold the user while a fill statement of the org can still commit, a user
 erasure that sleeps a second time limit before its drop, a user erasure that drops a
-partition a search may still read, and a namespace erasure that leaves its index
-state. CH-free; the statements run on a real ClickHouse in
+partition a search may still read, a namespace erasure that leaves its index state, a
+user erasure that leaves the unserved clusters an earlier copy back-fill trained on a
+sample that may hold the user's vectors or deletes them under a legal hold's filter, and
+a copy row deleted outside its namespace's clusters lease or before the generations but
+the serving one. CH-free; the statements run on a real ClickHouse in
 tests/integration/test_erasure_chunk_vectors.py.
 """
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 
+from server.core import leases
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
+from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_index_vectors as steps
 from server.erasure.store.predicates import UID
 from server.erasure.workers.recovery import RecoveryConfig
+from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_centroids, vector_recentre
+from server.knowledge.store import vector_copy as copy_repo
 from server.workers import registry
 
 S = index_state.sql(DOCUMENT_INDEX)
@@ -117,7 +127,9 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     ch = _Namespaces([])
     found = asyncio.run(steps.namespaces_of_user("o", "alice", ch=ch))
     assert found == ["alices", "building", "shared"]
-    assert [sql for sql, _ in ch.reads] == [steps.USER_NAMESPACES, steps.STAGING_USER_NAMESPACES]
+    # The staging table first: a build's swap and its staging drop between the two
+    # reads leave the rows in the index table, which the second read finds.
+    assert [sql for sql, _ in ch.reads] == [steps.STAGING_USER_NAMESPACES, steps.USER_NAMESPACES]
     assert steps.USER_NAMESPACES == (
         "SELECT DISTINCT namespace FROM loom.chunk_vectors "
         "WHERE org = {org:String} AND user_id = {uid:String} ORDER BY namespace"
@@ -152,10 +164,15 @@ def test_no_row_of_the_table_is_deleted_one_by_one() -> None:
 def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row() -> None:
     for saga in (saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS):
         names = [name for name, _ in saga]
-        at = names.index("chunks.supersede")
-        # The postings step is between the two: it reads neither loom.chunks nor the
+        at, drop = names.index("chunks.supersede"), names.index("chunk_vectors.drop")
+        # The postings, copy and centroid steps are between the two: none reads the
         # index table, so the drop still follows the chunks its rows are copies of.
-        assert names[at : at + 3] == ["chunks.supersede", "chunk_terms.erase", "chunk_vectors.drop"]
+        assert at < drop
+        assert set(names[at + 1 : drop]) <= {
+            "chunk_terms.erase",
+            "chunk_ivf.recentre",
+            "vector_centroids.delete",
+        }
     assert (
         dict(saga_steps.USER_STEPS)["chunk_vectors.drop"]
         is saga_steps._step_drop_chunk_vectors_by_user
@@ -436,3 +453,353 @@ async def test_the_namespace_scope_deletes_the_state_rows(
     ch, slept, sleep = saga(_SagaCH(state=0))
     await saga_steps._step_drop_chunk_vectors_by_ns("o", "team", sleep=sleep)
     assert deleted == []
+
+
+# ---------------------------------------------------------------------------
+# The copy rows: each namespace re-centred or cleared under its clusters lease
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Records the copy step's waits, leases, centroid deletes, state writes, deletes and
+    reads of the org's build states; `kb` is the org's one namespace whose method is
+    `ivf`, and both `kb` and `plain` hold copy rows of the user, of model `m`. Every
+    namespace's copy back-fill batches are waited out first (`copy wait`). No state row
+    names a generation, and each namespace holds one, so every generation delete is
+    sent."""
+    events: list[tuple[Any, ...]] = []
+    states = [
+        vi.index_state({"org": "o", "namespace": "kb", "method": vi.IVF}),
+        vi.index_state({"org": "o", "namespace": "plain", "method": vi.HNSW}),
+    ]
+
+    async def org_build_states(spec: Any, org: str, *, ch: Any = None) -> list[vi.IndexState]:
+        events.append(("states", org))
+        return states
+
+    async def request_reset(spec: Any, org: str, namespaces: Any, reason: str, **kw: Any) -> None:
+        events.append(("reset", tuple(namespaces), reason, kw["drop"]))
+
+    async def wait_out(spec: Any, org: str, namespaces: Any, sleep: Any) -> None:
+        events.append(("wait", None if namespaces is None else tuple(namespaces)))
+
+    async def erased_namespaces(org: str, *, where: str, params: Any, **_: Any) -> list[Any]:
+        events.append(("erased", where, tuple(sorted(params))))
+        return [("kb", "m"), ("plain", "m")]
+
+    async def deleted(*args: Any, **_: Any) -> int:
+        events.append(("delete", *args))
+        return 3
+
+    async def copy_fill_wait(wait: Any, org: str, namespaces: Any, **_: Any) -> float:
+        assert wait is saga_steps.memory_steps.COPY_FILL
+        events.append(("copy wait", None if namespaces is None else tuple(namespaces)))
+        return 0.0
+
+    async def read_slots(spec: Any, slots: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def write_slot(spec: Any, org: str, ns: str, slot: str, value: str, **_: Any) -> None:
+        events.append(("slot", ns, slot, value))
+
+    async def delete_centroids(org: str, namespaces: Any) -> None:
+        # A centroid belongs to no document: no hold's filter narrows its delete.
+        assert erasure_mutations.current_doc_filter() is None
+        events.append(("centroids", org, tuple(namespaces)))
+
+    async def delete_other_generations(org: str, ns: str, cls: str, scope: str, **kw: Any) -> None:
+        events.append(("generations", ns, kw["generation"]))
+
+    async def generation_span(org: str, ns: str, cls: str, scope: str) -> tuple[int, int]:
+        return 2, 2
+
+    async def with_documents_of(org: str, user_id: str, namespaces: Any) -> list[str]:
+        events.append(("documents of", user_id, tuple(namespaces)))
+        return [ns for ns in namespaces if ns != "idle"]
+
+    async def read_generation(*_: Any, **__: Any) -> None:
+        return None  # no cluster to re-centre: test_erasure_ivf_recentre.py re-centres
+
+    @asynccontextmanager
+    async def clusters_lease(org: str, ns: str, *, wait_s: float = 0.0):
+        assert wait_s == vector_ivf_maintenance.ERASURE_WAIT_SECONDS
+        events.append(("lease", ns))
+        yield True
+
+    monkeypatch.setattr(saga_steps.memory_steps, "fill_wait_seconds", copy_fill_wait)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(index_state, "write_slot", write_slot)
+    monkeypatch.setattr(saga_steps.memory_steps, "delete_document_centroids", delete_centroids)
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(index_state, "request_reset", request_reset)
+    monkeypatch.setattr(saga_steps, "wait_out_fill", wait_out)
+    monkeypatch.setattr(saga_steps.memory_steps, "delete_chunk_ivf", deleted)
+    monkeypatch.setattr(saga_steps.memory_steps, "delete_chunk_ivf_by_namespace", deleted)
+    monkeypatch.setattr(copy_repo, "erased_namespaces", erased_namespaces)
+    monkeypatch.setattr(vector_centroids, "delete_other_generations", delete_other_generations)
+    monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
+    monkeypatch.setattr(saga_steps.memory_steps, "with_documents_of", with_documents_of)
+    monkeypatch.setattr(vector_centroids, "read_generation", read_generation)
+    monkeypatch.setattr(vector_ivf_maintenance, "clusters_lease", clusters_lease)
+    return events
+
+
+async def test_a_namespace_erasure_clears_each_namespace_under_its_clusters_lease(
+    copy_step: list[tuple[Any, ...]],
+) -> None:
+    """With no legal hold, each namespace's copy rows go under its lease with every
+    centroid and its `generation` and `maintenance` rows, after every fill of the copy
+    back-fill and of the index builds that may still commit. No build is reset."""
+    gen, upkeep = methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT
+    assert await saga_steps._step_delete_chunk_ivf_by_ns("o", ["plain", "kb"]) == 6
+    assert copy_step == [
+        ("copy wait", ("plain", "kb")),
+        ("wait", ("plain", "kb")),
+        *(
+            event
+            for ns in ("kb", "plain")
+            for event in (
+                ("lease", ns),
+                ("delete", "o", ns),
+                ("generations", ns, 0),
+                ("slot", ns, gen, ""),
+                ("slot", ns, upkeep, ""),
+            )
+        ),
+    ]
+
+
+async def test_a_held_namespace_erasure_recentres_before_it_deletes(
+    copy_step: list[tuple[Any, ...]],
+) -> None:
+    """Under a legal hold the documents it erases go a namespace and model at a time,
+    under the lease, after every generation but the serving one; the rows read and
+    deleted both take the hold's filter."""
+    held = DocFilter(mode="exclude", doc_keys=((11, 12),), namespaces=("legal",))
+    with erasure_mutations.doc_filter_scope(held):
+        assert await saga_steps._step_delete_chunk_ivf_by_ns("o", ["kb", "plain"]) == 6
+    scope = saga_steps.memory_steps.chunk_ivf_of_namespaces(["kb", "plain"])
+    [erased] = [e for e in copy_step if e[0] == "erased"]
+    assert erased[1].startswith(f"{scope.where} AND ")
+    assert "erased_ns" in erased[2] and len(erased[2]) > 1
+    assert [e for e in copy_step if e[0] in ("lease", "generations", "delete")] == [
+        ("lease", "kb"),
+        ("generations", "kb", 0),
+        ("delete", "o", "kb", "m", scope),
+        ("lease", "plain"),
+        ("generations", "plain", 0),
+        ("delete", "o", "plain", "m", scope),
+    ]
+
+
+async def test_a_held_namespace_erasure_takes_the_recorded_clusters_of_its_namespaces_alone(
+    copy_step: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A purge recorded a cluster in `kb` and one in `elsewhere`. The erasure of `kb` and
+    `plain` under a legal hold re-centres the recorded cluster of `kb` beside the rows it
+    erases, and leaves `elsewhere`, whose lease it does not wait for; a user erasure,
+    whose purged versions may be in any namespace, takes `elsewhere` too."""
+    recorded = {"seq": 1, "clusters": [[1, 1]]}
+
+    async def read_slots(spec: Any, slots: Any, *, namespace: Any = None, **_: Any) -> list[Any]:
+        return [
+            {"org": "o", "namespace": ns, "slot": slot, "value": "1", "detail": recorded}
+            for ns in ("elsewhere", "kb")
+            for slot in slots
+            if slot == methods.RECENTRE_SLOT and namespace in (None, ns)
+        ]
+
+    @asynccontextmanager
+    async def recentre_lease(org: str, ns: str):
+        yield True
+
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_recentre, "lease", recentre_lease)
+    held = DocFilter(mode="exclude", doc_keys=((11, 12),), namespaces=("legal",))
+    with erasure_mutations.doc_filter_scope(held):
+        await saga_steps._step_delete_chunk_ivf_by_ns("o", ["kb", "plain"])
+    assert [e[1] for e in copy_step if e[0] == "lease"] == ["kb", "plain"]
+
+    del copy_step[:]
+    await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
+    assert [e[1] for e in copy_step if e[0] == "lease"] == ["elsewhere", "kb", "plain"]
+
+
+async def test_the_users_copy_rows_wait_out_every_fill_of_the_org_first(
+    copy_step: list[tuple[Any, ...]],
+) -> None:
+    """With no centroid to delete, the org's build states are read once."""
+    assert await saga_steps._step_delete_chunk_ivf_by_user("o", "alice") == 6
+    alices = saga_steps.memory_steps.chunk_ivf_of_user("alice")
+    assert copy_step == [
+        ("wait", None),
+        ("copy wait", None),
+        ("erased", UID, ("uid",)),
+        ("states", "o"),
+        ("documents of", "alice", ()),
+        ("lease", "kb"),
+        ("generations", "kb", 0),
+        ("delete", "o", "kb", "m", alices),
+        ("lease", "plain"),
+        ("generations", "plain", 0),
+        ("delete", "o", "plain", "m", alices),
+    ]
+    assert dict(saga_steps.NAMESPACE_STEPS)["vector_centroids.delete"] is (
+        saga_steps.memory_steps.delete_vector_centroids_by_namespace
+    )
+
+
+async def test_a_build_under_way_loses_its_generation_to_a_user_erasure(
+    copy_step: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A training under way may have sampled the user's vectors from the chunks: the
+    generations but the serving one of a namespace whose `ivf` build is under way and
+    where the user wrote a document go, though it holds no copy row of the user. `idle`,
+    whose build is under way too, holds no document of the user and keeps its build's
+    generation."""
+
+    async def org_build_states(spec: Any, org: str, *, ch: Any = None) -> list[vi.IndexState]:
+        return [
+            vi.index_state({"org": org, "namespace": "kb", "method": vi.IVF}),
+            vi.index_state(
+                {"org": org, "namespace": "growing", "method": vi.IVF, "build": vi.CLUSTERING}
+            ),
+            vi.index_state(
+                {"org": org, "namespace": "idle", "method": vi.IVF, "build": vi.VERIFYING}
+            ),
+        ]
+
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
+    await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
+    assert ("documents of", "alice", ("growing", "idle")) in copy_step
+    assert [e for e in copy_step if e[0] in ("lease", "generations")] == [
+        ("lease", "growing"),
+        ("generations", "growing", 0),
+        ("lease", "kb"),
+        ("generations", "kb", 0),
+        ("lease", "plain"),
+        ("generations", "plain", 0),
+    ]
+
+
+async def test_every_cluster_moves_where_the_erased_user_wrote_a_document(
+    copy_step: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy's retention TTL takes rows with no record, so a centroid may hold a
+    vector of the user's that no copy row holds: the user step has every cluster moved
+    in each namespace that serves a generation and holds a document of the user (`idle`
+    holds none), beside the build under way where the user wrote one; a namespace
+    erasure under a legal hold, in each of its namespaces. Each names its saga, so a
+    run of the step goes on from the clusters an earlier run of it moved."""
+
+    async def org_build_states(spec: Any, org: str, *, ch: Any = None) -> list[vi.IndexState]:
+        return [
+            vi.index_state(
+                {"org": org, "namespace": "growing", "method": vi.IVF, "build": vi.CLUSTERING}
+            )
+        ]
+
+    served = {"kb": "2:b2", "served": "3:a1", "idle": "4:c3", "plain": ""}
+
+    async def read_slots(spec: Any, slots: Any, **_: Any) -> list[dict[str, Any]]:
+        return [
+            {"org": "o", "namespace": ns, "slot": slot, "value": value, "detail": {}}
+            for ns, value in served.items()
+            for slot in slots
+            if slot == methods.GENERATION_SLOT
+        ]
+
+    asked: list[dict[str, Any]] = []
+
+    async def recentre_and_delete(org: str, erased: Any, delete: Any, **kw: Any) -> int:
+        asked.append(kw)
+        return 0
+
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_ivf_maintenance, "recentre_and_delete", recentre_and_delete)
+
+    with erasure_mutations.saga_scope("e1"):
+        await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
+    assert ("documents of", "alice", ("growing", "idle", "kb", "served")) in copy_step
+    [user] = asked
+    assert (user["building"], user["whole"]) == (["growing"], ["kb", "served"])
+    assert user["erasure"] == "e1"
+
+    held = DocFilter(mode="exclude", doc_keys=((11, 12),), namespaces=("legal",))
+    with erasure_mutations.saga_scope("e2"), erasure_mutations.doc_filter_scope(held):
+        await saga_steps._step_delete_chunk_ivf_by_ns("o", ["kb", "plain"])
+    assert asked[1]["whole"] == asked[1]["namespaces"] == ["kb", "plain"]
+    assert asked[1]["erasure"] == "e2"
+
+
+async def test_a_user_erasure_fails_with_nothing_deleted_while_the_lease_is_held(
+    copy_step: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A split or a build holds the lease past the wait: the step fails, to be run
+    again, with no row of that namespace deleted."""
+
+    @asynccontextmanager
+    async def busy(org: str, ns: str, *, wait_s: float = 0.0):
+        copy_step.append(("lease", ns))
+        yield False
+
+    monkeypatch.setattr(vector_ivf_maintenance, "clusters_lease", busy)
+    with pytest.raises(leases.LeaseBusy):
+        await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
+    assert [e for e in copy_step if e[0] in ("generations", "delete")] == []
+
+
+async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
+    copy_step: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`plain` is copied by centroids an earlier build's copy back-fill trained on a
+    sample of its chunks, which may hold the user's vectors, and no read serves yet: its
+    centroids are
+    deleted, then its copy's row loses the generation, before the copy rows go; its
+    `generation` row, which names none, is not written. The org's build states are read
+    again after that delete. `served` serves its generation, which the erasure re-centres
+    instead, and `kb` is its `ivf` build's."""
+    copy_slot = saga_steps.vector_copy_state.COPY_SLOT
+    generation_slot = saga_steps.vector_copy_state.GENERATION_SLOT
+    rows = [
+        ("plain", copy_slot, vi.BACKFILLING, {"model": "m", "generation": 4, "band": 16}),
+        ("served", copy_slot, vi.READY, {"model": "m", "generation": 3}),
+        ("served", generation_slot, "3:a1", {}),
+        ("kb", copy_slot, vi.READY, {"model": "m", "generation": 2}),
+        ("kb", generation_slot, "2:b2", {}),
+    ]
+
+    async def user_namespaces(org: str, user_id: str) -> list[str]:
+        return ["kb", "plain", "served"]
+
+    async def read_slots(spec: Any, slots: Any, *, org: Any = None, **_: Any) -> list[Any]:
+        return [
+            {"org": "o", "namespace": ns, "slot": slot, "value": value, "detail": detail}
+            for ns, slot, value, detail in rows
+            if slot in slots
+        ]
+
+    async def erased_namespaces(org: str, **_: Any) -> list[Any]:
+        copy_step.append(("erased",))
+        return [(ns, "m") for ns in await user_namespaces(org, "alice")]
+
+    monkeypatch.setattr(copy_repo, "erased_namespaces", erased_namespaces)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+
+    await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
+    # the namespaces holding the user's rows are read once, for both
+    assert copy_step[:7] == [
+        ("wait", None),
+        ("copy wait", None),
+        ("erased",),
+        ("states", "o"),
+        ("centroids", "o", ("plain",)),
+        ("slot", "plain", copy_slot, vi.BACKFILLING),
+        ("states", "o"),
+    ]
+    assert ("slot", "plain", generation_slot, "") not in copy_step
+    assert [e for e in copy_step if e[0] == "erased"] == [("erased",)]
+    # the serving generation stays, and every other one goes
+    assert ("generations", "served", 3) in copy_step

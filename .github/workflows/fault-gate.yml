@@ -1,0 +1,175 @@
+name: Fault gate
+
+# The fault gate (scripts/gates/fault_gate.py, docs/architecture/failure-and-recovery.md,
+# "Fault gate"): a deployment from this checkout under one fixed timeline of faults per
+# profile, judged on zero violations. The Postgres authority and ClickHouse-only each run
+# on two ClickHouse replicas and three Keeper nodes with three Loom servers; the content
+# profile adds three single-replica content shards on a local object store behind a
+# filesystem cache (dev/clickhouse-shard/); Loom Lite runs its one process. The full
+# timelines run each night and on dispatch. A pull request that changes the gate runs each
+# profile's self-check instead: setup, a short workload, then a planted violation of each
+# invariant and of the store comparison the profile checks, each of which the oracle must
+# name.
+on:
+  schedule:
+    - cron: "41 1 * * *"
+  pull_request:
+    paths:
+      - .github/workflows/fault-gate.yml
+      - dev/ci_start_postgres.sh
+      - dev/clickhouse-shard/**
+      - dev/docker-compose.ch-replicas-2.yml
+      - scripts/gates/fault_gate.py
+      - scripts/gates/testsupport/fault_gate/**
+      - tests/integration/_eventually.py
+      - tests/integration/_fault_proxy.py
+      - tests/integration/_lineage.py
+      - tests/integration/_lite_server.py
+      - tests/integration/_replicated_database.py
+      - tests/integration/_speakers.py
+      - tests/integration/_stores.py
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The workload's seed; empty picks one, recorded in the artifact
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fault-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  clickhouse:
+    name: the ClickHouse release this run tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Assigned first: a failed lookup then fails the step instead of writing "image=".
+      - id: resolve
+        run: |
+          image=$(bash dev/clickhouse_release.sh)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  replicated:
+    name: the fault timeline on ${{ matrix.profile }}
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each timeline's budget (schedule.py) under its job's timeout; each phase fails
+        # the run past its own bound first.
+        include:
+          - profile: postgres # 173 minutes
+            timeout: 200
+          - profile: clickhouse # 157 minutes
+            timeout: 185
+    timeout-minutes: ${{ matrix.timeout }}
+    env: &replicated_env
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      # The Postgres and content profiles' primary and standby; ClickHouse-only starts none.
+      LOOM_PG_IMAGE: postgres:16
+    steps: &replicated_steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+      - name: Run the gate
+        env:
+          EVENT: ${{ github.event_name }}
+          SEED: ${{ inputs.seed }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          args=(--profile "$PROFILE" --out "$RUNNER_TEMP/fault-gate" --run-id "${GITHUB_RUN_ID}")
+          if [ "$EVENT" = pull_request ]; then args+=(--self-check); fi
+          if [ -n "${SEED:-}" ]; then args+=(--seed "$SEED"); fi
+          .venv/bin/python -m scripts.gates.fault_gate "${args[@]}"
+      - name: Upload the ledger, the timeline and the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault-gate-${{ matrix.profile }}
+          path: ${{ runner.temp }}/fault-gate
+          if-no-files-found: ignore
+
+  # The content profile's self-check alone, on a pull request: until a content case or the
+  # content workload lands (cases.py), its timeline has nothing else to judge, so a nightly
+  # or dispatched run skips it. The change that registers the first case moves it into the
+  # matrix above.
+  content:
+    name: the fault timeline on content
+    if: github.event_name == 'pull_request'
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - profile: content # 79 minutes
+            timeout: 105
+    timeout-minutes: ${{ matrix.timeout }}
+    env: *replicated_env
+    steps: *replicated_steps
+
+  lite:
+    name: the fault timeline on Loom Lite
+    runs-on: ubuntu-latest
+    # The timeline's budget is 58 minutes (schedule.py).
+    timeout-minutes: 80
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras) and the newest engine Lite takes
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
+          uv pip install --python "$PWD/.venv/bin/python" "$engine"
+      - name: Run the gate
+        env:
+          EVENT: ${{ github.event_name }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          args=(--profile lite --out "$RUNNER_TEMP/fault-gate" --run-id "${GITHUB_RUN_ID}")
+          if [ "$EVENT" = pull_request ]; then args+=(--self-check); fi
+          if [ -n "${SEED:-}" ]; then args+=(--seed "$SEED"); fi
+          .venv/bin/python -m scripts.gates.fault_gate "${args[@]}"
+      - name: Upload the ledger, the timeline and the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault-gate-lite
+          path: ${{ runner.temp }}/fault-gate
+          if-no-files-found: ignore

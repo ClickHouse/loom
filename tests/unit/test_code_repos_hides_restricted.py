@@ -118,9 +118,10 @@ async def test_same_org_viewer_sees_both_as_request_only(plane) -> None:
 
 @pytest.mark.asyncio
 async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane) -> None:
-    """`documents` and `pr_decisions` are serialized on every row of a projected answer.
-    A request-only row holds neither: a caller who cannot read the repository learns
-    nothing of its options."""
+    """`documents`, `pr_decisions`, the branch inheritance keys and the audience grant keys
+    are serialized on every row of a projected answer. A request-only row holds none of
+    them: a caller who cannot read the repository learns nothing of its options, its trunk
+    or its audiences."""
     from server.code.api.models_repos import CodeReposInput
 
     set_current_auth(
@@ -142,6 +143,13 @@ async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane)
             "default_branch": "",
             "documents": None,
             "pr_decisions": None,
+            "inherits_trunk_access": None,
+            "inheritance": "",
+            "inheritance_blocked_by": "",
+            "may_turn_on_inheritance": False,
+            "audience_grants": [],
+            "audience_grants_source": "",
+            "trunk_namespace": "",
         }
         for ns in ("code-clickhouse", "code-example-private")
     ]
@@ -589,6 +597,9 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
             "revoked_at": None,
             "status": "pending",
             "pending_role": None,
+            "field_classes": [],
+            "expires_at": None,
+            "reason": "",
         },
         {
             "org": ORG,
@@ -600,6 +611,9 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
             "status": "active",
             "pending_role": None,
             "pending_since": None,
+            "field_classes": [],
+            "expires_at": None,
+            "reason": "",
         },
     )
 

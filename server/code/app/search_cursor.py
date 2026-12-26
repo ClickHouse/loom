@@ -27,6 +27,12 @@ in-process (a process cache would miss whenever another worker serves the page).
 
 Grep pages are the stored match lines themselves: the extraction loop
 already had them and the row is small, so a grep page is one point read.
+
+A reply budget's cut of a `code.search` answer continues in the pool its units were
+served from (`ServedPool`, `code_search_parker`): its `cut.next` is the call with a cursor
+at the pool position of the first unit the cut left out, so the next page reads that unit
+and those after it by key, with no model call and no leg. A pool that held no more than
+the answer's page is stored only then, when a cut needs it.
 """
 
 from __future__ import annotations
@@ -37,17 +43,28 @@ import hmac
 import json
 import logging
 import time
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.core.background import TaskSet
 from server.core.datetimes import naive_utc_now
+from server.core.read_envelope import NextCall
 from server.embedding.normalize import normalize_whitespace
+
+if TYPE_CHECKING:
+    from pydantic import BaseModel
+
+    from server.auth.jwt import AuthInfo
 
 logger = logging.getLogger("loom.code_search_cursor")
 
 CURSOR_VERSION = 1
+# The most units a pool keeps, whatever `code_search_cursor_pool` says.
+# not a setting: `CUT_CURSOR_CHARS` is derived from it as the widest offset a cursor names.
+_POOL_CAP_MAX = 200
 # Keep this request hash stable across replicas. Search filters are signed in
 # the pool id. Page size, body fill, annotations and the seen-set can vary by page.
 _RANKING_FIELDS = (
@@ -91,6 +108,25 @@ def _sign(fields: dict[str, Any]) -> str:
 def params_hash(inp: Any, *, rerank: str, embedding_model: str) -> str:
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _RANKING_FIELDS}
     parts["query"] = normalize_whitespace(str(parts.get("query") or ""))
+    if getattr(inp, "focus_paths", None):
+        parts["focus_paths"] = sorted(set(inp.focus_paths))
+    if getattr(inp, "delivered_ranges", None):
+        from server.auth.context import current_auth
+
+        auth = current_auth()
+        parts["delivery_fresh"] = inp.fresh
+        parts["delivery_report"] = inp.report
+        parts["delivery_caller"] = (
+            inp.agent,
+            inp.consumer,
+            auth.subject if auth else "",
+            auth.token_id if auth else "",
+        )
+        parts["delivered_ranges"] = sorted(
+            {(r.path, r.start_line, r.end_line, r.commit, r.blob_sha) for r in inp.delivered_ranges}
+        )
+    if getattr(inp, "connectivity", "off") != "off":
+        parts["connectivity"] = inp.connectivity
     parts["rerank"] = rerank
     parts["embedding_model"] = embedding_model
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
@@ -129,8 +165,31 @@ def encode(
         "c": (indexed_commit or "")[:12],
     }
     fields["s"] = _sign(fields)
+    return _packed(fields)
+
+
+def _packed(fields: Mapping[str, Any]) -> str:
     raw = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+# The length of the longest cursor a reply budget's cut names: a pool id of a run id and
+# a scope digest (`<32 hex>.<64 hex>`), the widest offset a pool holds and a time of ten
+# digits. A reply is measured with a cursor this long before the cut issues its own.
+CUT_CURSOR_CHARS = len(
+    _packed(
+        {
+            "v": CURSOR_VERSION,
+            "k": "s",
+            "r": "0" * 97,
+            "t": 10**10 - 1,
+            "o": _POOL_CAP_MAX,
+            "p": "0" * 16,
+            "c": "0" * 12,
+            "s": "0" * 16,
+        }
+    )
+)
 
 
 def decode(cursor: str, *, kind: str, params: str) -> dict[str, Any]:
@@ -178,7 +237,7 @@ def enabled() -> bool:
 def pool_cap() -> int:
     from server.settings import settings
 
-    return max(1, min(200, int(settings.code_search_cursor_pool)))
+    return max(1, min(_POOL_CAP_MAX, int(settings.code_search_cursor_pool)))
 
 
 # --------------------------------------------------------------------------
@@ -206,6 +265,8 @@ def pool_entry(u: CodeUnit) -> dict[str, Any]:
     via = getattr(u, "via", "")
     if via:
         d["via"] = via
+    if u.fan_in:
+        d["fan_in"] = u.fan_in
     return d
 
 
@@ -304,6 +365,7 @@ def rebuild_units(entries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> 
         if row is None:
             continue
         u = unit_from_chunk(row, score=float(e.get("score") or 0.0))
+        u.fan_in = int(e.get("fan_in") or 0)
         via = e.get("via")
         if via and "via" in CodeUnit.model_fields:
             u = u.model_copy(update={"via": via})
@@ -312,18 +374,28 @@ def rebuild_units(entries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> 
 
 
 def disclose(
-    as_of: dict[str, Any], *, page_commit: str, offset: int, fallback: str
+    as_of: dict[str, Any],
+    *,
+    page_commit: str,
+    offset: int,
+    fallback: str,
+    applied_since: bool = False,
 ) -> dict[str, Any]:
     """The current freshness block plus what a page discloses: the commit
     the pool was ranked at, whether the index moved past it, the offset
-    served, and the fallback reason when the pool could not be read."""
+    served, and the fallback reason when the pool could not be read.
+    `applied_since`: a shipped index was applied since the pool was ranked, which
+    moves the index past the pool whatever commit it ends at, so the page is stale also
+    when the pool holds no commit (a grep pool)."""
     current = dict(as_of or {})
     current["page_offset"] = int(offset)
     if page_commit:
         current["page_commit"] = page_commit
-        current["page_stale"] = bool(
+        current["page_stale"] = applied_since or bool(
             current.get("commit") and page_commit != str(current.get("commit"))
         )
+    elif applied_since:
+        current["page_stale"] = True
     if fallback:
         current["page_fallback"] = fallback
     return current
@@ -339,10 +411,16 @@ def search_pool_payload(
     pool: list[CodeUnit],
     calibration: dict[str, Any],
     degraded: list[str],
+    shipment: str | None = None,
 ) -> dict[str, Any]:
     """The pool row's payload. `degraded`: the first page's notes, which every later page
-    serves again, since the pool holds what that page's fallbacks left."""
+    serves again, since the pool holds what that page's fallbacks left. `shipment`: the
+    shipment an entry another Loom instance indexes had applied last when the pool's
+    search began, which a later page compares with the one applied by then; None for
+    any other entry, whose payload carries none."""
+    held = {} if shipment is None else {"shipment": shipment}
     return {
+        **held,
         "v": CURSOR_VERSION,
         "kind": "s",
         "query": query[:2000],
@@ -354,3 +432,79 @@ def search_pool_payload(
         "calib": calibration,
         "degraded": list(degraded),
     }
+
+
+# --------------------------------------------------------------------------
+# a reply budget's cut
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class ServedPool:
+    """The ranked pool a `code.search` answer's units were served from, as a cut of the
+    answer continues in it: the pool row's id, the request's ranking hash, the indexed
+    commit at issue, the pool position of each served unit in serve order, the issue time
+    its cursors carry (0 until the first is issued), and the pool row itself while it is
+    not stored (a pool that held no more than the page, which no cursor named)."""
+
+    org: str
+    ns: str
+    pool_id: str
+    params: str
+    indexed_commit: str
+    at: list[int]
+    issued: int = 0
+    route: str = ""
+    row: dict[str, Any] | None = field(default=None, repr=False)
+
+    def cursor_at(self, kept: int) -> str:
+        """The cursor of the page that starts at the unit after the first `kept` served."""
+        return self.cursor_from(self.at[kept])
+
+    def cursor_from(self, offset: int) -> str:
+        """The cursor of the page that starts at pool position `offset`, the pool row
+        stored first when it is not yet."""
+        if self.row is not None:
+            put_pool(
+                self.org,
+                self.ns,
+                pool_key("s", self.pool_id),
+                self.row,
+                indexed_commit=self.indexed_commit,
+                route=self.route,
+            )
+            self.row = None
+        self.issued = self.issued or int(time.time())
+        return encode(
+            kind="s",
+            run_id=self.pool_id,
+            offset=offset,
+            params=self.params,
+            indexed_commit=self.indexed_commit,
+            ts=self.issued,
+        )
+
+
+def code_search_parker(
+    result: Any, auth: AuthInfo | None, input: BaseModel
+) -> Callable[[list[Any], int], Awaitable[NextCall | None]]:
+    """The transport's parker factory for `code.search` (`reply_budget.PARKERS`), over
+    the handler's answer, the caller and the input the handler ran on. Its parker names the
+    call that reads the units a cut leaves out: the call as sent, with the cursor of the
+    pool position of the first of them (`ServedPool.cursor_at`). It names none with nothing
+    left out, for an answer served from no pool (a symbol route, a search of several
+    namespaces, a deployment with cursors off), or for items that are not the answer's
+    units."""
+
+    async def park(dropped: list[Any], kept: int) -> NextCall | None:
+        pool = getattr(result, "_pool", None)
+        units = getattr(result, "results", None)
+        if not dropped or not isinstance(pool, ServedPool) or units is None:
+            return None
+        if kept + len(dropped) != len(units) or len(pool.at) != len(units):
+            return None
+        sent = input.model_dump(mode="json", exclude_unset=True)
+        arguments = {k: v for k, v in sent.items() if k != "cursor"}
+        return NextCall(op="code.search", arguments={**arguments, "cursor": pool.cursor_at(kept)})
+
+    return park

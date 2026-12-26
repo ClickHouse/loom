@@ -261,7 +261,9 @@ def test_prompt_pack_texts_name_what_the_search_starts_a_pick_with():
             patch.object(deadline.Budget, "left_ms", lambda self: left_ms),
         ):
             plan = ("builtin:pick", 1, 0, object())
-            asyncio.run(rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult(budget=budget)))
+            asyncio.run(
+                rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult(budget=budget), org="o")
+            )
         return budget.cut
 
     assert cut_with(floor - 1) == ["rerank skipped"] and started == []

@@ -60,16 +60,21 @@ def caller(control_plane_url: str, token: str, org: str) -> Call:
     return _call
 
 
-@contextlib.asynccontextmanager
-async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
-    """`_in_process.stores`. Skips when the server under test is of another storage
-    authority than this process, which would read and write another store."""
+async def same_authority(control_plane_url: str) -> None:
+    """Skips when the server under test is of another storage authority than this
+    process, which would read and write another store."""
     from server.core import pg
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
         health = (await c.get("/v1/health")).json()
     if (health.get("storage_authority") == "postgres") != pg.enabled():
         pytest.skip("the pytest process and the server differ in LOOM_STORAGE_AUTHORITY")
+
+
+@contextlib.asynccontextmanager
+async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
+    """`_in_process.stores`, once `same_authority` holds."""
+    await same_authority(control_plane_url)
     async with _in_process.stores() as ch:
         yield ch
 
@@ -104,14 +109,13 @@ async def consolidated(
 ) -> Any:
     """`memory.consolidate` run in this process once the `rows` written are candidates
     (their vectors, and under Postgres their rows, reach ClickHouse after the write
-    answers), the merge model answering `answer`."""
+    answers), the merge model answering `answer`. The wait reads them as the handler
+    does, through `consolidate.candidates`."""
     from server.core import pg
     from server.embedding import get_embedder
     from server.memory.api.models_admin import MemoryConsolidateInput
     from server.memory.app import consolidate
     from server.memory.app.pg_delivery import deliver_namespace
-    from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
-    from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 
     input = MemoryConsolidateInput(org=org, namespace=namespace, agent=AGENT, min_age_seconds=0)
 
@@ -120,21 +124,12 @@ async def consolidated(
             # A write may answer at its commit, before the server's lanes publish it:
             # publish what is due here too, as a lane would.
             await deliver_namespace(org, namespace)
-        found = await ch.query_all(
-            consolidate._CONSOLIDATION_CANDIDATES_SQL,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": AGENT,
-                "uid": input.user_id,
-                "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
-                "ids": [],
-                "keys": [],
-                "limit": int(input.limit),
-                "model": get_embedder().model_name,
-                "unmerged": sorted(JUDGED_ALONE_TYPES),
-                "sent": sorted(SENTINEL_ENTITIES),
-            },
+        found, _ = await consolidate.candidates(
+            ch,
+            input,
+            age_cutoff=datetime.now(UTC).replace(tzinfo=None),
+            limit=input.limit,
+            model=get_embedder().model_name,
         )
         return len(found) == rows
 

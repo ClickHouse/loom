@@ -123,6 +123,25 @@ async def test_on_a_restricted_namespace_the_listed_role_is_the_highest_the_gate
     assert listed == admitted
 
 
+@pytest.mark.parametrize(
+    "token",
+    [
+        _token(namespaces=(NS,), roles=(Role.ADMIN,)),
+        _token(namespaces=(NS,), ns_roles=((NS, "admin"),)),
+    ],
+    ids=["flat", "ns_roles"],
+)
+def test_a_delegated_token_is_listed_at_writer_at_most_on_a_restricted_namespace(
+    token: AuthInfo,
+) -> None:
+    """Fails when a listing shows a delegated admin token, whose creator and own subject
+    both hold admin, as an admin of a restricted namespace, which the gate refuses
+    (`authz.restricted_own_role`); off it the token is listed at admin."""
+    held = {"creator": Role.ADMIN, "own": Role.ADMIN}
+    assert authz.delegated_role(token, ORG, NS, **held, restricted=True) == Role.WRITER
+    assert authz.delegated_role(token, ORG, NS, **held, restricted=False) == Role.ADMIN
+
+
 def _code_entry(monkeypatch: pytest.MonkeyPatch, *, org_readable: bool) -> None:
     async def _no(*_a: Any, **_k: Any) -> bool:
         return False

@@ -7,12 +7,14 @@ cycle.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
+from server.core.ch_params import any_one_of, has_one_of
 from server.core.label_scope import LabelScope
+from server.core.naming import target_of
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
@@ -59,6 +61,35 @@ class Overlay:
     tables: OverlayTables
 
 
+# The most entity names a leg binds with `hasAny`, which the bloom filter index on
+# `entities` (1% false positives a name) prunes granules for: a granule passes falsely
+# with probability 1 - 0.99^n, about half at 64 names. A longer set is bound with
+# `arrayExists(v -> v IN names, ...)`, which builds one set where `hasAny` compares each
+# element with every name, and which the index cannot use, as it would prune nothing.
+SKIP_INDEX_NAMES = 64
+
+
+@dataclass(frozen=True)
+class TypeNames:
+    """The entity names a typed search's legs bind in one namespace (`type_check`), and
+    the term each column binds them in, made on its first use: cutting thousands of names
+    into parameters renders every name (`ch_params.any_one_of`), and a search binds the
+    same names in each of its legs."""
+
+    names: tuple[str, ...]
+    _terms: dict[str, tuple[str, dict[str, list[str]]]] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+
+    def term(self, column: str) -> tuple[str, dict[str, list[str]]]:
+        """The term that keeps a row whose array `column` holds one of the names, and its
+        parameters: `hasAny` up to `SKIP_INDEX_NAMES` names, else `arrayExists`."""
+        if column not in self._terms:
+            bind = has_one_of if len(self.names) <= SKIP_INDEX_NAMES else any_one_of
+            self._terms[column] = bind(column, self.names, "etype")
+        return self._terms[column]
+
+
 @dataclass(frozen=True)
 class SearchQuery:
     """Inputs to one memory.search call. Everything wire-validated
@@ -100,6 +131,13 @@ class SearchQuery:
     tags_every: bool = False
     # Rows carrying any of these tags are not eligible, whatever `tags_soft` says.
     exclude_tags: list[str] = field(default_factory=list)
+    # Internal, never on the wire: the `repo:` tags of the request's checkout, or of the
+    # capture that looks for what is stored. Rows tagged only with other repositories are
+    # not eligible. Empty = every repository's rows.
+    repo_tags: tuple[str, ...] = ()
+    # Internal, never on the wire: which private notes are eligible
+    # (`record_kinds.private_where`). None = every row.
+    private_tag: str | None = None
     # Soft-metadata ranking. When *_soft is set, the corresponding filter
     # (tags / category) is dropped from WHERE and instead contributes an
     # additive rank boost (scaled by *_boost), so relevant rows keep surfacing
@@ -127,6 +165,10 @@ class SearchQuery:
     # decides on each row's head (`date_window`).
     since: datetime | None = None
     until: datetime | None = None
+    # Under `entity_type`, narrow every leg built on the query to rows whose search copy
+    # names one of these entities: a superset of the rows the search's type check serves
+    # (`type_check`). None reads unfiltered; no name reads no row.
+    entity_names: TypeNames | None = None
     category_soft: bool = False
     category_boost: float = 0.3
     confidence_weight: float = 0.1
@@ -152,7 +194,7 @@ class SearchQuery:
     lexical_compounds: tuple[str, ...] = ()
     # Decayed-reinforcement boost: weight * log1p(reinforcement_count-1) *
     # exp(-days_since_last_reinforced / half_life), capped. 0 disables. Makes
-    # recall + positive-outcome signals feed ranking, and fade over time.
+    # reported use and evidence feed ranking, and fade over time.
     reinforcement_weight: float = 0.0
     # Rank-relative recency over the fused pool on a
     # recency-intent query; 0.0 = off.
@@ -242,7 +284,8 @@ class SearchQuery:
     overlay: Overlay | None = None
     # What the request may read of the namespace (`label_scope.scope`), loaded once where the
     # search starts (`retrieval.label.labelled`); every leg renders its namespace condition
-    # from it. None = the namespace's plain filter, as a query built outside a search reads.
+    # from it. None = not loaded yet: `labelled` fills it, and a leg refuses it while a
+    # loader is installed (unit tests and the CLI read the plain filter).
     label: LabelScope | None = None
     # Whether the fact leg records how it ranked the namespace in the request's report and
     # its notes (`memory_vector_leg.record`). A supplemental leg over a namespace the main
@@ -279,8 +322,21 @@ class SearchQuery:
 
 
 RowIdentity = tuple[str, str, str]
+# The label columns of the row a hit quotes, as its leg read them: `label_set_id`,
+# `reach_removed` and `input_namespaces` (`label_scope.admits` takes them).
+RowLabel = tuple[int, tuple[str, ...], tuple[str, ...]]
 # A memory.set chunk: its writer's (agent, user_id), its index and its content_sha256.
 ChunkRef = tuple[str, str, int, str]
+
+
+class RecordParent(NamedTuple):
+    """What a typed record says of the memory it stands for: the id its writer cited (''
+    for none) and that writer, whose agent is '' when the write named none."""
+
+    memory_id: str
+    agent: str
+    user_id: str
+    session_id: str
 
 
 @dataclass(frozen=True)
@@ -314,6 +370,15 @@ class SearchHit:
     # Whether an attestation is live on the row; ranks with
     # source_class when memory_search_trust_weight > 0.
     verified: bool = False
+    # For a hit whose text repeats other rows (a chunk hit, a fact hit that shows a copied
+    # set chunk's passage under shared scope, a set chunk made its row's hit under shared
+    # scope, a session digest hit, a current-state observation hit): whether one of them is
+    # an `external` row no attestation covers, a live row of the memory a chunk was cut
+    # from, a memory a digest repeats, the row an observation repeats. Probation holds the
+    # hit when it is set, whatever class the hit names (`probation.is_probationary`). None
+    # for every other hit, which probation judges by its own class and `verified`. Not on
+    # the wire.
+    repeats_unattested_external: bool | None = None
     # Optional bridge back to the raw source resource (conversation,
     # imported artifact, document, CI run, etc.) the fact came from.
     source_resource_id: str = ""
@@ -366,12 +431,23 @@ class SearchHit:
     # The stored row's (agent, user_id, session_id) for a fact or chunk row; None for a
     # record and every other plane. Not on the wire.
     identity: RowIdentity | None = None
+    # The namespace the stored row is in, when the leg read it: a labelled row's derived
+    # shadow, which a reply names by its target. '' when the leg did not read it. Not on
+    # the wire.
+    row_namespace: str = ""
+    # The label columns of the row a hit with no head of its own quotes (a chunk, a record,
+    # an observation), which a parked page tests the reading caller's label condition
+    # against (`guidance._label_denied`); None when the leg did not read them. Not on the
+    # wire.
+    label: RowLabel | None = None
     # A chunk row's own `content_sha256`: with its index, which value cut it. Not on the wire.
     chunk_sha256: str = ""
     # The set chunk whose passage the hit shows, set by the fold on a chunk made into its
     # row's hit or a row lifting its excerpt: what the Postgres authority checks it by.
     # Not on the wire.
     chunk: ChunkRef | None = None
+    # A record hit's memory as the record names it; None on every other plane. Not on the wire.
+    record_parent: RecordParent | None = None
 
 
 def row_identity(row: Mapping[str, Any]) -> RowIdentity | None:
@@ -380,6 +456,102 @@ def row_identity(row: Mapping[str, Any]) -> RowIdentity | None:
     if any(c not in row for c in ("agent", "user_id", "session_id")):
         return None
     return str(row["agent"]), str(row["user_id"]), str(row["session_id"])
+
+
+def row_label(row: Mapping[str, Any]) -> RowLabel | None:
+    """The label columns of the row a leg read (`SearchHit.label`); None when the leg did
+    not read `label_set_id` and `reach_removed`. `input_namespaces` is empty where the
+    table has none (a chunk, a search document), so a capped shadow's term admits the row
+    on its set alone."""
+    if "label_set_id" not in row or "reach_removed" not in row:
+        return None
+    return (
+        int(row["label_set_id"] or 0),
+        tuple(str(e) for e in row["reach_removed"] or ()),
+        tuple(str(e) for e in row.get("input_namespaces") or ()),
+    )
+
+
+def row_namespace(row: Mapping[str, Any]) -> str:
+    """The namespace of the memory row a leg read (`SearchHit.row_namespace`); '' when the
+    leg did not read it."""
+    return str(row.get("namespace") or "")
+
+
+@dataclass(frozen=True)
+class ParkedLabelRow:
+    """What a later page's label test (`guidance.label_withheld`) reads of a parked row,
+    taken off the stored dict without building its hit (`search_pages.label_row`): the
+    namespace, key and source it was served with, the identity and the namespace of its
+    stored row, and the label columns its leg read. The names are a wire hit's; the
+    identity is as stored, which the read scope check judges whatever its length."""
+
+    namespace: str
+    memory_key: str
+    source: str
+    _row_identity: tuple[str, ...] | None
+    _row_namespace: str
+    _row_label: RowLabel | None
+
+
+class RecentNote(NamedTuple):
+    """Where a `search.query` ordered by date continues: the `knowledge.search` cursor of
+    its next documents (None at the end), the digest of the scope its first page read
+    (`parked_reads.scope_digest`, "" when it searched no documents), when that page was
+    read, the first call's arguments as sent, a named set's readable names alone
+    (`continued`), which every page reads with, and the repository namespace its
+    documents were searched beside."""
+
+    cursor: str | None
+    scope: str
+    listed_at: datetime
+    args: dict[str, Any]
+    repo: str = ""
+
+
+class PageFilters(NamedTuple):
+    """The filters a parked `memory.search` page's rows were kept by, which every later page
+    of the list checks again: `reviewed_only`, the date window, the hard tag filter and the
+    entity type, as the page stores them."""
+
+    reviewed_only: bool
+    date_window: list[str | None] | None
+    tag_filter: list[Any] | None
+    entity_type: str | None
+
+
+# What became of the read of the caller's private notes: '' when the read looks for none,
+# `cut` when the section that reads them gave no answer, `untyped` when the search's
+# `entity_type` names no accepted type in the caller's home, which it then did not read.
+NotesRead = Literal["", "read", "failed", "cut", "untyped"]
+
+
+@dataclass(slots=True)
+class Looked:
+    """What of its scope a search did not read, and how its read of the caller's private
+    notes ended: what an answer that found nothing says (`server.memory.app.searched`)."""
+
+    # The namespaces it ended before, on a close hit of those it reads first.
+    unreached: tuple[str, ...] = ()
+    # The namespaces whose read failed or ran out of time.
+    failed: list[str] = field(default_factory=list)
+    notes: NotesRead = ""
+    # The caller's home when the search's `entity_type` left its notes unread (`notes` is
+    # `untyped`; their answer's `type_check.skipped` names it) or checked them on their
+    # ranked hits alone (`type_check.ranked_only` names it). The team's ledger row names
+    # it in neither.
+    home: str = ""
+    # Whether the read of a code scope's repository, which joins the search, was dropped.
+    # Apart from `failed`: the search may read the repository's namespace itself.
+    repo_dropped: bool = False
+
+    def read(self, scope: Iterable[str]) -> list[str]:
+        """The namespaces of `scope` it read to the end."""
+        return [ns for ns in self.whole(scope) if ns not in self.unreached]
+
+    def whole(self, scope: Iterable[str]) -> list[str]:
+        """The namespaces of `scope` it read to the end or ended before."""
+        return [ns for ns in scope if ns not in self.failed]
 
 
 class RowKey(NamedTuple):
@@ -412,9 +584,12 @@ def record_row_key(rec: IdentityRecord) -> RowKey:
 
 
 def row_key_of(namespace: str, row: Mapping[str, Any]) -> RowKey:
-    """The RowKey of a result row (a mapping) that read the identity columns."""
+    """The RowKey of a result row (a mapping) that read the identity columns: in the
+    namespace the row read (`row_namespace`), else in `namespace`."""
     agent, user_id, session_id = (str(row[c]) for c in ("agent", "user_id", "session_id"))
-    return RowKey(namespace, agent, user_id, session_id, str(row["memory_key"]))
+    return RowKey(
+        row_namespace(row) or namespace, agent, user_id, session_id, str(row["memory_key"])
+    )
 
 
 def _identity(hit: Any) -> RowIdentity | None:
@@ -423,10 +598,26 @@ def _identity(hit: Any) -> RowIdentity | None:
     return who if who is not None else getattr(hit, "identity", None)
 
 
+def stored_namespace(hit: Any) -> str:
+    """The namespace a hit's stored row is in, as its leg read it: `row_namespace` on a
+    `SearchHit`, the private `_row_namespace` on a wire hit; '' when the leg did not read
+    it (a dumped hit has lost it too). A labelled row's is its target's derived shadow,
+    where every read of the row by its key finds it, while the wire's `namespace` names
+    the target."""
+    return str(getattr(hit, "_row_namespace", "") or getattr(hit, "row_namespace", "") or "")
+
+
 def is_shared_row(hit: Any) -> bool:
     """Whether a hit is a promoted row of `loom.shared` (its vector carries `SHARED_AGENT`)."""
     identity = _identity(hit)
     return identity is not None and identity[0] == SHARED_AGENT
+
+
+def is_replaced(hit: Any) -> bool:
+    """Whether a later write replaced the row a hit came from, which is served only to a
+    search that asks (`include_superseded`). Such a row takes no place from a row that
+    holds."""
+    return str(getattr(hit, "status", "") or "") == "superseded"
 
 
 def names_row(hit: Any) -> bool:
@@ -436,24 +627,32 @@ def names_row(hit: Any) -> bool:
 
 def hit_row(hit: Any, namespace: str = "") -> tuple[str, str]:
     """(namespace, memory_key) of the stored row a hit came from, for a search hit or a
-    wire hit dict alike: a chunk hit (`chunk:<session>:<n>`) is its parent fact's, and a
-    hit with no namespace is the read's (`namespace`)."""
+    wire hit dict alike: a chunk hit (`chunk:<session>:<n>`) is its parent fact's, the
+    namespace is the one the row is in (`stored_namespace`), else the hit's, and a hit
+    with neither is the read's (`namespace`)."""
     get = hit.get if isinstance(hit, dict) else lambda k: getattr(hit, k, "")
     key = get("parent_memory_key") or get("memory_key")
-    return (str(get("namespace") or namespace), str(key))
+    return (str(stored_namespace(hit) or get("namespace") or namespace), str(key))
+
+
+def named_row(hit: Any, namespace: str = "") -> tuple[str, str]:
+    """(namespace, memory_key) a reply names a hit's row by (`hit_row`): a labelled row's
+    under its target, whose name the reply gives it (`label_scope.present`)."""
+    ns, key = hit_row(hit, namespace)
+    return target_of(ns), key
 
 
 def hit_row_key(hit: Any, namespace: str = "") -> RowKey:
     """(namespace, agent, user_id, session_id, memory_key) of the stored row a hit is: one
     key holds a row for each writer and session, so a key alone does not name one row.
-    For a `SearchHit` or a wire hit alike. A hit whose leg read no identity has only its
-    session."""
+    For a `SearchHit` or a wire hit alike; the namespace is the one the row is in
+    (`stored_namespace`). A hit whose leg read no identity has only its session."""
     identity = _identity(hit)
     if identity is None:
         identity = ("", "", str(getattr(hit, "session_id", "") or ""))
     agent, user_id, session_id = identity
     return RowKey(
-        str(getattr(hit, "namespace", "") or namespace),
+        hit_row(hit, namespace)[0],
         agent,
         user_id,
         session_id,
@@ -474,6 +673,10 @@ class SearchTraceHit(SearchHit):
 # The score_components entry holding a reranked row's own fused score: its rank_score is
 # then the score of the rank the reranker gave it (`search/ranking.py`).
 RANK_SCORE_PRE_RERANK = "rank_score_pre_rerank"
+
+# On a replaced fact served behind the fact that replaced it (`search/replaced.py`): how far
+# that place's score is above its own.
+REPLACED_LIFT = "replaced_lift"
 
 
 def hit_sort_key(h: Any) -> tuple[float, float, str, str, str, str, str]:
@@ -510,10 +713,12 @@ def governed_after_computed(rows: list[Any], namespace: str = "") -> list[Any]:
         return list(rows)
     computed = [h for h in rows if is_computed_row(h)]
     lead = [h for h in rows if governed(h) and not is_computed_row(h)]
-    governed_keys = {hit_row(h, namespace) for h in lead}
+    governed_keys = {named_row(h, namespace) for h in lead}
     rest = [
         h
         for h in rows
-        if not governed(h) and not is_computed_row(h) and hit_row(h, namespace) not in governed_keys
+        if not governed(h)
+        and not is_computed_row(h)
+        and named_row(h, namespace) not in governed_keys
     ]
     return computed + lead + rest

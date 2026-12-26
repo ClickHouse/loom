@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from server.core import pg, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import WILDCARD_REFUSED, fits_rule, sent_name_refusal
@@ -99,15 +99,13 @@ async def _refuse_new_name(request: Request, org: str, namespace: str) -> None:
     use (`refuse_new_name`), and for one the bearer does not reach by its claims and grants
     (`caller_home.reaches`) before anything is read of it, so the answer does not tell such
     a token whether the name is in use."""
-    from server.auth.bearer import verify_bearer_header
+    from server.auth.bearer import verify_request_bearer
     from server.core.ch import get_client
     from server.identity.app.caller_home import reaches
 
     if fits_rule(namespace):
         return
-    auth = await verify_bearer_header(
-        request.headers.get("Authorization"), fallback_org=settings.self_signup_org
-    )
+    auth = await verify_request_bearer(request, fallback_org=settings.self_signup_org)
     if auth is not None and not await reaches(auth, org, namespace):
         raise NewNameRefused()
     await refuse_new_name(org, namespace, ch=get_client())
@@ -280,9 +278,10 @@ def _with_served(rows: list[dict[str, Any]], served: dict[str, int] | None) -> l
     ]
 
 
+# The caller's live grants (`pg_grants.person_grants`).
 _PG_MY_GRANTS = f"""
-    SELECT namespace, role, granted_at FROM loom.namespace_grants
-    WHERE org = $1 AND lower(subject) = ANY($2) AND {LIVE_GRANT}
+    SELECT namespace, role, granted_at
+    FROM {pg_grants.person_grants("namespace, role, granted_at", LIVE_GRANT)} AS g
     ORDER BY granted_at DESC
 """
 

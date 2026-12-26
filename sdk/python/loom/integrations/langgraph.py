@@ -8,7 +8,7 @@ every ``BaseStore`` implementation is one class with two abstract methods,
 ``batch`` and ``abatch``, that execute a list of typed operations. This
 adapter is that class over a loom ``Agent``: a LangGraph namespace becomes a
 key prefix plus tags, a ``put`` is ``memory.set`` (dedup on write, conflict
-detection, TTL, bitemporal validity), a ``search`` with a query is
+detection, TTL, validity dates), a ``search`` with a query is
 ``memory.search`` (hybrid ranking, calibrated abstention) and without one is
 ``memory.list``, and the tenant boundary is loom's namespace authorisation —
 the graph never sees a partition key.
@@ -39,7 +39,9 @@ Mapping:
   prefix), so a prefix search is one tag filter.
 - ``value`` (a JSON object) is stored as the memory's value; ``index=False``
   becomes ``memory_type="episodic"`` (kept, not ranked); ``ttl`` (minutes)
-  becomes ``ttl_seconds``.
+  becomes ``ttl_seconds``. A ``put`` refused because the agent's run read
+  nothing in Loom and it declares nothing goes once more with ``labels=[]``,
+  as from outside Loom.
 - ``search(query=…)`` ranks with ``memory.search`` (``similarity`` is the
   ``SearchItem.score``) then fetches the values in one ``bulk_get``;
   ``search()`` without a query lists by recency. ``filter`` applies to the
@@ -66,6 +68,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 
@@ -495,10 +498,11 @@ class LoomStore(BaseStore):
             "tags": [*self._tags, *tags_for(tuple(op.namespace))],
             # index=False: keep the row but do not rank it (LangGraph's contract)
             "memory_type": "episodic" if op.index is False else "semantic",
+            "wait_for_verdict": True,  # a search right after the put finds the item
         }
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))
-        await self._agent.memory.set(mk, dict(op.value), **kwargs)
+        await awrite_from_outside(self._agent.memory.set, mk, dict(op.value), **kwargs)
         return None
 
     async def _search(self, op: Any) -> list[Any]:

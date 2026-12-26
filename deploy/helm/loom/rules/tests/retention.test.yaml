@@ -23,7 +23,7 @@ tests:
               job: loom/loom.loom
               table: memory
             exp_annotations:
-              summary: "memory: a retention change is not on the rows written before it after two days"
+              summary: "memory: a retention change is not on the rows written before it after two of the table's restamp intervals"
               description: The oldest retention change memory has not restamped is 2d 1h 59m 59s old, so rows written before it still expire by the old value.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomretentionrestampbehind
   - name: a retention change ten hours old at hour 50
@@ -31,6 +31,15 @@ tests:
     input_series:
       - series: loom_retention_restamp_oldest_change_time_seconds{job="loom/loom.loom",instance="web-1",table="memory"}
         values: 144000x3100
+    alert_rule_test:
+      - eval_time: 50h
+        alertname: LoomRetentionRestampBehind
+        exp_alerts: []
+  - name: a table whose oldest change is inside two of its restamp intervals reports 0
+    interval: 1m
+    input_series:
+      - series: loom_retention_restamp_oldest_change_time_seconds{job="loom/loom.loom",instance="web-1",table="memory"}
+        values: 0x3100
     alert_rule_test:
       - eval_time: 50h
         alertname: LoomRetentionRestampBehind
@@ -153,3 +162,71 @@ tests:
               summary: "A privacy removal has waited more than 6 hours for its purge"
               description: "The oldest document removed for privacy is still not purged. Look for an unfinished mutation of a purged table (system.mutations), a purge batch slower than 60 s, or a record whose residue never reads clean. The purge runs again knowledge_document_purge_behind_interval_seconds after a pass that left work."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdocumentpurgebehind
+  - name: a rolling source overdue for three hours
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_rolling_overdue_sources{job="loom/loom.loom",instance="workers-1"}
+        values: 1x180
+    alert_rule_test:
+      - eval_time: 1h59m
+        alertname: LoomRollingCopiesOverdue
+        exp_alerts: []
+      - eval_time: 2h1m
+        alertname: LoomRollingCopiesOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A rolling source holds copies older than their re-derive age"
+              description: "1 rolling sources hold copies that were not derived again in time; the governance pass removes each such copy at its window less 24 hours, so its document leaves search until a sync writes it again."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrollingcopiesoverdue
+  - name: no rolling source overdue
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_rolling_overdue_sources{job="loom/loom.loom",instance="workers-1"}
+        values: 0x180
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: LoomRollingCopiesOverdue
+        exp_alerts: []
+  - name: a rolling source overdue for ninety minutes, then not
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_rolling_overdue_sources{job="loom/loom.loom",instance="workers-1"}
+        values: 1x90 0x90
+    alert_rule_test:
+      - eval_time: 2h1m
+        alertname: LoomRollingCopiesOverdue
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: LoomRollingCopiesOverdue
+        exp_alerts: []
+  - name: a revoked rolling source past its purge bound for 15 minutes
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_revocation_purge_overdue{job="loom/loom.loom",instance="workers-1"}
+        values: 1x15
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomRevocationPurgeOverdue
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LoomRevocationPurgeOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A revoked rolling source's copies outlived their purge bound"
+              description: "1 rolling sources whose credential was revoked still have copies past rolling_revocation_purge_s. Look for unreadable legal holds or source settings, a purge whose residue never reads clean, or an unfinished mutation of a purged table."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrevocationpurgeoverdue
+  - name: every revocation purge within its bound
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_revocation_purge_overdue{job="loom/loom.loom",instance="workers-1"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomRevocationPurgeOverdue
+        exp_alerts: []

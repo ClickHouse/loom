@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -24,10 +25,17 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from server.auth import keyring, revocation
-from server.auth.jwt import RevocationUnavailable, TokenError, mint_token, verify_token
+from server.auth.jwt import (
+    _NOT_FOR_END_USERS,
+    RevocationUnavailable,
+    TokenError,
+    mint_token,
+    verify_token,
+)
 from server.core import principals
 from server.core.naming import MINT_NAMESPACES_MAX
 from server.settings import settings
+from tests import end_user_issuer
 
 _SECRET = "s" * 40
 
@@ -143,22 +151,24 @@ def test_a_wrong_key_or_a_tampered_payload_is_refused() -> None:
     _refused(f"{head}.{forged_body}.{sig}")
 
 
+# Each case builds its claims when it runs: in a run that lasts over an hour, a token
+# dated an hour after collection is no longer in the future when its case runs.
 @pytest.mark.parametrize(
     "claims",
     [
-        _claims(iss="elsewhere"),
-        _claims(aud="another-service"),
-        _claims(exp=int(time.time()) - 3600),
-        _claims(iat=int(time.time()) + 3600),
-        _claims(nbf=int(time.time()) + 3600),
-        _claims(iat=None),
-        _claims(sub=None),
+        lambda: _claims(iss="elsewhere"),
+        lambda: _claims(aud="another-service"),
+        lambda: _claims(exp=int(time.time()) - 3600),
+        lambda: _claims(iat=int(time.time()) + 3600),
+        lambda: _claims(nbf=int(time.time()) + 3600),
+        lambda: _claims(iat=None),
+        lambda: _claims(sub=None),
         # PyJWT validates a numeric string; Loom read it as "no expiry" and let it
         # delegate a 90-day child from a parent with minutes left
-        _claims(exp=str(int(time.time()) + 600)),
-        _claims(iat=str(int(time.time()))),
-        _claims(exp=True),
-        _claims(sub=7),
+        lambda: _claims(exp=str(int(time.time()) + 600)),
+        lambda: _claims(iat=str(int(time.time()))),
+        lambda: _claims(exp=True),
+        lambda: _claims(sub=7),
     ],
     ids=[
         "iss",
@@ -174,8 +184,8 @@ def test_a_wrong_key_or_a_tampered_payload_is_refused() -> None:
         "sub-int",
     ],
 )
-def test_the_registered_claims_are_enforced(claims: dict[str, Any]) -> None:
-    _refused(_hs(claims))
+def test_the_registered_claims_are_enforced(claims: Callable[[], dict[str, Any]]) -> None:
+    _refused(_hs(claims()))
 
 
 @pytest.mark.parametrize(
@@ -267,6 +277,32 @@ def test_a_role_map_is_absent_null_or_holds_an_entry() -> None:
     # An entry that names no grant role is still a map: it confers nothing.
     odd = verify_token(_hs(_claims(ns_roles={"shop": "org_admin"})))
     assert odd.has_ns_roles() and odd.best_ns_role() is None
+
+
+def test_a_working_claim_is_absent_null_or_an_object_of_role_names() -> None:
+    """`ns_working`, a delegation token's roles on its bot's working namespaces, is read
+    only as a map of namespace to role name: any other shape refuses the token."""
+    assert verify_token(_hs(_claims())).working_roles == ()
+    assert verify_token(_hs({**_claims(), "ns_working": None})).working_roles == ()
+    held = verify_token(_hs(_claims(ns_working={"desk": "writer"})))
+    assert held.working_roles == (("desk", "writer"),) and not held.has_ns_roles()
+    refused = "claim 'ns_working' must be an object of role names"
+    for value in ([["desk", "writer"]], "desk", {"desk": 2}):
+        assert _refused(_hs(_claims(ns_working=value))) == refused
+
+
+@pytest.mark.parametrize("claim", _NOT_FOR_END_USERS)
+def test_an_end_user_token_carries_no_claim_of_another_principal(
+    monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    """An end-user issuer signs one user and nothing more: a token of it that carries a
+    claim of Loom's own tokens, a delegation's working roles (`ns_working`) among them, is
+    refused, whatever the claim holds."""
+    monkeypatch.setattr(
+        settings, "jwt_end_user_issuers_json", end_user_issuer.issuers_setting(_PUBLIC)
+    )
+    token = end_user_issuer.mint("acme", "u-1", private_pem=_PRIVATE, **{claim: {"desk": "x"}})
+    assert _refused(token) == f"an end-user token carries no {claim} claim"
 
 
 def test_a_subject_with_whitespace_inside_its_name_is_signed_and_verified() -> None:

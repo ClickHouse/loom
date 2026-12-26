@@ -22,9 +22,11 @@ from typing import Any
 from server.core import ch as core_ch
 from server.core import org_registry, pg_registry
 from server.core.ch_params import fitting
+from server.core.errors import LLMDisabledError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import client as llm_client
 from server.llm import customer
+from server.memory.app import labels as derivations
 from server.memory.app import profile as profile_app
 from server.memory.app.model_attribution import newest_subject
 from server.memory.domain.profile_facts import render_fold_input
@@ -40,6 +42,8 @@ from server.workers.holds import Held, hold_seconds
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
+
+WORKER = "profile_consolidation"
 
 # Identities (org, namespace, user_id) whose fold was held (`customer.GROUP_HOLDS`), each
 # until its hold ends: the selection leaves them out meanwhile, so the pass's slots go to
@@ -171,7 +175,9 @@ async def _fold(
     selections until its hold ends, and the next identity read takes its place."""
     slots = max(1, cfg.max_identities_per_pass)
     for row in identities:
-        if slots <= 0:
+        # LOOM_LLM_PROVIDER=none reached mid-pass: no identity is taken for a fold no
+        # model will write.
+        if slots <= 0 or settings.llm_disabled():
             break
         if not org_registry.takes_work(str(row["org"]), refused):
             continue
@@ -185,6 +191,8 @@ async def _fold(
             _HELD.hold([key], hold_seconds(e))
         except customer.HOLDS:
             return  # a switch gone unread holds every identity: the next pass tries
+        except LLMDisabledError:
+            return  # none took effect during the fold: no failure, the next pass tries
         except Exception as e:
             slots -= 1
             result.errors += 1
@@ -209,8 +217,10 @@ async def _consolidate_identity(
         ch=ch,
     )
     # A row whose value reads as high, whatever its label, is never sent to the fold model,
-    # whose output becomes a plain profile section.
+    # whose output becomes a plain profile section. Nor is one that carries removals: the
+    # section is stored through profile.set, which stores none of them.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
+    rows = derivations.derive_from(WORKER, rows, gated=False)
     facts = render_fold_input(rows)
     if not facts:
         return False

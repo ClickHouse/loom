@@ -32,6 +32,8 @@ TABLE = "loom.runtime_overrides"
 # key (namespace, op_class) / (org, op_class) → {"capacity": float, "rate": float}
 RATELIMIT_NAMESPACE = "ratelimit.namespace"
 RATELIMIT_ORG = "ratelimit.org"
+# key (org, bot) → a bot's own quota, the `server.core.bot_quota.BotQuota` fields it sets
+RATELIMIT_SUBJECT = "ratelimit.subject"
 # key (op,) / (consumer, op) → milliseconds, or "<n>x"
 BUDGET_OP = "budget.op"
 BUDGET_CONSUMER = "budget.consumer"
@@ -56,6 +58,9 @@ _OWN_HOLD_NS = 300 * 10**9
 _own: dict[tuple[str, tuple[str, ...]], tuple[Any, int, int]] = {}
 # The last version this process wrote: two of its writes never tie.
 _last_version = 0
+# The newest row version of each kind the last `load` read, cleared rows included, or this
+# process wrote since: when the deployment last changed an override of that kind.
+_newest: dict[str, int] = {}
 
 # A row's version is the ClickHouse server's clock, so writes made through different
 # hosts order as they happened, whatever the hosts' own clocks say.
@@ -121,9 +126,11 @@ async def _write(
     from server.core import governance_journal
 
     row = {"kind": kind, "key": json.dumps(list(key)), "value": value, "deleted": deleted}
-    return await governance_journal.governed_write(
+    version = await governance_journal.governed_write(
         TABLE, [row], lambda: _store(kind, key, value, deleted=deleted, ch=ch), default=default
     )
+    _newest[kind] = max(_newest.get(kind, 0), version)
+    return version
 
 
 async def _store(
@@ -176,6 +183,7 @@ async def _store(
 async def load(*, ch: _CHClient | None = None) -> Snapshot:
     """kind → key → value, cleared keys left out. A row that does not parse is
     skipped, the rest adopted."""
+    global _newest
     if pg.enabled():
         out, seen = await _read_postgres()
     else:
@@ -192,7 +200,20 @@ async def load(*, ch: _CHClient | None = None) -> Snapshot:
             out.get(kind, {}).pop(key, None)
         else:
             out.setdefault(kind, {})[key] = value
+    newest: dict[str, int] = {}
+    for (kind, _key), version in seen.items():
+        newest[kind] = max(newest.get(kind, 0), version)
+    for (kind, _key), (_value, version, _written) in _own.items():
+        newest[kind] = max(newest.get(kind, 0), version)
+    _newest = newest  # one swap: the gauge's export thread never reads a half-built map
     return out
+
+
+def newest_version_ns(kind: str) -> int:
+    """The newest version of an override of `kind` this process read or wrote, on the
+    store's clock in nanoseconds: when the deployment last set or cleared one. 0 before
+    the first read."""
+    return _newest.get(kind, 0)
 
 
 async def _read_postgres() -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], int]]:

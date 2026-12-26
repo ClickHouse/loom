@@ -330,6 +330,8 @@ def test_every_command_that_builds_an_agent_passes_the_options() -> None:
 # The functions that choose between text and JSON and never reach `cli_output.notes`,
 # each with why its output needs none.
 _NO_NOTES = {
+    "cli_catalog._pages": "reads `--json` to ask for each card's items and prints nothing",
+    "cli_catalog._printed": "prints the answers whose notes `_catalog`, its one caller, prints",
     "cli_docs.text_out": "chooses the stream of one line and prints no answer",
     "cli_docs_from_code.run_from_code": (
         "words each degraded part in a line of its own and prints the fields not applied "
@@ -339,6 +341,8 @@ _NO_NOTES = {
     "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_live._confirm_refused": "prints a refusal, which has no answer",
+    "cli_live._refused": "prints a refusal, which has no answer",
     "cli_ontology._using": "chooses the stream of a line that is not an answer",
     "cli_pr_decisions._run": (
         "words each degraded part in its refusal line and prints the fields not applied "
@@ -477,7 +481,7 @@ _NO_JSON = {
     "memory search": "runs as `call memory.search`",
     "login": "signs in and prints no op's answer",
     "logout": "signs out and prints no op's answer",
-    "whoami": "prints the stored session as JSON",
+    "whoami": "prints the server's answer as JSON, with the credential and server it asked",
     "token create": "an account route, printed as JSON",
     "token list": "an account route, printed as JSON",
     "token revoke": "an account route, printed as JSON",
@@ -491,8 +495,9 @@ _NO_JSON = {
     "curator reminders": "prints the row it sends, then the notes of the write",
     "copy-rule schedule": "prints the notes through cli_copy_rule._show",
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
-    "erasure export": "writes the answer to --out, then prints its counts and notes",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
+    "compliance verify": "checks a pack file offline and reads no answer",
+    "scip-upload": "prints the batch and how its apply ended",
 }
 
 
@@ -534,6 +539,8 @@ _SUBJECT = "the subject of an error line"
 _LOCAL = "runs on this machine and takes no session option"
 _NO_SESSION = {
     "cli._call": _SUBJECT,
+    "cli_catalog._catalog": _SUBJECT,
+    "cli_catalog.add_parser": _SUBJECT,
     "cli_default_namespace.command_name": _SUBJECT,
     "cli_docs.<module>": _SENTENCE,
     "cli_docs.need_terminal": _SUBJECT,
@@ -548,15 +555,23 @@ _NO_SESSION = {
     "cli_history.run_search": _SENTENCE,
     "cli_history_served._compare_body": _SENTENCE,
     "cli_instructions._check": _LOCAL,
+    "cli_live._add_catalogue": _SUBJECT,
+    "cli_live._add_query": _SUBJECT,
+    "cli_live._confirm_refused": _SUBJECT,
+    "cli_live._refused": _SUBJECT,
+    "cli_live._run_query": _SUBJECT,
+    "cli_live._verb": _SUBJECT,
+    "cli_live.run": _SUBJECT,
+    "cli_memory_prune.<module>": _SUBJECT,
     "cli_namespace.<module>": _SENTENCE,
     "cli_namespace._set": _SUBJECT,
     "cli_namespace._set_previewed": _SUBJECT,
     "cli_pr_decisions.<module>": _SENTENCE,
-    "cli_worklist.<module>": _SENTENCE,
     "cli_proposals._named": _SENTENCE,
     "cli_review._review": _SENTENCE,
     "cli_skill._preview": _SENTENCE,
     "cli_skill._session": _SUBJECT,
+    "cli_worklist.<module>": _SENTENCE,
 }
 
 _PRINTERS = {
@@ -879,7 +894,7 @@ def test_op_help_a_capsule_withholds_gives_the_installed_table(
     printed = _printed()
     assert printed.splitlines()[:2] == [
         "memory.set",
-        "POST /v1/memory.set (role writer, idempotent, stable)",
+        "POST /v1/memory.set (role writer, idempotent, contract 2 (stable))",
     ]
     assert "WITHHELD" not in printed + stderr.getvalue()
     assert stderr.getvalue() == (

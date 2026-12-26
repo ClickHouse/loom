@@ -21,35 +21,50 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Literal, get_args
+from functools import partial
+from typing import Any, Final, Literal, get_args
 
-from server.core import org_registry
+from server.auth.fail_closed import note_answered_unverified
+from server.code.app.coding_session_reach import session_reach
+from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
+from server.core import org_registry, turn_labels
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
-    RUN_LABEL_UNAVAILABLE_TEXT,
     AuthInsufficientError,
     BackendUnavailableError,
     IdentityIncompleteError,
     NotFoundError,
-    RunLabelUnavailableError,
     ValidationError,
 )
 from server.core.naming import SENTINEL, WILDCARD_REFUSED, named, names_session
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
-from server.memory.app import run_feedback, run_reads, run_retention
+from server.memory.app import (
+    private_echo,
+    private_notes,
+    run_feedback,
+    run_reads,
+    run_retention,
+)
 from server.memory.domain import labels
+from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
-from server.observability.run_context import current_session_run, set_ledger_run
+from server.memory.domain.trust import subject_of
+from server.observability import degradations
+from server.observability.budget_shape import note_budget_shape
+from server.observability.invocation import call_transport
+from server.observability.run_context import claim_stamped, current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows
 from server.settings import settings
 from server.tasks.api.models_run import (
     MEMORIES_USED_MAX,
+    PrivateSignal,
     Requirement,
     RunBeginInput,
     RunBeginOutput,
@@ -77,9 +92,11 @@ from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_
 from server.tasks.domain.run_summary import (
     DONE_CHARS,
     DROPPED_CHARS,
+    FROM_BRIEF,
     REQUIREMENT_CHARS,
     brief_summary,
     requirements_json,
+    stored_requirements,
     summary_json,
 )
 from server.tasks.domain.session_runs import (
@@ -96,6 +113,8 @@ from server.tasks.domain.session_runs import (
     request_run_id,
     session_run_of,
 )
+from server.tasks.domain.states import RunStatus
+from server.tasks.store import run_state
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
 
@@ -106,8 +125,9 @@ _METADATA_LIMIT = 8_000
 # value stands on a closed run: a close writes it over one a client sent.
 RETAIN = "retain"
 # The metadata key that names a close the server made (`idle`, `mcp_idle`,
-# `mcp_session_end`). Only the server writes it: its client's close replaces a run closed
-# with it, and a later close adds to a run closed without it (`_complete`).
+# `mcp_session_end`). Only the server writes it: its client's close replaces a run the
+# idle sweep closed (`idle`), no client's close lands on an MCP session's run, and a
+# later close adds to a run closed without it (`_complete`).
 CLOSED_BY = "closed_by"
 # Why the server closes an MCP session's run; that close's `closed_by` is `mcp_<reason>`.
 SessionCloseReason = Literal["idle", "session_end"]
@@ -118,6 +138,31 @@ SERVER_CLOSES = frozenset({"idle", *(f"mcp_{r}" for r in get_args(SessionCloseRe
 # sends one), the end time and the length (`_complete`), so the run's page says so. Only
 # the server writes it: one a client sends is dropped.
 CLOSES = "closes"
+# The metadata keys a coding client labels its own recall with, and how each is read.
+_RECALL_LABELS: Final = {
+    "plugin_version": turn_labels.plugin_version_text,
+    "recall_mode": turn_labels.mode_word,
+    "recall_arm": turn_labels.arm_word,
+}
+# The metadata keys of the memories the run's client reported as misleading and as likely
+# used. Only the server writes them, and a run row answers them as `misled` and
+# `likely_used`.
+MISLED = "memories_misled"
+LIKELY_USED = "memories_likely_used"
+# The metadata key of the memories the session's tools served, which a client may send too.
+RECALLED = "recalled_keys"
+# The fields of a report that are plain lists of memory keys.
+_KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used", "recalled_keys")
+# How long an answer waits for a person's private notes to be credited, or for the credit to
+# be taken back.
+# not a setting: only a store that is down takes longer
+_PRIVATE_WRITE_S: Final = 5.0
+# The metadata key that says who ends a run with a coding plugin's `environment`
+# (`_hook_began`): true, its agent, which began it over MCP; false, written once a begin is
+# sent again on it, the plugin, whose hook began it over HTTP.
+BEGUN_OVER_MCP = "begun_over_mcp"
+# What a client's metadata cannot set on a run.
+_SERVER_KEYS = frozenset({SESSION_RUN, BEGUN_OVER_MCP, CLOSED_BY, CLOSES, MISLED, LIKELY_USED})
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
 # once, and how long the pass starts new closes for (the worker's deadline is twice this).
@@ -131,28 +176,47 @@ IDLE_CLOSE_BUDGET_S = 120.0
 # brief's summary fill).
 _FIRST_BEGIN_VERSION_BASE = 3_500_000_000_000_000_000
 # The idle close writes this far (1 s in ns) above the row the sweep read. That stands
-# over any chain of session brief fills since, each one version above the row it read
-# (`fill_summary_from_brief`), and stays below a begin or complete since, which takes
-# the clock: the sweep picks only rows last written more than `run_idle_close_seconds`
-# (at least 1) ago.
+# over any chain of session brief fills and agents' reports since, each one version above
+# the row it read (`fill_summary_from_brief`, `_add_report`), and stays below a begin or a
+# client's close since, which takes the clock: the sweep picks only rows last written more
+# than `run_idle_close_seconds` (at least 1) ago.
 _IDLE_CLOSE_VERSION_GAP = 1_000_000_000
 
 
 def _metadata_json(meta: dict[str, Any]) -> str:
     meta = meta or {}
-    text = _dumps(meta)
-    keys = meta.get("recalled_keys")
-    if len(text) > _METADATA_LIMIT and isinstance(keys, list):
-        # Drop the last recalled keys first: the marker below keeps a few keys only
-        # (`_kept_when_cut`).
-        over = len(text) - _METADATA_LIMIT
+    text = _dumps(_shortened(meta))
+    if len(text) <= _METADATA_LIMIT:
+        return text
+    kept = {"_truncated": True, "_bytes": len(text), **_kept_when_cut(meta)}
+    return _dumps(_shortened(kept))
+
+
+def _shortened(meta: dict[str, Any]) -> dict[str, Any]:
+    """`meta` with the last entries of its key lists dropped, a list at a time, until its
+    text fits the limit: the keys that misled go last."""
+    over = len(_dumps(meta)) - _METADATA_LIMIT
+    for name in (RECALLED, LIKELY_USED, MISLED):
+        keys = meta.get(name)
+        if over <= 0 or not isinstance(keys, list):
+            continue
         kept = list(keys)
         while kept and over > 0:
-            over -= len(_dumps(kept.pop())) + 1
-        text = _dumps({**meta, "recalled_keys": kept})
-    if len(text) > _METADATA_LIMIT:
-        return _dumps({"_truncated": True, "_bytes": len(text), **_kept_when_cut(meta)})
-    return text
+            over -= len(_dumps(kept.pop())) + bool(kept)  # and its comma
+        meta = {**meta, name: kept}
+    return meta
+
+
+def _key_list(meta: dict[str, Any], name: str) -> list[str]:
+    """The keys the metadata list `name` holds. A build that did not reserve the name
+    stored a client's value as sent, so one that is no list holds none."""
+    keys = meta.get(name)
+    return [str(k) for k in keys] if isinstance(keys, list) else []
+
+
+def _reported_lists(meta: dict[str, Any]) -> dict[str, list[str]]:
+    """The two lists of `meta` a report writes, those that hold a key."""
+    return {name: keys for name in (MISLED, LIKELY_USED) if (keys := _key_list(meta, name))}
 
 
 def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
@@ -160,10 +224,13 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     is found and closed, `closed_by`, by which a run the server closed takes its client's
     close, `closes` when it holds a count, which the run's page reads, `retain` when it
     holds a mode, the one a close applied and a row a deferred
-    extraction inserts under the run later takes, `session_run` in its session-run form,
-    which ties a run to the reads of the session it was opened in, and a coding plugin's
-    off-the-record mark (`off_record`, `off_record_spans`), by which run.list never folds
-    the run. Every other key goes, `role` and `recalled_keys` included, which the server
+    extraction inserts under the run later takes, `session_run` in its session-run form, which
+    ties a run to the reads of the session it was opened in, `begun_over_mcp`, by which an
+    agent's `run.complete` closes it or not, the keys its client reported as misleading and as
+    likely used, a coding plugin's off-the-record mark (`off_record`, `off_record_spans`), by which
+    run.list never folds the run, and what the plugin says of its own recall: the labels, how
+    often it stayed silent and why (`recall_gate`), and the `subagents` it started, null when it
+    does not know. Every other key goes, `role` and `recalled_keys` included, which the server
     also reads from the row."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject", CLOSED_BY) if k in meta}
     if closes := _client_closes(meta):
@@ -173,13 +240,29 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
         kept[RETAIN] = meta[RETAIN]
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
-    # The mark only in the shapes the plugin sends (a bool is no span count).
+    if isinstance(meta.get(BEGUN_OVER_MCP), bool):
+        kept[BEGUN_OVER_MCP] = meta[BEGUN_OVER_MCP]
+    kept.update(_reported_lists(meta))
+    # The mark only in the shapes the plugin sends.
     if meta.get("off_record") is True:
         kept["off_record"] = True
     spans = meta.get("off_record_spans")
-    if type(spans) is int and 0 <= spans <= 1000:
+    if _whole(spans, 1000):
         kept["off_record_spans"] = spans
+    for label, word in _RECALL_LABELS.items():
+        if said := word(meta.get(label)):
+            kept[label] = said
+    if isinstance(gate := meta.get("recall_gate"), dict):
+        stamps = {k: gate[k] for k in ("v", "since") if _whole(gate.get(k), 2**53)}
+        kept["recall_gate"] = stamps | {"silent": turn_labels.silent_counts(gate)}
+    if "subagents" in meta and (meta["subagents"] is None or _whole(meta["subagents"], 100_000)):
+        kept["subagents"] = meta["subagents"]
     return kept
+
+
+def _whole(value: Any, most: int) -> bool:
+    """A whole number from 0 to `most`; a bool is none."""
+    return type(value) is int and 0 <= value <= most
 
 
 def _client_closes(meta: dict[str, Any]) -> int:
@@ -190,22 +273,28 @@ def _client_closes(meta: dict[str, Any]) -> int:
 
 
 def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]:
-    """The metadata a begin stores: the client's, with its role, and the session run.
-    Only the server writes `session_run`, `closed_by` and `closes`, so one the client sent
-    is dropped: `session_run` is the run of the MCP session the call came in, else the one
-    the run's row already names (a begin re-sent outside the session keeps it).
-    Store-write counts are a close's (`run_privacy`): a begin's are dropped."""
+    """The metadata a begin stores: the client's, with its role, the session run, who began
+    the run (`BEGUN_OVER_MCP`), which a begin sent again never changes, and the keys the run's
+    row holds as reported. A key only the server writes is dropped from the client's:
+    `session_run` is the run of the MCP session the call came in, else the one the run's row
+    already names (a begin re-sent outside the session keeps it). Store-write counts are a
+    close's (`run_privacy`): a begin's are dropped."""
     metadata = {
-        k: v
-        for k, v in input.metadata.items()
-        if k not in (SESSION_RUN, CLOSED_BY, CLOSES, STORE_WRITES)
+        k: v for k, v in input.metadata.items() if k not in _SERVER_KEYS and k != STORE_WRITES
     }
     if input.role.strip():
         metadata["role"] = input.role.strip().lower()
-    session_run = current_session_run() or session_run_of(_parse_metadata(prior.get("metadata")))
+    stored = _parse_metadata(prior.get("metadata"))
+    session_run = current_session_run() or session_run_of(stored)
     if session_run:
         metadata[SESSION_RUN] = session_run
-    return metadata
+    if _hook_began(prior):
+        metadata[BEGUN_OVER_MCP] = False
+    elif stored.get(BEGUN_OVER_MCP) is True or (
+        call_transport() == "mcp" and input.environment in PLUGIN_HOOK_CLIENTS
+    ):
+        metadata[BEGUN_OVER_MCP] = True
+    return metadata | _reported_lists(stored)
 
 
 def _dumps(value: Any) -> str:
@@ -235,6 +324,64 @@ def _grade_columns(existing: RunLedgerRow | None) -> RunLedgerRow:
         "grade_ref": str(e.get("grade_ref") or ""),
         "graded_at": e.get("graded_at"),
     }
+
+
+async def _cut_begin(input: RunBeginInput, prior: RunLedgerRow) -> None:
+    """Take out of `input`, in place, what its texts repeat of the caller's private notes:
+    the run's row and its audit row are the team's to read. While the notes cannot be read
+    the texts sent are left out whole, and of the metadata what a cut one keeps
+    (`_kept_when_cut`) stays: a run is worth its row without them. A run begun again then
+    keeps the texts, requirements and metadata of its row `prior`."""
+    texts = (input.goal, input.user_request, input.expected_outcome, input.metadata)
+    try:
+        cut = await private_echo.unechoed(input.org, input.namespace, texts)
+    except private_echo.PrivateNotesUnread:
+        goal, request, expected = (
+            str(prior.get(name) or "") for name in ("goal", "user_request", "expected_outcome")
+        )
+        held = _parse_metadata(prior.get("metadata"))
+        held.pop(RETAIN, None)  # of the close this begin opens the run again from
+        cut = goal, request, expected, held | _kept_when_cut(input.metadata)
+        if stored_requirements(prior.get("requirements")):
+            input.requirements = []
+    if cut is not texts:
+        input.goal, input.user_request, input.expected_outcome, input.metadata = cut
+
+
+# What a close sends that the run's row, its reflection or its audit row stores as text.
+_CLOSE_TEXTS = ("final_response", "summary", "reflection", "metadata", "recalled_keys")
+
+
+async def _cut_close(
+    input: RunCompleteInput, existing: RunLedgerRow, person: str | None = None
+) -> None:
+    """`_cut_begin` for a close, and again for every text the run's row `existing` holds,
+    which may be older than the note; of its metadata what a cut one keeps stays. The notes
+    are `person`'s, by default the caller's. Raises while they cannot be read: nothing of
+    the close is written yet, and its client sends it again, or the next sweep takes the
+    run."""
+    metadata = _parse_metadata(existing.get("metadata"))
+    held = (
+        str(existing.get("goal") or ""),
+        str(existing.get("user_request") or ""),
+        str(existing.get("expected_outcome") or ""),
+        str(existing.get("final_response") or ""),
+        stored_requirements(existing.get("requirements")),
+        _parse_metadata(existing.get("summary")),
+        metadata,
+    )
+    texts = (tuple(getattr(input, name) for name in _CLOSE_TEXTS), held)
+    cut = await private_echo.unechoed(input.org, input.namespace, texts, person)
+    if cut is texts:
+        return
+    for name, sent in zip(_CLOSE_TEXTS, cut[0], strict=True):
+        setattr(input, name, sent)
+    goal, request, expected, response, requirements, summary, kept = cut[1]
+    existing["goal"], existing["user_request"] = goal, request
+    existing["expected_outcome"], existing["final_response"] = expected, response
+    existing["requirements"] = requirements_json(requirements)
+    existing["summary"] = summary_json(summary, from_brief=FROM_BRIEF in summary)
+    existing["metadata"] = _dumps(kept | _kept_when_cut(metadata))
 
 
 async def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
@@ -277,6 +424,8 @@ def _repeated_requirement(requirements: Sequence[Requirement]) -> str:
 
 
 def _row_to_model(r: RunLedgerRow) -> RunRow:
+    metadata = _parse_metadata(r.get("metadata"))
+    misled, likely_used = _key_list(metadata, MISLED), _key_list(metadata, LIKELY_USED)
     return RunRow(
         run_id=str(r.get("run_id") or ""),
         agent=str(r.get("agent") or ""),
@@ -301,8 +450,10 @@ def _row_to_model(r: RunLedgerRow) -> RunRow:
         graded_at=iso_utc_ms(r.get("graded_at")),
         memories_used=[str(k) for k in (r.get("memories_used") or [])],
         used_versions=_versions_text(r),
+        misled=misled,
+        likely_used=likely_used,
         memories_written=[str(k) for k in (r.get("memories_written") or [])],
-        metadata=_parse_metadata(r.get("metadata")),
+        metadata={k: v for k, v in metadata.items() if k not in (MISLED, LIKELY_USED)},
         budget_usd=float(r.get("budget_usd") or 0.0),
         budget_seconds=int(r.get("budget_seconds") or 0),
     )
@@ -452,7 +603,7 @@ async def begin_session_run(input: RunBeginInput, *, started_at: datetime) -> No
             }
         )
     try:
-        record = await _run_record(input)
+        record = await _run_record(input, "", opens_anyway=True)
         if record is not None:
             await run_reads.begin(input.org, input.run_id, record.principal, record.ident)
     except Exception as e:  # noqa: BLE001 — the session run opens either way; a read that finds no begin row writes one
@@ -571,25 +722,31 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
     idle_since = _now() - timedelta(seconds=idle_seconds)
     if last is not None and last >= idle_since:
         return False
+    close = RunCompleteInput(
+        org=org,
+        namespace=namespace,
+        run_id=run_id,
+        status="completed",
+        # The sweep cannot say how the run's work went.
+        outcome="none",
+        retain="keep",
+        # At least 1: 0 means "from the start until now".
+        duration_ms=max(1, (last - started) // timedelta(milliseconds=1)) if last else 1,
+    )
+    with sequential_reads():
+        state = await run_state.fetch_state(ch, org, namespace, run_id)
+    subject = subject_of(str((state or {}).get("actor") or ""))
+    await _cut_close(close, existing, await private_echo.person_of(org, subject))
     await _complete(
         ch,
-        RunCompleteInput(
-            org=org,
-            namespace=namespace,
-            run_id=run_id,
-            status="completed",
-            # The sweep cannot say how the run's work went.
-            outcome="none",
-            retain="keep",
-            # At least 1: 0 means "from the start until now".
-            duration_ms=max(1, (last - started) // timedelta(milliseconds=1)) if last else 1,
-        ),
+        close,
         existing,
         closed_by="idle",
         # The worker has no request scope: count every write under the run's id.
         scope=WHOLE_NAMESPACE,
-        # Under FINAL, whatever the insert order, a begin or complete that landed since
-        # stands over the close, and the close over the brief fills since.
+        # Under FINAL, whatever the insert order, a begin or a client's close that landed
+        # since stands over this close, and this close over the brief fills and agents'
+        # reports since.
         version=version + _IDLE_CLOSE_VERSION_GAP,
         idle_since=idle_since,
     )
@@ -600,9 +757,8 @@ async def _complete_session_run(
     row: RunLedgerRow, *, reason: SessionCloseReason, idle_seconds: int | None = None
 ) -> bool:
     """Complete one row of a session run while it is active (and, for the sweep,
-    still idle), judging nothing, so two such closes only repeat the completion. A
-    client's close that also read the run active applies too, and whichever row lands
-    last keeps its status, confidence and memories_used."""
+    still idle), judging nothing, so two such closes only repeat the completion. No
+    client's close lands on the run: `run.complete` answers its id as a missing run."""
     ch = get_client()
     org, namespace, run_id = str(row["org"]), str(row["namespace"]), str(row["run_id"])
     with sequential_reads():
@@ -614,19 +770,21 @@ async def _complete_session_run(
         ch, org, namespace, run_id, subject, idle_seconds
     ):
         return False
+    close = RunCompleteInput(
+        org=org,
+        namespace=namespace,
+        run_id=run_id,
+        status="completed",
+        # The transport cannot say how the session's work went.
+        outcome="none",
+        retain="keep",
+        # 0: from the run's start, which every web process shares.
+        duration_ms=0,
+    )
+    await _cut_close(close, existing, await private_echo.person_of(org, subject))
     await _complete(
         ch,
-        RunCompleteInput(
-            org=org,
-            namespace=namespace,
-            run_id=run_id,
-            status="completed",
-            # The transport cannot say how the session's work went.
-            outcome="none",
-            retain="keep",
-            # 0: from the run's start, which every web process shares.
-            duration_ms=0,
-        ),
+        close,
         existing,
         closed_by=f"mcp_{reason}",
         drop_claim=False,  # begin_session_run takes no claim
@@ -647,28 +805,52 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     first keeps it, so no other user's begin can take the id before a row holds it.
     Without a claim (ClickHouse-only with no Keeper, or Keeper failed) a narrowed caller
     keeps a supplied id only for a run of its own that already exists; a new one gets a
-    server-made id. Under the Postgres authority a claim that fails answers 503."""
+    server-made id. Under the Postgres authority a claim that fails answers 503. A begin
+    whose run is recorded writes its begin row first, and goes elsewhere when the id's
+    record belongs to another run family (`_recorded_run`); one that step refuses has
+    written no run row, so it releases the claim it won."""
     if repeated := _repeated_requirement(input.requirements):
         raise ValidationError(f"requirement ids must be unique: {repeated}")
+    _drop_unlisted_recall(input)
+    if recalled := _key_list(input.metadata, RECALLED):
+        whose = await private_notes.split_keys("run.begin", input.org, input.namespace, recalled)
+        if whose.private or whose.unknown:
+            # In place: the audit row, which the team reads, is made from this input.
+            input.metadata = _recalled_among(input.metadata, set(whose.team))
     ch = get_client()
     supplied = (input.run_id or "").strip()
-    if input.parent_run and input.parent_run.strip() == supplied:
-        raise ValidationError("a run cannot continue itself", reason="parent_is_self")
-    record = await _run_record(input)
-    if named(supplied) is None:
+    parent = input.parent_run.strip()
+    _refuse_self_parent(parent, supplied)
+    record = await _run_record(input, parent)
+    claim: runs_store.RunClaim | runs_store.NoClaim | None = None
+    made = named(supplied) is None
+    if made:
         # A server-made id cannot collide: nothing to claim or check.
-        return await _open_run(ch, input, uuid.uuid4().hex, None, record=record)
-    if is_reserved_run_id(supplied):
+        run_id, existing = uuid.uuid4().hex, None
+    elif is_reserved_run_id(supplied):
         # The MCP transport's session runs open only through begin_session_run, and the
         # row of a curator pass or of a request for opinions is the server's alone.
         run_id, existing = await _own_run(ch, input, supplied)
-        return await _open_run(ch, input, run_id, existing, record=record)
-    claim = await runs_store.claim_run(
-        ch, input.org, input.namespace, supplied, _user_of(input), _claim_session(input)
+    else:
+        claim = await runs_store.claim_run(
+            ch, input.org, input.namespace, supplied, _user_of(input), _claim_session(input)
+        )
+        run_id, existing = await _target_run(ch, input, supplied, claim)
+    won = isinstance(claim, runs_store.RunClaim) and claim.won
+    if record is not None:
+        note_budget_shape("parent" if record.parent else "recorded")
+        try:
+            run_id, existing = await _recorded_run(
+                ch, input, supplied, run_id, existing, record, made=made
+            )
+        except Exception:  # raised again: no run row holds the id, so nothing keeps it
+            if won:
+                await runs_store.delete_claim(ch, input.org, input.namespace, supplied)
+            raise
+    opened = await _open_run(
+        ch, input, run_id, existing, parent_run=record.parent if record is not None else ""
     )
-    run_id, existing = await _target_run(ch, input, supplied, claim)
-    opened = await _open_run(ch, input, run_id, existing, record=record)
-    if isinstance(claim, runs_store.RunClaim) and claim.won:
+    if won:
         await runs_store.delete_claim(ch, input.org, input.namespace, supplied)
     return opened
 
@@ -683,30 +865,95 @@ class _RunRecord:
     parent: str
 
 
-async def _run_record(input: RunBeginInput) -> _RunRecord | None:
-    """The begin row a begin writes, with its checked parent; None when this begin
-    records nothing: auth off, a read-only bot without a companion, or a fleet where
-    an older build serves. A bot's begin while an older build serves again answers the
-    fleet gate's refusal. A parent outside the caller's run family (and not the run of a
-    bot that names the caller's as its companion writer), past retention or unknown
-    answers as a run that does not exist."""
+async def _run_record(
+    input: RunBeginInput, parent: str, *, opens_anyway: bool = False
+) -> _RunRecord | None:
+    """The begin row a begin writes, with its checked `parent` ('' for none); None when
+    this begin records nothing (`run_reads.recorded_writer`): auth off, a read-only bot
+    without a companion, or a fleet where an older build may serve or that cannot be read.
+    A bot's begin while an older build serves again answers the fleet gate's refusal, and
+    while a fleet once read at the migration cannot be read `run_label_unavailable`,
+    unless the run `opens_anyway` (an MCP session's), which then records nothing. A parent
+    outside the caller's run family (and not the run of a bot that names the caller's as
+    its companion writer), past retention or unknown answers as a run that does not
+    exist."""
     from server.auth.context import current_auth
 
-    auth = current_auth()
-    p = run_reads.principal(auth)
-    if auth is None or p is None or not settings.auth_actually_required():
+    p = await run_reads.recorded_writer(input.org, current_auth(), refuses=not opens_anyway)
+    if p is None:
         return None
-    state = run_reads.gate()
-    if state == "closed" or not await run_reads.recorder(input.org, p, auth):
-        return None
-    if state == "lost":
-        if p.rule == "bot":
-            raise run_reads.rollout_incomplete()
-        return None
-    parent = input.parent_run.strip()
     if parent:
         await _check_parent(input.org, parent, p)
     return _RunRecord(p, run_reads.identity(input, p), parent)
+
+
+async def _recorded_run(
+    ch: Any,
+    input: RunBeginInput,
+    supplied: str,
+    run_id: str,
+    existing: RunLedgerRow | None,
+    record: _RunRecord,
+    *,
+    made: bool,
+) -> tuple[str, RunLedgerRow | None]:
+    """Write the begin row, and the parent row, of the run a recorded begin opens, and
+    answer that run with its row: `run_id` while no other run family's record holds it.
+    A supplied id is claimed per namespace and a run's record kept per org, and a person
+    and a bot acting for them share a user, so the id picked can hold another family's
+    record, whose reads this run's would never join. The begin then goes to the caller's
+    own id for `supplied`, and from there, or when another family's begin of the same id
+    is the earliest begin row read back, to a fresh server-made id. The parent row waits
+    for that read-back (`run_reads.link_parent`); a server-made id (`made`) holds no
+    record, so it takes both rows in one insert. A link to the run the begin opens, or one
+    that would make the run's chain too long (`_check_chain`), answers 422 before anything
+    is written, and a row not stored `run_label_unavailable`; neither opens a run."""
+    org, p, ident = input.org, record.principal, record.ident
+    if not made and await _of_another_family(org, run_id, p):
+        run_id, existing = await _own_run(ch, input, supplied)
+        if await _of_another_family(org, run_id, p):
+            run_id, existing, made = uuid.uuid4().hex, None, True
+    if record.parent:
+        # The id the begin opens, which can be the caller's own id for the one it supplied.
+        # A fresh id taken below continues no run yet, so the check holds for it too.
+        _refuse_self_parent(record.parent, run_id)
+        await _check_chain(org, run_id, record)
+    if not made:
+        await _stored(p, run_reads.begin(org, run_id, p, ident))
+        if not await _of_another_family(org, run_id, p, fresh=True):
+            if record.parent:
+                await _stored(p, run_reads.link_parent(org, run_id, record.parent, p, ident))
+            return run_id, existing
+        # Another family's begin of the same id is the earlier one
+        # (`server.memory.store.run_reads` says how far that order is the storage order).
+        run_id, existing = uuid.uuid4().hex, None
+    await _stored(p, run_reads.begin(org, run_id, p, ident, parent=record.parent))
+    return run_id, existing
+
+
+def _refuse_self_parent(parent: str, run_id: str) -> None:
+    if parent and parent == run_id:
+        raise ValidationError("a run cannot continue itself", reason="parent_is_self")
+
+
+async def _stored(p: labels.Principal, write: Awaitable[None]) -> None:
+    """Await a write of the run's record; one not stored refuses the begin."""
+    try:
+        await write
+    except run_reads.RunReadsUnavailable as e:
+        run_reads.refuse(p, "store_unavailable", e)
+
+
+async def _of_another_family(
+    org: str, run_id: str, p: labels.Principal, *, fresh: bool = False
+) -> bool:
+    """Whether the run's record names a run family other than `p`'s as its owner; `fresh`
+    reads past the process's cache."""
+    try:
+        b = await run_reads.family_of_run(org, run_id, fresh=fresh)
+    except run_reads.RunReadsUnavailable as e:
+        run_reads.refuse(p, "store_unavailable", e)
+    return b is not None and b.family != p.family
 
 
 async def _check_parent(org: str, parent: str, p: labels.Principal) -> None:
@@ -719,19 +966,24 @@ async def _check_parent(org: str, parent: str, p: labels.Principal) -> None:
             raise NotFoundError(NO_RUN, run_id=parent)
         if b.family != p.family and not await run_reads.companion_of(org, b.family, p.family):
             raise NotFoundError(NO_RUN, run_id=parent)
-        chain = (await run_reads.reads_of(org, labels.run_key(parent))).chain
     except run_reads.RunReadsUnavailable as e:
-        raise _record_unavailable() from e
-    if len(chain) >= PARENT_CHAIN_MAX:
+        run_reads.refuse(p, "store_unavailable", e)
+
+
+async def _check_chain(org: str, run_id: str, record: _RunRecord) -> None:
+    """Refuse a link that would make the run's chain hold more than `PARENT_CHAIN_MAX`
+    runs: the run, the parent's chain and, for a run begun again with another parent, the
+    runs it already continues."""
+    key, parent = labels.run_key(run_id), labels.run_key(record.parent)
+    try:
+        chain = await run_reads.chain_of(org, key, parent=parent)
+    except run_reads.RunReadsUnavailable as e:
+        run_reads.refuse(record.principal, "store_unavailable", e)
+    if len(chain) > PARENT_CHAIN_MAX:
         raise ValidationError(
             f"a run's parent chain holds at most {PARENT_CHAIN_MAX} runs",
             reason="parent_chain_too_long",
         )
-
-
-def _record_unavailable() -> RunLabelUnavailableError:
-    cause = "store_unavailable"
-    return RunLabelUnavailableError(RUN_LABEL_UNAVAILABLE_TEXT.format(cause=cause), cause=cause)
 
 
 async def _open_run(
@@ -742,15 +994,19 @@ async def _open_run(
     *,
     started_at: datetime | None = None,
     version: int | None = None,
-    record: _RunRecord | None = None,
+    parent_run: str = "",
 ) -> RunBeginOutput:
     """Write the run's active row and answer with its id. A new row starts at
     `started_at` (default: now); `version` replaces the server's (a session run's first
-    begin). With `record`, the begin row that names the run's family, and the row that
-    links its parent, are written first: a begin whose record fails writes no run row."""
+    begin). `parent_run`: the run it continues, linked by the parent row written before
+    (`_recorded_run`), which the answer echoes."""
+    prior = existing or {}
+    await _cut_begin(input, prior)
     # A re-sent begin that names no session or budget keeps the run's. A cost
     # budget belongs to its session, so it is kept only while the session is.
-    prior = existing or {}
+    if _hook_began(prior):
+        # The plugin still ends this run: an agent's begin keeps the environment that says so.
+        input = input.model_copy(update={"environment": prior["environment"]})
     prior_session = str(prior.get("session_id") or SENTINEL)
     session_id = input.session_id if names_session(input.session_id) else prior_session
     prior_usd = float(prior.get("budget_usd") or 0.0)
@@ -786,10 +1042,10 @@ async def _open_run(
         "duration_ms": 0,
         "final_response": "",
         "confidence": 0.0,
-        "memories_used": [],
-        "used_versions": [],
+        # A re-sent begin keeps what the run reported, whose credit stands, and its grade.
+        "memories_used": prior.get("memories_used") or [],
+        "used_versions": prior.get("used_versions") or [],
         "memories_written": [],
-        # A re-sent begin keeps a grade the run already has.
         **_grade_columns(existing),
         "metadata": _metadata_json(_begin_metadata(input, prior)),
         "budget_usd": budget_usd,
@@ -800,13 +1056,6 @@ async def _open_run(
         row["version"] = version
     from server.tasks.app import run_progress  # run_progress imports this module
 
-    if record is not None:
-        try:
-            await run_reads.begin(
-                input.org, run_id, record.principal, record.ident, parent=record.parent
-            )
-        except Exception as e:
-            raise _record_unavailable() from e
     await asyncio.gather(
         runs_store.insert_runs(ch, [row]), run_progress.write_begin_state(ch, input, row, existing)
     )
@@ -828,22 +1077,18 @@ async def _open_run(
         status="active",
         started_at=iso_utc_ms(started),
         next=next_step,
-        parent_run=record.parent if record is not None else "",
+        parent_run=parent_run,
     )
 
 
 @dataclass(frozen=True, slots=True)
 class _UsageCredit:
-    """What crediting the relied-on memories did: the keys that resolve to a
-    live memory (the ledger keeps only those), the version the report named for each
-    (`_kept_versions`), their rows, and the usage events written per kind."""
+    """What crediting a report did: the memories it credited and the events written
+    (`counts`), the version the report named for each used one (`_kept_versions`), and how
+    many it named that no prompt held."""
 
-    used_keys: list[str]
-    id_rows: list[dict[str, Any]]
+    counts: run_feedback.ReportCounts = field(default_factory=run_feedback.ReportCounts)
     used_versions: list[int] = field(default_factory=list)
-    used: int = 0
-    evidence: int = 0
-    harm: int = 0
     undelivered: int = 0
 
 
@@ -864,110 +1109,177 @@ async def _credit_used(
     ch: Any,
     input: RunCompleteInput,
     existing: RunLedgerRow,
-    outcome: str,
+    outcome: run_feedback.Outcome,
     *,
     room: int,
 ) -> _UsageCredit:
-    """`used` for every memory the agent relied on; `evidence` on top when the run
-    succeeded, `harm` on top when it failed (a failed run costs what it used, never
-    what it merely recalled). All are best-effort usage events (never fail the close).
-    With `memories_delivered`, a key the client never put in front of the model earns
-    nothing: the agent cannot have relied on it. At most `room` keys that resolve are
-    credited: the run's row holds no more than one report may name."""
-    used_keys = list(dict.fromkeys(k.strip() for k in input.memories_used if k and k.strip()))
+    """Label the memories the report names (`run_feedback.record_report`), what a failed
+    run used and what misled it charged, never what it merely recalled.
+    With `memories_delivered`, a used key the client never put in front of the model earns
+    nothing: the agent cannot have relied on it. One the run's row holds as used or
+    misleading still goes through: it earns nothing more, but may have been judged since.
+    At most `room` more used keys that resolve are credited: the run's row holds no more
+    than one report may name."""
+    used = list(dict.fromkeys(k.strip() for k in input.memories_used if k and k.strip()))
+    stored = _parse_metadata(existing.get("metadata"))
+    used_before = set(existing.get("memories_used") or [])
+    misled_before = set(_key_list(stored, MISLED))
     undelivered = 0
     if input.memories_delivered is not None:
         delivered = {k.strip() for k in input.memories_delivered if k and k.strip()}
-        kept = [k for k in used_keys if k in delivered]
-        undelivered, used_keys = len(used_keys) - len(kept), kept
-    if not used_keys:
-        return _UsageCredit(used_keys=[], id_rows=[], undelivered=undelivered)
-    used_applied = 0
-    evidence_applied = 0
-    harm_applied = 0
+        reportable = delivered | used_before | misled_before
+        kept = [k for k in used if k in reportable]
+        undelivered, used = len(used) - len(kept), kept
+    if not (used or input.memories_misled or input.memories_likely_used):
+        return _UsageCredit(undelivered=undelivered)
     # Only rows inside the caller's read scope take credit: a token bounded to one
     # user never moves another user's counters. A scope that does not resolve
     # credits nothing (the close itself still lands).
     try:
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
-        return _UsageCredit(used_keys=[], id_rows=[], undelivered=undelivered)
-    id_rows = await runs_store.live_memories_by_key(
-        ch, input.org, input.namespace, used_keys, scope=scope
+        return _UsageCredit(undelivered=undelivered)
+    counts = await run_feedback.record_report(
+        run_feedback.ReportRun(
+            org=input.org,
+            namespace=input.namespace,
+            run_id=input.run_id,
+            agent=str(existing.get("agent") or ""),
+            outcome=outcome,
+            weight=int(input.weight),
+            scope=scope,
+            used_keys=used_before,
+            misled_keys=misled_before,
+            likely_keys=set(_key_list(stored, LIKELY_USED)),
+        ),
+        used=used,
+        misled=input.memories_misled,
+        likely_used=input.memories_likely_used,
+        room=room,
+        ch=ch,
     )
-    # The row records what the agent relied on among memories that exist;
-    # a key that resolves to nothing is reported (used_applied) but not
-    # kept, so the ledger never points at a memory that is not there.
-    resolved = {str(r["memory_key"]) for r in id_rows}
-    used_keys = [k for k in used_keys if k in resolved][: max(0, room)]
-    kept_keys = set(used_keys)
-    id_rows = [r for r in id_rows if str(r["memory_key"]) in kept_keys]
-    seen_ids: set[str] = set()
-    for r in id_rows:
-        mid = str(r["memory_id"])
-        if mid in seen_ids:
-            continue
-        seen_ids.add(mid)
-        try:
-            await run_feedback.record_usage(
-                memory_id=mid,
-                org=input.org,
-                namespace=input.namespace,
-                event_type="used",
-                event_count=int(input.weight),
-                agent=str(existing.get("agent") or ""),
-                run_id=input.run_id,
-                ch=ch,
-            )
-            used_applied += 1
-            if outcome == "positive":
-                await run_feedback.record_usage(
-                    memory_id=mid,
-                    org=input.org,
-                    namespace=input.namespace,
-                    event_type="evidence",
-                    event_count=int(input.weight),
-                    agent=str(existing.get("agent") or ""),
-                    run_id=input.run_id,
-                    ch=ch,
-                )
-                evidence_applied += 1
-            elif outcome == "negative":
-                await run_feedback.record_usage(
-                    memory_id=mid,
-                    org=input.org,
-                    namespace=input.namespace,
-                    event_type="harm",
-                    event_count=int(input.weight),
-                    agent=str(existing.get("agent") or ""),
-                    run_id=input.run_id,
-                    ch=ch,
-                )
-                harm_applied += 1
-        except Exception as e:  # noqa: BLE001 — per-row best effort
-            log.warning("run.complete usage event failed for %s: %s", mid, e)
     return _UsageCredit(
-        used_keys=used_keys,
-        id_rows=id_rows,
-        used_versions=_kept_versions(input, used_keys),
-        used=used_applied,
-        evidence=evidence_applied,
-        harm=harm_applied,
+        counts=counts,
+        used_versions=_kept_versions(input, counts.used_keys),
         undelivered=undelivered,
     )
 
 
+def _drop_unlisted_recall(input: RunBeginInput | RunCompleteInput) -> None:
+    """Drop the metadata's recalled keys that are no list, in place: no read takes a key from
+    them, and their text, which the team would read, can name a private note."""
+    if not isinstance(input.metadata.get(RECALLED, []), list):
+        input.metadata = {k: v for k, v in input.metadata.items() if k != RECALLED}
+
+
+def _recalled_among(metadata: dict[str, Any], keys: AbstractSet[str]) -> dict[str, Any]:
+    """A client's `metadata` whose recalled keys are only those among `keys`."""
+    if RECALLED not in metadata:
+        return metadata
+    return {**metadata, RECALLED: [k for k in _key_list(metadata, RECALLED) if k.strip() in keys]}
+
+
+def _named_keys(input: RunCompleteInput) -> list[str]:
+    """Every memory key the report names, in whichever field."""
+    lists = [
+        *(getattr(input, name) for name in _KEY_FIELDS),
+        input.memories_delivered or [],
+        _key_list(input.metadata, RECALLED),
+        input.reflection.evidence if input.reflection else [],
+    ]
+    return [key for keys in lists for key in keys]
+
+
+def _naming(input: RunCompleteInput, among: AbstractSet[str]) -> dict[str, Any]:
+    """The fields of `input` that name memories, each with only its keys in `among`."""
+
+    def kept(keys: list[str]) -> list[str]:
+        return [k for k in keys if k.strip() in among]
+
+    fields: dict[str, Any] = {name: kept(getattr(input, name)) for name in _KEY_FIELDS}
+    fields["metadata"] = _recalled_among(input.metadata, among)
+    if input.used_versions:
+        named = zip(input.memories_used, input.used_versions, strict=True)
+        fields["used_versions"] = [v for k, v in named if k.strip() in among]
+    if input.memories_delivered is not None:
+        fields["memories_delivered"] = kept(input.memories_delivered)
+    if input.reflection is not None:
+        fields["reflection"] = input.reflection.model_copy(
+            update={"evidence": kept(input.reflection.evidence)}
+        )
+    return fields
+
+
+async def _credit_private(
+    ch: Any, input: RunCompleteInput, existing: RunLedgerRow, out: RunCompleteOutput
+) -> None:
+    """Label the caller's private notes `input`, their part of a report, names. The labels go
+    to their home, `input`'s namespace, under the run, so the run's row says nothing of them
+    and only `out`, which the caller reads, counts them. `degraded` says
+    `private_notes_unread` when this part of the report was cut, for the caller to send
+    again, and `private_labels_pending` when this process still holds the labels and sends
+    them itself: a report sent again before they land counts the notes twice. With both, the
+    labels still held may be the notes' or only the team's, so the report is not to be sent
+    again: a note may miss its credit, and none counts twice."""
+    credit = await private_notes.beside(
+        "run.complete",
+        partial(
+            _credit_used,
+            ch,
+            input,
+            RunLedgerRow(agent=existing.get("agent") or ""),
+            _outcome(input, existing),
+            room=MEMORIES_USED_MAX,
+        ),
+        None,
+        seconds=_PRIVATE_WRITE_S,
+    )
+    counts = credit.counts if credit else run_feedback.ReportCounts()
+    labelled = counts.used_keys or counts.misled_keys or counts.likely_keys
+    # The labels alone say what the run reported of a note: a report sent again and
+    # `run.get` find them only once they landed. A cut report may have recorded some, which
+    # the wait cannot tell from the team's.
+    if (labelled or credit is None) and not await run_feedback.labels_landed("run.complete"):
+        degradations.partial("run.complete", "private_labels_pending")
+    if counts.used:
+        out._team_part = out.model_copy()
+        out.private_used = counts.used
+
+
+def _hook_began(run: RunLedgerRow) -> bool:
+    """Whether a coding plugin's hook began `run`, and so ends it with the session."""
+    if run.get("environment") not in PLUGIN_HOOK_CLIENTS:
+        return False
+    metadata = _parse_metadata(run.get("metadata"))
+    # A row begun once by its hook, or by an earlier build, has no `begun_over_mcp`: a
+    # session run then says that its agent began it.
+    return not metadata.get(BEGUN_OVER_MCP, session_run_of(metadata))
+
+
+def _is_report(run: RunLedgerRow) -> bool:
+    """Whether a `run.complete` on `run` is an agent's report, which closes nothing: one
+    that named no run and was given the one its connection claims, whoever began that run,
+    or one over MCP on a run a coding plugin's hook began."""
+    return claim_stamped() or (call_transport() == "mcp" and _hook_began(run))
+
+
 async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     ch = get_client()
-    # Complete follows begin by a few hundred milliseconds, and the point read may land
-    # on a replica that has not seen the begin's part yet (observed: NOT_FOUND 0.2-3.6 s
-    # after a begin that existed). Sequential consistency makes the read see the
-    # synchronous insert that preceded it.
-    with sequential_reads():
-        existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
-    # Another user's run answers like a missing one, and so does a row of the curator's
-    # worker, a pass's or a request's, which the server alone closes.
-    if existing is None or is_curator_run_id(input.run_id) or not _run_in_scope(existing):
+    existing: RunLedgerRow | None = None
+    # An id the server reserves, named or taken from the connection's claim, is not read,
+    # so it answers the same whether or not a row holds it: the server alone closes an MCP
+    # session's run, which reports nothing, and a row of the curator's worker.
+    if not is_reserved_run_id(input.run_id):
+        # Complete follows begin by a few hundred milliseconds, and the point read may
+        # land on a replica that has not seen the begin's part yet (observed: NOT_FOUND
+        # 0.2-3.6 s after a begin that existed). Sequential consistency makes the read
+        # see the synchronous insert that preceded it.
+        with sequential_reads():
+            existing = await runs_store.fetch_run(
+                ch, input.org, input.namespace, input.run_id, versioned=True
+            )
+    # Another user's run and a reserved id answer like a missing run.
+    if existing is None or not _run_in_scope(existing):
         raise NotFoundError(
             f"run {input.run_id!r} not found in {input.org}/{input.namespace}; "
             "call run.begin first",
@@ -986,48 +1298,62 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
         raise ValidationError(WILDCARD_REFUSED)
     from server.tasks.app import run_progress  # run_progress imports this module
 
+    # The run's row, its reflection and its credit are the team's to read: they name the
+    # team's memories, and no key that may be a person's private note.
+    _drop_unlisted_recall(input)
+    whose = await private_notes.split_keys(
+        "run.complete", input.org, input.namespace, _named_keys(input)
+    )
+    own = None
+    if whose.private:
+        # Before `input` loses these keys.
+        fields = _naming(input, set(whose.private))
+        own = input.model_copy(update=fields | {"namespace": whose.home})
+    if whose.private or whose.unknown:
+        # In place: the audit row, which the team reads too, is made from this input.
+        for name, keys in _naming(input, set(whose.team)).items():
+            setattr(input, name, keys)
+    await _cut_close(input, existing)
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.
     recorded = await run_progress.record_close_checks(ch, existing, input.checks)
     linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
-    out = await _complete(ch, input, existing)
+    if _is_report(existing):
+        out = await _add_report(ch, input, existing)
+    else:
+        existing.pop("version", None)  # a close takes the clock's
+        out = await _complete(ch, input, existing)
     out.checks_recorded = recorded
     out.commits_recorded = linked
+    if own is not None:
+        await _credit_private(ch, own, existing, out)
     return out
 
 
-def _unreported(input: RunCompleteInput, held: list[str]) -> RunCompleteInput:
-    """`input` with the memories `held` taken out of its report, each version with its key:
-    a close credits a memory once a run."""
-    if not held:
-        return input
-    seen = set(held)
-    versions = input.used_versions or [0] * len(input.memories_used)
-    pairs = [
-        (k, v) for k, v in zip(input.memories_used, versions, strict=True) if k.strip() not in seen
-    ]
-    return input.model_copy(
-        update={
-            "memories_used": [k for k, _ in pairs],
-            "used_versions": [v for _, v in pairs] if input.used_versions else [],
-        }
-    )
-
-
-def _with_held(
-    existing: RunLedgerRow, held: list[str], credit: _UsageCredit
-) -> tuple[list[str], list[int]]:
-    """The memories a close stores, with their versions: those an earlier close of the run
-    reported (`held`), then those this one credited; no versions when neither named one."""
-    if not held:
-        return credit.used_keys, credit.used_versions
+def _used_columns(existing: RunLedgerRow, credit: _UsageCredit) -> RunLedgerRow:
+    """The memories the run's row then holds as used, with their versions: those it holds,
+    then those this report credited; no versions when neither named one."""
+    held = [str(k) for k in existing.get("memories_used") or []]
     held_versions = [int(v) for v in existing.get("used_versions") or []]
-    if not held_versions and not credit.used_versions:
-        return held + credit.used_keys, []
-    return held + credit.used_keys, (held_versions or [0] * len(held)) + (
-        credit.used_versions or [0] * len(credit.used_keys)
-    )
+    new, versions = credit.counts.used_keys, credit.used_versions
+    if held_versions or versions:
+        versions = (held_versions or [0] * len(held)) + (versions or [0] * len(new))
+    return {"memories_used": held + new, "used_versions": versions}
+
+
+async def _reported_metadata(meta: dict[str, Any], counts: run_feedback.ReportCounts) -> str:
+    """The run's metadata `meta` as its row stores it, with the keys the report added
+    (`record_report`). Only its label says that a key the limit cut was reported, so the
+    row then waits for the labels, and a report sent again counts none of those keys twice.
+    Best effort: labels that do not land in time do not stop the close."""
+    for name, keys in ((MISLED, counts.misled_keys), (LIKELY_USED, counts.likely_keys)):
+        if keys:
+            meta[name] = _key_list(meta, name) + keys
+    text = _metadata_json(meta)
+    if _reported_lists(_parse_metadata(text)) != _reported_lists(meta):
+        await run_feedback.labels_landed("run.complete")
+    return text
 
 
 def _closed_by_client(row: RunLedgerRow) -> bool:
@@ -1038,6 +1364,111 @@ def _closed_by_client(row: RunLedgerRow) -> bool:
     return row.get("status") != "active" and not (
         isinstance(closer, str) and closer in SERVER_CLOSES
     )
+
+
+_OUTCOME_OF: dict[str, run_feedback.Outcome] = {
+    "completed": "positive",
+    "failed": "negative",
+    "cancelled": "none",
+}
+
+
+def _outcome(input: RunCompleteInput, existing: RunLedgerRow) -> run_feedback.Outcome:
+    """How the call says the run ended. One after the client's own close does not judge the
+    run, the first one did: what it adds is credited with no outcome."""
+    if _closed_by_client(existing):
+        return "none"
+    return input.outcome or _OUTCOME_OF[input.status]
+
+
+async def _take_report(
+    ch: Any,
+    input: RunCompleteInput,
+    existing: RunLedgerRow,
+    *,
+    status: RunStatus,
+    now: datetime,
+    scope: ReadFilters | None = None,
+) -> tuple[_UsageCredit, RunCompleteOutput]:
+    """What every `run.complete` does with its report: credits the memories no earlier one
+    named, records a run of each procedure among those used and writes the reflection.
+    Answers with the credit and with the call's answer, `status` the run's. `scope` bounds
+    what counts as written (default: the request's read scope)."""
+    outcome = _outcome(input, existing)
+    later = _closed_by_client(existing)
+    duration_ms = int(input.duration_ms or 0)
+    started = existing.get("started_at")
+    if duration_ms <= 0 and isinstance(started, datetime):
+        duration_ms = max(0, int((now - started.replace(tzinfo=None)).total_seconds() * 1000))
+    room = MEMORIES_USED_MAX - len(existing.get("memories_used") or [])
+    credit = await _credit_used(ch, input, existing, outcome, room=room)
+    counts = credit.counts
+
+    # A procedure the agent relied on is a procedure the agent ran: the same report that
+    # credits the row also lands one row in its run ledger, so procedure.evolve (and the
+    # scheduled evolve worker) has evidence without a second call the agent never makes.
+    # The path is left empty: loom knows the run happened and how it ended, not which
+    # steps were visited, and never guesses. `none` outcomes write nothing. Best effort;
+    # never fails the close.
+    procedure_runs_recorded = 0
+    if outcome != "none":
+        procedural = [r for r in counts.id_rows if str(r.get("memory_type") or "") == "procedural"]
+        procedure_runs_recorded = await _record_procedure_runs(
+            input, existing, procedural, ok=outcome == "positive", duration_ms=duration_ms
+        )
+    reflection_key = ""
+    if input.reflection is not None and not input.reflection.is_empty():
+        # Tagged with the status the run keeps, a later close's own status left out.
+        said = {"status": status} if later else {}
+        reflection_key = await _write_reflection(existing, input.model_copy(update=said))
+
+    if scope is None:
+        scope = request_scope()
+    written = await runs_store.written_keys(
+        ch, input.org, input.namespace, input.run_id, scope=scope
+    )
+    observations = await runs_store.observation_count(
+        ch, input.org, input.namespace, input.run_id, scope=scope
+    )
+    recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
+    from server.memory.app.recall_credit import note_closer_from_request
+
+    note_closer_from_request(input.org)  # this consumer closes the usage loop
+    return credit, RunCompleteOutput(
+        run_id=input.run_id,
+        status=status,
+        duration_ms=duration_ms,
+        already_closed=later,
+        used_applied=counts.used,
+        undelivered=credit.undelivered,
+        evidence_applied=counts.evidence,
+        harm_applied=counts.harm,
+        misled_applied=counts.misled,
+        likely_used_applied=counts.likely_used,
+        memories_written=written,
+        recalled=-1 if recalled is None else len(recalled),
+        observations=observations,
+        reflection_key=reflection_key,
+        procedure_runs_recorded=procedure_runs_recorded,
+    )
+
+
+async def _add_report(
+    ch: Any, input: RunCompleteInput, existing: RunLedgerRow
+) -> RunCompleteOutput:
+    """Take an agent's report on a run it does not end (`_is_report`): what it names is
+    credited and joins the run's row, whose every other column stays, the texts and the
+    `retain` sent with the report left out. The row is written one version above the one
+    read, never at the clock, so a close that landed meanwhile stands."""
+    credit, out = await _take_report(ch, input, existing, status=existing["status"], now=_now())
+    counts = credit.counts
+    if counts.used_keys or counts.misled_keys or counts.likely_keys:
+        metadata = await _reported_metadata(_parse_metadata(existing.get("metadata")), counts)
+        row = RunLedgerRow(**existing)
+        row.update(_used_columns(existing, credit))
+        row.update({"metadata": metadata, "version": existing["version"] + 1})
+        await runs_store.insert_runs(ch, [row])
+    return out
 
 
 async def _complete(
@@ -1066,70 +1497,20 @@ async def _complete(
     started = existing.get("started_at")
     later = _closed_by_client(existing)
     status = existing["status"] if later else input.status
-    duration_ms = int(input.duration_ms or 0)
-    if duration_ms <= 0 and isinstance(started, datetime):
-        duration_ms = max(0, int((now - started.replace(tzinfo=None)).total_seconds() * 1000))
-
-    # A later close does not judge the run, the first one did: what it adds is credited as
-    # used, with no outcome.
-    outcome = (
-        "none"
-        if later
-        else input.outcome
-        or {
-            "completed": "positive",
-            "failed": "negative",
-            "cancelled": "none",
-        }[input.status]
-    )
 
     # Before the credit: a blacklist check that fails refuses the close before any usage
     # event is written, so a retry never counts the run's usage twice.
     summary = await _close_summary(input, existing)
-    held = [str(k) for k in existing.get("memories_used") or []] if later else []
-    room = MEMORIES_USED_MAX - len(held)
-    credit = await _credit_used(ch, _unreported(input, held), existing, outcome, room=room)
-    used_keys, used_versions = _with_held(existing, held, credit)
-
-    # A procedure the agent relied on is a procedure the agent ran: the same report that
-    # credits the row also lands one row in its run ledger, so procedure.evolve (and the
-    # scheduled evolve worker) has evidence without a second call the agent never makes.
-    # The path is left empty: loom knows the run happened and how it ended, not which
-    # steps were visited, and never guesses. `none` outcomes write nothing. Best effort;
-    # never fails the close.
-    procedure_runs_recorded = 0
-    if used_keys and outcome in ("positive", "negative"):
-        procedural = [r for r in credit.id_rows if str(r.get("memory_type") or "") == "procedural"]
-        procedure_runs_recorded = await _record_procedure_runs(
-            input,
-            existing,
-            procedural,
-            ok=(outcome == "positive"),
-            duration_ms=duration_ms,
-        )
-    reflection_key = ""
-    if input.reflection is not None and not input.reflection.is_empty():
-        # Tagged with the status the run keeps, a later close's own status left out.
-        reflection_key = await _write_reflection(
-            existing, input.model_copy(update={"status": status})
-        )
+    credit, out = await _take_report(ch, input, existing, status=status, now=now, scope=scope)
 
     # The client said how the run ended: that label belongs to the session too, where the
     # contrast pass pairs on it and where it outranks anything a judge would later read
     # into the summary. Best effort; `none` says nothing and writes nothing.
+    outcome = _outcome(input, existing)
     session_id = str(existing.get("session_id") or SENTINEL)
     if outcome in ("positive", "negative") and names_session(session_id):
         await _label_session(ch, existing, input, outcome, session_id)
 
-    if scope is None:
-        scope = request_scope()
-    written = await runs_store.written_keys(
-        ch, input.org, input.namespace, input.run_id, scope=scope
-    )
-    observations = await runs_store.observation_count(
-        ch, input.org, input.namespace, input.run_id, scope=scope
-    )
-    recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
     meta = _parse_metadata(existing.get("metadata"))
     # The mode the client's last close applied: applied again, a demotion would compound.
     # A server close applied `keep`, so its client's close applies its own or the default.
@@ -1143,19 +1524,18 @@ async def _complete(
             "status": status,
             "started_at": started if isinstance(started, datetime) else now,
             "completed_at": now,
-            "duration_ms": duration_ms,
+            "duration_ms": out.duration_ms,
             "final_response": input.final_response
             or (str(existing.get("final_response") or "") if later else ""),
             "confidence": float(existing.get("confidence") or 0)
             if later
             else float(input.confidence),
-            "memories_used": used_keys,
-            "used_versions": used_versions,
-            "memories_written": written,
-            "metadata": _metadata_json(meta),
+            "memories_written": out.memories_written,
+            "metadata": await _reported_metadata(meta, credit.counts),
             "summary": summary,
         }
     )
+    row.update(_used_columns(existing, credit))
     if version is not None:
         row["version"] = version
     from server.tasks.app import run_progress  # run_progress imports this module
@@ -1166,28 +1546,11 @@ async def _complete(
     )
     if drop_claim:  # run.begin already dropped its claim; this drops one a begin left behind
         await runs_store.delete_claim(ch, input.org, input.namespace, input.run_id)
-    from server.memory.app.recall_credit import note_closer_from_request
-
-    note_closer_from_request(input.org)  # this consumer closes the usage loop
-    return RunCompleteOutput(
-        run_id=input.run_id,
-        status=status,
-        duration_ms=duration_ms,
-        already_closed=later,
-        used_applied=credit.used,
-        undelivered=credit.undelivered,
-        evidence_applied=credit.evidence,
-        harm_applied=credit.harm,
-        memories_written=written,
-        recalled=-1 if recalled is None else len(recalled),
-        observations=observations,
-        reflection_key=reflection_key,
-        procedure_runs_recorded=procedure_runs_recorded,
-        retain=retain_mode,
-        retained=retention.retained,
-        demoted=retention.demoted,
-        expiring=retention.expiring,
-    )
+    out.retain = retain_mode
+    out.retained = retention.retained
+    out.demoted = retention.demoted
+    out.expiring = retention.expiring
+    return out
 
 
 def _close_metadata(
@@ -1201,14 +1564,13 @@ def _close_metadata(
     """Add the close's metadata to the run's stored `meta`. `later`: the client closed
     the run before, so this close is counted in `closes`."""
     # `closed_by` names who wrote the close it sits on: a close that replaces that one
-    # carries its own or none. `session_run` is the server's, written at the begin, and
-    # `closes` counts the client's closes: a close cannot set or change any of them.
+    # carries its own or none. The others are the server's: `session_run`, written at the
+    # begin, `closes`, which counts the client's closes, and the reported keys
+    # (`_reported_metadata`).
     meta.pop(CLOSED_BY, None)
     before = _client_closes(meta) or 1
     meta.pop(CLOSES, None)
-    meta.update(
-        {k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, CLOSED_BY, CLOSES)}
-    )
+    meta.update({k: v for k, v in input.metadata.items() if k not in _SERVER_KEYS})
     if closed_by:
         meta[CLOSED_BY] = closed_by
     if later:
@@ -1220,7 +1582,7 @@ def _close_metadata(
     if input.recalled_keys:
         # What the session's tools served, kept beside the run for run.get's `recalled`;
         # never a usage event.
-        meta["recalled_keys"] = _merge_recalled(meta.get("recalled_keys"), input.recalled_keys)
+        meta[RECALLED] = _merge_recalled(meta.get(RECALLED), input.recalled_keys)
 
 
 async def _retain_run_rows(
@@ -1236,7 +1598,9 @@ async def _retain_run_rows(
         mode = "keep"
     if mode == applied:
         return mode, run_retention.Counts()
-    return mode, await _retain(ch, input.org, input.namespace, input.run_id, mode, now)
+    return mode, await _retain(
+        ch, input.org, input.namespace, input.run_id, mode, now, source_operation="run.complete"
+    )
 
 
 async def _retain(
@@ -1248,9 +1612,11 @@ async def _retain(
     now: datetime,
     *,
     memory_ids: list[str] | None = None,
+    source_operation: str,
 ) -> run_retention.Counts:
     """`run_retention.apply` with the deployment's demote factor, floor and expiry
-    grace, on the run's rows or on those of `memory_ids` alone."""
+    grace, on the run's rows or on those of `memory_ids` alone, for the write
+    `source_operation` names."""
     from server.settings import settings
 
     return await run_retention.apply(
@@ -1264,6 +1630,7 @@ async def _retain(
         demote_floor=float(settings.memory_expiry_demote_floor),
         expire_days=int(settings.memory_run_complete_expire_days),
         memory_ids=memory_ids,
+        source_operation=source_operation,
     )
 
 
@@ -1284,15 +1651,30 @@ async def closed_retain(org: str, namespace: str, run_id: str) -> str:
 
 
 async def retain_late_rows(
-    org: str, namespace: str, run_id: str, mode: str, memory_ids: list[str]
+    org: str,
+    namespace: str,
+    run_id: str,
+    mode: str,
+    memory_ids: list[str],
+    *,
+    source_operation: str,
 ) -> None:
     """Apply `mode`, the one `closed_retain` answered before the rows were written, to
     the rows `memory_ids` written under the closed run since, and to no other row of the
     run: a row the close revised is not revised again. Fail-open, as the close's own
-    retention is."""
+    retention is. `source_operation` is the writer of those rows."""
     # Sequential: the rows and their embeddings rows were written a moment ago.
     with sequential_reads():
-        await _retain(get_client(), org, namespace, run_id, mode, _now(), memory_ids=memory_ids)
+        await _retain(
+            get_client(),
+            org,
+            namespace,
+            run_id,
+            mode,
+            _now(),
+            memory_ids=memory_ids,
+            source_operation=source_operation,
+        )
 
 
 async def _record_procedure_runs(
@@ -1442,7 +1824,8 @@ _GRADE_SESSION_LIMIT = 200
 async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
     """The run addressed by `run_id`, or the session's runs, newest first. A row of the
     curator's worker, a pass's or a request's, is never among them: no caller grades
-    one, by its id or by its session."""
+    one, by its id or by its session. An MCP session's run is among them: once closed
+    it takes a verdict as any run does."""
     rows = await runs_store.runs_to_grade(
         ch,
         input.org,
@@ -1533,10 +1916,11 @@ async def fill_summary_from_brief(
     """Add what a session brief saved under the run `run_id` added (`done`, `dropped`, each
     item masked as a close's summary is) to the run's summary when the run has none or
     briefs wrote the one it has (`brief_summary`); True when it wrote one. A summary
-    `run.complete` sent is kept, and another user's run and a curator row are left as a
-    missing one is. The row is written one version above the one read, never at the
-    clock, so a close that landed meanwhile stands with the summary it wrote or kept."""
-    if not (any(done) or any(dropped)) or is_curator_run_id(run_id):
+    `run.complete` sent is kept. Another user's run is left as a missing one is, and a
+    run under an id the server reserves (an MCP session's or a curator's row) is not
+    read. The row is written one version above the one read, never at the clock, so a
+    close that landed meanwhile stands with the summary it wrote or kept."""
+    if not (any(done) or any(dropped)) or is_reserved_run_id(run_id):
         return False
     ch = get_client()
     with sequential_reads():
@@ -1591,7 +1975,8 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
 
     On a run, a writer cancels the labels its own principal posted and an admin of the
     namespace every principal's; a run outside the caller's read scope answers like a
-    missing one. The window form always keeps to the caller's own labels."""
+    missing one. Either also cancels what they reported of their own private notes on the
+    run (`_retract_private`). The window form always keeps to the caller's own labels."""
     run_id = named(input.run_id.strip()) or ""
     if bool(run_id) == (input.since is not None):
         raise ValidationError("pass exactly one of run_id or since")
@@ -1601,15 +1986,20 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
         done = await _retract_run(input, run_id)
     else:
         done = await _retract_window(input)
-    return RunRetractCreditOutput(
+    out = RunRetractCreditOutput(
         run_id=run_id,
         used_retracted=done.used,
         evidence_retracted=done.evidence,
         harm_retracted=done.harm,
+        misled_retracted=done.misled,
+        likely_used_retracted=done.likely_used,
         events_written=done.events_written,
         more=done.more,
         dry_run=input.dry_run,
     )
+    if run_id:
+        await _retract_private(input, run_id, out)
+    return out
 
 
 async def _caller_actors(org: str) -> list[str]:
@@ -1679,7 +2069,17 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
         dry_run=input.dry_run,
         limit=RETRACT_MAX_LABELS,
     )
-    found = done.used or done.evidence or done.harm or done.events_written or done.more
+    found = any(
+        (
+            done.used,
+            done.evidence,
+            done.harm,
+            done.misled,
+            done.likely_used,
+            done.events_written,
+            done.more,
+        )
+    )
     # Read after the retraction landed this process's buffer, so a label just posted counts.
     if (
         run is None
@@ -1688,6 +2088,33 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     ):
         raise missing
     return done
+
+
+async def _retract_private(
+    input: RunRetractCreditInput, run_id: str, out: RunRetractCreditOutput
+) -> None:
+    """Cancel the caller's own labels on the run in their home, where `_credit_private`
+    filed them, and count their notes in `out`, which the caller alone reads."""
+
+    async def retract() -> run_feedback.CreditRetraction | None:
+        to = await private_notes.reach(input.org, input.namespace)
+        if to is None:
+            return None
+        return await run_feedback.retract_credit(
+            input.org,
+            to.home,
+            run_id=run_id,
+            ts_from=_EPOCH,
+            actors=await _caller_actors(input.org),
+            dry_run=input.dry_run,
+            limit=RETRACT_MAX_LABELS,
+        )
+
+    done = await private_notes.beside("run.retract_credit", retract, None, seconds=_PRIVATE_WRITE_S)
+    if done is not None and done.memories:
+        out._team_part = out.model_copy()
+        out.private_retracted = done.memories
+        out.more = out.more or done.more
 
 
 async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRetraction:
@@ -1739,7 +2166,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
-    written, observations, recalled, story = await asyncio.gather(
+    written, observations, recalled, story, signals = await asyncio.gather(
         runs_store.written_keys(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
         ),
@@ -1748,11 +2175,12 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         ),
         _recalled_keys(ch, input.org, input.namespace, input.run_id),
         run_progress.run_story(ch, existing, input),
+        _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).
-    stashed = run.metadata.get("recalled_keys") if isinstance(run.metadata, dict) else None
+    stashed = run.metadata.get(RECALLED) if isinstance(run.metadata, dict) else None
     if stashed:
         recalled = _merge_recalled(recalled, stashed)
     since, until = _run_window(existing)
@@ -1765,7 +2193,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     # The row's column holds the writes the close counted, none while the run is active,
     # and none written after the close: the live read answers.
     run.memories_written = written
-    return RunGetOutput(
+    out = RunGetOutput(
         found=True,
         run=run,
         recalled=-1 if recalled is None else len(recalled),
@@ -1783,6 +2211,19 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         ),
         **story,
     )
+    if signals:
+        out._team_part = out.model_copy(update={"run": run.model_copy()})
+        run.private_signals = signals[input.run_id]
+    return out
+
+
+async def _private_signals(
+    op: str, org: str, namespace: str, run_ids: list[str]
+) -> dict[str, list[PrivateSignal]]:
+    """What the caller reported of their own private notes on each of `run_ids`."""
+    read = partial(private_notes.run_signals, org, namespace, run_ids)
+    found = await private_notes.beside(op, read, None) or {}
+    return {run_id: [PrivateSignal(**s) for s in signals] for run_id, signals in found.items()}
 
 
 def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
@@ -1793,10 +2234,11 @@ def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
 async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     """What the run was served in the namespace and in the others the call names, under
     its own id and, while it was open, under the run of the session it was opened in,
-    beside what its last `run.complete` kept as relied on; or what one request served.
-    With `include_content`, the text of each revision where its history retains it and
-    what each item says now (`run_as_served`). A failed receipt read fails the op: a
-    partial answer would print a report as having no record. Nothing is written."""
+    beside what its last `run.complete` kept as relied on; or what one request served,
+    as far as its receipts are the caller's to list (`_request_label`). With
+    `include_content`, the text of each revision where its history retains it and what
+    each item says now (`run_as_served`). A failed receipt read fails the op: a partial
+    answer would print a report as having no record. Nothing is written."""
     started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
@@ -1807,14 +2249,19 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         return _no_reliance(input.namespace)
     ch = get_client()
     reported: list[Reported] = []
+    misled: set[str] = set()
+    likely_used: set[str] = set()
     kept = True
+    unverified = False
     if input.request_id:
-        label = runs_store.request_label(input.request_id)
+        label, unverified = await _request_label(input.org, input.namespace, input.request_id)
     else:
         existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
         if existing is None:
             return _no_reliance(input.namespace)
         reported = _report(existing)
+        stored = _parse_metadata(existing.get("metadata"))
+        misled, likely_used = set(_key_list(stored, MISLED)), set(_key_list(stored, LIKELY_USED))
         # A run label is a client's own value, and the stored session run can be a
         # client's too (`session_run_of`): a label chooses which receipts are listed,
         # never whose, inside the namespaces its caller named and may read, and the
@@ -1823,7 +2270,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         label = runs_store.run_label(
             str(existing["run_id"]),
             _run_window(existing),
-            session_run_of(_parse_metadata(existing.get("metadata"))),
+            session_run_of(stored),
         )
         kept = await runs_store.receipts_kept_by(
             ch, input.org, input.namespace, existing["started_at"]
@@ -1841,13 +2288,16 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         keys=input.keys,
     )
     if input.request_id and not served:
-        # A request id of another namespace, and one that never was, hold no receipt
-        # here. A request whose items the named keys leave out is still found.
+        # A request id of another namespace, one that never was, and one whose receipts
+        # are not the caller's to list hold no receipt here. A request whose items the
+        # named keys leave out is still found: the label holds who may list it.
         held = (
             input.keys
             and (await runs_store.receipted_items(ch, input.org, input.namespace, label, []))[0]
         )
         if not held:
+            if unverified:
+                note_answered_unverified()  # an outage of the grants is no missing request
             return _no_reliance(input.namespace)
     items = reliance(served, reported, input.namespace)
     content = None
@@ -1860,9 +2310,14 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         content = await run_as_served.read_content(
             input.org, input.namespace, items, label, ch, started_s=started_s
         )
+    answered = [_reliance_item(item, content) for item in items]
+    for item in answered:
+        # A report names memory keys of the run's own namespace.
+        if item.kind == MEMORY and item.namespace == input.namespace:
+            item.misled, item.likely_used = item.key in misled, item.key in likely_used
     return RunRelianceOutput(
         found=True,
-        items=[_reliance_item(item, content) for item in items],
+        items=answered,
         truncated=truncated,
         coverage=run_as_served.reliance_coverage(
             input.namespace, items, kept=kept, truncated=truncated, content=content
@@ -1870,9 +2325,29 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     )
 
 
+async def _request_label(
+    org: str, namespace: str, request_id: str
+) -> tuple[runs_store.ReceiptLabel, bool]:
+    """The receipts of one request as the caller may list them, and whether a check of
+    the caller's grant could not be verified, which counts as a refusal. A request id is
+    its caller's to choose, so it finds receipts and opens none: a caller who administers
+    the namespace is listed every reader's, and any other caller its own, by the rule a
+    session's reads hold (`session_reach`, `session_principals`). With authentication
+    off the one caller administers every namespace."""
+    from server.insights.app.session_receipt import (  # session_receipt imports this module
+        session_principals,
+    )
+
+    reach = await session_reach(org, [namespace])
+    own = await session_principals(org)
+    label = runs_store.request_label(request_id, admin=reach.admin, own_subjects=own.subjects)
+    return label, reach.unverified
+
+
 def _no_reliance(namespace: str) -> RunRelianceOutput:
     """The answer for a run id or a request id the namespace does not hold: the same for
-    an id of another namespace and one that never existed, and never complete."""
+    an id of another namespace, one that never existed and a request whose receipts are
+    not the caller's to list, and never complete."""
     return RunRelianceOutput(
         found=False,
         coverage=run_as_served.reliance_coverage(
@@ -1980,7 +2455,24 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     runs = [_row_to_model(r) for r in rows]
     await hide_store_writes(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
-    return RunListOutput(runs=runs, total=total, coverage=coverage)
+    out = RunListOutput(runs=runs, total=total, coverage=coverage)
+    await _list_private_signals(input, out)
+    return out
+
+
+async def _list_private_signals(input: RunListInput, out: RunListOutput) -> None:
+    """Put on each run of `out` what the caller reported on it of their own private notes,
+    unless the request names other fields."""
+    if input.fields and "private_signals" not in input.fields:
+        return
+    runs = out.runs
+    signals = await _private_signals(
+        "run.list", input.org, input.namespace, [run.run_id for run in runs]
+    )
+    if signals:
+        out._team_part = out.model_copy(update={"runs": [run.model_copy() for run in runs]})
+        for run in runs:
+            run.private_signals = signals.get(run.run_id, [])
 
 
 async def recent_run_heads(

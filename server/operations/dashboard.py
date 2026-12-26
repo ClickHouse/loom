@@ -139,6 +139,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.record.write",
             "memory.set_from_messages",
             "memory.stack",
+            # an agent asks a person for a change; a person makes it on the memory itself
+            "memory.suggest_change",
             "memory.timeline",
             # the agent asks the user and answers an offer; `loom memory user-corrections
             # undecline` reopens one, and the Health page lists and dismisses corrections
@@ -190,6 +192,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.coverage.watch",
             "code.hook_events",
             "code.outcome",
+            "code.paths_ingest",
+            "code.paths_status",
             "code.scip_ingest",
             "code.scip_status",
             # a person undoes their own `loom ingest-transcript` run from the CLI
@@ -292,10 +296,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "tombstones each row at the version its preview showed"
         ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
-        "memory.touch": (
-            "an agent's keep-alive on memories it relies on; the memory drawer changes an "
-            "expiry with memory.set, which audits the change"
-        ),
         "memory.update": (
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
@@ -327,19 +327,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
-        "namespace.confirm_ontology": (
-            f"{NOT_YET_IN_DASHBOARD}: Settings → Structure, Still accurate on a possibly stale "
-            "term; `loom ontology confirm` calls it meanwhile"
-        ),
-        "knowledge.catalog": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the Catalogue tab; the Library page "
-            "lists sources through knowledge.source.list"
-        ),
-        "knowledge.source.import_archive": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
-        ),
         "knowledge.source.live": (
-            "Requires a protected live result view; the dashboard reads stored copies"
+            "an agent or a script reads one selected resource by its exact id inside its "
+            "task and keeps the text itself; Loom stores no copy, so no page has a document "
+            "to show. A person sees the source, how it is read and who reads it in Library → "
+            "Sources, and a registration's preview checks every selected resource through "
+            "the owner's account"
         ),
         "knowledge.source.worker.claim": (
             f"{WORKER_PROTOCOL}: no person opens a turn; the Sources page shows each "
@@ -353,6 +346,15 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
             "shows the copies as documents of the namespace"
         ),
+        "knowledge.source.worker.put_batch": (
+            f"{WORKER_PROTOCOL}: no person uploads a source's documents; the Documents page "
+            "shows the copies as documents of the namespace"
+        ),
+        "knowledge.source.worker.put_identities": (
+            f"{WORKER_PROTOCOL}: no person sends a source's users and groups; "
+            "knowledge.source.list and knowledge.source.inspect answer the identity clock in "
+            "the source's sync state"
+        ),
         "knowledge.source.worker.renew": (
             f"{WORKER_PROTOCOL}: no person renews a turn's upstream share; the Sources page "
             "shows each source's upstream rate"
@@ -361,39 +363,40 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
         ),
-        "knowledge.source.worker_approve": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
+        "knowledge.suites.decision_label": (
+            f"{NOT_YET_IN_DASHBOARD}: Regression suites → Decision labelling; `loom call` "
+            "claims, labels and adjudicates sampled items meanwhile"
         ),
-        "knowledge.source.worker_enroll": (
-            "Experimental source worker setup; the dashboard has no account enrollment view yet"
-        ),
-        "knowledge.source.worker_link": (
-            "Experimental source worker setup; the dashboard has no team source view yet"
-        ),
-        "knowledge.source.worker_profiles": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_unlink": (
-            "Experimental source worker setup; the dashboard has no team source view yet"
+        "knowledge.suites.decision_sample": (
+            f"{NOT_YET_IN_DASHBOARD}: the Review queue's decision sample; `loom call` draws, "
+            "reads and closes a sample meanwhile"
         ),
     },
-    # ---- live sources, until their tab
-    dict.fromkeys(
-        (
-            "live.source.add",
-            "live.source.approve",
-            "live.source.check",
-            "live.source.list",
-            "live.source.remove",
-            "live.source.rotate",
-            "live.source.set_spec",
-        ),
-        f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
-    ),
     {"live.query": AGENT_READ},
     # ---- a bot reading as a person
     {
         "delegation.consent_link": f"{CLIENT_CALL}: a bot asks for a person's consent link",
         "delegation.grant": f"{SERVER_PAGE}: the delegation authorization page (/oauth/delegate)",
+    },
+    # ---- an access reconciler keeping a namespace's grants in step with a directory
+    {
+        "grants.resolve": (
+            f"{CLIENT_CALL}: a reconciler asks which people a live grant already covers "
+            "before it writes grants; a person reads the namespace's grants on its Sharing "
+            "page with grants.list"
+        ),
+    },
+    # ---- a bot answering a conversation under a group's audience
+    {
+        "identity.members_in": (
+            f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
+    },
+    # ---- the coding sessions a person can see
+    {
+        "session.list": (
+            f"{CLIENT_CALL}; the dashboard opens a session from its run or from the Code page's "
+            "list (code.agent_sessions)"
+        ),
     },
 )

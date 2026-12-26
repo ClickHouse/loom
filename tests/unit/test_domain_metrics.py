@@ -40,6 +40,9 @@ _ALLOWED_KEYS = {
     "kind",
     "outcome",
     "stage",
+    "state",
+    "relation",
+    "rule",
 }
 
 _FORBIDDEN_SUBSTRINGS = (
@@ -66,6 +69,9 @@ class _Recorder:
     def add(self, value, attributes=None):
         self.calls.append((value, dict(attributes or {})))
 
+    def set(self, value, attributes=None):
+        self.calls.append((value, dict(attributes or {})))
+
 
 @pytest.fixture
 def instruments(monkeypatch):
@@ -79,6 +85,9 @@ def instruments(monkeypatch):
         "_search_assist",
         "_memory_writes",
         "_memory_drops",
+        "_assistant_turn_key_unchecked",
+        "_assistant_duplicate_turns",
+        "_run_reads_incomplete",
     )
     recs = {n: _Recorder() for n in names}
     for n, r in recs.items():
@@ -116,8 +125,12 @@ def test_no_unbounded_attribute_keys(instruments) -> None:
         result=_response(abstain=True, abstain_reason="weak_top_hit"),
     )
     m.record_memory_write(outcome="conflicted")
+    m.record_duplicate_turn("running")
+    m.record_turn_key_unchecked()
+    m.count_run_reads_incomplete(reason="store_unavailable", marked=False)
     attrs = _all_attrs(instruments)
     assert attrs, "nothing recorded — fixture wiring is wrong"
+    assert instruments["_run_reads_incomplete"].calls, "the run record counter was not called"
     for a in attrs:
         extra = set(a) - _ALLOWED_KEYS
         assert not extra, f"unbounded attribute key(s) introduced: {extra}"
@@ -750,6 +763,28 @@ def test_a_second_read_of_a_graph_hop_is_counted_by_operation(monkeypatch) -> No
     m.record_graph_support_reread(op="facts.path")  # no instrument: nothing is raised
 
 
+def test_an_oriented_read_is_counted_with_no_label(monkeypatch) -> None:
+    # Fails when the count carries a label: the read's relation or namespace would make a
+    # series per tenant.
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_oriented_reads", counter)
+    m.record_oriented_read()
+    assert counter.calls == [(1, {})]
+    monkeypatch.setattr(m, "_oriented_reads", None)
+    m.record_oriented_read()  # no instrument: nothing is raised
+
+
+def test_a_type_filtered_read_is_counted_by_how_it_filters(monkeypatch) -> None:
+    # Fails when the count carries the type or the namespace: a series per tenant.
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_type_filter_reads", counter)
+    m.record_type_filter(kind="set")
+    assert counter.calls == [(1, {"kind": "set"})]
+    assert set(counter.calls[0][1]) <= _ALLOWED_KEYS
+    monkeypatch.setattr(m, "_type_filter_reads", None)
+    m.record_type_filter(kind="anchored")  # no instrument: nothing is raised
+
+
 # A tenant or caller-reported label: one series per tenant, and a name erasure cannot reach.
 _TENANT_KEYS = {
     "loom.org",
@@ -829,6 +864,37 @@ def test_governance_removals_count_by_kind_cause_and_reason_only(monkeypatch) ->
     assert deferred.calls == [(3, unasked), (1, asked)]
 
 
+def test_archive_imports_count_by_outcome_reason_and_state_only(monkeypatch) -> None:
+    messages, documents, jobs, seconds = _Recorder(), _Recorder(), _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_archive_messages", messages)
+    monkeypatch.setattr(m, "_archive_documents", documents)
+    monkeypatch.setattr(m, "_archive_jobs", jobs)
+    monkeypatch.setattr(m, "_archive_job_seconds", seconds)
+    m.record_archive_import(outcome="written", reason="", messages=12, documents=3)
+    m.record_archive_import(outcome="skipped", reason="secret_refused", messages=2)
+    m.record_archive_import(outcome="written", reason="", messages=0)
+    m.record_archive_job(state="done", seconds=42.5)
+    m.record_archive_job(state="failed", seconds=-1.0)  # a clock that stepped back
+    assert messages.calls == [
+        (12, {"outcome": "written", "reason": ""}),
+        (2, {"outcome": "skipped", "reason": "secret_refused"}),
+    ]
+    assert documents.calls == [(3, {})]
+    assert jobs.calls == [(1, {"state": "done"}), (1, {"state": "failed"})]
+    assert seconds.calls == [(42.5, {"state": "done"}), (0.0, {"state": "failed"})]
+
+
+def test_archive_import_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_archive_messages", Broken())
+    monkeypatch.setattr(m, "_archive_jobs", Broken())
+    m.record_archive_import(outcome="written", reason="", messages=1, documents=1)
+    m.record_archive_job(state="done", seconds=1.0)
+
+
 def test_store_check_counts_by_mode_and_verdict_only(monkeypatch) -> None:
     checked = _Recorder()
     monkeypatch.setattr(m, "_store_check_checked", checked)
@@ -868,6 +934,29 @@ def test_revalidation_recording_never_raises(monkeypatch) -> None:
 
     monkeypatch.setattr(m, "_revalidation", Broken())
     m.record_revalidation("notion", {"checked": 1})
+
+
+def test_ontology_notes_count_by_reason_and_folds_by_nothing(monkeypatch) -> None:
+    notes, folds = _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_ontology_notes", notes)
+    monkeypatch.setattr(m, "_ontology_fold", folds)
+    m.record_ontology_notes("alias", 2)
+    m.record_ontology_notes("unregistered", 0)
+    m.record_ontology_fold(3)
+    m.record_ontology_fold(0)
+    assert notes.calls == [(2, {"reason": "alias"})]
+    assert folds.calls == [(3, {})]
+
+
+def test_ontology_write_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_ontology_notes", Broken())
+    monkeypatch.setattr(m, "_ontology_fold", Broken())
+    m.record_ontology_notes("alias")
+    m.record_ontology_fold(1)
 
 
 def test_source_qualification_counts_by_stage_word_and_outcome_only(monkeypatch) -> None:
@@ -994,6 +1083,19 @@ def test_an_incomplete_answer_counts_each_reason_once(monkeypatch) -> None:
     assert {a["loom.operation"] for _, a in rec.calls} == {"search.query"}
 
 
+def test_a_section_not_ready_counts_apart_from_a_cut(monkeypatch) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    cov = _coverage(
+        legs=[
+            LegCoverage(leg="mentor", state="cut_off", reason="not_ready"),
+            LegCoverage(leg="memories", state="cut_off", reason="deadline"),
+        ]
+    )
+    m.record_coverage("context.pack", cov)
+    assert [a["reason"] for _, a in rec.calls] == ["leg_not_ready", "leg_cut_off"]
+
+
 def test_a_source_note_counts_under_its_reason_and_a_failed_recheck_counts_nothing(
     monkeypatch,
 ) -> None:
@@ -1021,3 +1123,67 @@ def test_a_complete_answer_counts_nothing(monkeypatch) -> None:
     assert cov.complete
     m.record_coverage("memory.search", cov)
     assert rec.calls == []
+
+
+def test_link_target_checks_count_by_outcome_and_skip_zero(monkeypatch) -> None:
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_link_target_checks", counter)
+    m.record_link_target_checks({"resolved": 3, "unresolved": 0, "unresolvable_skipped": 30})
+    assert counter.calls == [
+        (3, {"outcome": "resolved"}),
+        (30, {"outcome": "unresolvable_skipped"}),
+    ]
+
+
+def test_the_unresolved_ratio_is_set_per_relation_with_late_relations_sharing_other(
+    monkeypatch,
+) -> None:
+    from server.observability import label_cap
+
+    gauge = _Recorder()
+    monkeypatch.setattr(m, "_links_unresolved", gauge)
+    monkeypatch.setattr(label_cap, "_seen", {"relation": {f"r{i}" for i in range(63)}})
+    m.set_links_unresolved_ratio(
+        {"references": [5, 5], "fixed_by": [1, 4], "late": [0, 2], "unchecked": [0, 0]}
+    )
+    # `references` takes the last free label; the later relations add up under `other`,
+    # and one the pass checked nothing of keeps its last value
+    assert gauge.calls == [
+        (1.0, {"relation": "references"}),
+        (1 / 6, {"relation": label_cap.OTHER}),
+    ]
+
+
+def test_link_target_check_metrics_never_raise(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+        set = add
+
+    monkeypatch.setattr(m, "_link_target_checks", Broken())
+    monkeypatch.setattr(m, "_links_unresolved", Broken())
+    m.record_link_target_checks({"resolved": 1})
+    m.set_links_unresolved_ratio({"references": [1, 1]})
+
+
+def test_a_derived_rule_walk_records_its_rule_and_counts_by_outcome(monkeypatch) -> None:
+    seconds, cuts, evaluations = _Recorder(), _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_link_read_seconds", seconds)
+    monkeypatch.setattr(m, "_link_read_cuts", cuts)
+    monkeypatch.setattr(m, "_links_derived_evaluations", evaluations)
+    m.record_link_read(0.25, depth=1, cuts=["nodes"])
+    m.record_link_read(0.5, depth=2, rule="owned_by")
+    assert seconds.calls == [
+        (0.25, {"depth": "1", "rule": ""}),
+        (0.5, {"depth": "2", "rule": "owned_by"}),
+    ]
+    assert cuts.calls == [(1, {"reason": "nodes"})]
+    for outcome in ("ok", "cut", "relation_retired", "unheard_of"):
+        m.record_derived_evaluation(outcome)
+    # an outcome outside the closed set is dropped
+    assert evaluations.calls == [
+        (1, {"outcome": "ok"}),
+        (1, {"outcome": "cut"}),
+        (1, {"outcome": "relation_retired"}),
+    ]

@@ -1,15 +1,18 @@
-"""Conversation, record, brief, skill, report, working-memory and export reads take their
-namespace condition from `label_scope`.
+"""Conversation, record, brief, skill, report, working-memory, instruction, validation and
+export reads take their namespace condition from `label_scope`.
 
 Under a request whose scope leaves out rows of the namespace (a removal entry lapsed and
 the reader does not hold it), a serving read tests `reach_removed` where versions are
 resolved (a FINAL WHERE, the outer level of a newest-version read, each row of an
 append-only table) and names the namespaces alone before that. A read that fetches rows
-and filters them in Python applies `admits`. A write's read keeps every row.
+and filters them in Python applies `admits`. A write's read keeps every row. A read selects
+the label columns it tests only while the condition reads them, so under a scope with
+nothing to leave out no statement names one.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -18,24 +21,31 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
+from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
+from server.identity.app import namespace_validate
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.skill_state import NEVER_DECIDE, VOIDING
 from server.identity.store import skills
 from server.knowledge.app import report_refs
-from server.knowledge.store import conversations
+from server.knowledge.store import conversations, documents
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_records import MemoryRecordQueryInput
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
 from server.memory.app import kind_records, snapshot_rows, working_memory
+from server.memory.app import records as record_reads
 from server.memory.store import (
+    instructions,
+    past_time,
     pg_memory,
     pg_records,
     record_query,
+    records,
     session_briefs,
     upstream_reads,
 )
+from server.memory.store import reads as memory_reads
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.session_reach_fakes import everyone
@@ -47,6 +57,10 @@ ENTRY = "finance#0:default_label"
 HIDING = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
 TESTS = "NOT hasAny(reach_removed, {ls_u0:Array(String)})"
 NAMES = "namespace IN {lk_n:Array(String)}"
+LABEL_COLUMN = re.compile(r"\b(?:reach_removed|label_set_id)\b")
+# A label column in a select list: a group's newest version of it, or the column after a
+# comma.
+SELECTED = re.compile(r"(?:\bAS|,)\s*reach_removed\b")
 
 
 @pytest.fixture
@@ -90,6 +104,32 @@ async def test_a_record_query_tests_the_removals_on_the_record_it_serves() -> No
     applied, _ = record_query._build_record_query_at(params_input, 1, world, HIDING)
     chosen, judged = applied.split("LIMIT 1 BY", 1)
     assert NAMES in chosen and "hasAny" not in chosen and TESTS in judged
+
+
+async def test_the_namespace_counts_take_its_readable_shadow_and_test_the_removals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The records, memory rows and documents a `working_for` dry run counts: a labelled
+    one in the namespace's shadow whose label set the scope admits is counted with the
+    namespace's own, and one of the namespace whose removal lapsed for the reader is not.
+    Fails when a count names the namespace alone."""
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordingCH(strict=False)
+    await record_query.active_record_tally(ORG, NS, ch=ch)
+    await memory_reads.live_row_counts_by_writer(ORG, NS, not_by=["process:sa:x"], ch=ch)
+    await documents.current_document_counts_by_writer(ORG, NS, not_by=["process:sa:x"], ch=ch)
+    assert len(ch.calls) == 3
+    for statement in ch.calls:
+        assert "(namespace = {ls_s0:String} AND label_set_id IN {ls_l0:Array(UInt64)})" in (
+            statement.sql
+        )
+        assert statement.params["ls_s0"] == shadow and statement.params["ls_l0"] == [7]
+        assert TESTS in statement.sql and "{ns:String}" not in statement.sql
 
 
 _R1, _R2 = "00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"
@@ -148,6 +188,25 @@ async def test_a_brief_listing_takes_each_briefs_newest_version_then_the_conditi
     assert NAMES in inner and "hasAny" not in inner
     assert "LIMIT 1 BY namespace, brief_key" in inner
     assert "NOT hasAny(h.reach_removed, {ls_u0:Array(String)})" in outer
+
+
+async def test_a_brief_revision_read_tests_the_removals_on_each_revision(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """A revision row is a version of its brief. Fails when a revision read keeps a
+    namespace term of its own or leaves the removals untested, or when the last delete is
+    found under the whole condition: a hidden delete would bring back the revisions
+    before it."""
+    ch = RecordingCH(strict=False)
+    await session_briefs.by_revision(ch, ORG, NS, "work/x", 1, scope=WHOLE_NAMESPACE)
+    await session_briefs.revision_count(ch, ORG, NS, "work/x")
+    await session_briefs.branch_rows(ch, ORG, NS, {"work/x": datetime(2026, 1, 1)})
+    read, counted, named = ch.calls
+    served, deleted = read.sql.split("SELECT max(version)", 1)
+    assert TESTS in served and NAMES in deleted and "hasAny" not in deleted
+    assert TESTS in counted.sql and TESTS in named.sql
+    assert not [s for s in ch.calls if "{ns:String}" in s.sql]
+    assert hiding == [(ORG, (NS,))] * 3
 
 
 async def test_a_brief_save_reads_the_newest_version_whatever_the_reader_sees(
@@ -222,11 +281,50 @@ async def test_the_last_acts_leave_out_a_skill_an_older_act_of_which_is_hidden(
     assert {r["name"] for r in await skills.namespace_acts(ORG, [NS], ch=ch)} == {"plain"}
 
 
-async def test_the_last_acts_test_no_label_column_for_a_scope_that_hides_nothing() -> None:
-    ch = RecordingCH(strict=False)
+async def _selecting(ch: RecordingCH) -> list[str]:
+    """The statements of the reads that select the label columns they test: each tests the
+    condition on the versions it resolves, or in Python on every act of a skill and every
+    version of the upstream ladder."""
+    closed = session_briefs.ListFilters(owner_prefix="", branch="main", state="closed")
+    await session_briefs.listing(ch, ORG, NS, filters=closed, limit=5, scope=WHOLE_NAMESPACE)
+    await skills.namespace_acts(ORG, [NS], ch=ch)
+    await skills.usage_acts(ORG, NS, ch=ch)
+    await skills.skill_acts(ORG, NS, "deploy", ch=ch)
+    await skills.acts_of(ORG, NS, ["deploy"], ch=ch)
+    await records.decision_record_history(ORG, NS, ["dec:a"], ch=ch)
+    await past_time.holders_at(ORG, NS, ["k"], 1, user_id=None, scope=WHOLE_NAMESPACE, ch=ch)
+    await instructions.locate_repo_keys(ORG, [NS], "repo:x", scope=WHOLE_NAMESPACE, ch=ch)
+    await upstream_reads.ladder_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
+    label = await label_scope.scope(ORG, [NS])
+    built = [records._DEPARTED_STATES, records._DECISION_HISTORY_VERSIONS]
+    built += [namespace_validate._CHECKS["divergent_status"][2], record_reads._ANONYMOUS_RECORDS]
+    query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")
+    as_of = [
+        record_query._build_record_query_at(query, 1, world, label)[0]
+        for world in (None, datetime(2026, 1, 5, tzinfo=UTC))
+    ]
+    return [s.sql for s in ch.calls] + [label_scope.fill(sql, label, {}) for sql in built] + as_of
+
+
+async def test_a_read_names_no_label_column_under_a_scope_that_hides_nothing() -> None:
+    """Fails when a read that tests the label condition selects or tests a label column
+    under a scope with nothing to leave out, or when a skill read judges the acts it
+    answers on a column it did not select: an org with no lapsed removal reads none."""
+    act = {"name": "deploy", "seq": 1, "act": "save", "revision": 1}
+    ch = RecordingCH(strict=False).on("AND name IN {names:Array(String)}", [act])
+    statements = await _selecting(ch)
     await skills.last_acts_but(ORG, [NS], NEVER_DECIDE, every=VOIDING, ch=ch)
-    (statement,) = ch.calls
-    assert "reach_removed" not in statement.sql and NAMES in statement.sql
+    assert len(statements) == 15 and NAMES in ch.calls[-1].sql
+    for sql in [*statements, ch.calls[-1].sql]:
+        assert not LABEL_COLUMN.search(sql), sql
+    assert await skills.acts_of(ORG, NS, ["deploy"], ch=ch) == {"deploy": [act]}
+
+
+async def test_a_read_selects_the_label_columns_it_tests_under_a_scope_that_hides_rows(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    for sql in await _selecting(RecordingCH(strict=False)):
+        assert SELECTED.search(sql), sql
 
 
 async def test_a_skill_save_reads_every_act(
@@ -371,6 +469,71 @@ async def test_a_postgres_block_the_scope_hides_reads_as_missing(
     assert got.found and got.content == "hello"
 
 
+async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres snapshot reads the target's heads alone, or when the
+    ClickHouse condition leaves out the shadow the request reads. Both read each shadow of
+    the target that holds a label set the request reads, so a reader of a labelled row gets
+    the snapshot's refusal until every build carries its label and the row after, under
+    either authority, and a reader of none of the shadow's sets reads the target alone."""
+    shadow = f"{NS}~derived"
+    heads = {
+        NS: [{"namespace": NS, "created_at": datetime(2026, 1, 1), "k": 1, "reach_removed": []}],
+        shadow: [
+            {"namespace": shadow, "created_at": datetime(2026, 1, 2), "k": 2, "label_set_id": 7},
+            # A set the request does not read.
+            {"namespace": shadow, "created_at": datetime(2026, 1, 3), "k": 3, "label_set_id": 8},
+        ],
+    }
+    read: list[str] = []
+
+    async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
+        if after is not None:
+            return []
+        read.append(namespace)
+        return heads.get(namespace, [])
+
+    async def reads_set_7(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    async def reads_none(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
+    monkeypatch.setattr(label_scope, "_loader", reads_set_7)
+    gate = {"at": False}
+
+    async def derivation_gated() -> bool:
+        return gate["at"]
+
+    monkeypatch.setattr(snapshot_rows.labels, "derivation_gated", derivation_gated)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    assert (read, refused.value.extra["reason"]) == ([NS, shadow], "labels_not_in_release")
+    read.clear()
+    gate["at"] = True
+    rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    assert (read, [r["k"] for r in rows]) == ([NS, shadow], [1, 2])
+    read.clear()
+    monkeypatch.setattr(label_scope, "_loader", reads_none)
+    rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    assert (read, [r["k"] for r in rows]) == ([NS], [1])
+
+    # Under ClickHouse the statement reads the shadow and the set the request reads, and
+    # under a scope that reads no set, no shadow.
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    for loader, reads_shadow in ((reads_set_7, True), (reads_none, False)):
+        monkeypatch.setattr(label_scope, "_loader", loader)
+        ch = RecordingCH(strict=False)
+        await snapshot_rows.read_namespace(ch, org=ORG, namespace=NS)
+        (statement,) = ch.calls
+        bound = [v for k, v in statement.params.items() if f"{{{k}:" in statement.sql]
+        assert (shadow in bound, [7] in bound) == (reads_shadow, reads_shadow), statement
+
+
 async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -383,7 +546,8 @@ async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
     ]
 
     async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
-        return pages[0 if after is None else 1]
+        # The namespace's heads; its derived shadow holds none.
+        return pages[0 if after is None and namespace == NS else 1]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", page)

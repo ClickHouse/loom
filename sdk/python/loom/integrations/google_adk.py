@@ -67,6 +67,7 @@ except ImportError as e:  # the framework is an optional extra
         "loom.integrations.google_adk needs google-adk: pip install 'clickhouse-loom[google-adk]'"
     ) from e
 
+from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
 from loom.session_protection import automatic_roots
@@ -84,11 +85,12 @@ class LoomMemoryService(BaseMemoryService):
     """ADK ``BaseMemoryService`` over a Loom ``Agent``, for one ADK app.
 
     Saved sessions and turns go to ``memory.set_from_messages``, ``add_memory`` to
-    ``memory.set``. ``search_memory`` reads the ADK user's memories first, then
-    fills its remaining slots from the app namespace's knowledge documents. A fact's
-    ``id`` names it for ``delete_memory``. ADK
-    awaits its memory service, so the service takes a ``loom.Agent``. The mapping of
-    each method is in ``docs/features/integrations/frameworks.md`` (Google ADK).
+    ``memory.set``; a ``memory.set`` refused because the agent's run read nothing in
+    Loom and it declares nothing goes once more with ``labels=[]``. ``search_memory``
+    reads the ADK user's memories first, then fills its remaining slots from the app
+    namespace's knowledge documents. A fact's ``id`` names it for ``delete_memory``.
+    ADK awaits its memory service, so the service takes a ``loom.Agent``. The mapping
+    of each method is in ``docs/features/integrations/frameworks.md`` (Google ADK).
     """
 
     def __init__(
@@ -157,11 +159,13 @@ class LoomMemoryService(BaseMemoryService):
                     continue
                 # The user is in the key: Loom files a long value's passages by key alone.
                 digest = _digest(user_id, text)
-                await self._agent.memory.set(
+                await awrite_from_outside(
+                    self._agent.memory.set,
                     f"{self._key_prefix}/{digest}",
                     text,
                     user_id=user_id,
                     valid_at=_iso_time(memory.timestamp),
+                    wait_for_verdict=True,  # a search right after the save finds the memory
                 )
 
     async def search_memory(
@@ -177,8 +181,8 @@ class LoomMemoryService(BaseMemoryService):
                 user_id=user_id,
                 # Read the namespace this service writes to, whatever the deployment's default.
                 namespace_scope="this",
-                # Pinned so every top_k gets full bodies and no per-hit explanation
-                # (the server's defaults switch at 15).
+                # Pinned: the stored clip with no ranking terms, whatever the namespace's
+                # search defaults, and from a server a release behind too.
                 bodies="full",
                 explain=False,
             )

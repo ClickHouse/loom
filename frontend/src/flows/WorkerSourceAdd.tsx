@@ -28,9 +28,10 @@ import { clockTime } from "../lib/format";
 import { useMounted } from "../lib/hooks";
 import { normalisedName, sourceNameProblem } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
+import { expired, usePreviewExpiry } from "../lib/previewExpiry";
 import { workerAccountStatusWords, workerCapabilityStatusWords, workerStatusWords } from "../lib/workerStatusWords";
 import { DialogFrame, ErrorNote } from "./TaskDialogFrame";
-import { expired, resourceProblem, usePreviewExpiry, WorkerResourceField } from "./WorkerSourceEdit";
+import { resourceProblem, WorkerResourceField } from "./WorkerSourceEdit";
 
 type Mode = WorkerSourceSetupBody["mode"];
 

@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from server.core.errors import BadConfigError
-from server.erasure.domain.person_hash import person_hash
-from server.knowledge.domain.removal_request import audit_requester, requester_of
+from server.knowledge.app.removal_audit import audit_requester, requester_hmac
+from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION, REASONS
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -23,13 +23,15 @@ def test_requesters_are_stored_case_folded_and_named_as_the_audit_log_names_them
         with pytest.raises(BadConfigError) as refused:
             requester_of(bad, "human:x")
         assert refused.value.to_detail()["reason"] == "requester_invalid"
-    assert audit_requester("acme", " Process:Sync ") == {"requester": "process:sync"}
-    # An address only as the org-salted hash an erasure's audit row gives a person.
-    hashed = person_hash("acme", "email", "ada@example.com")
-    assert audit_requester("acme", "Ada@Example.com") == {"requester_person_sha256": hashed}
-    assert audit_requester("other", "ada@example.com") != {"requester_person_sha256": hashed}
+    assert audit_requester("acme", "team", " Process:Sync ") == {"requester": "process:sync"}
+    # An address only as a hash keyed by the root secret and bound to the namespace.
+    keyed = {"requester": {"hmac": requester_hmac("acme", "team", "ada@example.com")}}
+    assert audit_requester("acme", "team", "Ada@Example.com") == keyed
+    assert audit_requester("other", "team", "ada@example.com") != keyed
+    assert audit_requester("acme", "other", "ada@example.com") != keyed
     # None sent: the caller asked, whom the row's actor names; a refused one wrote nothing.
-    assert audit_requester("acme", "") == audit_requester("acme", "the legal team") == {}
+    assert audit_requester("acme", "team", "") == {}
+    assert audit_requester("acme", "team", "the legal team") == {}
 
 
 def test_every_caller_offers_the_reasons_the_server_takes() -> None:

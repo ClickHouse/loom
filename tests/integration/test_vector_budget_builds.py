@@ -41,9 +41,10 @@ from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS
 from server.settings import settings
-from tests.integration import _in_process, _vector_index
+from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._vector_search import whole_scope
 
 pytestmark = pytest.mark.slow
 
@@ -107,6 +108,8 @@ class _Namespace:
         assert width, "the index table declares no vector index"
         params = {"org": self.org, "ns": self.ns, "model": MODEL, "dim": width, "docs": docs}
         await get_client().execute(_INSERT_ONE_VECTOR if one_vector else _INSERT_CHUNKS, params)
+        # Their copy rows, which the index fill takes each vector from.
+        await _copy_vectors.copy_written(self.org, self.ns)
 
     async def set_hnsw(self) -> None:
         await _vector_index.set_method(self.org, self.ns, vi.HNSW)
@@ -124,8 +127,9 @@ async def _pass(
 ) -> engine.Pass:
     """One pass under this ClickHouse's memory budget: `graphs` is the loaded bytes of
     the ready indexes it read, and `flights` the builds it read in flight."""
-    below_age_ms, below_live = await instances.read_below(get_client(), DOCUMENT_INDEX.migration)
-    _, staging_live = await instances.read_below(get_client(), DOCUMENT_INDEX.staging_migration)
+    below_age_ms, below_live, staging_live = await instances.read_below_both(
+        get_client(), DOCUMENT_INDEX.migration, DOCUMENT_INDEX.staging_migration
+    )
     return engine.Pass(
         plane=build.DOCUMENTS,
         model=MODEL,
@@ -188,11 +192,12 @@ async def test_an_org_past_its_share_is_held_and_another_org_builds(
     admin_a = mint_test_token(org=a.org, namespaces=[NS], roles=["admin"], subject="ada")
     mine = await _status(http, admin_a, a.org, NS)
     assert mine.status_code == 200, mine.text[:300]
-    assert (mine.json()["reason"], mine.json()["budget_limit"]) == ("held", SHARE), mine.text
+    scope = whole_scope(mine.json())
+    assert (scope["reason"], scope["budget_limit"]) == ("held", SHARE), mine.text
     admin_b = mint_test_token(org=b.org, namespaces=[NS], roles=["admin"], subject="bea")
     theirs = await _status(http, admin_b, b.org, NS)
     assert theirs.status_code == 200, theirs.text[:300]
-    assert theirs.json()["budget_limit"] == "", theirs.text
+    assert whole_scope(theirs.json())["budget_limit"] == "", theirs.text
     for leaked in (a.org, SHARE, "elsewhere"):
         assert leaked not in theirs.text, leaked
 
@@ -245,8 +250,8 @@ async def test_builds_wait_for_a_slot_and_fill_at_background_priority() -> None:
 async def test_hnsw_past_the_budget_is_refused_naming_the_setting(
     http: httpx.AsyncClient, mint_test_token: Any
 ) -> None:
-    """With a budget of one byte the set is refused with the setting's name, and the
-    namespace keeps its method."""
+    """With a budget of one byte the set is refused with the setting's name and the
+    graph's own need, and the namespace keeps the method it had: none of its own."""
     org = unique_org("budget-set")
     admin = mint_test_token(org=org, namespaces=[NS], roles=["admin", "writer"], subject="ada")
     headers = {"Authorization": f"Bearer {admin}"}
@@ -262,17 +267,16 @@ async def test_hnsw_past_the_budget_is_refused_naming_the_setting(
     try:
         added = await post("knowledge.add", source_uri="doc://one", content="one short note")
         assert added.status_code == 200, added.text[:300]
-        refused = await post("knowledge.vector_search_set", method="hnsw")
-        assert refused.status_code == 409, refused.text[:300]
-        detail = refused.json()["detail"]
-        assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "not_eligible")
-        assert f"Ask a platform admin to raise {BUDGET}" in detail["message"], detail
+        for dry_run in (True, False):
+            refused = await post("knowledge.vector_search_set", method="hnsw", dry_run=dry_run)
+            assert refused.status_code == 422, refused.text[:300]
+            detail = refused.json()["detail"]
+            assert detail["reason"] == "budget_exceeded", detail
+            assert f"budget ({BUDGET}). Ask a platform admin to raise it" in detail["message"]
         status = await post("knowledge.vector_search_status")
         assert status.status_code == 200, status.text[:300]
-        assert (status.json()["method"], status.json()["refusal"]) == (
-            "brute_force",
-            detail["message"],
-        )
+        scope = whole_scope(status.json())
+        assert (scope["configured"], scope["source"]) == ("hnsw", "default")
     finally:
         for name in (BUDGET, MIN_CHUNKS):
             r = await http.post("/v1/admin/settings.set", json={"name": name, "clear": True})
@@ -299,7 +303,8 @@ async def test_an_unread_budget_begins_no_build_and_weighs_none(
     await ns.set_hnsw()
     before = await _vector_index.state_rows(ns.org)
 
-    env = await engine.read_pass(build.DOCUMENTS, [await ns.state()], [])
+    state = await ns.state()
+    env = await engine.read_pass(build.DOCUMENTS, [state], [state], [])
 
     assert env.limit is None and env.room is None
     assert await ns.turn(env) == "waiting"

@@ -16,13 +16,13 @@ import pytest
 
 from server.auth import authz
 from server.core import request_work
-from server.core.errors import AuthInsufficientError, BackendUnavailableError
+from server.core.errors import BackendUnavailableError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
     KnowledgeSourceWorker,
 )
-from server.knowledge.app import connected_accounts
+from server.knowledge.app import connected_accounts, source_unread
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
@@ -46,15 +46,18 @@ GENERATION = 2**60 + 1
 
 
 @pytest.fixture(autouse=True)
-def _no_card_retirements_or_access_count_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The card read asks the admin grant, the retirements read asks it or, for a mirrored
-    # source, the platform admin role, and an assigned source's access counts ask it,
-    # tested in test_catalog_admin.py, test_connected_source_operations.py,
-    # test_knowledge_sources.py and test_source_access_counts.py, so the grants these
-    # tests count are the worker entry's.
-    monkeypatch.setattr(source_ops.catalog_admin, "cards_of", AsyncMock(return_value={}))
+def _no_admin_grant_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The other reads that ask the admin grant are tested in their own files, so the
+    # grants these tests count are the worker entry's.
+    monkeypatch.setattr(
+        source_ops.catalog_admin,
+        "cards_of",
+        AsyncMock(return_value=source_ops.catalog_admin.Cards()),
+    )
     monkeypatch.setattr(source_ops, "_fill_retirements", AsyncMock())
     monkeypatch.setattr(source_ops, "_fill_access_counts", AsyncMock())
+    monkeypatch.setattr(source_ops, "_fill_mailboxes", AsyncMock())
+    monkeypatch.setattr(source_unread, "answers", AsyncMock(return_value={}))
 
 
 def _registration(name: str = "wiki", serial: int = 1, **changes: Any) -> KnowledgeSource:
@@ -252,7 +255,7 @@ _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
         (_Caller(admin=True, subject="admin@example.com"), _OPERATOR),
         (_Caller(), _PUBLIC),
         (
-            _Caller(subject=AuthInsufficientError("a personal signed-in identity is required")),
+            _Caller(subject=connected_accounts.no_own_session()),
             _PUBLIC,
         ),
         (_Caller(subject=OWNER, writer=False), _PUBLIC),

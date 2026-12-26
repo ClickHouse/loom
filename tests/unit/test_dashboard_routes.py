@@ -48,9 +48,7 @@ def _state_ts_page_segments() -> set[str]:
     """`viewToPath(v)`'s first segment for every view in frontend/src/lib/state.ts."""
     src = (Path(__file__).resolve().parents[2] / "frontend/src/lib/state.ts").read_text()
     # A view's name may hold a hyphen, and such a name is a quoted key of CANONICAL_PATH.
-    views = re.findall(
-        r'"([a-z_:-]+)"', re.search(r"ALL_VIEWS: View\[\] = \[(.*?)\];", src, re.S)[1]
-    )
+    views = re.findall(r'"([a-z_:-]+)"', re.search(r"export type View =([^;]+);", src)[1])
     canonical = dict(
         re.findall(
             r"\"?([\w-]+)\"?: \"([a-z/_-]+)\"",
@@ -186,6 +184,7 @@ def test_get_routes_still_answer_json(client, path: str, statuses: tuple[int, ..
         "/memories",
         "/memories/",
         "/memories/m-1",
+        "/clean-up",
         "/copy-rules",
         "/documents?collection=col-q3",
         # every link the server builds names it: the page moves it to /documents

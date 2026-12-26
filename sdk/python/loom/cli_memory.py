@@ -1,7 +1,8 @@
 """`loom memory`: write, read and search one namespace's memories, change many at once from
 a preview file, make a scoped memory apply everywhere, read and settle user corrections,
-read a namespace's memory health, copy a memory into another namespace, and print what a
-memory rests on.
+read a namespace's memory health, list the memories to consider removing, copy a memory
+into another namespace, print what a memory rests on, and import a memory store exported
+as JSON lines.
 
   loom memory set deploy-window "Fridays after 16:00" tags=ops
   loom memory get deploy-window
@@ -32,7 +33,14 @@ dismisses one, and has a declined offer made again (`loom memory user-correction
 report or its out-of-date memories, its consolidation runs and its deferred extraction
 batches (`loom memory health --help`).
 
+`loom memory prune` lists the memories that misled agents, that no agent used and that
+were not served, and expires one group of them or lowers its confidence
+(`loom memory prune --help`).
+
 `loom memory copy` copies one memory into another namespace (`loom memory copy --help`).
+
+`loom memory import` imports a memory store another system exported as JSON lines into
+one agent's memory, in batches a stopped import continues (`loom memory import --help`).
 
 `loom memory chain` prints what a memory rests on, or what rests on it, one sentence per
 edge (`loom memory chain --help`).
@@ -55,7 +63,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from loom import cli_apply_everywhere, cli_memory_chain, cli_memory_health, cli_user_corrections
+from loom import (
+    cli_apply_everywhere,
+    cli_memory_chain,
+    cli_memory_health,
+    cli_memory_import,
+    cli_memory_prune,
+    cli_user_corrections,
+)
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_output import print_notes, printed_command, session_words
@@ -308,8 +323,10 @@ def add_parser(sub: Any) -> None:
         help=f"write, read and search memories (`loom memory set|get|search`); {summary}; "
         "preview merges of near-duplicates, or merge the clusters named; "
         "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
-        "print a namespace's health report, consolidation runs and extraction batches; copy "
-        "a memory into another namespace; print what a memory rests on",
+        "print a namespace's health report, consolidation runs and extraction batches; list "
+        "the memories to consider removing, and expire them; copy a memory into another "
+        "namespace; print what a memory rests on; import a memory store exported as JSON "
+        "lines",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -322,7 +339,9 @@ def add_parser(sub: Any) -> None:
     cli_user_corrections.add_parser(commands)
     cli_memory_chain.add_parser(commands)
     cli_memory_health.add_parsers(commands)
+    cli_memory_prune.add_parser(commands)
     _copy_parser(commands)
+    cli_memory_import.add_parser(commands)
     apply = commands.add_parser(
         "apply",
         help=summary,
@@ -702,10 +721,12 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom memory apply`, `consolidate`, `apply-everywhere`, `user-corrections`,
-    `chain`, `copy` or one of the readers of `cli_memory_health`; a request that fails
-    raises, as every command's does."""
+    `chain`, `prune`, `copy`, `import` or one of the readers of `cli_memory_health`; a
+    request that fails raises, as every command's does."""
     if args.memory_command in cli_memory_health.COMMANDS:
         return cli_memory_health.run(args, base_url)
+    if args.memory_command == "import":
+        return cli_memory_import.run(args, base_url)
     if args.memory_command == "copy":
         return _run_copy(args, base_url)
     if args.memory_command == "consolidate":
@@ -716,6 +737,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return cli_user_corrections.run(args, base_url)
     if args.memory_command == "chain":
         return cli_memory_chain.run(args, base_url)
+    if args.memory_command == "prune":
+        return cli_memory_prune.run(args, base_url)
     if args.plan is None:
         return _run_preview(args, base_url)
     if any(getattr(args, dest) not in (None, []) for dest in _FROM_THE_FILE):
@@ -742,7 +765,7 @@ under `--as` (default: KEY). The command posts `memory.copy_to`, which needs vie
 source and writer on the target. The copy is a new memory that names its source, which is
 left as it was; a later change to the source does not reach the copy. `--agent` names the
 source's writer, without it the one written last is copied; `--user-id` and `--session-id`
-narrow it. `--reason` is kept in the audit row as its hash and length.
+narrow it. `--reason` is kept in the audit row as its length alone.
 
 `--json` prints the operation's answer.
 
@@ -762,7 +785,7 @@ def _copy_parser(commands: Any) -> None:
     p.add_argument("--namespace", required=True, help="the namespace that holds it")
     p.add_argument("--to", required=True, metavar="NS", help="the namespace to copy it into")
     p.add_argument("--as", dest="target_key", metavar="KEY", help="the copy's key (default: KEY)")
-    p.add_argument("--reason", help="why; the audit row keeps its hash and length")
+    p.add_argument("--reason", help="why; the audit row keeps its length alone")
     p.add_argument("--agent", help="the source's writer agent (default: the one written last)")
     p.add_argument("--user-id", help="the source's end user (default: none)")
     p.add_argument("--session-id", help="the source's session (default: none)")

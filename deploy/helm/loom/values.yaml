@@ -25,6 +25,16 @@ otelServiceName: ""
 # listens on every interface refuses to start without it.
 publicBaseUrl: ""
 
+# The generation of this release's configuration (LOOM_CONFIG_GENERATION, set here only),
+# ordered across replicas: a repository entry's audience_grants apply only from a newer
+# generation than the one stored, so during a rollout an old pod never takes a change back.
+# Raise it with every change to the entries' audience_grants; 0 = unversioned.
+configGeneration: 0
+# With configGeneration 0, use the release revision under helm upgrade (0 on install).
+# The revision is in the web and workers pod templates, so every helm upgrade or rollback
+# then restarts every one of those pods, even one that changes no value.
+configGenerationFromRevision: false
+
 clickhouse:
   # One ClickHouse service for every pod (Cloud, or a self-managed server with
   # Keeper). On a self-managed replicated cluster point every pod at one replica.
@@ -76,8 +86,9 @@ postgres:
   # processes: sessions outside the pool for request-bounded work and for work the pool's
   # statement timeout would cut short, an erasure or the boot migration among them
   # (docs/operations/postgres.md lists them; each at least 1). Three short sessions hold a
-  # document source write beside two regression suite writes; nothing reserves one for
-  # either, and a write that finds none free answers 503.
+  # document source write beside two regression suite writes, or beside one and a
+  # namespace's knowledge take-backs waiting out an erasure; nothing reserves one for any of
+  # them, and a write that finds none free answers 503.
   dedicatedMax: 3
   dedicatedLongMax: 1
   # The connections the cell's Postgres gives this release; "" = none checked. Set, every
@@ -107,8 +118,10 @@ cellProbe:
 
 embedding:
   # Must match on every pod and cannot roll (see mustMatchChange below).
-  # text-embedding-3-* needs OPENAI_API_KEY in secrets.extra; fake-ngram-3072
-  # needs nothing and is for tests only.
+  # text-embedding-3-* needs OPENAI_API_KEY: a new install sets it in
+  # secrets.extra or chooses another embedder, since its pods refuse to start
+  # without it. An existing release can also hold the key in Settings → Models &
+  # keys. fake-ngram-3072 needs nothing and is for tests only.
   provider: ""
   model: text-embedding-3-large
   dim: 3072
@@ -121,16 +134,26 @@ llm:
 
 # Secrets. Either the chart creates one Secret from these values, or name an
 # existing Secret (External Secrets Operator, Sealed Secrets, ...) holding the
-# same keys: LOOM_JWT_SECRET, LOOM_CH_PASSWORD and any provider key.
+# same keys: LOOM_JWT_SECRET, LOOM_SEALING_SECRET, LOOM_CH_PASSWORD and any
+# provider key.
 secrets:
   existingSecret: ""
   jwtSecret: ""
-  # The root secret jwtSecret replaced, while a rotation is under way
-  # (LOOM_JWT_SECRET_PREVIOUS): what it sealed still opens (it verifies no
-  # token). A post-upgrade Job reseals the stored values under jwtSecret; remove
-  # it once `loom secrets reseal --check` exits 0. With existingSecret, put
-  # LOOM_JWT_SECRET_PREVIOUS in that Secret instead.
-  jwtSecretPrevious: ""
+  # The sealing root (LOOM_SEALING_SECRET), required: stored credentials,
+  # signing keys and the audit key are sealed and opened under it alone, so a
+  # leaked jwtSecret opens none of them. At least 32 characters, different from
+  # jwtSecret. A pre-upgrade Job (sealing-check) refuses an upgrade while a
+  # stored value does not open under it, and a post-upgrade Job reseals what its
+  # previous root opens. A key manager's wrapped root goes in
+  # secrets.extra.LOOM_SEALING_KMS_KEY instead, and its command in
+  # env.LOOM_SEALING_KMS_COMMAND. With existingSecret, put LOOM_SEALING_SECRET in
+  # that Secret instead.
+  sealingSecret: ""
+  # The root sealingSecret replaced, or the next one before it seals
+  # (LOOM_SEALING_SECRET_PREVIOUS): it opens what it sealed and seals nothing.
+  # Remove it once `loom secrets reseal --check` exits 0. With existingSecret,
+  # put LOOM_SEALING_SECRET_PREVIOUS in that Secret instead.
+  sealingSecretPrevious: ""
   clickhousePassword: ""
   # The bearer token between the Loom pods and the extractor's
   # (LOOM_DOCUMENT_EXTRACTOR_TOKEN), 16 characters or more; needed with
@@ -208,7 +231,8 @@ resources:
 
 # `timeoutSeconds` is how long one probe request may take, web and workers pods alike: a
 # process whose event loop is busy answers late, and a probe that gives up first counts as
-# a failure.
+# a failure. Keep it above `LOOM_READINESS_CHECK_TIMEOUT_S` (2 s): a readiness check may
+# take that long.
 probes:
   startup:
     # A first boot can run the migrations, or wait on another pod's
@@ -273,6 +297,11 @@ alerts:
     # The age past which a retention sweep's backlog, held for 15 minutes, fires
     # LoomSweepBehind: a caught-up sweep reads about one pass and its interval.
     sweepBehindSeconds: 900
+    # The time past due, held for 30 minutes, past which content key retirement work fires
+    # LoomContentKeyRetireBehind: a day, beyond the largest org's heap walk and key pass at
+    # the default paces. LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S moves when work is due, not
+    # this threshold.
+    contentKeyRetireBehindSeconds: 86400
     # The code-index fleet rules fire only above these floors: at least
     # codeTierMinEntries entries, and failing entries in at least
     # min(codeTierFailingMinOrgs, the orgs running the tier) orgs.
@@ -294,12 +323,38 @@ alerts:
     # cannot misses at least once a read. Set it from what your replicas show with every
     # graph held.
     documentIndexCacheMissesPerRead: 0.5
+    # ClickHouse CPU seconds one search may spend in a leg at p95 over 10 minutes, with at
+    # least 20 searches, for 15 minutes (LoomSearchLegCpuHigh): the document legs
+    # (knowledge_*) and the scoped memory legs (memory_*). Starting targets: set them from
+    # the legs' p95 at your corpus sizes.
+    searchLegCpuDocumentsSeconds: 1.0
+    searchLegCpuScopedSeconds: 0.5
     # Orgs self-service sign-ups may create in an hour (LoomSignupFlood): above what real
     # onboarding reaches. Set it from your own launches.
     signupOrgsPerHour: 500
     # Personal orgs platform sign-ins may create in an hour (LoomJitOrgFlood), under
     # oidc_jit_org_mode=personal. Set it from your own launches.
     jitOrgsPerHour: 500
+    # LoomAnswerQualityShift: the 24-hour share of assistant answers that are unsupported
+    # or have a citation or name that failed its check, as a multiple of its share over the
+    # 7 days before, within a day of a build or live-settings change; and the fewest
+    # answers in those 24 hours for it to fire. The 24 hours hold the hours before the
+    # change too, so at 1.5 a doubling fires about 12.5 hours after the change and a rise
+    # to about 1.5 times or less never does (docs/operations/alerts.md).
+    answerTrailShiftRatio: 1.5
+    answerTrailMinAnswers: 50
+    # LoomTraceOrphans: orphan trace roots one process may export in an hour before the
+    # warning. 0 warns on the first one; raise it while a known orphan waits for its fix.
+    traceOrphansThreshold: 0
+    # LoomStuckWork: the age-to-budget ratio of the oldest request (Loom time against the
+    # largest budget its op holds it to, its base budget or a shape's), answer (against
+    # LOOM_ASSISTANT_ANSWER_TTL_S) or live leg (against its run's deadline), held for
+    # stuckWorkFor. At 2 and 10m, an answer that reaches twice its time-to-live fires
+    # within 10 minutes plus one LOOM_OTEL_METRICS_EXPORT_INTERVAL_S period and one rule
+    # evaluation interval: the export that first reads it there also writes the process's
+    # stuck line.
+    stuckWorkBudgetFactor: 2
+    stuckWorkFor: 10m
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.
@@ -425,7 +480,8 @@ sandbox:
   #   procMount: Unmasked
   securityContext: {}
   # false runs the pod in its own user namespace (`hostUsers: false`), which
-  # procMount: Unmasked requires (Kubernetes 1.33+).
+  # procMount: Unmasked requires (Kubernetes 1.33+). The pod's containers then share one
+  # process namespace, whose pause container reaps what a job leaves.
   hostUsers: true
 
 # A pre-upgrade Job that records this release's LOOM_JWT_SECRET as the root and
@@ -436,6 +492,15 @@ sandbox:
 # don't. Pods on the old values answer 503 until the rollout replaces them.
 mustMatchChange:
   publish: ""
+
+# The pre-upgrade Job (sealing-check) that runs this release's
+# `loom secrets reseal --check-open` before anything changes. It reads every stored value,
+# a row per span a document's screening holds included, and verifies each in turn, tens of
+# thousands a second. Past activeDeadlineSeconds the Job is stopped and the upgrade fails
+# with nothing changed: raise it, and `helm upgrade --timeout` above it, for a deployment
+# that holds tens of millions.
+sealingCheck:
+  activeDeadlineSeconds: 600
 
 # Separate background-workers StatefulSet (LOOM_SERVES_TRAFFIC=false). Off: the web pods
 # elect one leader that runs the workers in a child process. With `enabled` off the chart
@@ -497,8 +562,10 @@ workers:
   pgDedicatedLongMax: 2
   # Further workers StatefulSets, each serving the shard group of its `name`: the code
   # namespaces in its `repos` run on its pods (a group of one pod is a pin), the others on the
-  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). `replicaCount`
-  # (1), `resources` and `claim` default to the workers'; `env` takes `LOOM_CODE_*` settings.
+  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). Document
+  # sources sync on every workers pod of every group, so a group's pods also run source turns,
+  # with their model, embedder and upstream calls. `replicaCount` (1), `resources` and `claim`
+  # default to the workers'; `env` takes `LOOM_CODE_*` settings.
   #   groups: [{name: heavy, replicaCount: 2, repos: [code-loom]}]
   groups: []
 
@@ -680,3 +747,34 @@ devClickhouse:
   image: clickhouse/clickhouse-server:26.9.18.11
   password: loomdev
   storage: 10Gi
+
+# A test cell's only: fault proxy sidecars in the web pods and the workers pods, which the
+# hosted fault gate drives (docs/operations/kubernetes.md#fault-proxy). Loom dials each
+# store through a sidecar on the pod's loopback: ClickHouse as plain HTTP on
+# `clickhousePort`, which the sidecar carries over TLS to the service, and Postgres at
+# postgres.host, which hostAliases maps to the pod, on postgres.port, where the sidecar
+# relays the bytes, so the certificate check against the provider's name holds. Each
+# sidecar polls the gate's control endpoint for its mode. Needs Kubernetes 1.29 or later
+# (native sidecars).
+faultProxy:
+  enabled: false
+  # The sidecar image, built from deploy/fault-proxy/Dockerfile at the run's commit.
+  image:
+    repository: ""
+    tag: ""
+    digest: ""
+  # The loopback port the ClickHouse sidecar takes Loom's plain HTTP on.
+  clickhousePort: 18123
+  # The gate's control endpoint, which every sidecar polls each second, e.g.
+  # http://loom-fault-gate:8790. A sidecar the gate leaves unanswered goes back to pass.
+  controlUrl: ""
+  # The Secret key holding the bearer token the sidecars and the gate share.
+  tokenSecret:
+    name: ""
+    key: token
+  # The service account the gate's Job runs as, which the block creates and grants what
+  # the gate does to the release's workloads in this namespace.
+  gateServiceAccount: ""
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 128Mi }

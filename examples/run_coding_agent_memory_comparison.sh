@@ -57,7 +57,8 @@ export LOOM_AUTH_REQUIRED=true LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_LLM_PRO
 export LOOM_SHUTDOWN_READY_DELAY_S=0
 export LOOM_BACKGROUND_WORKERS=off LOOM_ADOPTION_TELEMETRY_ENABLED=false LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS=10
 LOOM_JWT_SECRET=$(python -c 'import secrets; print(secrets.token_hex(32))')
-export LOOM_JWT_SECRET
+LOOM_SEALING_SECRET=$(python -c 'import secrets; print(secrets.token_hex(32))')
+export LOOM_JWT_SECRET LOOM_SEALING_SECRET
 
 mkdir "$scratch/deps"
 cp examples/coding-agent-memory-comparison/{package.json,package-lock.json} "$scratch/deps/"
@@ -82,3 +83,9 @@ for _ in $(seq 1 45); do
 done
 python -m examples.compare_coding_agent_memory --graph-memory \
   "$scratch/deps/node_modules/@modelcontextprotocol/server-memory/dist/index.js"
+# Standard output is the comparison's JSON, so the walkthrough prints to standard error.
+# A person's token, as the guide's reader runs it with: a bot's token reads the namespace
+# it exports, so its copy carries that namespace's label, which no write stores yet.
+LOOM_API_KEY=$(python -m server.cli mint-token --subject evaluate --org evaluation --namespaces '*' --roles admin --user-token)
+export LOOM_API_KEY
+python -m server.cli evaluate memory >&2

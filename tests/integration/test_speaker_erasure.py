@@ -6,13 +6,14 @@ entry, gives the title that names them a neutral one, keeps everyone else's turn
 meeting written after it stores none of the person's turns. The ledger and the list name
 the person by counts and hashes only. A meeting on legal hold keeps the person's turns,
 every row of it, until the hold is released, after which the release leg erases them; and
-a decision quoting the person is purged, its quoting edges included.
+a decision quoting the person is purged, its quoting edges included, with the names only it
+held in the entity alias map.
 
 A defect these fail on: a rewrite that drops another speaker's turn, a purge that leaves
 a row below the rewritten head, a silent attendee left listed, a title left naming the
 person, a later write the suppression entry does not reach, a clear email in the ledger
 or the list, a held meeting rewritten or left whole after its release, and a decision or
-an edge holding the person's words left behind.
+an edge holding the person's words left behind, or the person's name left in the alias map.
 
 CI runs the file under either memory authority (the ClickHouse parts and
 `integration-postgres`). The release leg runs in this process (`hold_waits.run_released`),
@@ -21,10 +22,12 @@ on this test's namespace only. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import uuid
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -341,6 +344,152 @@ def test_a_held_meeting_keeps_the_persons_turns_until_its_hold_is_released(
     assert run(lambda: hold_waits.run_released(org, ns)).finished == 0
 
 
+_OLDER_LIVE = "an older live row without the person's turns"
+
+
+@pytest.mark.parametrize("clickhouse_holds", ["no row", "an older deleted row", _OLDER_LIVE])
+def test_a_listed_meeting_whose_head_clickhouse_does_not_hold_fails_the_erasure_until_published(
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    ch_client: Any,
+    clickhouse_holds: str,
+) -> None:
+    """Under the Postgres authority, a meeting the preview listed whose head owes nothing
+    while ClickHouse holds no row of it, or only an older row: the deleted row of the
+    meeting as it was before it was written again, or the live row of the meeting as it
+    was before the person spoke in it. The erasure fails at its `speaker.rewrite` step,
+    records no removal and no document as gone, and leaves the head, which holds the
+    person's turns, and the org's document count. Once the head is published the erasure
+    runs again and completes, and no row of the meeting holds the person's turn. Fails
+    when the erasure records the meeting as gone, or judges it by the older row: it then
+    completes with the person's turn in the head, which a publication serves."""
+    from server.core import org_quota, pg
+    from server.erasure.workers import recovery
+    from server.knowledge.app import restore_reconcile
+    from server.knowledge.store import pg_documents
+
+    if os.environ.get("LOOM_STORAGE_AUTHORITY") != "postgres":
+        pytest.skip("runs under the Postgres authority (the integration-postgres job)")
+    org, ns = unique_org("speaker-unpublished"), f"eng-{uuid.uuid4().hex[:8]}"
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+    meeting_id = uuid.uuid4().hex[:10]
+    lines = [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)]
+    at = {"org": org, "ns": ns}
+    # The meeting's rows as ClickHouse held them before its newest write: once it was
+    # deleted, or while only the other speaker had spoken in it.
+    older: Any = None
+
+    async def written(modified: datetime | None = None, *, with_ana: bool = True) -> str:
+        return await _speakers.meeting(
+            weekly,
+            "Planning 2026-11-03",
+            lines if with_ana else lines[1:],
+            [ANA, BEN] if with_ana else [BEN],
+            meeting_id=meeting_id,
+            modified=modified,
+        )
+
+    async def seed() -> str:
+        await sources_store.insert_source(weekly)
+        return await written(with_ana=clickhouse_holds != _OLDER_LIVE)
+
+    def stored() -> tuple[Any, dict[str, Any]]:
+        """The meeting's ClickHouse rows, and the newest of them."""
+        rows = ch_client.query(
+            "SELECT * FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri = {uri:String}",
+            parameters=at | {"uri": planning},
+            settings={"select_sequential_consistency": 1},
+        )
+        return rows, max(rows.named_results(), key=lambda r: r["version"])
+
+    planning = run(seed)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    again = _speakers.START + timedelta(hours=1)
+    if clickhouse_holds == "an older deleted row":
+        deleted = _post(
+            control_plane_url, admin, "knowledge.delete", {"namespace": ns, "source_uri": planning}
+        )
+        assert deleted["deleted"], deleted
+        older, newest = stored()
+        assert newest["superseded_at"] is not None, newest
+        assert run(lambda: written(again)) == planning
+    elif clickhouse_holds == _OLDER_LIVE:
+        older, newest = stored()
+        assert newest["superseded_at"] is None and SHIP not in newest["content"], newest
+        assert run(lambda: written(again)) == planning
+
+    async def head_and_count() -> tuple[Any, int, int]:
+        """The meeting's head, the org's document count and its deliveries still owed."""
+        head = await pg.fetchrow(
+            "SELECT version, revision, deleted FROM loom.knowledge_heads "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            org,
+            ns,
+            planning,
+        )
+        counted = await pg.fetchval(org_quota.COUNT_SQL, org, org_quota.DOCUMENTS)
+        owed = await pg.fetchval(
+            "SELECT count(*) FROM loom.knowledge_deliveries WHERE org = $1 AND NOT settled", org
+        )
+        return (None if head is None else tuple(head.values())), int(counted), int(owed)
+
+    before = run(head_and_count)
+    assert before[0] is not None and before[0][2] is False and before[1:] == (1, 0), before
+    request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
+    answer = _post(control_plane_url, admin, "erasure.speaker_preview", request)
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-3"
+    )
+    ch_client.command(
+        "DELETE FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri = {uri:String}",
+        parameters=at | {"uri": planning},
+    )
+    assert _rows(ch_client, org, ns, planning) == []
+    if older is not None:
+        ch_client.insert("loom.documents", older.result_rows, column_names=older.column_names)
+        assert _rows(ch_client, org, ns, planning)
+    records = "SELECT count() FROM loom.document_removals WHERE org = {org:String}"
+    removals = ch_client.query(records, parameters=at).result_rows[0][0]
+
+    started = _post(control_plane_url, admin, "erasure.request", {"org": org, **body})
+    erasure_id = started["erasure_id"]
+    status = _finished(control_plane_url, admin, org, erasure_id)
+    assert status["status"] == "failed", status
+    assert status["failure_reason"] == "speaker.rewrite: SpeakerHeadsUnpublished", status
+    assert run(head_and_count) == before
+    assert ch_client.query(records, parameters=at).result_rows[0][0] == removals
+    gone = ch_client.query(
+        "SELECT count() FROM loom.speaker_erasure_items WHERE org = {org:String} "
+        "AND erasure_id = {id:UUID} AND kind IN ('deleted', 'erased', 'already_removed')",
+        parameters=at | {"id": erasure_id},
+        settings={"select_sequential_consistency": 1},
+    )
+    assert gone.result_rows[0][0] == 0
+
+    async def published() -> int:
+        await pg_documents.hold_heads([(org, ns, planning)])
+        return await restore_reconcile.publish_held()
+
+    assert run(published) >= 1
+    assert any(SHIP in content for _t, content in _rows(ch_client, org, ns, planning))
+
+    async def recovered() -> Any:
+        await asyncio.sleep(1.1)  # the checkpoints keep whole seconds
+        return await recovery.run_pass(recovery.RecoveryConfig(stale_threshold_seconds=0))
+
+    again = run(recovered)
+    assert not again.errors, again.errors
+    status = _finished(control_plane_url, admin, org, erasure_id)
+    assert status["status"] == "completed", status
+    assert status["residue_count"] == 0, status
+    rows = _rows(ch_client, org, ns, planning)
+    assert rows
+    for _title, content in rows:
+        assert SHIP not in content and PLACEHOLDER in content and DEMO in content, content
+
+
 @pytest.mark.slow
 def test_a_decision_quoting_the_person_is_purged_with_its_quoting_edges(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
@@ -348,7 +497,7 @@ def test_a_decision_quoting_the_person_is_purged_with_its_quoting_edges(
     org, ns = unique_org("speaker-quoted"), f"eng-{uuid.uuid4().hex[:8]}"
     weekly = _speakers.source(org, ns, "Weekly planning", "recording")
 
-    async def seed() -> tuple[str, str]:
+    async def seed() -> tuple[str, str, set[str]]:
         await sources_store.insert_source(weekly)
         planning = await _speakers.meeting(
             weekly, "Planning 2026-11-03", [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN]
@@ -359,9 +508,13 @@ def test_a_decision_quoting_the_person_is_purged_with_its_quoting_edges(
         demo, _ = await _speakers.mined(
             org, ns, ns, planning, scenario="demo date", speaker="Ben Ortiz", words=DEMO, turn_id=2
         )
-        return ship, demo
+        await _lineage.reached(org, ns, "ruiz")
+        bens = await _lineage.projected_names(org, ns, demo, "ortiz")
+        return ship, demo, bens
 
-    ship, demo = run(seed)
+    ship, demo, bens = run(seed)
+    before = run(lambda: _lineage.alias_names(org, ns))
+    assert "ruiz" not in bens and all("ruiz" in held for held in before.values()), before
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
     status = _erase_ana(control_plane_url, admin, org, ns)
     assert status["decisions_purged"] == 1, status
@@ -372,3 +525,7 @@ def test_a_decision_quoting_the_person_is_purged_with_its_quoting_edges(
     edges = run(lambda: _lineage.edges(org, namespace=ns))
     assert [(e["memory_key"], e["state"]) for e in edges] == [(demo, "live")], edges
     assert SHIP not in edges[0]["quotes"] and DEMO in edges[0]["quotes"]
+    # Ben's decision is the namespace's one row left: the alias map, its blocking keys and
+    # the degree rows keep only names its rows hold, each table every one it held.
+    after = run(lambda: _lineage.alias_names(org, ns))
+    assert after == {table: held & bens for table, held in before.items()}

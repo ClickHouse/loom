@@ -32,18 +32,19 @@ from server.code.app.index.entry_lock import (
     pass_lease,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
-from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
+from server.code.app.index.gitrepo import git_args, is_local_remote, upload_pack_args
+from server.code.app.index.local_paths import path_entry_skip
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
-from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
+from server.code.app.index.sandbox import JobOptions, data_limited, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.repos import checkout_for, externally_indexed
+from server.code.domain.index.repos import checkout_for, externally_indexed, token_refusal
 from server.code.domain.index.tier_health import REFUSAL_HELD
-from server.core import governance_journal, org_registry, pg
+from server.core import org_registry, pg
 from server.core.errors import EgressRefused, caller_text
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics_gauges
@@ -127,16 +128,16 @@ async def run_tier[R: TierResult](
     that executes the repository's own build (C++ CMake configure): a self-registered
     entry gets it only inside the sandbox. Without the sandbox a self-registered
     entry with a network remote gets no tier at all (`unsandboxed_skip`). With
-    `gc_checkout` each entry's checkout is repacked when due (`gc_if_due`) after its
-    work, under the entry lock where the tier takes it; only this tier's worker moves
-    that tree. A failed gc (a checkout this user cannot search) is logged, not recorded:
-    a later pass with nothing due could not clear it. Each entry's outcome is its
-    `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
-    success unless `run_repo` added a skip; when it returned False (it attempted nothing:
-    the entry was not due) the entry gets an ok record only if it holds none
-    (`tier_health.owned`), so the tier's records count the entries it owns. An entry
-    the tier does not own, or one another Loom instance indexes (no tier of this
-    deployment runs it), drops its record (`tier_health.forget`)."""
+    `gc_checkout` each entry's checkout and its submodule stores are repacked when due
+    (`gc_if_due`) after its work, under the entry lock where the tier takes it; only this
+    tier's worker moves that tree. A failed gc (a checkout this user cannot search) is
+    logged, not recorded: a later pass with nothing due could not clear it. Each entry's
+    outcome is its `health_tier` record (default: `producer`; `tier_health.record`): a
+    failure, or a success unless `run_repo` added a skip; when it returned False (it
+    attempted nothing: the entry was not due) the entry gets an ok record only if it
+    holds none (`tier_health.owned`), so the tier's records count the entries it owns.
+    An entry the tier does not own, or one another Loom instance indexes (no tier of
+    this deployment runs it), drops its record (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -161,7 +162,7 @@ async def run_tier[R: TierResult](
 
     # Recorded so /v1/admin/workers.status shows last_run_at / outcome and a
     # stalled tier is diagnosable.
-    with record_pass(worker) as rec, governance_journal.not_journalled("code.reindex"):
+    with record_pass(worker) as rec:
         repo = CodeRepo()
         # A repo whose org is not active on this cell waits.
         entries = list(
@@ -183,7 +184,8 @@ async def run_tier[R: TierResult](
             if (
                 skip := "being erased"
                 if erased
-                else unsandboxed_skip(cfg, worker, runs_repo_code=runs_repo_code)
+                else token_refusal(cfg)
+                or unsandboxed_skip(cfg, worker, runs_repo_code=runs_repo_code)
             ):
                 result.skipped.append(f"{cfg.namespace}: {skip}")
                 continue
@@ -312,7 +314,8 @@ async def _record_success(
 
 async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
-    repository (`_checkout_metadata_error`); a failure is logged, never raised."""
+    repository (`_checkout_metadata_error`), then of each of its submodule stores; a
+    failure is logged, never raised."""
     import asyncio
 
     from server.code.app.index.mirrors import gc_if_due
@@ -322,10 +325,25 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     try:
         if await asyncio.to_thread(_checkout_metadata_error, checkout) is None:
             await gc_if_due(str(git_dir))
+            for store in await asyncio.to_thread(submodule_stores, git_dir):
+                await gc_if_due(str(store))
     except Exception as e:  # noqa: BLE001 — housekeeping never fails the tier: a pass not due records nothing to clear it
         logger.warning(
             "%s: checkout gc of %s failed: %s: %s", producer, git_dir, type(e).__name__, e
         )
+
+
+def submodule_stores(git_dir: Path) -> list[Path]:
+    """The repositories `git submodule update` keeps under `git_dir/modules`, nested
+    submodules' too, in path order. Each fetch of a new pin adds to its store, so each
+    needs a gc of its own."""
+    stores = []
+    for root, dirs, files in os.walk(git_dir / "modules"):
+        dirs.sort()
+        if "HEAD" in files and "objects" in dirs:
+            stores.append(Path(root))
+            dirs[:] = ["modules"] if "modules" in dirs else []
+    return stores
 
 
 UNSANDBOXED_SKIP = "self-registered repository, no build tier without the sandbox"
@@ -350,37 +368,45 @@ def unsandboxed_skip(
     cfg: RepoConfig, worker: str, *, runs_repo_code: bool = False, git_only: bool = False
 ) -> str:
     """Why `worker` must not run this entry's repository jobs, '' when it may.
-    Only a host without the sandbox refuses, and only an entry added through
-    `code.repo.add` or `code.repo.add_branch` (`source == "registry"`): a job
-    running its own build, or any job of an entry whose remote is reached over
+    An entry added by path is asked its own rule first, on every host
+    (`local_paths.path_entry_skip`): it is read only inside the sandbox, on a
+    single-user server only this machine reaches, under a listed directory.
+    Otherwise only a host without the sandbox refuses, and only an entry added
+    through `code.repo.add` or `code.repo.add_branch` (`source == "registry"`): a
+    job running its own build, or any job of an entry whose remote is reached over
     the network, since the plain-process fallback has no egress proxy. An
-    operator's entry, and a self-registered local mirror's non-build jobs, run
-    either way, unless LOOM_CODE_SANDBOX_REQUIRED says every entry waits for the
-    sandbox. `git_only` marks a caller that only clones or fetches the entry:
-    with LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED those jobs reach a network remote
-    as plain processes. Every other caller keeps the skip, so no compiler tier of
-    that entry (dependency installs, module downloads, submodules) runs.
-    Logged once per entry and worker."""
+    operator's entry, and the non-build jobs of any other registry entry with a
+    local remote (a branch added to an operator entry over a path), run either
+    way, unless LOOM_CODE_SANDBOX_REQUIRED says every entry waits for the
+    sandbox. `git_only` marks a caller that only clones or fetches
+    the entry: with LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED those jobs reach a
+    network remote as plain processes. Every other caller keeps the skip, so no
+    compiler tier of that entry (dependency installs, module downloads, submodules)
+    runs. Logged once per entry and worker."""
+    reason = path_entry_skip(cfg) or _without_sandbox_skip(
+        cfg, runs_repo_code=runs_repo_code, git_only=git_only
+    )
+    key = (worker, cfg.org, cfg.namespace)
+    if reason and key not in _unsandboxed_logged:
+        _unsandboxed_logged.put(key, True)
+        logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
+    return reason
+
+
+def _without_sandbox_skip(cfg: RepoConfig, *, runs_repo_code: bool, git_only: bool) -> str:
+    """`unsandboxed_skip`'s rule for a host without the sandbox, '' where it runs."""
     required = settings.code_sandbox_required
     if (cfg.source != "registry" and not required) or sandbox_available():
         return ""
     if required:
-        reason = SANDBOX_REQUIRED_SKIP
-    elif runs_repo_code:
-        reason = UNSANDBOXED_SKIP
-    elif is_local_remote(cfg.git_remote):
+        return SANDBOX_REQUIRED_SKIP
+    if runs_repo_code:
+        return UNSANDBOXED_SKIP
+    if is_local_remote(cfg.git_remote):
         return ""
-    elif not settings.code_self_service_git_unsandboxed:
-        reason = UNSANDBOXED_NETWORK_SKIP
-    elif git_only:
-        return ""
-    else:
-        reason = UNSANDBOXED_TIER_SKIP
-    key = (worker, cfg.org, cfg.namespace)
-    if key not in _unsandboxed_logged:
-        _unsandboxed_logged.put(key, True)
-        logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
-    return reason
+    if not settings.code_self_service_git_unsandboxed:
+        return UNSANDBOXED_NETWORK_SKIP
+    return "" if git_only else UNSANDBOXED_TIER_SKIP
 
 
 def tier_outcome(result: TierResult, **extra: Any) -> dict[str, Any]:
@@ -785,6 +811,35 @@ def resolve_binary(configured: str) -> Path:
     return Path(configured).absolute()
 
 
+# The (setting, heap, cap) values whose cap this process has logged: every pass of every
+# entry reads the heap.
+_heap_caps_logged: set[tuple[str, int, int]] = set()
+
+
+def capped_heap_mb(heap_mb: int, setting: str) -> int:
+    """`heap_mb` (read from `setting`), capped at three quarters of
+    LOOM_CODE_SANDBOX_MEMORY_MB when the job runs under that data limit
+    (`sandbox.data_limited()`).
+
+    A heap at the limit is never reached: the kernel refuses the runtime's other memory
+    first and it aborts without naming either setting (node with std::bad_alloc). The last
+    quarter is for what the runtime allocates beside its heap."""
+    if not data_limited():
+        return heap_mb
+    cap = settings.code_sandbox_memory_mb * 3 // 4
+    if heap_mb <= cap:
+        return heap_mb
+    if (setting, heap_mb, cap) not in _heap_caps_logged:
+        _heap_caps_logged.add((setting, heap_mb, cap))
+        logger.info(
+            "%s=%d: heap capped at %d MiB, three quarters of LOOM_CODE_SANDBOX_MEMORY_MB",
+            setting,
+            heap_mb,
+            cap,
+        )
+    return cap
+
+
 # The ref a checkout's fetched target lands on. A fetch negotiates from the
 # checkout's refs, and the detached HEAD a pass checks out is not one: with only
 # a weeks-old branch tip to offer, every fetch re-sent each object since it, a
@@ -946,7 +1001,16 @@ async def git(
         try:
             done = await run_job(
                 # never a repack inside a fetch: the tier's own gc does it (`gc_checkout`)
-                ["git", "-C", str(cwd), "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
+                [
+                    "git",
+                    "-C",
+                    str(cwd),
+                    "-c",
+                    "gc.auto=0",
+                    "-c",
+                    "maintenance.auto=false",
+                    *git_args(*args),
+                ],
                 **job,
             )
         except GitProxyRefused as e:

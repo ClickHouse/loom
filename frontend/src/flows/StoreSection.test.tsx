@@ -1,8 +1,9 @@
 /**
  * Privacy and retention…'s Zoom deletions: the check a recording source starts first, its
  * running, done, failed and stale steps, the review confirmed with the source's name, the
- * refusals it words, turning it off at once, and the line of a kind that always follows
- * its store. Also the row line and the words the steps use.
+ * refusals it words, turning it off at once, the deletions held while it is on with the
+ * way out of the hold, and the line of a kind that always follows its store. Also the row
+ * lines and the words the steps use.
  */
 import { act, cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -12,12 +13,14 @@ import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import {
   type KnowledgeSourceDetail,
+  type KnowledgeSourceSync,
   noRetentionLabel,
   STORE_WORDS,
   type StoreCheck,
   storeAlwaysLine,
   storeCheckIntro,
   storeCheckRowLine,
+  storeHeldLines,
   type WouldDelete,
 } from "../lib/knowledgeSources";
 import { CHECK_POLL_MS, StoreSection } from "./StoreSection";
@@ -101,6 +104,8 @@ function answer(over: Record<string, unknown> = {}) {
     ...over,
   };
 }
+
+const heldSync = (held: number) => ({ store_deleted_held: held }) as unknown as KnowledgeSourceSync;
 
 const sent = () => vi.mocked(setSourceRetention).mock.calls.map(([, , body]) => body);
 
@@ -308,6 +313,27 @@ describe("StoreSection: turning it off and other kinds", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("offers a source that reads people's meetings the switch and the check", () => {
+    const scoped = { provider: "zoom", scope: "users", users: ["ada@example.com"] };
+    open(detail({ config: scoped, store_check: check("done") }));
+    expect(toggle()).toBeEnabled();
+    expect(screen.getByRole("button", { name: STORE_WORDS.review })).toBeInTheDocument();
+  });
+
+  it("names the deletions held while it is on, with the switch as the first step out", async () => {
+    const { user } = open(detail({ follow_store: true, sync: heldSync(4) }));
+    for (const line of storeHeldLines(4)) expect(screen.getByText(line)).toBeInTheDocument();
+    // No check is offered while it is on: the server refuses one.
+    expect(screen.queryByRole("button", { name: STORE_WORDS.checkNow })).toBeNull();
+    vi.mocked(setSourceRetention).mockResolvedValueOnce(answer({ changed: true, follow_store: false }));
+    await user.click(toggle());
+    expect(sent()).toEqual([{ follow_store: false }]);
+    expect(screen.queryByText(storeHeldLines(4)[0])).toBeNull();
+    cleanup();
+    open(detail({ follow_store: false, sync: heldSync(4) }));
+    expect(screen.queryByText(storeHeldLines(4)[0])).toBeNull();
+  });
+
   it("says a Drive or Slack source always removes what its store deleted", () => {
     open(detail({ kind: "gdrive" } as Partial<KnowledgeSourceDetail>));
     expect(screen.getByText("Documents deleted at the store are removed from Loom. Always on.")).toBeInTheDocument();
@@ -342,11 +368,22 @@ describe("store words", () => {
       expect(storeCheckRowLine(check(state, { error: "Zoom refused the credential: rotate it." }), true)).toBeNull();
   });
 
+  it("words the held deletions and the three steps out of the hold", () => {
+    expect(storeHeldLines(4)).toEqual([
+      "Loom holds 4 copies of meetings Zoom deleted or trashed, more than it removes on its own: none was removed.",
+      STORE_WORDS.heldSteps,
+    ]);
+    expect(storeHeldLines(1)[0]).toMatch(/^Loom holds 1 copy of meetings/);
+    expect(storeHeldLines(0)).toEqual([]);
+    expect(storeHeldLines(null)).toEqual([]);
+  });
+
   it("says what keeps a following source's transcripts and what always follows", () => {
     expect(noRetentionLabel("recording", true)).toBe("No retention: kept while Zoom has them");
     expect(noRetentionLabel("gdrive", true)).toBe("No retention: kept while Drive has them");
     expect(storeAlwaysLine("recording")).toBe("");
     expect(storeAlwaysLine("notion")).toBe("Documents deleted at the store are removed from Loom. Always on.");
+    expect(storeAlwaysLine("github")).toBe("Documents deleted at the store are removed from Loom. Always on.");
     expect(storeCheckIntro(null, 0).at(-1)).toMatch(/^Loom first asks Zoom about each transcript it holds\./);
   });
 });

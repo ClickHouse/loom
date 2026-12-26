@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from server.core.env_file import env_file_path
 from server.settings import Settings, log_unknown_env_keys
 from server.settings._env import NON_SETTINGS_ENV, unknown_env_keys
 
@@ -42,6 +43,24 @@ def test_the_warning_names_keys_never_values(
         log_unknown_env_keys()
     assert "LOOM_NOT_A_SETTING" in caplog.text
     assert "hunter2" not in caplog.text
+
+
+def test_unknown_keys_come_from_a_tilde_selected_env_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "selected.env").write_text("LOOM_RETIRED_FLAG=secret-value\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("LOOM_ENV_FILE", "~/selected.env")
+    monkeypatch.delenv("LOOM_RETIRED_FLAG", raising=False)
+
+    assert env_file_path() == str(tmp_path / "selected.env")
+    assert "LOOM_RETIRED_FLAG" in unknown_env_keys(Settings.model_fields, env_file_path())
+    with caplog.at_level(logging.WARNING, logger="server.settings"):
+        log_unknown_env_keys()
+    assert "LOOM_RETIRED_FLAG" in caplog.text
+    assert "secret-value" not in caplog.text
+    assert "LOOM_RETIRED_FLAG" not in os.environ
 
 
 def test_no_known_variable_is_also_a_field() -> None:

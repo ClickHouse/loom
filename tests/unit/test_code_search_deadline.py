@@ -329,7 +329,7 @@ def test_rerank_is_skipped_on_a_short_budget_and_cut_at_what_is_left(monkeypatch
     async def slow_rerank(endpoint, query, units, **kw):
         calls.append(1)
         await asyncio.sleep(5)
-        return list(reversed(units)), True
+        return list(reversed(units)), len(units)
 
     monkeypatch.setattr(cs_rerank, "_rerank_units", slow_rerank)
     units = [
@@ -340,7 +340,7 @@ def test_rerank_is_skipped_on_a_short_budget_and_cut_at_what_is_left(monkeypatch
     def stage(ms: int | None) -> tuple[list[Any], Any]:
         res = cs.CodeSearchResult(budget=code_deadline.start(ms))
         out, reranked = asyncio.run(
-            _rerank_stage(("builtin:openai", 50, 300, None), "q", list(units), {}, res)
+            _rerank_stage(("builtin:openai", 50, 300, None), "q", list(units), {}, res, org="o")
         )
         assert reranked == frozenset(), "no unit is named as reranked when the call did not finish"
         return out, res
@@ -605,6 +605,7 @@ def _handle(monkeypatch, repo: _HandlerRepo, **kw: Any) -> tuple[dict[str, Any],
         return 0.30, 0.22, 0.62
 
     monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     monkeypatch.setattr(h, "resolve_code_thresholds", _thresholds)
     monkeypatch.setattr(emb, "get_embedder", lambda: _Embedder())
     t0 = time.perf_counter()

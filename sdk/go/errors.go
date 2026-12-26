@@ -1,11 +1,13 @@
 package loom
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,9 +66,20 @@ type Error struct {
 	// RetryAfter is how long to wait before resending; zero when the server named no wait.
 	RetryAfter time.Duration
 	// RequestID is the server's X-Request-Id; quote it in a bug report.
-	RequestID      string
+	RequestID string
+	// Reason is the server's detail.reason: which refusal of its Code this is, the word to
+	// branch on (the errors reference lists each with its next step); empty when none.
+	Reason string
+	// Class is the class of a Reason with one of its own under its Code
+	// (ClassDelegationRequired, ClassLabelRefused); empty for any other error.
+	Class string
+	// ConsentLink is, for ClassDelegationRequired, the page that asks the person the call
+	// acts for to approve the bot, to show that person alone; empty when the server signed
+	// none. Error never prints it.
+	ConsentLink    string
 	cause          error
 	notApplied     *notAppliedDetail
+	detail         *json.RawMessage // behind a pointer, so an Error stays comparable
 	retryHint      *time.Duration
 	retryableNamed bool
 	redirected     bool
@@ -193,12 +206,65 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: HTTP %d %s: %s", e.Op, e.Status, e.Code, e.Message)
 }
 
+// Detail returns a copy of the refusal's detail object as the server sent it, for the
+// fields a code adds, such as the next of a refused change to a protected memory. It is
+// nil for a redirect and for an answer whose detail is missing or is not an object. The
+// object can repeat text of the request, so it is not for logs; Error does not print it.
+func (e *Error) Detail() json.RawMessage {
+	if e.detail == nil {
+		return nil
+	}
+	return slices.Clone(*e.detail)
+}
+
 type errorDetail struct {
 	Code        string   `json:"code"`
 	Message     string   `json:"message"`
 	Category    string   `json:"category"`
 	Retryable   *bool    `json:"retryable"`
 	RetryAfterS *float64 `json:"retry_after_s"`
+	Reason      string   `json:"reason"`
+	ConsentLink string   `json:"consent_link"`
+}
+
+// The classes a refusal reason names (Error.Class), each under the one code it extends.
+const (
+	// ClassDelegationRequired: the person has not approved the bot, or their consent
+	// ended (AUTH_INVALID, reason delegation_required). Show ConsentLink to that person
+	// alone. The client neither renews its token nor resends the call for it.
+	ClassDelegationRequired = "DelegationRequired"
+	// ClassLabelRefused: a write refused for the label the server would store it under
+	// (VALIDATION_FAILED); nothing was stored. Namespaces names what the write read.
+	ClassLabelRefused = "LabelRefused"
+)
+
+var reasonClassCodes = map[string]string{
+	ClassDelegationRequired: "AUTH_INVALID",
+	ClassLabelRefused:       "VALIDATION_FAILED",
+}
+
+// reasonClass returns the class a refusal reason has of its own when code is the code
+// that class extends, else "": a reason under another code is another refusal.
+func reasonClass(reason, code string) string {
+	if class := reasonClasses[reason]; class != "" && reasonClassCodes[class] == code {
+		return class
+	}
+	return ""
+}
+
+// Namespaces returns, for ClassLabelRefused, the namespaces the refused write read, as the
+// detail lists them; nil for any other error and when it names none.
+func (e *Error) Namespaces() []string {
+	if e.Class != ClassLabelRefused || e.detail == nil {
+		return nil
+	}
+	var listed struct {
+		Namespaces []string `json:"namespaces"`
+	}
+	if json.Unmarshal(*e.detail, &listed) != nil {
+		return nil
+	}
+	return listed.Namespaces
 }
 
 func errorFromResponse(op string, status int, body []byte, requestID, retryAfter string) *Error {
@@ -226,7 +292,16 @@ func errorFromResponse(op string, status int, body []byte, requestID, retryAfter
 		detail.Message = snippet(body, 500)
 	}
 
-	e := &Error{Op: op, Status: status, Code: detail.Code, Message: detail.Message, RequestID: requestID}
+	e := &Error{Op: op, Status: status, Code: detail.Code, Message: detail.Message, RequestID: requestID,
+		Reason: detail.Reason}
+	if bytes.HasPrefix(envelope.Detail, []byte("{")) {
+		e.detail = &envelope.Detail
+	}
+	e.Class = reasonClass(e.Reason, e.Code)
+	if e.Class == ClassDelegationRequired {
+		// A consent only the person gives: no fresh token or resend passes it.
+		e.ConsentLink, e.authTerminal = detail.ConsentLink, true
+	}
 	if e.Message == "" {
 		e.Message = fmt.Sprintf("HTTP %d", status)
 	}

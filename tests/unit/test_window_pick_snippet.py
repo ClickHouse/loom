@@ -20,8 +20,7 @@ async def test_span_capsule_is_a_window_around_the_linked_span(monkeypatch):
     text = "A" * 1000 + "SPAN" + "B" * 1000
     links = [
         {
-            "namespace": "ns",
-            "memory_key": "k",
+            "name": ["ns", "a", "u", "-", "k"],
             "evidence_id": "e1",
             "char_start": 1000,
             "char_end": 1004,
@@ -29,6 +28,7 @@ async def test_span_capsule_is_a_window_around_the_linked_span(monkeypatch):
     ]
     monkeypatch.setattr(h, "get_client", lambda: _FakeCH(links, [{"eid": "e1", "body": text}]))
     hit = SimpleNamespace(
+        _row_identity=("a", "u", "-"),
         memory_key="k",
         namespace="ns",
         source="fact",
@@ -49,6 +49,7 @@ async def test_span_capsule_is_a_window_around_the_linked_span(monkeypatch):
     assert served == 1 and len(hit.content_excerpt) == 200 and "SPAN" in hit.content_excerpt
     # 0 = whole passage
     hit2 = SimpleNamespace(
+        _row_identity=("a", "u", "-"),
         memory_key="k",
         namespace="ns",
         source="fact",

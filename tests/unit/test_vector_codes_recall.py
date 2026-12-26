@@ -17,15 +17,16 @@ from uuid import uuid4
 import pytest
 
 from scripts.ops import vector_codes_recall as vcr
-from server.core import runtime_overrides, secrets_at_rest, settings_overrides
+from server.core import naming, runtime_overrides, secrets_at_rest, settings_overrides
 from server.core.embedding_space import fingerprint
-from server.core.schema.vector_codec_ddl import CODED_TABLES
+from server.core.schema.vector_codec_ddl import CODED_BEFORE, CODED_TABLES
 from server.core.vectors import code_tables
 from server.insights.api.models_provider_setup import ProviderSetupInput
 from server.insights.app import provider_runtime
 from server.insights.app.provider_credentials import seal_configuration
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.memory.api.models_search import MemorySearchInput
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -49,10 +50,10 @@ class FakeCH:
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
         self.configs: list[dict[str, Any]] = []
         self.labels: list[tuple[str, int, int]] = [(CACHE, dim, 100)]
+        # an install made before `chunks` was created plain still holds it coded
+        coded = [*CODED_TABLES.items(), *((t, (("embedding",), None)) for t in CODED_BEFORE)]
         self.codecs = {
-            (t, c): f"CODEC(Quantized('rabitq', {dim}, 0))"
-            for t, (cols, _) in CODED_TABLES.items()
-            for c in cols
+            (t, c): f"CODEC(Quantized('rabitq', {dim}, 0))" for t, (cols, _) in coded for c in cols
         }
         self.patches: Any = lambda: 0
         self.sets: dict[str, list[tuple[str, str, int]]] = {}
@@ -221,7 +222,9 @@ def test_a_rejected_codes_flag_stops_the_run_without_an_exact_retry(capsys: Any)
     assert not any("cosineDistance" in c[0] for c in ch.calls[first + 1 :])
 
 
-def test_each_statement_orders_by_a_bare_distance_with_final_as_the_read_reads(capsys: Any) -> None:
+def test_each_statement_orders_by_a_bare_distance_with_final_where_the_read_resolves_versions(
+    capsys: Any,
+) -> None:
     ch = FakeCH()
     for read in vcr.CODED_READS:
         counting(ch, read.table_for("fake-ngram-3072"))
@@ -405,7 +408,8 @@ def test_served_settings_equal_what_the_server_loads(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(provider_runtime, "drain_task_sets", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_runtime, "_applied_version", "")
     monkeypatch.setattr(provider_runtime, "_maintenance_config_id", None)
-    monkeypatch.setattr(provider_runtime, "_refused", "")
+    monkeypatch.setattr(provider_runtime, "_refused", None)
+    monkeypatch.setattr(provider_runtime, "_refusal_logged", "")
     monkeypatch.setattr(provider_runtime, "settings", settings.model_copy(deep=True))
     asyncio.run(provider_runtime.load_active_configuration(rows))
     loaded = {name: getattr(provider_runtime.settings, name) for name in served}
@@ -714,6 +718,19 @@ def test_no_read_set_does_not_block_a_pass_but_none_anywhere_exits_2(capsys: Any
     assert rc == 2
 
 
+def test_the_knowledge_scan_measures_only_derived_shadows(capsys: Any) -> None:
+    """Every namespace but a derived shadow keeps its vectors in the copy alone, which
+    knowledge_copy probes: the chunks of no other namespace form a read set."""
+    ch = FakeCH()
+    counting(ch, "loom.chunks")
+    run(ch, "--read", "knowledge_scan", capsys=capsys)
+    [sets] = [sql for sql, _, _ in ch.calls if "GROUP BY o, ns" in sql]
+    assert sets.endswith(
+        f"AND {naming.shadow_name_sql()} GROUP BY o, ns HAVING n >= {{counting:UInt64}} "
+        "ORDER BY n DESC LIMIT {sets:UInt32}"
+    )
+
+
 def test_a_plain_column_is_reported_and_does_not_block(capsys: Any) -> None:
     ch = FakeCH()
     del ch.codecs[("chunks", "embedding")]
@@ -844,18 +861,26 @@ def test_an_alias_label_skips_the_label_check(capsys: Any, monkeypatch: pytest.M
     assert checked == ["fake-ngram-3072"]
 
 
-def test_the_knowledge_limit_follows_a_default_reranker(
-    capsys: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("name", "table", "limit"),
+    [
+        # the reranker's head of 30 rows, fused three times
+        ("knowledge_scan", "loom.chunks", 90),
+        # and the keyed read's spare keys
+        ("knowledge_copy", "loom.chunk_ivf", 100),
+    ],
+)
+def test_the_knowledge_limits_follow_a_default_reranker(
+    capsys: Any, monkeypatch: pytest.MonkeyPatch, name: str, table: str, limit: int
 ) -> None:
     from server.knowledge.app import knowledge_search
 
     monkeypatch.setattr(knowledge_search, "_rerank_endpoint", lambda asked: "a-reranker")
     ch = FakeCH()
-    counting(ch, "loom.chunks")
-    rc, out = run(ch, "--read", "knowledge_scan", capsys=capsys)
-    # the reranker's head of 30 rows, fused three times
-    assert rc == 0 and lines(out)["knowledge_scan"]["limit"] == 90
-    assert ch.probes(1) and all(sql.endswith("LIMIT 90") for sql, _, _ in ch.probes(1))
+    counting(ch, table)
+    rc, out = run(ch, "--read", name, capsys=capsys)
+    assert rc == 0 and lines(out)[name]["limit"] == limit
+    assert ch.probes(1) and all(sql.endswith(f"LIMIT {limit}") for sql, _, _ in ch.probes(1))
 
 
 # -- the ceiling ---------------------------------------------------------------------
@@ -915,6 +940,18 @@ def _canonical(text: str) -> str:
     return re.sub(r"[\s{}]", "", text)
 
 
+def _own_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """The nodes of `fn`, those of a function nested in it left out: a call there is not
+    `fn`'s own."""
+    nested = {
+        id(n)
+        for inner in ast.walk(fn)
+        if inner is not fn and isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef)
+        for n in ast.walk(inner)
+    }
+    return [n for n in ast.walk(fn) if id(n) not in nested]
+
+
 def _calls() -> list[tuple[str, str, str, str, str]]:
     """(file, enclosing function, resolution, table, column) of each call. Each call
     passes its statement's `limit`, which sets the shortlist floor's multiplier."""
@@ -927,19 +964,13 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
         constants = {
             t.id: n.value.value
             for n in tree.body
-            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
-            for t in n.targets
+            if isinstance(n, ast.Assign | ast.AnnAssign) and isinstance(n.value, ast.Constant)
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
             if isinstance(t, ast.Name)
         }
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
-            nested = {
-                id(n)
-                for inner in ast.walk(fn)
-                if inner is not fn and isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef)
-                for n in ast.walk(inner)
-            }
             locals_ = {
                 t.id: n.value
                 for n in ast.walk(fn)
@@ -947,8 +978,8 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                 for t in n.targets
                 if isinstance(t, ast.Name)
             }
-            for call in ast.walk(fn):
-                if id(call) in nested or not isinstance(call, ast.Call):
+            for call in _own_nodes(fn):
+                if not isinstance(call, ast.Call):
                     continue
                 if not (
                     isinstance(call.func, ast.Name) and call.func.id == "vector_search_settings"
@@ -976,7 +1007,12 @@ def _site_key(site: vcr.Site) -> tuple[str, str, str, str, str]:
     return (site.file, site.function, site.resolved, table, site.column)
 
 
-_UNPROBED = (*vcr.SECOND_LABEL_READS, *vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS)
+_UNPROBED = (
+    *vcr.SECOND_LABEL_READS,
+    *vcr.SKIPPED_SHAPES,
+    *vcr.BOUNDED_READS,
+    *vcr.SAME_STATEMENT_READS,
+)
 
 
 def test_every_codes_first_call_has_exactly_one_entry() -> None:
@@ -1014,13 +1050,62 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_current_state_observation": "OVER (",
         "fetch_entity_summaries": "LIMIT 1 BY",
         "_one_entity": "AND entity_text IN (SELECT entity_text FROM top_ents)",
-        "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
-        "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
-        "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
-        assert shapes[site.function] in _function_source(site.file, site.function), site.name
+        if site.function != "nearest_sql":
+            assert shapes[site.function] in _function_source(site.file, site.function), site.name
+    # The tie group statement ranks what each of its callers' cut binds.
+    groups = {
+        "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
+        "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
+        "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
+    }
+    for function, cut_term in groups.items():
+        rel = "server/knowledge/store/" + (
+            "chunk_terms" if function == "group_nearest" else "lexical"
+        )
+        source = _function_source(f"{rel}.py", function)
+        assert cut_term in source and re.search(r"\bnearest\(", source), function
+    # The audience count scans the chunks under the scope the knowledge scan's statement
+    # builds on, at the scan's LIMIT, without the term that leaves withheld copies out.
+    # Both hand that scope their `shadows_only`, so the count's pass over the readable
+    # shadows alone reads the rows the scan's pass over them reads.
+    cut, copied = vcr.SAME_STATEMENT_READS
+    scan = _function_source(cut.file, "nearest_rows")
+    counted = _function_source(cut.file, cut.function)
+    for part in (
+        "cosineDistance(embedding, {{q:Array(Float32)}}) AS distance",
+        "FROM loom.chunks",
+        "ORDER BY distance ASC",
+        "LIMIT {{top_k:UInt32}}",
+    ):
+        assert part in scan and part in counted, part
+    # The count reads at full precision where the scan of those namespaces does.
+    assert 'limit=int(q.top_k), quantized=False if exact else None, table="loom.chunks"' in counted
+    for caller, callee in (
+        (cut.function, "cut_where"),
+        ("cut_where", "_common_where"),
+        ("_scan", "_scanned"),
+        ("_scanned", "_held_where"),
+        ("_held_where", "_common_where"),
+    ):
+        passed = _passes_shadows_only(cut.file, caller, callee)
+        assert passed, f"{caller} does not pass shadows_only to {callee}"
+    # A ranking of the copy is the scan's statement on the copy's values, in the scan and
+    # in the audience count alike, codes first where the copy's column is coded and at full
+    # precision where the scan reads so.
+    ranked = _function_source(copied.file, copied.function)
+    assert "limit=limit, quantized=False if exact else None, table=COPY_TABLE" in ranked
+    assert re.search(r"\bcopy_repo\.ranked\b", _function_source(cut.file, "_nearest_in_copy"))
+    for function in ("nearest_rows", "_cut_scan"):
+        assert "_nearest_in_copy(" in _function_source(cut.file, function), function
+    statement = _function_source("server/knowledge/store/lexical.py", "ranked_sql")
+    for part in (
+        "cosineDistance(embedding, {{q:Array(Float32)}}) AS distance",
+        "ORDER BY distance ASC LIMIT {limit}",
+    ):
+        assert part in statement, part
 
 
 def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:
@@ -1097,6 +1182,36 @@ def test_the_self_excluded_reads_are_the_ones_on_their_own_rows() -> None:
 def _function_source(rel: str, name: str) -> str:
     text, defs = _definitions(rel)
     return ast.get_source_segment(text, defs[name]) or ""
+
+
+def _passes_shadows_only(rel: str, caller: str, callee: str) -> bool:
+    """Whether `caller` in `rel` takes a keyword-only `shadows_only` it never rebinds and
+    calls `callee`, each call with that `shadows_only` as the keyword of that name. A call
+    in a function nested in `caller` is not its own, as for `_calls`."""
+    fn = _definitions(rel)[1][caller]
+    assert isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef), caller
+    own = _own_nodes(fn)
+    calls = [
+        n
+        for n in own
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == callee
+    ]
+    rebound = any(
+        isinstance(n, ast.Name) and n.id == "shadows_only" and isinstance(n.ctx, ast.Store)
+        for n in own
+    )
+    return (
+        "shadows_only" in {a.arg for a in fn.args.kwonlyargs}
+        and not rebound
+        and bool(calls)
+        and all(
+            any(
+                k.arg == "shadows_only" and isinstance(k.value, ast.Name) and k.value.id == k.arg
+                for k in call.keywords
+            )
+            for call in calls
+        )
+    )
 
 
 # -- the LIMIT each read binds at its op's default -------------------------------------
@@ -1200,6 +1315,7 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     asyncio.run(_run_anchor_pool(anchored))
     assert pool.sent[0]["limit"] == _limit("anchor_pool")
@@ -1262,6 +1378,9 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
     from tests.unit.session_reach_fakes import everyone
 
     assert knowledge_search.default_vector_leg_rows("o", "n") == _limit("knowledge_scan")
+    # the copy read asks for the keys its keyed read takes (`vector_index_read`)
+    rows = knowledge_search.default_vector_leg_rows("o", "n") + CANDIDATE_SPARE_KEYS
+    assert rows == _limit("knowledge_copy")
 
     ch = _Capture()
     asked = conversation_search.ConversationVectorQuery(

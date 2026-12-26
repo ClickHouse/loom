@@ -100,7 +100,7 @@ _KEYS: Final = f"{{keys:Array({_KEY_TYPE})}}"
 # label column.
 _EXTRACTOR_ROWS: Final = "agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'"
 _PREFIX: Final = f"org = {{org:String}} AND namespace = {{ns:String}} AND {_EXTRACTOR_ROWS}"
-_SERVED_PREFIX: Final = f"org = {{org:String}} AND /*names*/ AND {_EXTRACTOR_ROWS}"
+_SERVED_PREFIX: Final = f"org = {{org:String}} AND /*label*/ AND {_EXTRACTOR_ROWS}"
 _EDGE_PREFIX: Final = f"org = {{org:String}} AND /*key*/ AND {_EXTRACTOR_ROWS}"
 NIL_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # not a setting: a read of a document's edges that answers more is a defect, not a page.
@@ -293,6 +293,36 @@ async def edges_of_documents(
     return out
 
 
+async def edges_of_source(
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    after: tuple[str, str] = ("", ""),
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[LineageEdge]:
+    """The extractor's edges in `namespace` citing `source_name`'s documents of the same
+    namespace, any state but `deleted`, in (memory_key, source_uri) order past `after`, at
+    most `limit`: one keyset page over the table's sort-key prefix."""
+    rows = await (ch or _default_client()).query_all(
+        f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
+        WHERE {_PREFIX} AND doc_namespace = {{ns:String}} AND source_name = {{name:String}}
+          AND state != 'deleted' AND (memory_key, source_uri) > ({{key:String}}, {{uri:String}})
+        ORDER BY memory_key, source_uri
+        LIMIT {{lim:UInt32}}""",
+        {
+            "org": org,
+            "ns": namespace,
+            "name": source_name,
+            "key": after[0],
+            "uri": after[1],
+            "lim": limit,
+        },
+    )
+    return [_decode(org, r) for r in rows]
+
+
 def _state_widths(item: tuple[LineageEdge, int]) -> tuple[int, int, int]:
     """What one edge adds to {keys}, {vers} and {jvs}."""
     edge, jv = item
@@ -428,7 +458,11 @@ async def set_edge_state(
         with own_write_reads():
             await client.execute(_rewrite_sql(replaced), bound)
             if state == "deleted":
-                await client.execute(f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound)
+                # a purge's own path (`decision.purge`) does not hold the lineage
+                with governance_journal.not_journalled("store.derived"):
+                    await client.execute(
+                        f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound
+                    )
                 written += await _deleted_back(client, bound, [e for e, _ in part])
             else:
                 written += await _plain_back(client, bound, part, scrub_text)
@@ -712,6 +746,23 @@ async def stamp_versions(
                 values[0],
             )
     return written
+
+
+async def unstamped(
+    org: str,
+    key: MemoryKey,
+    record_ids: Collection[str],
+    *,
+    active_id: str | None,
+    ch: _CHClient | None = None,
+) -> int:
+    """The edges of `key` that a `stamp_versions` of `record_ids` would still change: those
+    a stamp left because they were rewritten since its read."""
+    if not record_ids:
+        return 0
+    with own_write_reads():
+        edges = (await edges_of_decisions(org, [key], ch=ch)).get(key, [])
+    return sum(1 for e in edges if _unstamped(e, record_ids, active_id, "") is not None)
 
 
 def _drop_widths(edge: LineageEdge) -> tuple[int, int]:
@@ -1293,6 +1344,7 @@ __all__ = [
     "edge_namespaces",
     "edges_of_decisions",
     "edges_of_documents",
+    "edges_of_source",
     "extractor_namespaces",
     "kept_edges",
     "kept_ids",

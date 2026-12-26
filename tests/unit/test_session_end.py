@@ -204,7 +204,7 @@ def test_an_ended_sessions_row_follows_the_setting_caps_not_the_settings(
     assert oauth._session_row_s() == row
     # A raised cap lengthens it by as much.
     leeway = Settings.model_fields["jwt_leeway_seconds"]
-    cap = oauth._setting_cap("jwt_leeway_seconds")
+    cap = oauth.setting_cap("jwt_leeway_seconds")
     monkeypatch.setattr(leeway, "metadata", [annotated_types.Le(cap + 100)])
     assert oauth._session_row_s() == row + 100
 
@@ -245,7 +245,7 @@ async def _finish(monkeypatch: pytest.MonkeyPatch, store: MemoryOAuthStore) -> i
     async def nothing(*a: Any, **kw: Any) -> set[str]:
         return set()
 
-    async def families(subject: str) -> dict[str, int]:
+    async def families(subject: str, *, org: str = "") -> dict[str, int]:
         return {"logged-out": 0, "refused": 0, "live": 0, "revoked": 0}
 
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)

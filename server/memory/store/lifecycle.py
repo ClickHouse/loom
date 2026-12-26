@@ -18,23 +18,29 @@ import functools
 import logging
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from concurrent.futures import Executor
+from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
 
 from server.core import jobs, pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
-from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
+from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
 from server.core.error_summary import error_summary
+from server.core.naming import key_names
+from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.protection import MemoryProtectedError, protected_sql
 from server.memory.domain.record_kinds import KINDS, planned_experiment
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import pg_memory, pg_publish
+from server.memory.store import pg_memory, pg_publish, protection_gate
 from server.memory.store.embeddings import (
     mirror_status_to_embeddings,
     reemit_embedding_rows_for_keys,
@@ -46,7 +52,7 @@ from server.memory.store.inserts import (
     insert_embedding_rows,
     insert_memory_versions,
 )
-from server.memory.store.reads import memory_rows_by_identity_keys, written_heads_by_ids
+from server.memory.store.reads import heads_by_ids_for_write, memory_rows_by_identity_keys
 from server.memory.store.records import tombstone_kind_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
@@ -198,6 +204,19 @@ async def hear_new_rows(rows: Sequence[Mapping[str, Any]]) -> None:
     await hear_kind_changes(kind_changes(rows, [None] * len(rows), revives=lambda _r, _h: True))
 
 
+async def _judged_on(
+    executor: Executor, skip: Callable[[MemoryRow], bool], heads: Sequence[MemoryRow | None]
+) -> set[str]:
+    """The ids of those of `heads` that `skip` leaves, judged on `executor` in the caller's
+    context."""
+
+    def judge() -> set[str]:
+        return {str(h.memory_id) for h in heads if h is not None and skip(h)}
+
+    context = copy_context()
+    return await asyncio.get_running_loop().run_in_executor(executor, context.run, judge)
+
+
 async def write_versions_by_ids(
     org: str,
     memory_ids: list[str],
@@ -206,6 +225,7 @@ async def write_versions_by_ids(
     namespace: str,
     ch: _CHClient | None = None,
     skip: Callable[[MemoryRow], bool] | None = None,
+    skip_on: Executor | None = None,
     strong: bool = False,
     on_written: Callable[[list[dict[str, Any]]], None] | None = None,
     on_unconfirmed: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
@@ -220,10 +240,13 @@ async def write_versions_by_ids(
     overrides on every persisted column carried forward, a fresh `version` unless it
     sets one; an `update` that raises writes nothing, since every row is built before
     any is written; `skip` and `update` run once every row is read. `namespace`: the
-    rows of that namespace (`reads.written_heads_by_ids`). `skip` leaves a row as it is; `strong`
-    reads read-your-writes, the status mirror's vector rows included. `guard_sha256`
-    keeps additional heads at their reviewed hashes through the write fence, without
-    changing those rows.
+    rows of that namespace (`reads.heads_by_ids_for_write`). `skip` leaves a row as it
+    is; `skip_on`: the threads it judges every row on before `update` runs for any, for a
+    `skip` that runs a caller's regex over each text; `update` then sets a version drawn
+    before the call, or it buries a write that lands while the rows are judged. `strong`
+    reads read-your-writes, the status mirror's vector rows included.
+    `guard_sha256` keeps additional heads at their reviewed hashes through the write
+    fence, without changing those rows.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
     after the write (the conflict resolver's) on the write it judged
@@ -241,7 +264,7 @@ async def write_versions_by_ids(
     ch = ch or _default_client()
     ids = [mid for mid in map(str, memory_ids) if mid]
     all_ids = list(dict.fromkeys([*ids, *(guard_sha256 or {})]))
-    read = await written_heads_by_ids(org, namespace, all_ids, ch=ch, strong=strong)
+    read = await heads_by_ids_for_write(org, namespace, all_ids, ch=ch, strong=strong)
     # Collapse alternate spellings for writes, retaining missing ids for whole writes.
     by_id: dict[str, MemoryRow | None] = {}
     for mid in ids:
@@ -254,6 +277,9 @@ async def write_versions_by_ids(
         if head is None or str(head.content_sha256 or "") != expected:
             return 0
         guard_heads[identity_key(head)] = head
+    if skip is not None and skip_on is not None:
+        left = await _judged_on(skip_on, skip, found)
+        skip = lambda head: str(head.memory_id) in left  # noqa: E731 — judged already
     rows: list[dict[str, Any]] = []
     sources: list[MemoryRow] = []
     for existing in found:
@@ -492,15 +518,13 @@ async def _insert_clickhouse_copies(
 
     try:
         if rows:
-            expected = (
-                {identity_key(r): h for r, h in zip(rows, read, strict=True)}
-                if exact or guard_heads
-                else None
-            )
+            heads = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+            check_all = exact or bool(guard_heads)
             await insert_memory_versions(
                 rows,
                 ch=ch,
-                expected_heads=expected,
+                expected_heads=heads if check_all else None,
+                timer_sources=None if check_all else heads,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -545,7 +569,8 @@ async def insert_versions_over_heads(
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, only the insert is fenced and the source may have moved before the fence.
+    it, a copy still checks the source if it had or now has a capture timer. Other copies
+    fence the insert but the source may have moved before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a
@@ -996,47 +1021,55 @@ async def _reopen_heads(org: str, namespace: str, memory_id: str, *, ch: Any) ->
     raise pg_memory.AdmissionContendedError("the decision's head kept changing")
 
 
+# What `label_scope.admits` tests a stored row by, beside its namespace.
+_LABEL_COLUMNS = "input_namespaces, label_set_id, reach_removed"
+
+
 async def consolidated_dependents_of(
     org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
-) -> dict[IdentityKey, frozenset[str]]:
+) -> dict[IdentityKey, Mapping[str, Any]]:
     """The live summaries built FROM `source_key`, rows tagged `consolidated` and
-    `src:<key>` by their writer, as the authority holds them: each key with the sources
-    its tags name."""
+    `src:<key>` by their writer, under `namespace`'s target and the target's derived
+    shadow, as the authority holds them: each key with its row's tags and label columns
+    (what `label_scope.admits` tests)."""
+    names = key_names(namespace)
     if pg.enabled():
-        heads = await pg_memory.consolidated_heads(org, namespace, source_key)
-        return {identity_key(h): _sources(h["tags"]) for h in heads}
+        heads = await pg_memory.consolidated_heads(org, names, source_key)
+        return {identity_key(h): h for h in heads}
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key, tags
+        SELECT org, namespace, agent, user_id, session_id, memory_key, tags, {_LABEL_COLUMNS}
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND has(tags, 'consolidated') AND has(tags, {{srctag:String}})
           AND tombstoned_at IS NULL
         {_SEQUENTIAL}
         """,
-        params={"org": org, "ns": namespace, "srctag": f"src:{source_key}"},
+        params={"org": org, "names": names, "srctag": f"src:{source_key}"},
     )
-    return {identity_key(r): _sources(r["tags"]) for r in rows}
+    return {identity_key(r): r for r in rows}
 
 
 async def live_source_keys(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> set[str]:
-    """Which of `keys` have a live head in `namespace`, read from the authority."""
+    """Which of `keys` have a live head under `namespace`'s target or the target's derived
+    shadow, read from the authority: a key is one across both names."""
     if not keys:
         return set()
+    names = key_names(namespace)
     if pg.enabled():
-        return await pg_memory.live_keys(org, namespace, keys)
+        return await pg_memory.live_keys(org, names, keys)
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
         {_SEQUENTIAL}
         """,
-        params={"org": org, "ns": namespace, "keys": keys},
+        params={"org": org, "names": names, "keys": keys},
     )
     return {str(r["memory_key"]) for r in rows}
 
@@ -1046,25 +1079,40 @@ def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
 
 
 async def downgrade_consolidated_dependents(
-    org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_key: str,
+    *,
+    ch: _CHClient | None = None,
+    served: Callable[[Any], bool] | None = None,
+    leave_served: bool = False,
 ) -> tuple[int, int]:
-    """A source memory was deleted. Every live summary built from it either
-    goes with it (none of its sources survive) or is downgraded to
-    `conflicted` with a `stale-source:<key>` tag so the review queue sees
-    that it now says something its evidence no longer supports. Each is judged on its
-    head as the authority holds it and written over a head that still cites the sources
-    judged: a copy since (a lock, a touch) is written over, above it; a summary rebuilt
-    from other sources is left. Under Postgres a batch whose head moved since its read (a
-    delete of another of its sources, judging it at once) is read and judged again.
-    Returns (tombstoned, downgraded), the rows written. Best effort; the caller never
-    fails on it."""
+    """A source memory was deleted. Every live summary built from it either goes with it
+    (none of its sources survive, and no person stands behind it where only people change
+    such memories) or is downgraded to `conflicted` with a `stale-source:<key>` tag so the
+    review queue sees that it now says something its evidence no longer supports. Each is
+    judged on its head as the authority holds it and written over a head that still cites
+    the sources judged: a copy since (a lock, a touch) is written over, above it; a
+    summary rebuilt from other sources is left. A batch whose head turned protected since
+    its read, or under Postgres moved (a delete of another of its sources, judging it at
+    once), is read and judged again.
+    A source survives while any version of it is live under either name, whoever
+    deletes: what a delete removes never depends on what its caller reads. `served`, a
+    request's label condition of one stored row (`label_scope.admits`), picks the
+    summaries counted: those it keeps. With `leave_served` those are left as they are,
+    for a delete that answered as for a missing key and so may change no row its caller
+    reads. Returns (tombstoned, downgraded), the rows written (with `served`, those it
+    keeps). Best effort; the caller never fails on it."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
     for _ in range(settings.pg_admission_rounds):
-        gone, flagged, moved = await _judge_dependents(org, namespace, source_key, written, ch=ch)
+        gone, flagged, counted, moved = await _judge_dependents(
+            org, namespace, source_key, written, ch=ch, served=served, leave_served=leave_served
+        )
         written |= gone | flagged
-        tombstoned, downgraded = tombstoned + len(gone), downgraded + len(flagged)
+        tombstoned += len(gone & counted)
+        downgraded += len(flagged & counted)
         if not moved:
             break
     else:
@@ -1073,33 +1121,54 @@ async def downgrade_consolidated_dependents(
 
 
 async def _judge_dependents(
-    org: str, namespace: str, source_key: str, done: set[IdentityKey], *, ch: _CHClient
-) -> tuple[set[IdentityKey], set[IdentityKey], bool]:
+    org: str,
+    namespace: str,
+    source_key: str,
+    done: set[IdentityKey],
+    *,
+    ch: _CHClient,
+    served: Callable[[Any], bool] | None,
+    leave_served: bool,
+) -> tuple[set[IdentityKey], set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
-    the keys tombstoned, the keys downgraded, and whether a moved head refused a batch.
-    A summary is judged by its key: a namespace restored into itself holds one memory id
-    under two keys."""
+    the keys tombstoned, the keys downgraded, the keys `served` keeps (every one without
+    it), and whether a moved or newly protected head refused a batch. A summary is judged
+    by its key: a namespace restored into itself holds one memory id under two keys."""
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
-    judged = {k: srcs for k, srcs in found.items() if k not in done}
+    counted = {k for k, row in found.items() if served is None or served(row)}
+    judged = {
+        k: _sources(row["tags"])
+        for k, row in found.items()
+        if k not in done and not (leave_served and k in counted)
+    }
     if not judged:
-        return set(), set(), False
+        return set(), set(), counted, False
     live = await live_source_keys(org, namespace, sorted(set().union(*judged.values())), ch=ch)
     orphaned = [k for k, srcs in judged.items() if not srcs & live]
     stale = [k for k, srcs in judged.items() if srcs & live]
 
+    leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
+    kept: list[IdentityKey] = []
+
     def rebuilt(row: MemoryRow) -> bool:
         return _sources(row.tags) != judged[identity_key(row)]
+
+    def stays(row: MemoryRow) -> bool:
+        if not rebuilt(row) and leaves(row):
+            kept.append(identity_key(row))  # only flagged: a person stands behind it
+            return True
+        return rebuilt(row)
 
     now = naive_utc_now()
     stale_tag = f"stale-source:{source_key}"
     gone, moved = await _write_dependents(
         orphaned,
         lambda row: {"tombstoned_at": now, "invalid_at": now},
-        skip=rebuilt,
+        skip=stays,
         ch=ch,
     )
     flagged, moved_too = await _write_dependents(
-        stale,
+        [*stale, *kept],
         lambda row: {
             "status": "conflicted",
             "tags": [*[t for t in (row.tags or []) if t != stale_tag], stale_tag],
@@ -1107,7 +1176,7 @@ async def _judge_dependents(
         skip=rebuilt,
         ch=ch,
     )
-    return gone, flagged, moved or moved_too
+    return gone, flagged, counted, moved or moved_too
 
 
 async def _write_dependents(
@@ -1124,7 +1193,8 @@ async def _write_dependents(
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
     it, else a lane sends a stub of it. Best effort: the keys written, and whether the
-    batch was refused because a head moved since its read (Postgres)."""
+    batch was refused because a head moved since its read (Postgres) or turned protected,
+    so another round may write the rest."""
     if not keys:
         return set(), False
     written: set[IdentityKey] = set()
@@ -1180,6 +1250,15 @@ async def _write_dependents(
             )
     except pg_memory.AdmissionContendedError:
         return set(), True
+    except MemoryProtectedError:
+        # A flagged summary is still served, and refused each time while its key holds a
+        # protected memory under the other name: it is left, and the rest are written.
+        served = [h for h, r in zip(read, rows, strict=True) if holds_fact(r)]
+        apart = await protection_gate.keys_held_apart(served, ch=ch)
+        if not apart:
+            return set(), True
+        rest = [k for k in keys if k not in apart]
+        return await _write_dependents(rest, change, skip=skip, ch=ch)
     except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))
@@ -1203,35 +1282,50 @@ async def bulk_tombstone_scope(
     user_id: str | None = None,
     agent: str | None = None,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+    written_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """`memory.clear`: bulk-tombstone every live memory row matching
     (org, namespace, user_id?, agent?), plus the loom.memory_embeddings rows.
+    With `written_before` (aware, or naive UTC), only heads whose version stamp, the
+    record time in epoch ns, falls at or before its microsecond: `loom reconcile` makes a
+    clear again over a restored copy, and a head written after the clear stays, as the
+    clear's own version cutoff keeps a later write. Locks are weighed, and the tombstones
+    dated, at its whole second: a row a lock kept from the clear stays once the lock has
+    lapsed.
 
     The handler requires a concrete `user_id` or `agent` other than `'-'`
     (`"*"` arrives as unset); the repo runs the query as given (a scope-less
-    call would clear the whole namespace — that's `erasure.request_namespace`'s job).
+    call would clear the whole namespace: that is the job of `erasure.request` with
+    `scope_type: namespace`).
 
     Each page writes complete tombstone versions, announces them when requested,
-    then retires its older vectors. A final scoped cleanup removes orphan vectors.
+    then retires its older vectors. A final scoped cleanup removes orphan vectors. A
+    locked row and a protected one (`protection_gate.skipper`) stay, with their vectors.
 
-    Returns {table_name: rows_tombstoned}.
+    Returns {table_name: rows_tombstoned}, `locked_skipped` and `skipped_protected`.
     """
     ch = ch or _default_client()
+    at, written_by = naive_utc_now_seconds(), None
+    if written_before is not None:
+        at, written_by = to_naive_utc_second(written_before), record_bound_ns(written_before)
     if pg.enabled():
         # The authority's heads take the clear as tombstone revisions and their vectors
         # are retired by version: nothing is mutated in place.
-        memory_n, vectors_n, locked_n = await _tombstone_heads(
-            org, namespace, user_id, agent, naive_utc_now_seconds(), on_tombstoned, ch=ch
+        memory_n, vectors_n, locked_n, protected_n = await _tombstone_heads(
+            org, namespace, user_id, agent, at, on_tombstoned, written_by=written_by, ch=ch
         )
         return {
             "loom.memory": memory_n,
             "loom.memory_embeddings": vectors_n,
             "locked_skipped": locked_n,
+            "skipped_protected": protected_n,
         }
 
     with sequential_reads():
-        return await _clear_clickhouse_scope(org, namespace, user_id, agent, on_tombstoned, ch=ch)
+        return await _clear_clickhouse_scope(
+            org, namespace, user_id, agent, on_tombstoned, at=at, written_by=written_by, ch=ch
+        )
 
 
 async def _clear_clickhouse_scope(
@@ -1241,6 +1335,8 @@ async def _clear_clickhouse_scope(
     agent: str | None,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None,
     *,
+    at: datetime,
+    written_by: int | None = None,
     ch: _CHClient,
 ) -> dict[str, int]:
     """Copy current heads and protect surviving identities under one strong-read context."""
@@ -1253,13 +1349,19 @@ async def _clear_clickhouse_scope(
         scope.append("agent = {agent:String}")
         params["agent"] = agent
     scope_sql = " AND ".join([*scope, "tombstoned_at IS NULL"])
+    # A bounded clear leaves a head written after its bound, and that identity's vectors.
+    bounded = kept = ""
+    if written_by is not None:
+        bounded = " AND version <= {written_by:UInt64}"
+        kept = " OR version > {written_by:UInt64}"
+        params["written_by"] = written_by
     # Locked rows survive a clear. memory_embeddings has no lock columns, so it excludes
     # them by full identity: a lock under one identity must not keep another's vectors live.
-    # The skipped rows are counted under `locked_skipped`.
+    # The skipped rows are counted under `locked_skipped`, and protected rows likewise.
     from server.memory.domain.lock import locked_predicate, unlocked_predicate
 
     # Include tombstones so a retry can finish retiring an ahead-clock head's vectors.
-    params["at"] = naive_utc_now_seconds()
+    params["at"] = at
     drawn = next_version()
     latest = await ch.query_one(
         f"SELECT max(version) AS v FROM loom.memory FINAL WHERE {' AND '.join(scope)}",
@@ -1268,19 +1370,21 @@ async def _clear_clickhouse_scope(
     params["clear_version"] = version_over(int((latest or {}).get("v") or 0), drawn)
     locked = locked_predicate(now="{at:DateTime}")
     locked_row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.memory FINAL WHERE {scope_sql} AND {locked}",
+        f"SELECT count() AS n FROM loom.memory FINAL WHERE {scope_sql} AND {locked}{bounded}",
         params=params,
     )
     locked_n = int((locked_row or {}).get("n", 0) or 0)
-    memory_n, vector_n = await _tombstone_ch_heads(
-        f"{scope_sql} AND {unlocked_predicate(now='{at:DateTime}')}",
+    memory_n, vector_n, protected_n = await _tombstone_ch_heads(
+        f"{scope_sql} AND {unlocked_predicate(now='{at:DateTime}')}{bounded}",
         params,
         on_tombstoned,
         ch=ch,
     )
     counts = {"loom.memory": memory_n, "loom.memory_embeddings": vector_n}
-    protected = f"({locked} OR version >= {{clear_version:UInt64}})"
-    parts = await _unlocked_parts(scope_sql, protected, params, ch=ch)
+    if protected_n:
+        kept += f" OR {protected_sql()}"
+    stays = f"({locked} OR version >= {{clear_version:UInt64}}{kept})"
+    parts = await _unlocked_parts(scope_sql, stays, params, ch=ch)
     for where_sql, extra in parts:
         counts["loom.memory_embeddings"] += await _tombstone_where(
             "loom.memory_embeddings",
@@ -1288,8 +1392,7 @@ async def _clear_clickhouse_scope(
             {**params, **extra},
             ch=ch,
         )
-    counts["locked_skipped"] = locked_n
-    return counts
+    return counts | {"locked_skipped": locked_n, "skipped_protected": protected_n}
 
 
 async def _tombstone_ch_heads(
@@ -1298,12 +1401,16 @@ async def _tombstone_ch_heads(
     on_page: Callable[[list[dict[str, Any]]], Awaitable[None]] | None,
     *,
     ch: _CHClient,
-) -> tuple[int, int]:
-    """Page the current heads; a version drawn before the read yields to later writes."""
-    total = vectors = 0
+) -> tuple[int, int, int]:
+    """Page the current heads; a version drawn before the read yields to later writes.
+    Returns (memory rows, vector rows) tombstoned and the protected heads left."""
+    total = vectors = protected = 0
     after: tuple[str, str, str, str] | None = None
+    rereads = 0  # passes over one page in a row that cleared nothing of it
     while True:
         set_query_tag("memory.clear")
+        # Asked a page: a rule turned on meanwhile holds for the rest of the clear.
+        leaves = await protection_gate.skipper(params["org"], params["ns"], "delete", ch=ch)
         cursor = (
             ""
             if after is None
@@ -1321,8 +1428,8 @@ async def _tombstone_ch_heads(
             params={**params, "after": after, "clear_limit": CLEAR_PAGE_ROWS},
         )
         if not page:
-            return total, vectors
-        read = {identity_key(h): _hydrate(h) for h in page}
+            return total, vectors, protected
+        read = {identity_key(h): h for h in map(_hydrate, page) if not leaves(h)}
         rows = [
             build_memory_version_row(
                 h,
@@ -1344,8 +1451,14 @@ async def _tombstone_ch_heads(
                     await insert_memory_versions(
                         block, ch=ch, expected_heads=expected, refuse_values=True
                     )
-                except pg_memory.AdmissionContendedError:
-                    # Re-page at the original cutoff: a new value or lock is not ours to erase.
+                except (pg_memory.AdmissionContendedError, MemoryProtectedError):
+                    # Re-page at the original cutoff: a new value, lock or protected row is
+                    # not ours to erase.
+                    rereads = 0 if cleared else rereads + 1
+                    if rereads >= settings.pg_admission_rounds:
+                        raise pg_memory.AdmissionContendedError(
+                            "the memories in scope kept changing"
+                        ) from None
                     break
                 heads = await memory_rows_by_identity_keys(
                     [identity_key(r) for r in block],
@@ -1380,7 +1493,8 @@ async def _tombstone_ch_heads(
                     ch=ch,
                 )
             else:
-                after = key_in_namespace(page[-1])
+                protected += len(page) - len(read)
+                after, rereads = key_in_namespace(page[-1]), 0
         finally:
             # Once a page, for its experiments that stopped counting as evidence.
             await _hear_evidence(
@@ -1449,31 +1563,36 @@ async def _tombstone_heads(
     at: datetime,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None,
     *,
+    written_by: int | None = None,
     ch: _CHClient,
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, int]:
     """`bulk_tombstone_scope` under the Postgres authority: a tombstone version of every
-    unlocked live head in scope, a page at a time in key order, each page committed
-    with its heads rechecked (a lock since leaves its key alone; any other change reads the
-    page again) and announced.
+    unlocked and unprotected live head in scope, a page at a time in key order, each page
+    committed with its heads rechecked (a change since, or a rule turned on, reads the page
+    again) and announced.
     Each tombstone retires its key's vectors at its own version, so a search document
     a writer still owes, at an older version, lands under it. Returns (memory rows,
-    vector rows) tombstoned and the locked heads left."""
+    vector rows) tombstoned and the locked and the protected heads left."""
     from server.memory.domain.lock import effective_mode
 
-    total = vectors = locked = 0
+    total = vectors = locked = protected = 0
     after: IdentityKey | None = None
     rereads = 0
     while True:
+        leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
         page = await pg_memory.live_heads_in(
             org, namespace, user_id=user_id, agent=agent, after=after, limit=CLEAR_PAGE_ROWS
         )
         if not page:
-            return total, vectors, locked
+            return total, vectors, locked, protected
         heads = {identity_key(h): _hydrate(h) for h in page}
+        written = [h for h in heads.values() if written_by is None or h.version <= written_by]
+        lock_time = None if written_by is None else at
+        unlocked = [h for h in written if not effective_mode(h, now=lock_time)]
         rows = [
             build_memory_version_row(h, tombstoned_at=at, version=version_over(h))
-            for h in heads.values()
-            if not effective_mode(h)
+            for h in unlocked
+            if not leaves(h)
         ]
         if rows:
             try:
@@ -1482,13 +1601,14 @@ async def _tombstone_heads(
                     refuse_values=True,
                     admission=pg_memory.Admission(recheck=pg_memory.heads_unchanged(heads)),
                 )
-            except pg_memory.HeadMoved:
+            except (pg_memory.HeadMoved, MemoryProtectedError):
                 rereads += 1
                 if rereads >= settings.pg_admission_rounds:
                     raise pg_memory.AdmissionContendedError(
                         "the memories in scope kept changing"
                     ) from None
-                continue  # a head of the page changed since it was read: read it again
+                # A head of the page changed since it was read, or the rule did: read again.
+                continue
             try:
                 await pg_publish.publish(committed)
             except pg_lease.PublicationPending:
@@ -1501,7 +1621,8 @@ async def _tombstone_heads(
                     reinstates=False,
                 )
             total += len(rows)
-        locked += len(heads) - len(rows)
+        locked += len(written) - len(unlocked)
+        protected += len(unlocked) - len(rows)
         after, rereads = identity_key(page[-1]), 0
         if not rows:
             continue
@@ -1538,6 +1659,7 @@ async def tombstone_cascade_by_ids(
     ch: _CHClient | None = None,
     namespace: str,
     skip: Callable[[MemoryRow], bool] | None = None,
+    skip_on: Executor | None = None,
     strong: bool = False,
     beside: Mapping[str, Mapping[str, Any] | Callable[[MemoryRow], dict[str, Any]]] | None = None,
     exact: bool = False,
@@ -1564,7 +1686,8 @@ async def tombstone_cascade_by_ids(
          the embeddings table collapses onto a tombstoned version too.
 
     `update(existing)` may add overrides (an audit note on source_trace); `skip(existing)`
-    leaves a head as it is (the one the authority holds, which a caller may judge again).
+    leaves a head as it is (the one the authority holds, which a caller may judge again),
+    judged on `skip_on` when given (`write_versions_by_ids`).
     The embeddings mirror is best-effort: the memory tombstone is
     durable and the orphan_vector_reconcile worker heals a missed mirror.
     Returns each tombstoned row's identity tuple, memory_key, memory_id and
@@ -1572,15 +1695,15 @@ async def tombstone_cascade_by_ids(
     ch = ch or _default_client()
     tombstoned: list[dict[str, Any]] = []
     kinds: dict[str, set[str]] = {}  # each kind's keys
-    # The tombstones' version, which the vector retire carries: drawn on first use, once
-    # every row is read, so a write that landed before the read sorts below it, and above
-    # a head written on a replica whose clock is ahead.
-    drawn: int | None = None
+    # The tombstones' version, which the vector retire carries: drawn before the read, so a
+    # write drawn while the rows are read or judged outranks them, and lifted above a head
+    # the read found newer (`version_over`).
+    drawn = next_version()
     kind_version = 0  # the highest of the kind rows' tombstones
     listed = {str(m) for m in memory_ids}
 
     def _tombstone(existing: MemoryRow) -> dict[str, Any]:
-        nonlocal drawn, kind_version
+        nonlocal kind_version
         if beside is not None:
             mid = str(existing.memory_id)
             if (other := beside.get(mid)) is not None:
@@ -1589,8 +1712,6 @@ async def tombstone_cascade_by_ids(
                 # Asked for under another spelling of its id: which side it is on is
                 # not known, and a row to keep must not get the tombstone.
                 raise ValueError(f"memory {mid} is on neither side of the write")
-        if drawn is None:
-            drawn = next_version()
         v = version_over(existing, drawn)
         tombstoned.append(memory_change(existing, v))
         if existing.memory_type in KIND_TYPES:
@@ -1614,6 +1735,7 @@ async def tombstone_cascade_by_ids(
         ch=ch,
         namespace=namespace,
         skip=skip,
+        skip_on=skip_on,
         strong=strong,
         exact=exact,
         guard_sha256=guard_sha256,

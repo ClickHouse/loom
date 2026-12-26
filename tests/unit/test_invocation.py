@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -70,7 +71,7 @@ def call_roots(exporter):
 
 
 def tool_call(params):
-    return invocation.mcp_call(params, {}, "tools/call")
+    return invocation.mcp_call(params, {}, "tools/call", toolset="core")
 
 
 def metadata(prompt="prompt-a"):
@@ -495,7 +496,7 @@ def test_private_work_inside_a_call_drops_only_the_private_spans(monkeypatch):
     provider = TracerProvider()
     monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
     provider.add_span_processor(
-        otel_langfuse._langfuse_processor_class()(
+        otel_langfuse._LangfuseSpanProcessor(
             SimpleSpanProcessor(exporter), otel_langfuse._LangfuseSpanFilter()
         )
     )
@@ -759,10 +760,11 @@ async def test_http_timeouts_and_failures_keep_their_outcome(monkeypatch, spans,
     monkeypatch.setattr(http.gates, "tenant_slot", lambda *args: nullcontext())
     monkeypatch.setattr(http.llm_free, "serving", lambda *args: nullcontext())
     monkeypatch.setattr(http, "_emit_event", lambda *args, **kwargs: None)
-    op = SimpleNamespace(name="memory.search", handler=handler, idempotent=True)
-    call = SimpleNamespace(
-        request_id="request", raw_body={}, identity={"namespace": "ns"}, auth=None, target="ns"
+    op = dataclasses.replace(OPERATIONS_BY_NAME["memory.search"], handler=handler)
+    target = http.gates.Target(
+        org="o", namespace="ns", named_namespace="ns", register_namespace="ns"
     )
+    call = http._HttpCall(request_id="request", identity={"namespace": "ns"}, target=target)
     with pytest.raises(HTTPException) as raised:
         with invocation.http_call({}, op.name):
             await http._run_handler(op, None, call)
@@ -1083,6 +1085,14 @@ def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monke
     keep = otel_langfuse._LangfuseSpanFilter().keep
     exported = [s for s in finished if keep(s)]
     assert sorted(s.name for s in exported) == ["mcp.tool", "mcp.tool"]
+
+
+def test_a_bool_is_no_request_id(spans):
+    with invocation.mcp_call({}, {}, "tools/call", toolset="core", request_id=True):
+        pass
+    (root,) = call_roots(spans)
+    assert "jsonrpc.request.id" not in root.attributes
+    assert root.attributes["loom.root"] == "mcp"
 
 
 def test_a_caller_cannot_claim_the_worker_origin():
@@ -1463,7 +1473,7 @@ def test_a_refusal_row_names_no_org_for_a_wildcard_or_empty_org(
     monkeypatch.setattr(
         "server.observability.ledger.emit_agent_event", lambda **row: rows.append(row)
     )
-    auth = SimpleNamespace(org=token_org, subject="alice", consumer="")
+    auth = SimpleNamespace(org=token_org, subject="alice", consumer="", impersonated_by="", act="")
     emit_token_refusal("memory.set", auth, error_code="ORG_MISMATCH", org=requested_org)
     assert [row["identity"]["org"] for row in rows] == ["-"]
 
@@ -1502,3 +1512,25 @@ def test_stamp_names_the_client_and_the_conversation_under_its_genai_name(spans)
     assert named.attributes["loom.prompt.conversation_id"] == "c-1"
     assert unnamed.attributes["loom.call.client"] == "codex"
     assert "gen_ai.conversation.id" not in unnamed.attributes
+
+
+def test_recall_labels_are_parsed_and_never_stamped(spans):
+    """What a hook declares about its recall is read from a header or an MCP call's
+    `_meta.loom`, a word outside the trigger list is dropped, and no span holds either."""
+    declared = {"recall_trigger": "error", "recall_cause": "npm\ttest"}
+    headers = {"x-loom-" + key.replace("_", "-"): value for key, value in declared.items()}
+
+    def labels():
+        return invocation.declared("recall_trigger"), invocation.declared("recall_cause")
+
+    with invocation.http_call(headers, "context.pack"):
+        assert labels() == ("error", "npm test")
+    with tool_call({"_meta": {"loom": declared}}):
+        assert labels() == ("error", "npm test")
+    with invocation.bind(invocation.parse({"recall_trigger": "unknown", "recall_cause": ["a"]})):
+        assert labels() == ("", "")
+    exported = spans.get_finished_spans()
+    assert len(exported) == 2
+    for span in exported:
+        assert not [key for key in span.attributes if "recall" in key]
+        assert not {"error", "npm test"} & set(map(str, span.attributes.values()))

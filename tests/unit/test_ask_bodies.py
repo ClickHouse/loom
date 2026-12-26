@@ -27,10 +27,9 @@ def test_ask_input_accepts_the_body_knobs_and_defaults_to_none() -> None:
 
 
 def test_body_kwargs_only_carry_what_was_set() -> None:
-    # An unset `bodies` pins "full" on the leg — the reader
-    # never synthesizes from the excerpt tier memory.search serves an unpinned
-    # caller above memory_search_excerpt_bodies_k. The other two knobs still
-    # ride only when set.
+    # An unset `bodies` pins "full" on the leg: the reader synthesizes from the
+    # write-time clip whatever `bodies` the namespace's retrieval defaults set. The
+    # other two knobs still ride only when set.
     assert _body_kwargs(
         SimpleNamespace(bodies=None, body_budget_tokens=None, source_span_chars=0)
     ) == {"bodies": "full"}

@@ -13,6 +13,12 @@ Conversations page doubles as the off-switch.
 Makes one LLM call per untitled thread; no-ops when the LLM is the fake dev
 provider, so on-by-default is safe out of the box.
 
+A title is written only from turns a derivation may read (`labels.derivable`): never
+from a labelled turn or a thread of a derived shadow, and, before every live build carries
+a derived row's removals, from no turn that carries removals. The title carries the
+removals of the turns it came from (`reach_removed`), so a read through the label scope
+hides it with them.
+
 Under the Postgres authority the title lands on the thread's head instead
 (`pg_threads`), attributed to the head's user, or for a thread with no head to the
 user of its first turn. One transaction holds the thread's locks shared, as an
@@ -46,7 +52,9 @@ from server.knowledge.store import pg_threads, thread_turns
 from server.knowledge.store.conversations import ThreadInsertRow
 from server.llm import customer
 from server.memory.app import extraction_policy
+from server.memory.app import labels as derivations
 from server.memory.domain.extraction_policy import with_policy
+from server.memory.domain.labels import removals_of
 from server.memory.domain.sensitivity import reads_high
 from server.observability import cost_accumulator
 from server.observability.genai import llm_stage
@@ -65,6 +73,7 @@ _TITLE_SYSTEM = (
 )
 # The opening turns the title is written from.
 _OPENING_TURNS = 8  # not a setting: the shape of the title prompt
+WORKER = "conversation_titler"
 
 
 @dataclass
@@ -123,13 +132,16 @@ async def _make_title(
     cfg: ConversationTitlerConfig,
     llm: Any,
     existing: ThreadInsertRow | None = None,
+    *,
+    gated: bool = False,
 ) -> Literal["titled", "refused"] | None:
-    """Title one thread. Says whether it stored a title, marked the thread refused, or
-    left it as it was (None) for a later pass."""
+    """Title one thread from the opening turns it may derive from (`gated`: every live
+    build carries a derived row's removals). Says whether it stored a title, marked the
+    thread refused, or left it as it was (None) for a later pass."""
     turns = await conversation_repo.opening_turns(
         str(row["org"]), str(row["namespace"]), str(row["thread_id"]), limit=_OPENING_TURNS
     )
-    plain, spoken = await _plain_turns(turns)
+    plain, spoken = await _plain_turns(derivations.derive_from(WORKER, turns, gated=gated))
     snippet = _snippet(plain)
     if not snippet:
         if spoken and len(turns) >= _OPENING_TURNS:
@@ -145,7 +157,13 @@ async def _make_title(
     # A title that reads as high is never stored. The thread is marked instead,
     # so later passes do not pay for the same title again.
     refused = reads_high(title)
-    await _store_title(row, existing, "" if refused else title, refused=refused)
+    await _store_title(
+        row,
+        existing,
+        "" if refused else title,
+        refused=refused,
+        removed=() if refused else removals_of(plain),
+    )
     return "refused" if refused else "titled"
 
 
@@ -179,13 +197,20 @@ async def _ask_title(row: TitleCandidate, llm: Any, snippet: str) -> str:
 
 
 async def _store_title(
-    row: TitleCandidate, existing: ThreadInsertRow | None, title: str, *, refused: bool
+    row: TitleCandidate,
+    existing: ThreadInsertRow | None,
+    title: str,
+    *,
+    refused: bool,
+    removed: tuple[str, ...] = (),
 ) -> None:
+    """Store `title` on the thread's row, with the removals of the turns it was written from
+    (`removed`, none for a refusal mark, which stores no text)."""
     now = naive_utc_now_seconds()
     if existing is not None:
         # A stored row (conversation.create with no title): carry every
         # column forward — its partition (created_at), agent, metadata,
-        # run_id, user_id — and change only the title and the version.
+        # run_id, user_id — and change only the title, its removals and the version.
         new_row: ThreadInsertRow = {**existing, "title": title, "updated_at": now}
     else:
         new_row = {
@@ -203,11 +228,13 @@ async def _store_title(
         }
     if refused:
         new_row["metadata"] = with_title_refused(metadata_object(new_row["metadata"]))
+    # The removals of the turns this title came from, never the replaced title's alone.
+    new_row["reach_removed"] = list(removed)
     await conversation_repo.insert_thread(new_row)
 
 
 async def _make_head_title(
-    row: TitleCandidate, llm: Any, head: pg_threads.Head | None
+    row: TitleCandidate, llm: Any, head: pg_threads.Head | None, *, gated: bool = False
 ) -> Literal["titled", "refused"] | None:
     """`_make_title` under the Postgres authority. The title is written only from turns
     that one user's erasure removes together with the head: those with no user, and the
@@ -216,7 +243,7 @@ async def _make_head_title(
     the turns the title came from went, during the model call."""
     org, namespace, thread_id = str(row["org"]), str(row["namespace"]), str(row["thread_id"])
     turns = await thread_turns.opening_turns(org, namespace, thread_id, limit=_OPENING_TURNS)
-    plain, spoken = await _plain_turns(turns)
+    plain, spoken = await _plain_turns(derivations.derive_from(WORKER, turns, gated=gated))
     user = head.user_id if head is not None else title_user(plain)
     if pg_threads.key_too_long(org, namespace, thread_id, user):
         return None  # no head can hold the key: no model call for a title never stored
@@ -233,8 +260,9 @@ async def _make_head_title(
     if not title:
         return None
     refused = reads_high(title)
+    removed = () if refused else removals_of(kept)
     if not await _store_head_title(
-        row, head, user, author, "" if refused else title, refused=refused
+        row, head, user, author, "" if refused else title, refused=refused, removed=removed
     ):
         return None
     return "refused" if refused else "titled"
@@ -252,8 +280,10 @@ async def _store_head_title(
     title: str,
     *,
     refused: bool,
+    removed: tuple[str, ...] = (),
 ) -> bool:
-    """Write the title on the thread's head in one transaction, kept only while ClickHouse
+    """Write the title on the thread's head, with the removals of the turns it came from
+    (`removed`), in one transaction, kept only while ClickHouse
     still holds a live turn of `author` (anyone's for '-'), which it reads inside the
     transaction before the commit. The transaction holds the namespace's thread lock and,
     for a head of a user, the user's, shared, so an erasure's census waits for its commit
@@ -280,6 +310,7 @@ async def _store_head_title(
                     seen=head.updated_at,
                     title=title,
                     metadata=metadata,
+                    reach_removed=removed,
                 )
             else:
                 created = as_aware_utc(row["created_at"]).replace(microsecond=0)
@@ -293,6 +324,7 @@ async def _store_head_title(
                     created_at=created,
                     title=title,
                     metadata=metadata,
+                    reach_removed=removed,
                 )
             if written is None:
                 return False
@@ -310,6 +342,8 @@ async def _title_head(
     key: tuple[str, str, str],
     head: pg_threads.Head | None,
     result: ConversationTitlerResult,
+    *,
+    gated: bool = False,
 ) -> Literal["titled", "refused"] | None:
     """One candidate under the Postgres authority, re-checked on its head: the scan read
     the projection, which may trail it."""
@@ -321,7 +355,34 @@ async def _title_head(
     if head is not None and readable_metadata(head.metadata) is None:
         result.skipped_unreadable += 1
         return None
-    return await _make_head_title(row, llm, head)
+    return await _make_head_title(row, llm, head, gated=gated)
+
+
+async def _title_row(
+    row: TitleCandidate,
+    cfg: ConversationTitlerConfig,
+    llm: Any,
+    existing: ThreadInsertRow | None,
+    result: ConversationTitlerResult,
+    *,
+    gated: bool,
+) -> None:
+    """Title one thread of ClickHouse, counted in `result`. Re-checked on its stored row:
+    the scan's exclusion ran on a merge state the row read may have moved past."""
+    if existing is not None and existing.get("tombstoned_at") is not None:
+        result.skipped_deleted += 1
+        return
+    if existing is not None and (
+        str(existing.get("title") or "").strip() or title_refused(existing.get("metadata"))
+    ):
+        result.skipped_titled += 1
+        return
+    if existing is not None and readable_metadata(existing.get("metadata")) is None:
+        result.skipped_unreadable += 1
+        return
+    made = await _make_title(row, cfg, llm, existing, gated=gated)
+    result.titled += made == "titled"
+    result.refused += made == "refused"
 
 
 async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationTitlerResult:
@@ -352,43 +413,28 @@ async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationT
             exclude_orgs=await customer.switched_off_orgs() | set(refused),
         )
         candidates = cast(list[TitleCandidate], rows)
+        gated = await derivations.derivation_gated()
         keys = [(str(r["org"]), str(r["namespace"]), str(r["thread_id"])) for r in candidates]
         heads = await pg_threads.fetch_heads(keys) if pg.enabled() else {}
         stored = {} if pg.enabled() else await conversation_repo.thread_rows(keys)
         for row in candidates:
             # A refused thread is written like a titled one (a model call or a mark), so it
-            # takes a slot.
-            if result.titled + result.refused >= cfg.max_threads_per_pass:
+            # takes a slot. Once LOOM_LLM_PROVIDER=none takes effect the rest wait for an LLM.
+            if (
+                result.titled + result.refused >= cfg.max_threads_per_pass
+                or settings.llm_disabled()
+            ):
                 break
             if not org_registry.takes_work(str(row["org"]), refused):
                 continue
             try:
                 key = (str(row["org"]), str(row["namespace"]), str(row["thread_id"]))
                 if pg.enabled():
-                    made = await _title_head(row, llm, key, heads.get(key), result)
+                    made = await _title_head(row, llm, key, heads.get(key), result, gated=gated)
                     result.titled += made == "titled"
                     result.refused += made == "refused"
                     continue
-                # Re-checked on the row itself: the scan's exclusion ran on
-                # a merge state the row read may have moved past.
-                existing = stored.get(key)
-                if existing is not None and existing.get("tombstoned_at") is not None:
-                    result.skipped_deleted += 1
-                    continue
-                if existing is not None and (
-                    str(existing.get("title") or "").strip()
-                    or title_refused(existing.get("metadata"))
-                ):
-                    result.skipped_titled += 1
-                    continue
-                if existing is not None and readable_metadata(existing.get("metadata")) is None:
-                    result.skipped_unreadable += 1
-                    continue
-                made = await _make_title(row, cfg, llm, existing)
-                if made == "titled":
-                    result.titled += 1
-                elif made == "refused":
-                    result.refused += 1
+                await _title_row(row, cfg, llm, stored.get(key), result, gated=gated)
             except customer.HOLDS:
                 # A held call is no failure: the thread is titled once the org is back
                 # on and the policy is read.

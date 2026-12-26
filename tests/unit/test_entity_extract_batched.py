@@ -35,6 +35,8 @@ def _row(
         "version": 1,
         "content_sha256": "",
         "redacted_at": None,
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 
@@ -81,7 +83,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", find)
     monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_heal_due", lambda: False)
     monkeypatch.setattr(ee, "_parse_fail_streaks", {})
     return state
@@ -335,5 +337,10 @@ async def test_a_held_batched_call_leaves_its_rows_with_no_call_of_their_own(
 
 def test_the_batched_answer_reads_each_value_as_the_single_call_does() -> None:
     reply = '```json\n{"1": ["Alice", "alice", "Kafka"], "2": [], "3": ["x", 3]}\n```'
-    assert ee._parse_batch(reply, 4) == [["alice", "kafka"], [], None, None]
+    assert ee._parse_batch(reply, 4) == [
+        ee.Named(["alice", "kafka"], {}),
+        ee.Named([], {}),
+        None,
+        None,
+    ]
     assert ee._parse_batch("no object here", 2) == [None, None]

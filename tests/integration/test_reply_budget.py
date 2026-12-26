@@ -24,7 +24,7 @@ import pytest
 
 from server.code.domain.units import reply_chars
 from server.operations.registry import ALL_OPERATIONS
-from tests.integration._eventually import overrides_adopted, wait_until
+from tests.integration._eventually import eventually, overrides_adopted, wait_until
 from tests.integration._resources import minted_identity, unique_org
 
 pytestmark = [pytest.mark.asyncio]
@@ -47,6 +47,7 @@ async def _seed_memories(http: httpx.AsyncClient, me: dict[str, str], n: int) ->
                 "memory_key": f"note-{i:02d}",
                 "memory_type": "preference",
                 "value": f"budget ledger entry {i}: " + _WORDS * 12,
+                "wait_for_verdict": True,
             },
         )
         assert response.status_code == 200, response.text
@@ -146,6 +147,11 @@ async def test_an_http_read_is_cut_to_the_calls_budget_and_a_refusal_names_the_l
         assert retried.status_code == 200, retried.text
         assert _compact(retried.json()) <= least
 
+        # `snippet_chars` cuts document hits only, and this answer holds memories alone.
+        unified = await http.post("/v1/search.query", json=_search(me, reply_chars=50))
+        assert unified.status_code == 422, unified.text
+        assert unified.json()["detail"]["narrow"] == ["top_k", "sections", "bodies", "fields"]
+
 
 async def test_a_cut_http_search_carries_no_reader_block_of_a_hit_it_left_out(
     control_plane_url: str, mint_test_token: Callable[..., str]
@@ -209,6 +215,72 @@ async def test_an_offloaded_text_read_under_a_budget_reads_on_from_where_it_was_
             assert body["cut"]["next"]["op"] == "context.fetch"
             args = body["cut"]["next"]["arguments"]
         assert read == content and pages > 1
+
+
+def _table_refs(answer: dict[str, Any]) -> list[str]:
+    """The refs of a `format: "table"` answer's hits, in order."""
+    if "rows" not in answer:
+        return [hit["ref"] for hit in answer["results"]]
+    at = answer["columns"].index("ref")
+    return [row[at] for row in answer["rows"]]
+
+
+async def test_a_table_cut_by_its_budget_fits_as_sent_and_its_page_serves_the_rest(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """A `format: "table"` reply is fitted as it is sent: fails when the cut table is
+    larger than `reply_chars`, or its `cut.next` page, itself a table, does not serve the
+    hits the cut left out, once each and in order."""
+    me = minted_identity(mint_test_token, "reply-budget-table")
+    ident = {"org": me["org"], "namespace": me["namespace"]}
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {me['token']}"}, timeout=60
+    ) as http:
+        for i in range(12):
+            # Each document holds the query's words fewer times than the one before, so a
+            # lexical search ranks them in the order written.
+            content = f"Budget ledger {i:02d}. " + "budget ledger " * (12 - i) + _WORDS * 4
+            written = await http.post(
+                "/v1/knowledge.upsert",
+                json={**ident, "source_uri": f"doc://ledgers/{i:02d}", "content": content},
+            )
+            assert written.status_code == 200, written.text
+        search = {
+            **ident,
+            "query": "budget ledger",
+            "search_mode": "lexical",
+            "namespace_scope": "this",
+            "top_k": 12,
+            "format": "table",
+        }
+
+        async def whole() -> dict[str, Any] | None:
+            response = await http.post("/v1/knowledge.search", json=search)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            return body if len(body.get("rows") or []) == 12 else None
+
+        full = await eventually(whole, max_wait=30, description="12 hits are searchable")
+        refs = _table_refs(full)
+        budget = _compact(full) * 2 // 3
+        response = await http.post("/v1/knowledge.search", json={**search, "reply_chars": budget})
+        assert response.status_code == 200, response.text
+        cut = response.json()
+        assert _compact(cut) <= budget and "results" not in cut
+        assert cut["truncated"] is True and cut["cut"]["reason"] == "reply_budget"
+        kept = _table_refs(cut)
+        assert 0 < len(kept) < len(refs) and kept == refs[: len(kept)]
+        arguments = {**cut["cut"]["next"]["arguments"], "reply_chars": 200_000}
+        assert arguments["format"] == "table"
+
+        async def page() -> dict[str, Any] | None:
+            response = await http.post("/v1/knowledge.search", json=arguments)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            return None if body.get("abstain_code") == "page_expired" else body
+
+        rest = await eventually(page, max_wait=30, description="the parked page")
+        assert "cut" not in rest and _table_refs(rest) == refs[len(kept) :]
 
 
 async def test_over_mcp_the_connection_and_the_ceiling_bound_every_reply(
@@ -383,8 +455,11 @@ async def test_a_changed_ceiling_bounds_the_next_mcp_reply_and_leaves_http_uncut
     async with httpx.AsyncClient(
         base_url=control_plane_url, headers={"Authorization": f"Bearer {me['token']}"}, timeout=60
     ) as http:
-        await _seed_memories(http, me, 36)
-        arguments = {"query": "budget ledger entry harbor lantern", "top_k": 36}
+        # A hit costs about 1,500 characters of the reply: 20 are well over the 20,000 set
+        # below, and each can grow by half before they reach the default ceiling.
+        hits = 20
+        await _seed_memories(http, me, hits)
+        arguments = {"query": "budget ledger entry harbor lantern", "top_k": hits}
         whole = (await _mcp(http, "loom_search", arguments, "?toolset=core"))["result"]
         assert reply_chars(whole["structuredContent"]) > 20_000
         assert "cut" not in whole["structuredContent"]
@@ -397,7 +472,7 @@ async def test_a_changed_ceiling_bounds_the_next_mcp_reply_and_leaves_http_uncut
                 cut = result["structuredContent"]["cut"]
                 assert (cut["reason"], cut["dropped"] > 0) == ("transport_ceiling", True)
             # The ceiling bounds MCP alone: an HTTP call without `reply_chars` is uncut.
-            full = await http.post("/v1/memory.search", json=_search(me, top_k=36))
+            full = await http.post("/v1/memory.search", json=_search(me, top_k=hits))
             assert full.status_code == 200, full.text
             assert _compact(full.json()) > 20_000 and "cut" not in full.json()
 

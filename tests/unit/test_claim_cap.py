@@ -27,6 +27,8 @@ from server.settings import settings
 pytestmark = pytest.mark.claim_cap
 
 ORG = "acme"
+# A grant with no expiry and no reason.
+_UNENDED = {"expires_at": None, "reason": ""}
 
 
 class _CH:
@@ -63,9 +65,9 @@ class _CH:
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        if "groupArray((namespace, rank))" in sql:  # the cap's grant read
+        if "groupArray((namespace, rank, classes))" in sql:  # the cap's grant read
             self.grant_reads += 1
-            grants = [(ns, grant_rank(self._live(ns))) for ns in self.grants]
+            grants = [(ns, grant_rank(self._live(ns)), []) for ns in self.grants]
             return {"grants": grants, "spellings": self.spellings or [(params or {})["sub"]]}
         # The exact-subject grant read, which misses a grant held under another case.
         self.exact_reads += 1
@@ -157,6 +159,8 @@ def test_a_grant_change_in_this_process_applies_at_once(ch: _CH) -> None:
         "subject": "alice",
         "role": "writer",
         "revoked_at": datetime(2026, 1, 1),
+        "expires_at": None,
+        "reason": "",
     }
     asyncio.run(grants_repo.insert_row(revoked))
     assert not _admits(_flat("team"), "team")
@@ -164,7 +168,7 @@ def test_a_grant_change_in_this_process_applies_at_once(ch: _CH) -> None:
 
 def test_a_first_grant_written_here_caps_a_claim_at_once(ch: _CH) -> None:
     assert _admits(_flat("team"), "team", Role.WRITER)
-    viewer = {"org": ORG, "namespace": "team", "subject": "alice", "role": "viewer"}
+    viewer = {"org": ORG, "namespace": "team", "subject": "alice", "role": "viewer", **_UNENDED}
     asyncio.run(grants_repo.insert_row({**viewer, "status": "active", "revoked_at": None}))
     assert not _admits(_flat("team"), "team", Role.WRITER)
 
@@ -193,7 +197,10 @@ def test_the_grant_read_folds_every_spelling_of_the_subject(
     monkeypatch.setattr(ch, "query_one", _recording)
     asyncio.run(grant_cache.grant_map(ORG, "Alice@X.io"))
     ((sql, params),) = seen
-    assert "loom.namespaces" in sql and "LIMIT" not in sql, "every spelling, none cut off"
+    assert "loom.namespaces" in sql, "every spelling of the registry"
+    assert sql.count("LIMIT") == 1 and "LIMIT {aliases:UInt32}" in sql, (
+        "every account spelling, none cut off; only the verified aliases read is bounded"
+    )
     assert "released_aliases" in sql, (
         "released accounts tie too (tests/integration/test_grant_cache_spellings.py)"
     )
@@ -379,7 +386,7 @@ def test_a_stale_exact_grant_read_does_not_loosen_the_cap(
     read = ch.query_one
 
     async def _stale(sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        if "groupArray((namespace, rank))" in sql:
+        if "groupArray((namespace, rank, classes))" in sql:
             return await read(sql, params)
         return {"role": "writer"}  # a replica that has not seen the revoke
 
@@ -420,7 +427,7 @@ def test_a_grant_write_whose_reply_is_lost_still_drops_the_cache(ch: _CH) -> Non
         raise TimeoutError("reply lost")
 
     ch.insert = _landed_then_lost  # type: ignore[method-assign]
-    revoke = {"org": ORG, "namespace": "team", "subject": "alice", "role": "writer"}
+    revoke = {"org": ORG, "namespace": "team", "subject": "alice", "role": "writer", **_UNENDED}
     with pytest.raises(TimeoutError):
         asyncio.run(grants_repo.insert_row(revoke))
     assert not _admits(_flat("team"), "team")
@@ -469,6 +476,107 @@ def test_another_process_s_grant_write_is_seen_at_the_next_poll(ch: _CH) -> None
     assert not _admits(_flat("team"), "team", Role.WRITER)
 
 
+def test_a_stored_read_sees_another_process_s_write_before_the_poll(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read in a `stored_reads` block serves this process's entry, reads one
+    key more than once in the block or in a block inside it, keeps what it read, or stands
+    a cached entry in for a failed read: a check that decides a change under its claim
+    must see a grant another process committed before this one polls."""
+    _watching(ch)
+    ch.grants["team"] = ("writer", "active", False)
+    asyncio.run(grant_cache.grant_map(ORG, "alice"))
+    tree_reads: list[str] = []
+
+    async def load_tree(org: str) -> str:
+        tree_reads.append(org)
+        return f"tree {len(tree_reads)}"
+
+    assert asyncio.run(grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree)) == "tree 1"
+    ch.grants["team"] = ("writer", "active", True)  # revoked by another process
+    reads = ch.grant_reads
+
+    async def stored() -> list[Any]:
+        with grant_cache.stored_reads():
+            read = [
+                (await grant_cache.grant_map(ORG, "alice")).rank("team"),
+                (await grant_cache.grant_map(ORG, "Alice")).rank("team"),
+                await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree),
+            ]
+            # A block inside the first serves what the first read.
+            with grant_cache.stored_reads():
+                read.append(await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree))
+            return read
+
+    assert asyncio.run(stored()) == [0, 0, "tree 2", "tree 2"]
+    assert (ch.grant_reads, tree_reads) == (reads + 1, [ORG, ORG])
+    # Nothing it read was kept: this process serves its entries until it polls.
+    assert asyncio.run(grant_cache.grant_map(ORG, "alice")).rank("team") == grant_rank("writer")
+    assert asyncio.run(grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree)) == "tree 1"
+
+    async def _down(*_a: Any, **_k: Any) -> dict[str, Any] | None:
+        raise RuntimeError("replica away")
+
+    monkeypatch.setattr(ch, "query_one", _down)
+    with pytest.raises(BackendUnavailableError), grant_cache.stored_reads():
+        asyncio.run(grant_cache.grant_map(ORG, "alice"))
+
+
+def test_concurrent_stored_reads_of_one_key_share_one_read(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when readers of one key in a `stored_reads` block each send the read, when a
+    cancelled reader fails the others, or when a failed read answers the next reader."""
+    _watching(ch)
+    ch.grants["team"] = ("writer", "active", False)
+    answer = ch.query_one
+
+    async def slow(*a: Any, **k: Any) -> dict[str, Any] | None:
+        await asyncio.sleep(0)  # the other readers start while the read is out
+        return await answer(*a, **k)
+
+    monkeypatch.setattr(ch, "query_one", slow)
+    reads = ch.grant_reads
+
+    async def gathered() -> list[int]:
+        with grant_cache.stored_reads():
+            maps = await asyncio.gather(*(grant_cache.grant_map(ORG, "alice") for _ in range(16)))
+            return [m.rank("team") for m in maps]
+
+    assert asyncio.run(gathered()) == [grant_rank("writer")] * 16
+    assert ch.grant_reads == reads + 1
+
+    async def one_cancelled() -> int:
+        with grant_cache.stored_reads():
+            first = asyncio.ensure_future(grant_cache.grant_map(ORG, "alice"))
+            second = asyncio.ensure_future(grant_cache.grant_map(ORG, "alice"))
+            await asyncio.sleep(0)  # both readers await the one read
+            first.cancel()
+            return (await second).rank("team")
+
+    assert asyncio.run(one_cancelled()) == grant_rank("writer")
+    tries: list[str] = []
+
+    async def flaky(org: str) -> str:
+        tries.append(org)
+        await asyncio.sleep(0)
+        if len(tries) == 1:
+            raise RuntimeError("replica away")
+        return "tree"
+
+    async def after_a_failure() -> tuple[list[Any], str]:
+        with grant_cache.stored_reads():
+            failed = await asyncio.gather(
+                *(grant_cache.org_value(grant_cache.COLLECTIONS, ORG, flaky) for _ in range(3)),
+                return_exceptions=True,
+            )
+            return failed, await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, flaky)
+
+    failed, tree = asyncio.run(after_a_failure())
+    assert [type(e) for e in failed] == [RuntimeError] * 3
+    assert (tree, tries) == ("tree", [ORG, ORG])
+
+
 def test_another_org_s_grant_write_keeps_this_org_s_entries(ch: _CH) -> None:
     other_writes = _watching(ch)
     asyncio.run(grant_cache.grant_map(ORG, "alice"))
@@ -485,7 +593,7 @@ def test_a_grant_change_here_moves_the_watermark_for_every_other_process(ch: _CH
 
 
 def test_a_grant_write_returns_after_its_watermark_row_is_written(ch: _CH) -> None:
-    row = {"org": ORG, "namespace": "team", "subject": "alice", "role": "writer"}
+    row = {"org": ORG, "namespace": "team", "subject": "alice", "role": "writer", **_UNENDED}
     asyncio.run(grants_repo.insert_row({**row, "revoked_at": None}))
     assert [org for org, _ in ch.acl_versions] == [ORG]
 

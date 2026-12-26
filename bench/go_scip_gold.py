@@ -165,10 +165,11 @@ def derive(files: dict[str, bytes]) -> dict[str, Any]:
 def gold_key(qn: str) -> str | None:
     """A gold qualified name as a comparison key, None outside the repository:
     the converter spells names like the fast tier
-    (`<dotted dir>.<clause>::Type::Method`); a scope with a `/` or without a
-    `.` is a library's (`strconv`, `github.com/x/y`)."""
+    (`<dotted dir>.<clause>::Type::Method`, `/.<clause>::…` at the top level);
+    another scope with a `/`, or one without a `.`, is a library's (`strconv`,
+    `github.com/x/y`)."""
     scope, sep, _tail = qn.partition("::")
-    if not sep or "/" in scope or "." not in scope:
+    if not sep or "/" in scope.removeprefix("/.") or "." not in scope:
         return None
     return fast_key(qn)
 

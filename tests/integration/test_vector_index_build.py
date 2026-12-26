@@ -13,14 +13,15 @@ graph, live copies of one vector that fail a sound
 index, a stamp written for an index that was not checked, a recall check that goes on
 with another sample than the one it began with or counts what an earlier one found, an
 exact scan that names a key twice, a partition left after the method is turned off,
-a ready index whose graphs no replica is recorded to hold, and a statement ClickHouse
-refuses. A build fills a staging table, waits there for the
-mutation that builds its graphs and moves the parts in once their recall holds, so the
-turns poll while ClickHouse runs it.
+a rebuild under the recall floor that stops the graph it was to replace serving or
+leaves no audit row, a build that changes another namespace's index parts, a ready
+index whose graphs no replica is recorded to hold, and a statement ClickHouse refuses.
+A build fills a staging table, waits there for the mutation that builds its graphs and
+moves the parts in once their recall holds, so the turns poll while ClickHouse runs it.
 
 The method row is written through the state module, to the store that holds the
-state (Postgres's under the Postgres authority), and the chunks into `loom.chunks`: no
-op sets the method. Each test drives its own namespace's turns, so no other namespace
+state (Postgres's under the Postgres authority), and the chunks into `loom.chunks` with
+their copy rows: no op sets the method. Each test drives its own namespace's turns, so no other namespace
 of the ClickHouse is read or dropped.
 """
 
@@ -46,8 +47,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_index as repo
-from server.settings import settings
-from tests.integration import _in_process, _vector_index
+from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.oldest_clickhouse
@@ -55,9 +55,14 @@ pytestmark = pytest.mark.oldest_clickhouse
 MODEL = "idx-build-model"
 CHUNKS_PER_DOC = 10
 # The times of a ready row: a build that took a free slot at once was never queued, and
-# one that served the scan meanwhile vouched for no graph. Whether it waited for the
-# staging table's merges (`parts_at`) is ClickHouse's.
-READY_TIMES = frozenset(vi.BUILD_TIMES) - {vi.QUEUED_AT, vi.GRAPH_VERIFIED_AT, vi.PARTS_AT}
+# one that served the scan meanwhile vouched for no graph and turned no search from one.
+# Whether it waited for the staging table's merges (`parts_at`) is ClickHouse's.
+READY_TIMES = frozenset(vi.BUILD_TIMES) - {
+    vi.QUEUED_AT,
+    vi.PARTS_AT,
+    vi.GRAPH_VERIFIED_AT,
+    vi.GRAPH_UNSERVED_AT,
+}
 
 # `docs` documents of ten chunks each, at version 1, their vectors pseudo-random and
 # distinct. No index row goes in with them: what a write that had not yet read the
@@ -83,7 +88,20 @@ _LIVE_CHUNKS = (
     f"AND doc_superseded_at IS NULL AND NOT {_RETIRED} ORDER BY {_KEY}"
 )
 _INDEX_ROWS = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_SCOPE} ORDER BY {_KEY}"
+_INDEX_PARTS = (
+    "SELECT name, modification_time, rows, secondary_indices_uncompressed_bytes > 0 AS graph "
+    "FROM system.parts WHERE database = currentDatabase() AND table = 'chunk_vectors' "
+    "AND active AND partition_id IN {ids:Array(String)} ORDER BY name"
+)
+_AUDITED = (
+    "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND event_type = {event:String}"
+)
 _STAGED_ROWS = f"SELECT {_KEY} FROM loom.chunk_vectors_staging WHERE {_SCOPE} ORDER BY {_KEY}"
+# The vector the index stores for the first chunk of a document's first version.
+_STORED_VECTOR = (
+    "SELECT CAST(embedding AS Array(Float32)) AS v FROM loom.chunk_vectors WHERE "
+    f"{_SCOPE} AND source_uri = {{uri:String}} AND chunk_idx = 0 AND doc_version = 1 LIMIT 1"
+)
 # Index rows whose vector is not the vector of the chunk with the same key.
 _OTHER_VECTORS = (
     "SELECT count() AS n FROM loom.chunk_vectors AS v INNER JOIN loom.chunks AS c "
@@ -128,6 +146,13 @@ _INSERT_COPIES = (
 )
 
 
+async def _write_chunks(sql: str, params: dict[str, Any]) -> None:
+    """The chunk rows a statement writes, then their copy rows, which every read of a
+    chunk's vector and the index fill take it from."""
+    await get_client().execute(sql, params)
+    await _copy_vectors.copy_written(params["org"], params["ns"])
+
+
 @pytest.fixture(autouse=True)
 async def _stores_connected():
     async with _in_process.stores():
@@ -147,8 +172,8 @@ def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _Namespace:
-    def __init__(self, label: str) -> None:
-        self.org, self.ns = unique_org(label), "docs"
+    def __init__(self, label: str, *, org: str = "", ns: str = "docs") -> None:
+        self.org, self.ns = org or unique_org(label), ns
         self.params: dict[str, Any] = {"org": self.org, "ns": self.ns, "model": MODEL}
 
     async def set_method(self, value: str) -> None:
@@ -157,7 +182,7 @@ class _Namespace:
     async def add_documents(self, label: str, docs: int) -> None:
         width = await index_state.declared_width(DOCUMENT_INDEX)
         assert width, "the index table declares no vector index"
-        await get_client().execute(
+        await _write_chunks(
             _INSERT_CHUNKS, {**self.params, "label": label, "dim": width, "docs": docs}
         )
 
@@ -171,10 +196,9 @@ class _Namespace:
         """One turn of the namespace, as a pass gives it, under the memory budget of
         this ClickHouse. `other_graphs` is the loaded bytes of the graphs the pass read
         for another namespace's ready index."""
-        below_age_ms, below_live = await instances.read_below(
-            get_client(), DOCUMENT_INDEX.migration
+        below_age_ms, below_live, staging_live = await instances.read_below_both(
+            get_client(), DOCUMENT_INDEX.migration, DOCUMENT_INDEX.staging_migration
         )
-        _, staging_live = await instances.read_below(get_client(), DOCUMENT_INDEX.staging_migration)
         graphs = {("loom.chunk_vectors", self.org, "another"): other_graphs} if other_graphs else {}
         env = engine.Pass(
             plane=build.DOCUMENTS,
@@ -241,7 +265,7 @@ class _Namespace:
             "dim": await index_state.declared_width(DOCUMENT_INDEX),
         }
         params.update(first=first, versions=versions, shift=shift)
-        await get_client().execute(_INSERT_HOT_CHUNKS, params)
+        await _write_chunks(_INSERT_HOT_CHUNKS, params)
         await get_client().execute(
             _INSERT_HOT_INDEX_ROWS, params, settings=repo.INDEX_INSERT_SETTINGS
         )
@@ -263,6 +287,25 @@ class _Namespace:
             actor="test",
         )
 
+    async def index_parts(self) -> list[tuple[Any, ...]]:
+        """The index table's active parts of the namespace: each one's name, last change,
+        rows and whether it holds its graph."""
+        ids = await repo.partition_ids(self.org, self.ns, model=MODEL)
+        rows = await get_client().query_all(_INDEX_PARTS, {"ids": ids})
+        return [tuple(r.values()) for r in rows]
+
+    async def readable(self) -> bool:
+        """Whether a search of the model may read the namespace's graph now."""
+        below_age_ms, _ = await instances.read_below(get_client(), DOCUMENT_INDEX.migration)
+        width = await index_state.declared_width(DOCUMENT_INDEX)
+        state = await self.state()
+        return state.refusal(model=MODEL, width=width, below_age_ms=below_age_ms) == ""
+
+    async def audited(self, event: str) -> list[dict[str, Any]]:
+        """The subjects of the org's audit rows of `event`."""
+        rows = await get_client().query_all(_AUDITED, {"org": self.org, "event": event})
+        return [json.loads(r["subject"]) for r in rows]
+
     async def stamp(self) -> Any:
         """The version of the namespace's `build` row."""
         rows = await _vector_index.state_rows(self.org)
@@ -280,7 +323,7 @@ async def test_a_namespace_of_a_few_thousand_chunks_reaches_ready() -> None:
     await chunks_repo.retire_versions(
         ns.org, ns.ns, _uris("a", range(3)), embedding_models=[MODEL], when=datetime.now(UTC)
     )
-    await get_client().execute(
+    await _write_chunks(
         _INSERT_CHUNKS.replace("{model:String}", "'another-model'"),
         {
             **ns.params,
@@ -408,11 +451,15 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     assert counts["dead"] == 400 and counts["dead"] < docs.DEAD_ROWS_SHARE * counts["n"]
     # The candidates of a retired copy are retired copies, all of them: a recall check
     # of this index would find none of its nearest keys.
-    count, width = vi.CANDIDATE_COUNT, settings.vector_hnsw_ef_search
-    crowd = await get_client().query_all(
-        repo.CANDIDATES_OF_STORED,
-        repo._stored_params(ns.org, ns.ns, MODEL, (HOT, 0, 1), count),
-        settings=repo._search_settings(count, width, vi.VERIFY_READ_SECONDS),
+    (stored,) = await get_client().query_all(_STORED_VECTOR, {**ns.params, "uri": HOT})
+    crowd = await repo.candidates(
+        ns.org,
+        [ns.ns],
+        model=MODEL,
+        vector=stored["v"],
+        count=vi.CANDIDATE_COUNT,
+        candidate_list=engine.candidate_list(),
+        seconds=vi.VERIFY_READ_SECONDS,
     )
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
 
@@ -485,6 +532,65 @@ async def test_a_build_held_for_the_budget_is_ready_once_its_graph_fits() -> Non
     assert await ns.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
 
 
+async def test_a_rebuild_below_the_recall_floor_keeps_the_graph_it_was_to_replace_serving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A floor no graph reaches: the rebuild of a worn index fails its recall check in the
+    staging table. The graph it was to replace keeps serving, vouched for, with its rows
+    in the index table; the audit log records the failure with the recall and what
+    serves, and the staging rows are dropped."""
+    ns = _Namespace("idx-floor")
+    await ns.add_documents("a", 300)
+    await ns.set_method(vi.HNSW)
+    await ns.until_ready()
+    # A third of the index dead: the audit builds it again, and the graph serves meanwhile.
+    await chunks_repo.delete_versions(ns.org, ns.ns, _uris("a", range(100, 200)))
+    await ns.two_hours_later()
+    indexed = await ns.rows(_INDEX_ROWS)
+    monkeypatch.setattr(vi, "RECALL_FLOOR", 1.01)
+
+    failed = await ns.until(lambda state: state.build == vi.FAILED)
+
+    d = failed.detail
+    assert (d["reason"], d[vi.SERVING]) == (vi.RECALL_CHECK_FAILED, vi.HNSW)
+    assert 0 < d["checked_recall"] <= 1 and failed.serving_graph() is not None
+    assert await ns.turn() == vi.FAILED  # vouches for the graph that still serves
+    assert await ns.readable()
+    assert await ns.rows(_INDEX_ROWS) == indexed
+    assert await ns.rows(_STAGED_ROWS) == []
+    assert await ns.audited(engine.BUILD_FAILED_EVENT) == [
+        {
+            "index": DOCUMENT_INDEX.index_name,
+            "method": vi.HNSW,
+            "reason": vi.RECALL_CHECK_FAILED,
+            "recall": d["checked_recall"],
+            "serving": vi.HNSW,
+        }
+    ]
+
+
+async def test_a_build_leaves_the_graph_of_another_namespace_untouched() -> None:
+    """One namespace's graph serves while another of the org is built: the serving
+    namespace keeps the same index parts, with their graphs, and neither leaves a staging
+    row once ready."""
+    serving = _Namespace("idx-beside")
+    await serving.add_documents("a", 30)
+    await serving.set_method(vi.HNSW)
+    await serving.until_ready()
+    parts = await serving.index_parts()
+    assert parts and all(graph for *_, graph in parts), parts
+    ns = _Namespace("idx-beside", org=serving.org, ns="other")
+    await ns.add_documents("b", 30)
+    await ns.set_method(vi.HNSW)
+
+    await ns.until_ready()
+
+    assert await ns.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
+    assert await serving.index_parts() == parts
+    assert await serving.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
+    assert await ns.rows(_STAGED_ROWS) == [] and await serving.rows(_STAGED_ROWS) == []
+
+
 async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_check() -> None:
     """Sixty live chunks hold one vector: each is at distance zero from the others, so
     which ten are a chunk's nearest is a tie. The candidates and the exact scan break
@@ -492,7 +598,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
     ns = _Namespace("idx-copies")
     await ns.add_documents("a", 20)
     width = await index_state.declared_width(DOCUMENT_INDEX)
-    await get_client().execute(_INSERT_COPIES, {**ns.params, "dim": width, "n": 60})
+    await _write_chunks(_INSERT_COPIES, {**ns.params, "dim": width, "n": 60})
     await ns.set_method(vi.HNSW)
 
     state = await ns.until_ready()
@@ -509,7 +615,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
         ns.ns,
         **asked,
         count=vi.CANDIDATE_COUNT,
-        candidate_list=settings.vector_hnsw_ef_search,
+        candidate_list=engine.candidate_list(),
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )
@@ -528,7 +634,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
     ns = _Namespace("idx-many-copies")
     await ns.add_documents("a", 20)
     width = await index_state.declared_width(DOCUMENT_INDEX)
-    await get_client().execute(_INSERT_COPIES, {**ns.params, "dim": width, "n": copies})
+    await _write_chunks(_INSERT_COPIES, {**ns.params, "dim": width, "n": copies})
     await ns.set_method(vi.HNSW)
 
     state = await ns.until_ready()
@@ -547,7 +653,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
         ns.ns,
         **asked,
         count=vi.CANDIDATE_COUNT,
-        candidate_list=settings.vector_hnsw_ef_search,
+        candidate_list=engine.candidate_list(),
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )
@@ -636,7 +742,7 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     assert state.detail["checked_recall"] == 1.0
     assert searched == drawn
 
-    await get_client().execute(_INSERT_SECOND_ROWS, {**ns.params, "uri": "doc://a/00000"})
+    await _write_chunks(_INSERT_SECOND_ROWS, {**ns.params, "uri": "doc://a/00000"})
     await ns.stage()
     own = sampled[0]
     asked = {**ns.params, "dim": width, "of_uri": own[0], "of_idx": own[1], "of_v": own[2]}

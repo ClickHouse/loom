@@ -1,6 +1,6 @@
-// The settings a namespace and a collection both take, as their General and Governance
-// tabs show them, and the one save both subjects go through: `namespace.register` for a
-// namespace, `collection.settings_set` for a collection.
+// The settings a namespace and a collection both take, as their General, Answers and
+// Governance tabs show them, and the one save both subjects go through:
+// `namespace.register` for a namespace, `collection.settings_set` for a collection.
 // `tests/unit/test_collection_settings_census.py` holds this list to the server's fields.
 import {
   getNamespace,
@@ -10,18 +10,21 @@ import {
   type OptOutEntry,
   type SharedSettingsFields,
 } from "../../api";
-import { ApiError } from "../../lib/errors";
+import { settingsSaved } from "../../lib/answerSet";
+import { ANSWER_SET_LIMIT, overLimit } from "../../lib/answerSetWords";
+import { ApiError, errorRequestId } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
+import { commaEntries } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
 import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { preferredEntries } from "../../lib/sourceArchive";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
-/** How a row is set: a date or a list of names edited in place and sent by the tab's
- *  Save, a list of people changed through its own dry run and confirm, or the label
- *  settings, whose own panel saves them. */
-export type ControlKind = "date" | "namespaces" | "emails" | "labels";
+/** How a row is set: a date, a list of names typed or a checklist of the namespaces the
+ *  caller reads, a list of words, an allow-or-deny or an on-or-off choice, each edited in
+ *  place and sent by the tab's Save, a list of people changed through its own dry run and
+ *  confirm, or the label settings, whose own panel saves them. */
+export type ControlKind = "date" | "namespaces" | "checklist" | "words" | "emails" | "allow_deny" | "on_off" | "labels";
 
 export interface SettingField {
   /** The field the subject's read-back (`namespace.get`) carries. */
@@ -31,9 +34,12 @@ export interface SettingField {
   governance: boolean;
   label: string;
   control: ControlKind;
+  /** Only an admin changes it: the owner completing a namespace's registration sees it
+   *  locked. */
+  adminOnly?: true;
 }
 
-/** The rows of the General and Governance tabs, in the order they show. */
+/** The rows of the General, Answers and Governance tabs, in the order they show. */
 export const SETTING_FIELDS: readonly SettingField[] = [
   {
     name: "archived_on",
@@ -50,11 +56,42 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     control: "namespaces",
   },
   {
+    name: "facet_person_grouping",
+    tab: "general",
+    governance: true,
+    label: "Person grouping",
+    control: "allow_deny",
+  },
+  {
+    name: "assistant_default_namespaces",
+    tab: "answers",
+    governance: false,
+    label: "Default answer set",
+    control: "checklist",
+  },
+  {
     name: "attribution_opt_out",
     tab: "governance",
     governance: true,
     label: "Attribution opt-out",
     control: "emails",
+  },
+  {
+    name: "label_person_writes",
+    tab: "governance",
+    governance: true,
+    label: "Label people's writes",
+    control: "on_off",
+    adminOnly: true,
+  },
+  {
+    name: "decision_categories",
+    tab: "governance",
+    // A category sorts what is mined; it widens or narrows no one's reads.
+    governance: false,
+    label: "Decision categories",
+    control: "words",
+    adminOnly: true,
   },
   {
     name: "label_settings",
@@ -71,7 +108,7 @@ export type SettingValues = Omit<SharedSettingsFields, "dry_run" | "preview_sha2
 
 const SENT_AS: Readonly<Record<string, readonly (keyof SettingValues)[]>> = {
   attribution_opt_out: ["attribution_opt_out_add", "attribution_opt_out_remove"],
-  label_settings: ["default_label", "working_for", "declassify_role", "label_person_writes", "declassify_review"],
+  label_settings: ["default_label", "working_for", "declassify_role", "declassify_review"],
 };
 
 // The words a not-applied line names a field by where its row's label names several.
@@ -79,7 +116,6 @@ const SENT_WORDS: Readonly<Partial<Record<keyof SettingValues, string>>> = {
   default_label: "Default label",
   working_for: "Working for",
   declassify_role: "Declassify role",
-  label_person_writes: "Label people's writes",
   declassify_review: "Declassify review",
 };
 
@@ -111,7 +147,8 @@ export interface Preview {
  * `collection.settings_set`. `dryRun` asks for the preview; `previewSha256` confirms the
  * dry run that answered it. Answers the dry run's preview, null for a change it applied. A
  * field the server named in `ignored_args` throws a NotAppliedError in the row's words, a
- * failure for a governance row.
+ * failure for a governance row. A write the server answered tells `onSettingsSaved`'s
+ * listeners, which read the subject again.
  */
 export async function saveFields(
   subject: SettingsSubject,
@@ -137,9 +174,11 @@ export async function saveFields(
     const info = await getNamespace(subject);
     if (!info) throw new Error(`Namespace ${subject.namespace} was not found.`);
     const registered = await reregisterNamespace(subject, info, body);
+    if (!opts.dryRun) settingsSaved(subject.org, subject.namespace);
     answer = requireApplied("namespace.register", registered, Object.keys(body), applied);
   } else {
     const set = await setCollectionSettings(subject.org, subject.address, body);
+    if (!opts.dryRun) settingsSaved(subject.org, subject.address);
     answer = requireApplied("collection.settings_set", set, Object.keys(body), applied);
   }
   return previewCounts(answer);
@@ -171,18 +210,21 @@ export const PREVIEW_WORDS: Readonly<Record<string, string>> = {
 
 export const countWords = (key: string): string => PREVIEW_WORDS[key] ?? key.replaceAll("_", " ");
 
+/** Whether `e` is the 409 `PRECONDITION_FAILED` that refuses a confirm for `reason`. */
+const confirmRefused = (e: unknown, reason: string): boolean =>
+  e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED" && e.detail["reason"] === reason;
+
 /** A confirm refused because the subject changed since its dry run: the counts are stale. */
-export function previewChanged(e: unknown): boolean {
-  return (
-    e instanceof ApiError &&
-    e.status === 409 &&
-    e.code === "PRECONDITION_FAILED" &&
-    e.detail["reason"] === "preview_changed"
-  );
-}
+export const previewChanged = (e: unknown): boolean => confirmRefused(e, "preview_changed");
+
+/** A confirm refused because the server holds no dry run of the caller's with its hash: one
+ *  past its expiry, or recorded before the key it is kept under changed. */
+export const previewExpired = (e: unknown): boolean => confirmRefused(e, "preview_required");
 
 export const previewChangedLine = (subject: SettingsSubject): string =>
   `The ${subject.kind} changed since the dry run. Run it again.`;
+
+export const PREVIEW_EXPIRED_LINE = "The dry run expired. Run it again.";
 
 /** A save the server stored whose subject could not be read again: the rows still show
  *  the settings read before it. */
@@ -191,27 +233,57 @@ export const rereadFailedLine = (e: unknown): string =>
 
 export const COLLECTION_SETTINGS_ABSENT = "This server does not serve collection settings yet.";
 
-/** A refused save in words: an older server without `collection.settings_set` says so. */
+/** A refused save in words: an older server without `collection.settings_set` says so, and
+ *  a default answer set over the server's limit names it, before the request id. */
 export function refusalWords(e: unknown, subject: SettingsSubject): string {
-  return subject.kind === "collection" && isOpAbsent(e) ? COLLECTION_SETTINGS_ABSENT : errorLine(e);
+  if (subject.kind === "collection" && isOpAbsent(e)) return COLLECTION_SETTINGS_ABSENT;
+  const limit = overLimit(e);
+  if (limit === null) return errorLine(e);
+  const line = ANSWER_SET_LIMIT(limit, subject.kind);
+  const rid = errorRequestId(e);
+  return rid ? `${line} Request id ${rid}.` : line;
 }
 
-/** A text row's stored value as its control holds it: a date, or names separated by commas. */
+/** Why a row whose setting the server answered as unread cannot be set. */
+export const UNREAD = "Loom couldn't read this setting. Open the settings again to retry.";
+
+/** Whether the server answered a row's setting as unread: an on-or-off choice is stored as
+ *  true or false, so a null means its settings could not be read. */
+export function valueUnread(field: SettingField, info: NamespaceInfo | null): boolean {
+  return field.control === "on_off" && !!info && field.name in info && info[field.name] === null;
+}
+
+/** A draft row's stored value as its control holds it: a date, names or words separated by
+ *  commas (a checklist's draft too), or the choice, which reads as allow unless the server
+ *  stored deny, and as on or off as stored, off from a server that does not serve it and
+ *  neither when it was unread. */
 export function storedText(field: SettingField, info: NamespaceInfo | null): string {
   const value: unknown = info?.[field.name];
+  if (field.control === "allow_deny") return value === "deny" ? "deny" : "allow";
+  if (field.control === "on_off") return value === true ? "on" : value === null ? "" : "off";
   if (field.control === "date") return typeof value === "string" ? value : "";
   return Array.isArray(value) ? value.join(", ") : "";
 }
 
-/** What a text row's control sends for `text`: an emptied date clears it, and a list is
- *  its names as typed, each once. */
+/** A list of words as the server stores it: each comma-separated entry in lower case with
+ *  its runs of spaces collapsed, each once. */
+export const wordEntries = (typed: string): string[] => commaEntries(typed.toLowerCase().replace(/\s+/g, " "));
+
+/** What a draft row's control sends for `text`: an emptied date clears it, a list of names
+ *  is its names as typed, each once, a list of words its words (`wordEntries`), an emptied
+ *  list clearing it, and a choice is sent as picked, on and off as true and false. */
 export function sentValue(field: SettingField, text: string): SettingValues {
-  return { [field.name]: field.control === "date" ? text || null : preferredEntries(text) } as SettingValues;
+  if (field.control === "allow_deny") return { [field.name]: text } as SettingValues;
+  if (field.control === "on_off") return { [field.name]: text === "on" } as SettingValues;
+  const value =
+    field.control === "date" ? text || null : field.control === "words" ? wordEntries(text) : commaEntries(text);
+  return { [field.name]: value } as SettingValues;
 }
 
-/** Whether a row's control holds a value a tab's Save sends: a date or a list of names.
- *  The other rows change through their own dry run and confirm. */
-export const isTextRow = (field: SettingField): boolean => field.control === "date" || field.control === "namespaces";
+/** Whether a row's control holds a draft a tab's Save sends: a date, a list of names typed
+ *  or checked, or a choice. The other rows save through their own control: the opt-out
+ *  list after its dry run, the label settings from their panel. */
+export const isDraftRow = (field: SettingField): boolean => field.control !== "emails" && field.control !== "labels";
 
 /** Whether `list` still holds every entry of `before`, a repeated one as often: a removal
  *  that took no one off leaves it so, whatever was added since. An entry is its hint and
@@ -234,3 +306,16 @@ export const MAX_OPT_OUT_CHANGES = 50;
 /** The most namespaces a replacement list names, as the server takes them
  *  (`PREFERRED_MAX`, which `tests/unit/test_collection_settings_census.py` holds this to). */
 export const MAX_PREFERRED_NAMESPACES = 8;
+
+/** The most decision categories a list holds, and the categories decisions take while it
+ *  holds none, as the server has them (`CATEGORIES_MAX` and `DEFAULT_CATEGORIES`, which
+ *  `tests/unit/test_collection_settings_census.py` holds these to). */
+export const MAX_DECISION_CATEGORIES = 24;
+export const DEFAULT_DECISION_CATEGORIES: readonly string[] = [
+  "product",
+  "engineering",
+  "operations",
+  "commercial",
+  "people",
+  "policy",
+];

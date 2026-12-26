@@ -12,10 +12,12 @@ from server.code.domain.event_coverage import EventCoverage
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName, _Identity
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
+from server.operations.reply_shape import ReplyResume
 
 
-class MemoryConsolidateInput(_Identity, AudienceInput):
+class MemoryConsolidateInput(_Identity, PerItemInput, AudienceInput):
     """Periodic consolidation pass — merges fragmented memories about the same
     subject that slip past hash-dedup and extraction-time dedup.
 
@@ -64,6 +66,10 @@ class ConsolidateMember(BaseModel):
     value: str
     # True when the text is longer than `value` shows.
     value_truncated: bool = False
+    # `imported` when the memory was copied from outside Loom (one that names no class
+    # counts as copied; no `external` row is a candidate), so a reader treats `value` as
+    # data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryConsolidateResult(BaseModel):
@@ -72,6 +78,11 @@ class MemoryConsolidateResult(BaseModel):
     # and a merged row sits there.
     canonical_key: str
     canonical_value: Annotated[str, CONTENT]
+    # `imported` when a merged memory was copied from outside Loom (one that names no
+    # class counts as copied; no `external` row is merged), so a reader treats
+    # `canonical_value` as data and the summary is stored with that class; '' when every
+    # one was written in Loom.
+    source_class: str = ""
     merged_keys: list[str]
     cluster_size: int
     # Under `dry_run`, the 64 hex digits `memory.consolidate_apply` takes to write this
@@ -85,9 +96,13 @@ class MemoryConsolidateOutput(AudienceEcho):
     # One entry per cluster merged (or that would be, under `dry_run`).
     consolidated: list[MemoryConsolidateResult] = Field(default_factory=list)
     # Eligible rows read: live, unpinned, unlocked, embedded, older than
-    # `min_age_seconds`, and neither labelled `high` nor reading as `high`
-    # (never sent to the merge model).
+    # `min_age_seconds`, neither labelled `high` nor reading as `high` (never sent to
+    # the merge model), and none of `skipped_protected`.
     examined: int = 0
+    # Rows left out of the read: a person verified them, and the namespace's
+    # `memory_protection` lets only a person's own call merge one away. 0 when they could
+    # not be counted, which `degraded` names as `protected_uncounted`.
+    skipped_protected: int = 0
     # Clusters of two or more rows found.
     clusters_found: int = 0
     # Clusters not merged: the merge LLM call failed or returned an unparseable or
@@ -144,7 +159,10 @@ class ConsolidateApplyCluster(BaseModel):
     )
     canonical_value: str = Field(
         min_length=1,
-        description="The previewed `canonical_value`, unchanged: an edited text is skipped.",
+        description=(
+            "The previewed `canonical_value`, unchanged, or as a fenced reply served it: "
+            "an edited text is skipped."
+        ),
     )
     # 1000 is the most rows a preview reads (`MemoryConsolidateInput.limit`).
     members: list[ConsolidateApplyMember] = Field(
@@ -160,7 +178,9 @@ class MemoryConsolidateApplyInput(_Identity):
 
     Each is written as previewed. `agent` and `user_id` are the preview's."""
 
-    clusters: list[ConsolidateApplyCluster] = Field(
+    # Each cluster's `canonical_value` is written as the merged memory's value, whose
+    # tier can carry over from its members, so the ledger row keeps only their length.
+    clusters: Annotated[list[ConsolidateApplyCluster], LEDGER_WITHHELD] = Field(
         min_length=1,
         max_length=50,
         description="The previewed clusters to merge, at most 50 a call.",
@@ -187,6 +207,11 @@ class ConsolidateApplyResult(BaseModel):
 class MemoryConsolidateApplyOutput(BaseModel):
     # One entry for each cluster sent, in the order sent.
     clusters: list[ConsolidateApplyResult] = Field(default_factory=list)
+    # Members left as they are: a person verified them, and the namespace's
+    # `memory_protection` lets only a person's own call merge one away. A cluster that
+    # still has such a member to retire is skipped as `changed`. Those of a cluster that
+    # could not be counted are left out, and `degraded` names `protected_uncounted`.
+    skipped_protected: int = 0
 
 
 # ============================================================
@@ -194,11 +219,15 @@ class MemoryConsolidateApplyOutput(BaseModel):
 # ============================================================
 
 
-class ConsolidationsListInput(_Identity, ReplyChars):
-    """Namespace-scoped consolidation-run history. agent + user_id are
-    optional — runs aggregate across them when omitted."""
+class ConsolidationsListInput(_Identity, ReplyResume):
+    """A namespace's consolidation runs, newest first.
 
-    agent: str = "-"
+    Of every agent and every user, unless `agent` or `user_id` keeps the list to the runs
+    a call made under them (`memory.consolidate` or `memory.consolidate_apply`)."""
+
+    # Only the runs of this agent; `*` (the default) or `-` lists every agent's.
+    agent: str = "*"
+    # Only the runs for this user; `-` (the default) or `*` lists every user's.
     user_id: IdentityName = "-"
     # At most this many runs returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
@@ -224,7 +253,7 @@ class ConsolidationRunRow(BaseModel):
 
 
 class ConsolidationsListOutput(BaseModel):
-    # The namespace's consolidation runs, newest first, one per cluster examined.
+    # The runs asked for, newest first, one per cluster examined.
     rows: list[ConsolidationRunRow]
 
 
@@ -233,7 +262,7 @@ class ConsolidationsListOutput(BaseModel):
 # ============================================================
 
 
-class MemoryAgentsListInput(_Identity, ReplyChars):
+class MemoryAgentsListInput(_Identity, ReplyResume):
     """Distinct agent names that have ever written into (org, namespace).
     agent + user_id are forced sentinels — we aggregate ACROSS them to discover
     which agents exist."""
@@ -247,7 +276,7 @@ class MemoryAgentsListOutput(BaseModel):
     agents: list[str]
 
 
-class MemoryHealthInput(_Identity, ReplyChars, AudienceInput):
+class MemoryHealthInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Knowledge-base health for (org, namespace): how much of what is stored
     is ever recalled, what is silent, what earns its keep. agent + user_id are
     sentinels — the report aggregates across them."""
@@ -277,7 +306,7 @@ class MemoryHealthTopRow(BaseModel):
     memory_type: str
     recall_count: int
     used_count: int
-    # relied on in runs that ended badly
+    # used in runs that ended badly
     harm_count: int = 0
     last_recalled_at: datetime | None = None
 
@@ -439,9 +468,9 @@ class MemoryHealthOutput(AudienceEcho):
     footprint: MemoryHealthFootprint = Field(default_factory=MemoryHealthFootprint)
     # Live conflicted rows in the caller's read scope, restatements of a replaced value
     # included: the count the session primer's conflicts line reads, and `total` beside the
-    # Review queue's `open_conflicts`, cached per read scope for
-    # `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
-    # count could not be read, or from a server that does not report it.
+    # Review queue's `open_conflicts`, cached per read scope, credential and principal set
+    # for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the count could not be read, or
+    # from a server that does not report it.
     conflicted: int | None = None
     # Where the coding agents saved, over the sessions closed in the last
     # `silent_after_days` days (from 00:00 UTC): null with no counted session, with
@@ -470,8 +499,8 @@ class MemoryReindexInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
-    # The previous call's next_cursor, to go on below the last memory it embedded or left
-    # out; omit to start at the newest memory.
+    # The previous call's next_cursor, to go on past the last row it read; omit to start at
+    # the newest memory.
     cursor: str | None = None
 
 
@@ -481,9 +510,12 @@ class MemoryReindexOutput(BaseModel):
     # Rows read but left as they were: the embedding model does not take their text (too
     # long by Loom's count, or refused by the provider with a 400, 403, 413 or 422).
     left_out: int = 0
-    # Pass as cursor to go on; null once the namespace was read to its oldest memory.
+    # Pass as cursor to go on, also after a short or empty page; null once the walk read
+    # the namespace's oldest memory and its last search document holding an escape.
     next_cursor: str | None = None
-    # Always 0: rows with a vector of the current model are not read unless `force`.
+    # Rows read for an excerpt that looks escaped but is the one this build cuts (a
+    # backslash the writer put in a procedure's text), left as they were. A memory with a
+    # vector of the current model is otherwise not read unless `force`.
     skipped_already_current: int
     # The embedding model the rows were re-embedded under (the current one).
     target_model: str
@@ -498,9 +530,9 @@ class MemoryReindexOutput(BaseModel):
 # A row is set status='duplicate' + duplicate_of=<peer> by
 # conflicts.check_on_commit when it's a same-fact/different-words match of a
 # LIVE peer: it stays in recall but defers to that canonical. If the canonical
-# later disappears (duplicate_of never set, or it's now tombstoned / superseded
-# / not a live active head), the row is an ORPHAN duplicate — stuck 'duplicate'
-# forever with nothing live to defer to. conflicts.resolve only handles
+# later disappears (duplicate_of never set, or it's now tombstoned / superseded),
+# the row is an ORPHAN duplicate — stuck 'duplicate' forever with nothing live to
+# defer to. conflicts.resolve only handles
 # 'conflicted' and knowledge.dedup_resolve is the knowledge plane; both reject
 # an empty canonical, so nothing re-activates these. This op does: it re-emits
 # each orphan with status='active' (a standalone memory, not a duplicate of
@@ -512,15 +544,17 @@ class MemoryResolveOrphanDuplicatesInput(BaseModel):
     """Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 
     An orphan is a live active-head row with status='duplicate' whose
-    duplicate_of is empty OR points at a memory that is no longer a live active
-    head in this namespace. `dry_run=True` returns the candidates without
-    writing anything.
+    duplicate_of is empty OR points at a memory that is deleted, superseded or was
+    never stored in this namespace, OR leads back to the row itself. A canonical that
+    is itself a duplicate is no reason: it names another row in turn.
+    `dry_run=True` returns the candidates without writing anything.
     """
 
     org: str
     namespace: str
-    # Max orphan rows to re-activate per call. Caller pages by re-running (the
-    # op is idempotent — re-activated rows drop out of the scan).
+    # Max orphan rows to re-activate per call; a ring longer than this is taken whole.
+    # Caller pages by re-running (the op is idempotent — re-activated rows drop out of
+    # the scan).
     limit: int = Field(default=500, ge=1, le=5000)
     # True lists the orphan candidates without re-activating them.
     dry_run: bool = False

@@ -25,7 +25,7 @@ Mark a session's pending observations ready for extraction into memories (queues
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `enqueued` | `int` | How many observations were marked `crystallize:ready` for the extraction worker; 0 when the session had none pending. |
+| `enqueued` | `int` | How many observations were marked `crystallize:ready` for the extraction worker; 0 when the session had none pending, and under LOOM_LLM_PROVIDER=none, which marks none and leaves them for a crystallize once an LLM is in force. |
 | `session_id` | `str` | The session or conversation the row belongs to; `'-'` for none. |
 
 ## `observe.record`
@@ -36,7 +36,7 @@ Record one tool observation (input, output, files, error) into the episodic plan
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -53,12 +53,15 @@ Record one tool observation (input, output, files, error) into the episodic plan
 | `action_type` | `str` | `''` | The client's own action class (file_read, command_run, …), added as an `action:<type>` tag. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Client context (project, repo, event); only the call's `duration_ms`, `tool_use_id`, `agent_id` and `agent_type` are stored, in the row's value. |
 | `observed_at` | `str` | `''` | The moment the tool ran, so a capture posted later is dated when it happened. |
+| `demote_after_capture` | `bool` | `False` | Lower the observation's confidence once after the run expiry interval from receipt, even without a run. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `memory_key` | `str` | Key of the episodic row, `obs:<session_id>:<hash prefix>`; a re-fired hook for the same call gets the same key. |
-| `memory_id` | `str` | Always empty: the row's id is assigned by the table and not read back. |
+| `memory_id` | `str` |  |
+| `capture_demote_days` | `int \| None` | Days from receipt to a single confidence reduction. |
 | `kind` | `str` | file_edit / command_run / error / web_fetch / file_read / tool_use. |
 | `tags` | `list[str]` | The tags stored on the row (at most 32). |
 | `file_paths` | `list[str]` | File paths stored on the row: the ones sent plus those found in the input and narrative; empty for a self-referential call. |

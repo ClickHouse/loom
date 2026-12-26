@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.errors import OverloadedError
 from server.knowledge.app import source_gate, source_rules
 from server.knowledge.app import source_governance as gov
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import kinds
 from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import Decided, Removal
@@ -29,9 +31,13 @@ from server.knowledge.domain.source_controls import (
     epoch_after,
 )
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
+from server.knowledge.store import documents
 from server.knowledge.store import source_governance as gov_store
+from server.memory.domain import lineage
+from server.settings import settings
 from server.workers import pass_context
 from tests.unit.source_governance_fake import NOW, ORG, GovWorld, rewritten, sid
+from tests.unit.test_privacy_remove_heads import _head_read, _unread_heads
 
 NS = "legal"
 
@@ -133,6 +139,29 @@ def test_controls_written_between_two_batches_stop_the_leg_before_the_second(
     assert "retention_after" not in w.detail(src)  # the next visit reads the new controls
 
 
+def test_an_assigned_sources_copies_past_retention_are_removed_and_a_mirrored_one_is_left(
+    w: GovWorld,
+) -> None:
+    """Fails when the pass skips a source assigned to a worker whose copies live in the
+    namespace, or visits a mirrored one, whose copies live in the mirror."""
+    worker = {"kind": "mcp", "credential_mode": "worker", "worker_subject": "sa:fleet:scout"}
+    tickets = KnowledgeSource(org=ORG, namespace=NS, name="tickets", source_id=sid(2), **worker)
+    mirrored = KnowledgeSource(
+        org=ORG, namespace=NS, name="wiki", source_id=sid(3), access="mirrored", **worker
+    )
+    w.sources += [tickets, mirrored]
+    w.held.setdefault(NS, HeldSet({}, {}))
+    w.retention(tickets, 30)
+    w.retention(mirrored, 30)
+    w.doc(tickets, "mcp://tickets/old", 40, item_type="other_document")
+    w.doc(tickets, "mcp://tickets/new", 2, item_type="other_document")
+    w.doc(mirrored, "mcp://wiki/old", 40, item_type="other_document")
+    tally, _ = _pass(w)
+    assert [call["uris"] for call in w.removals] == [["mcp://tickets/old"]]
+    assert w.live(tickets) == ["mcp://tickets/new"] and w.live(mirrored) == ["mcp://wiki/old"]
+    assert tally.sources == 1
+
+
 def test_a_source_with_no_retention_and_no_due_change_reads_its_controls_once(
     w: GovWorld,
 ) -> None:
@@ -162,6 +191,29 @@ def test_only_documents_their_heads_still_say_are_due_are_removed(w: GovWorld) -
     _pass(w)
     assert w.removed() == ["zoom://d-due"]
     assert [call["uris"] for call in w.removals] == [["zoom://d-due"]]
+
+
+IMPORTED = {"source_import_job": "ai_" + "a" * 24}  # a copy an archive import wrote
+
+
+def _chat_copies(w: GovWorld, days_old: float) -> tuple[KnowledgeSource, str, str]:
+    """A chat source's imported thread and live channel-day, both `days_old`."""
+    src = w.source("eng-slack", kind="slack")
+    imported = w.doc(src, "slack://T1/C1/1700000000.000100", days_old, item_type="slack_thread")
+    imported.metadata = dict(IMPORTED)
+    w.doc(src, "slack://T1/C1/day/2023-11-14", days_old, item_type="slack_channel_day")
+    return src, imported.uri, "slack://T1/C1/day/2023-11-14"
+
+
+def test_the_retention_sweep_removes_imported_documents(w: GovWorld) -> None:
+    """Fails when the sweep passes over a copy an archive import wrote
+    (docs/architecture/document-sources.md, "Archive import"): it is removed past
+    retention as a live copy is, with cause `retention`."""
+    src, imported, live = _chat_copies(w, 40)
+    w.retention(src, 30)
+    _pass(w)
+    assert sorted(w.removed()) == sorted([imported, live])
+    assert {c["cause"] for c in w.removals} == {"retention"}
 
 
 def test_a_drive_head_now_out_of_scope_is_not_removed(w: GovWorld) -> None:
@@ -358,6 +410,19 @@ def test_the_rows_of_removed_sources_are_settled_and_emptied(w: GovWorld) -> Non
     assert w.states[(ORG, "erased", "gone-d")][1]["unsettled"] == ["pc_9"]
 
 
+def test_the_cancelled_change_of_a_source_switched_to_a_mirror_is_settled(w: GovWorld) -> None:
+    """Fails when the change id a switch to a mirror cancelled keeps its candidates open:
+    the source is active, but takes retention no more, so its row is an orphan's."""
+    worker = {"kind": "mcp", "credential_mode": "worker", "worker_subject": "sa:fleet:scout"}
+    mirrored = KnowledgeSource(
+        org=ORG, namespace=NS, name="wiki", source_id=sid(3), access="mirrored", **worker
+    )
+    w.sources.append(mirrored)
+    w.states[(ORG, NS, "wiki")] = (sid(3), {"v": 1, "unsettled": ["pc_7"]})
+    _pass(w)
+    assert w.cancelled == ["pc_7"] and w.states[(ORG, NS, "wiki")][1]["unsettled"] == []
+
+
 def test_a_source_added_again_settles_the_old_ids_before_its_first_row(w: GovWorld) -> None:
     src = w.source("board-calls", n=2)
     w.states[(ORG, NS, "board-calls")] = (sid(1), {"v": 1, "unsettled": ["pc_old"], "more": True})
@@ -495,6 +560,9 @@ class _Budget:
     def exhausted(self) -> bool:
         return len(self.w.turn_leases) - self.base >= self.n
 
+    def phase(self, share_left: float) -> _Budget:
+        return self  # the removed sources' links step, which reads no link row here
+
 
 def test_a_pass_out_of_budget_is_behind_and_the_next_starts_where_it_stopped(
     w: GovWorld, monkeypatch: pytest.MonkeyPatch
@@ -621,6 +689,22 @@ def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     assert {c["decided"] for c in w.removals} == {Decided("rule")}
     detail = w.detail(src)
     assert detail["swept_rules"] == [rule_id] and detail["rule_removed"] == {rule_id: 2}
+
+
+def test_a_later_rule_removes_imported_copies(w: GovWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a rule's sweep passes over a copy an archive import wrote: it goes
+    with cause `rule`, as a live copy does."""
+
+    async def no_maps(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}  # a chat copy is judged on its map: none here, the address decides
+
+    monkeypatch.setattr(source_rules.discussion_turns, "turn_maps_many", no_maps)
+    src, imported, live = _chat_copies(w, 3)
+    rule_id = w.rule(src, "document", {"address": imported})
+    _rule_change(w, src, "pc_1", rule_id)
+    _pass(w)
+    assert w.live(src) == [live]
+    assert {(c["cause"], c["rule_id"]) for c in w.removals} == {("rule", rule_id)}
 
 
 @pytest.mark.parametrize(
@@ -955,6 +1039,82 @@ def test_a_copy_a_later_turn_wrote_at_a_noted_address_is_kept(w: GovWorld) -> No
     assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
 
 
+def _two_stale_notes(w: GovWorld) -> tuple[KnowledgeSource, dict[str, str]]:
+    """A source with a swept rule and two noted addresses: one holds its copy, the other
+    holds no row."""
+    src = _drive_docs(w, "Roadmap", "Old title")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    w.row(src, swept_rules=[rule_id])
+    stale = {"https://drive/1": rule_id, "https://gone": rule_id}
+    w.sync[(ORG, NS, src.name)] = {"rule_stale": dict(stale)}
+    return src, stale
+
+
+def _no_head_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ClickHouse authority, where a head read fails the test."""
+
+    async def document_heads(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a head read under the ClickHouse authority")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(documents, "document_heads", document_heads)
+
+
+# The three arms are the forms of an address whose entry leaves with no removal: no row,
+# a deleted row, and a live row without the tag of the source. Fails when the step drops
+# the entry of one before it asks about the head of that address with the version of the
+# row it read, or removes the other copy first.
+@pytest.mark.parametrize(
+    ("row", "version"),
+    [(None, 0), (("deleted", True), 1), (("tags", ("source:elsewhere",)), 1)],
+    ids=["no row", "a deleted row", "a live row without the tag of the source"],
+)
+def test_the_stale_copy_step_is_refused_before_it_drops_an_entry_whose_address_has_a_head_above_the_row_it_read(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch, row: tuple[str, Any] | None, version: int
+) -> None:
+    src, stale = _two_stale_notes(w)
+    if row is not None:
+        setattr(w.doc(src, "https://gone", 3, item_type="other_document"), *row)
+    read = _head_read(monkeypatch, "https://gone", (ORG, NS))
+    _, ctx = _pass(w)
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadMoved")]
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == stale and w.removed() == []
+    assert read.reads == [{"https://gone": version}]
+
+
+# Fails when a head read that fails is taken as no head: the entries stay as they were.
+def test_the_stale_copy_step_drops_no_entry_when_its_head_read_fails(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, stale = _two_stale_notes(w)
+    _unread_heads(monkeypatch)
+    _, ctx = _pass(w)
+    assert [f[:2] for f in ctx.failures] == [("source governance", "Unread")]
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == stale and w.removed() == []
+
+
+# Fails when the step asks about an address it hands to the removal, which asks itself.
+def test_a_stale_copy_step_that_drops_no_entry_without_a_removal_asks_about_no_head(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, _ = _two_stale_notes(w)
+    del w.sync[(ORG, NS, src.name)]["rule_stale"]["https://gone"]
+    read = _head_read(monkeypatch, "https://drive/1", (ORG, NS))
+    _pass(w)
+    assert w.removed() == ["https://drive/1"] and read.reads == []
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
+
+
+def test_under_the_clickhouse_authority_the_stale_copy_step_sends_no_head_read(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, _ = _two_stale_notes(w)
+    _no_head_read(monkeypatch)
+    _, ctx = _pass(w)
+    assert ctx.failures == [] and w.removed() == ["https://drive/1"]
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
+
+
 def test_unreadable_rules_block_the_source_and_delete_nothing(w: GovWorld) -> None:
     src = _drive_docs(w, "Salary review")
     w.rule(src, "title_contains", {"text": "salary"})
@@ -1072,6 +1232,43 @@ def test_a_held_store_deletion_is_deferred(w: GovWorld) -> None:
     assert w.store_states(f"follow_store:{src.source_id}") == {"zoom://a": "deferred"}
 
 
+# Fails when a listing that lost a large share of a following source's transcripts at
+# once has them removed, or the hold is not counted on the source's row.
+def test_follow_candidates_over_the_absent_share_are_held_and_counted(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.10)
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.docs_of(src, 30, 90)
+    follow = f"follow_store:{src.source_id}"
+    for i in range(4):  # more than a tenth of 30
+        w.store_candidate(src, f"zoom://board-calls/{i:05}", follow)
+    _pass(w)
+    assert w.removed() == [] and set(w.store_states(follow).values()) == {"candidate"}
+    assert w.detail(src)["counts"]["store_deleted_held"] == 4
+    # Three of 30 is within the share: removed, and the count goes back to 0.
+    w.store = [r for r in w.store if r.source_uri != "zoom://board-calls/00003"]
+    w.now += timedelta(minutes=15)  # a recheck
+    _pass(w)
+    assert sorted(w.removed()) == [f"zoom://board-calls/{i:05}" for i in range(3)]
+    assert w.detail(src)["counts"]["store_deleted_held"] == 0
+
+
+def test_a_source_under_the_guards_floor_removes_every_follow_candidate(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.10)
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.docs_of(src, 10, 90)
+    for i in range(5):
+        w.store_candidate(src, f"zoom://board-calls/{i:05}", f"follow_store:{src.source_id}")
+    _pass(w)
+    assert len(w.removed()) == 5
+    assert w.detail(src)["counts"]["store_deleted_held"] == 0
+
+
 def test_a_copy_written_again_or_no_longer_the_sources_is_cancelled(w: GovWorld) -> None:
     src = w.source("board-calls")
     w.retention(src, 0, follow_store=True)
@@ -1089,6 +1286,69 @@ def test_a_copy_written_again_or_no_longer_the_sources_is_cancelled(w: GovWorld)
         "zoom://gone": "removed",  # the record closes; the head was deleted already
     }
     assert not w.docs["zoom://again"].deleted and not w.docs["zoom://moved"].deleted
+
+
+def _written_again_beside_one_gone(w: GovWorld) -> tuple[KnowledgeSource, str]:
+    """A following source with two candidates: one whose address holds a copy written
+    again, which the step cancels, and one whose head is deleted, which it removes."""
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    follow = f"follow_store:{src.source_id}"
+    w.doc(src, "zoom://again", 90)
+    w.store_candidate(src, "zoom://again", follow, doc_id="d-older")
+    w.doc(src, "zoom://gone", 90).deleted = True
+    w.store_candidate(src, "zoom://gone", follow)
+    return src, follow
+
+
+# Fails when the step cancels a candidate before it asks about the head of its address,
+# or sends the removal of its batch first, or the pass writes its state update.
+def test_the_store_step_is_refused_before_it_cancels_a_candidate_whose_address_has_a_head_above_the_row_it_read(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, follow = _written_again_beside_one_gone(w)
+    read = _head_read(monkeypatch, "zoom://again", (ORG, NS))
+    before = dict(w.detail(src))
+    _, ctx = _pass(w)
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadMoved")]
+    assert w.store_states(follow) == {"zoom://again": "candidate", "zoom://gone": "candidate"}
+    assert w.removed() == [] and w.detail(src) == before
+    assert read.reads == [{"zoom://again": 1}]
+
+
+# Fails when a head read that fails is taken as no head: the candidates stay as they were.
+def test_the_store_step_cancels_no_candidate_when_its_head_read_fails(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, follow = _written_again_beside_one_gone(w)
+    _unread_heads(monkeypatch)
+    _, ctx = _pass(w)
+    assert [f[:2] for f in ctx.failures] == [("source governance", "Unread")]
+    assert w.store_states(follow) == {"zoom://again": "candidate", "zoom://gone": "candidate"}
+    assert w.removed() == []
+
+
+# Fails when the step asks about an address it hands to the removal, which asks itself.
+def test_a_store_batch_that_cancels_no_candidate_asks_about_no_head(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.doc(src, "zoom://a", 90)
+    w.store_candidate(src, "zoom://a", f"follow_store:{src.source_id}")
+    read = _head_read(monkeypatch, "zoom://a", (ORG, NS))
+    _pass(w)
+    assert w.removed() == ["zoom://a"] and read.reads == []
+
+
+def test_under_the_clickhouse_authority_the_store_step_sends_no_head_read(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, follow = _written_again_beside_one_gone(w)
+    _no_head_read(monkeypatch)
+    _, ctx = _pass(w)
+    assert ctx.failures == []
+    assert w.store_states(follow) == {"zoom://again": "cancelled", "zoom://gone": "removed"}
 
 
 def test_turning_following_off_between_batches_stops_the_leg(
@@ -1150,3 +1410,44 @@ def test_an_applied_store_check_change_waits_for_its_leg_until_it_is_old(
     _store_check_applied(w, src, changed_ago=timedelta(days=8, hours=12))
     _pass(w)
     assert w.cancelled == ["sc_1"] and w.detail(src)["unsettled"] == []
+
+
+# ---- the item time ----
+
+_CREATED, _MODIFIED = "2026-11-04T10:00:00+00:00", "2026-11-04T11:15:00+00:00"
+
+
+def test_the_kinds_dated_by_creation_are_the_ones_the_kinds_declare() -> None:
+    """Fails when a kind's default date moves in one list and not the other: search would
+    date its copies by creation while retention dates them by modification."""
+    assert lineage.CREATED_DATE_KINDS == kinds.created_date_kinds()
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"source_kind": "recording", "source_created_at": _CREATED}, _CREATED),
+        ({"source_kind": "recording"}, _MODIFIED),
+        ({"source_kind": "recording", "source_created_at": "not a date"}, _MODIFIED),
+        ({"source_kind": "recording", "source_created_at": "2100-01-01T00:00:00+00:00"}, _MODIFIED),
+        ({"source_kind": "gdrive", "source_created_at": _CREATED}, _MODIFIED),
+        ({"source_created_at": _CREATED}, _MODIFIED),
+        ({"source_kind": ["recording"], "source_created_at": _CREATED}, _MODIFIED),
+        ({"source_kind": {"recording": 1}, "source_created_at": _CREATED}, _MODIFIED),
+    ],
+    ids=[
+        "recording",
+        "recording-no-creation",
+        "unreadable",
+        "out-of-range",
+        "gdrive",
+        "no-kind",
+        "kind-a-list",
+        "kind-an-object",
+    ],
+)
+def test_a_recording_copy_dates_by_its_creation_and_every_other_by_its_modification(
+    metadata: dict[str, Any], expected: str
+) -> None:
+    item = lineage.item_time_of(metadata | {"source_modified_at": _MODIFIED})
+    assert item == datetime.fromisoformat(expected)

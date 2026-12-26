@@ -34,7 +34,7 @@ from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.core.past_time import Instants, bound_time, record_bound_ns
-from server.core.secrets_at_rest import open_sealed, seal
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
 from server.memory.api.models_kinds import kind_state
@@ -46,6 +46,7 @@ from server.memory.domain import memory_stage, trust
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
+from server.memory.domain.provenance import fenced_class
 from server.memory.store.past_time import HeadFilters, KeyId, ScopeQuery
 from server.memory.store.rows import MemoryRow
 
@@ -98,7 +99,7 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
 def _sealed(key: KeyId) -> str:
     """The position after `key`, the last key a page covers, as a cursor carries it:
     sealed, so a position is one this deployment issued and a cursor names no key."""
-    return seal(_POSITION, json.dumps(key))
+    return seal_handle(_POSITION, json.dumps(key))
 
 
 def _position(extra: str) -> KeyId:
@@ -134,11 +135,13 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             "count_only": input.count_only,
             "known_version": input.known_version is not None,
             "include_tombstoned": input.include_tombstoned,
+            "deleted_only": input.deleted_only,
             "contains": input.contains,
             # Today's instruction-file refs, and a marker search, which the dashboard runs on
             # today's list only.
             "instruction_state": input.instruction_state,
             "marker": input.marker,
+            "private_to": input.private_to,
             # The scope filter, which the dashboard's Status select sends on today's list.
             "applies": input.applies,
         },
@@ -188,7 +191,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
         "session_id": row.session_id or "",
         "status": row.status or "active",
         "actor": row.actor,
-        "source_class": row.source_class,
+        "source_class": fenced_class(row.source_class),
         "valid_to": row.valid_to,
         "sensitivity": answer.sensitivity,
         "value_truncated": True,

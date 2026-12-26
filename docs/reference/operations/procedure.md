@@ -42,7 +42,7 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -60,6 +60,7 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 | `strike_limit` | `int \| None` | `None` | Consecutive failed runs that quarantine the procedure; None = LOOM_PROCEDURE_STRIKE_LIMIT (3), 0 = never. |
 | `gate_cost_tolerance` | `float` | `0.25` | Cost tie-break on an accepted revision: revert when its successful runs cost more than this fraction above the accepted graph's, over every revision number it served under (first of duration, steps, tokens both reported); both sides need… |
 | `gate_cost_min_samples` | `int \| None` | `None` | Costed successful runs each side needs for the cost check; `None` = `gate_min_runs`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -85,6 +86,7 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 | `strikes` | `int` | Consecutive failed runs at the end of the trace log, and whether the procedure is struck out. |
 | `quarantined` | `bool` | True when the procedure is struck out (see `strike_limit`). |
 | `retention` | `dict[str, float]` | Success retention over the trace log: pairs of consecutive runs whose first succeeded, how many of their seconds did, and the rate. |
+| `source_class` | `str` | Provenance class of the memory row this call read the steps from: asserted \| extracted \| observed \| derived \| imported \| external, and `imported` for a row that stores none or one this build does not know. |
 
 ## `procedure.fork`
 
@@ -94,7 +96,7 @@ Copy a procedure from a namespace the caller can read into the request namespace
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | target (the request namespace; WRITER enforced by the op) |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -105,6 +107,7 @@ Copy a procedure from a namespace the caller can read into the request namespace
 | `memory_key` | `str` | required | Key of the procedure to copy in `from_namespace`. |
 | `new_name` | `str` | `''` | Rename on the way in (the memory key derives from the name). |
 | `reason` | `str` | `''` | Why the procedure was adopted; kept in `forked_from`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -114,6 +117,7 @@ Copy a procedure from a namespace the caller can read into the request namespace
 | `name` | `str` | Name of the new procedure (`new_name` or the source's). |
 | `steps` | `list[str]` | The copied steps. |
 | `forked_from` | `dict[str, Any]` | Lineage: source org, namespace, key, revision, digest, template flag, run stats, who forked it, why, and when. |
+| `source_class` | `str` | Provenance class of the source's memory row, which the name and steps were copied from: asserted \| extracted \| observed \| derived \| imported \| external, and `imported` for a row that stores none or one this build does not know. |
 
 ## `procedure.list`
 
@@ -123,8 +127,11 @@ Enumerate registered procedures in the namespace (optionally filtered by memory_
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -133,11 +140,12 @@ Enumerate registered procedures in the namespace (optionally filtered by memory_
 | `prefix` | `str` | `''` | Only procedures whose key starts with `procedure_` + this; "" lists all. |
 | `tags` | `list[str]` | *(computed)* | Only procedures carrying at least one of these tags; empty = no tag filter. |
 | `limit` | `int` | `50` | At most this many procedure rows are read (the server caps it at 500). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `procedures` | `list[_ProcedureSummary]` | The namespace's procedures (name, situation, tags, key, creation time). |
+| `procedures` | `list[_ProcedureSummary]` | The namespace's procedures (name, situation, tags, key, creation time, class). |
 
 ## `procedure.locate`
 
@@ -147,8 +155,11 @@ Where am I in this procedure, and what comes next?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -160,6 +171,7 @@ Where am I in this procedure, and what comes next?
 | `hops` | `int` | `2` | How far ahead to expose. 2 is enough for the next decision; more is more tokens. |
 | `include_notes` | `bool` | `True` | Attach recent failure notes from the ledger for transitions ahead. |
 | `max_notes` | `int` | `5` | At most this many failure notes; 0 attaches none. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -179,6 +191,7 @@ Where am I in this procedure, and what comes next?
 | `rendered` | `str` | Deterministic text of the above, ready to drop into a prompt. |
 | `run_stats` | `dict[str, int]` | The procedure's folded `{total, ok}`. |
 | `for_agent` | `dict[str, int]` | `{total, ok}` for the calling agent; empty for `*`, `-` or no runs. |
+| `source_class` | `str` | Provenance class of the procedure's memory row: asserted \| extracted \| observed \| derived \| imported \| external, and `imported` for a row that stores none or one this build does not know. |
 
 ## `procedure.match`
 
@@ -188,7 +201,7 @@ Find procedures whose `situation` field is semantically closest to the caller's 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -206,6 +219,8 @@ Find procedures whose `situation` field is semantically closest to the caller's 
 | `tool_boost` | `float` | `0.2` | Weight of `tool_overlap` in the fused `score`; 0 ignores `recent_tools`. |
 | `utility_weight` | `float \| None` | `None` | Weight on the ledger-derived utility term of the fused score: score = similarity + tool_boost*overlap + weight * ((ok+1)/(total+2) - 0.5). |
 | `goal` | `str \| None` | `None` | The objective the agent is pursuing, as distinct from the state it is in. |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the procedures a reply budget left out of it, each matched again from its row read by key under the caller's access now, with no search. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -251,7 +266,7 @@ Propose an edited topology for a procedure — you are the refiner.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -261,6 +276,7 @@ Propose an edited topology for a procedure — you are the refiner.
 | `graph` | `dict[str, Any]` | required | The proposed topology (full graph; nodes keep their ids where unchanged so their statistics carry over). |
 | `reason` | `str` | `''` | Why: what the failed runs showed and what this edit changes. |
 | `force` | `bool` | `False` | Propose a topology the gate already rejected anyway. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -272,5 +288,6 @@ Propose an edited topology for a procedure — you are the refiner.
 | `digest` | `str` | Hash of the proposed topology; the gate uses it to recognise a rejected one. |
 | `steps` | `list[str]` | The linear step list derived from the new graph. |
 | `outcome` | `Literal['opened', 'superseded', 'withdrawn']` | `opened` (a revision under test), `superseded` (it replaced one under test) or `withdrawn` (the accepted graph was proposed again: nothing is under test). |
+| `source_class` | `str` | Provenance class of the memory row this call read and wrote over: asserted \| extracted \| observed \| derived \| imported \| external, and `imported` for a row that stores none or one this build does not know. |
 
 <!-- prettier-ignore-end -->

@@ -143,6 +143,28 @@ describe("PlaceLegalHoldDialog", () => {
     ).toBeInTheDocument();
   });
 
+  // Fails when the dry run's warning that a target covers a rolling source is not shown
+  // before the hold is placed, or when a later change of the targets keeps it.
+  it("shows the warning that the hold covers a rolling source", async () => {
+    const warning =
+      "This hold covers rolling source 'weekly-planning'. Its copies stay past the terms bound, and a credential revocation's purge waits until the hold is released.";
+    vi.mocked(placeLegalHold).mockResolvedValueOnce({
+      hold: { ...DRAFT, conflicts: { past_retention: 0, revocation_purge: 2 } },
+      placed: false,
+      warnings: [warning],
+    });
+    const { user, dialog } = await fillIn();
+    await user.click(within(dialog).getByRole("button", { name: "Check coverage" }));
+    expect(await within(dialog).findByText(warning)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "2 of these documents wait for a credential revocation's purge. The hold keeps them until it is released; then they are deleted.",
+      ),
+    ).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Matter or reason"), " B");
+    expect(within(dialog).queryByText(warning)).toBeNull();
+  });
+
   it.each([
     [refusal(409, "PRECONDITION_FAILED", { reason: "holds_not_in_release" }), NOT_IN_RELEASE],
     [refusal(503, "OVERLOADED", { reason: "holds_not_ready", retry_after_s: 30 }), NOT_READY],
@@ -218,7 +240,13 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
   // repository whose documents live in the namespace is not offered as a target.
   it("offers a mirrored source and the namespace's repository documents", async () => {
     vi.mocked(listKnowledgeSources).mockResolvedValue({
-      sources: [source("drive", { access: "mirrored", kind: "gdrive" }), source("mirror", { access: "mirrored" })],
+      sources: [
+        source("drive", { access: "mirrored", kind: "gdrive" }),
+        source("chat", { access: "mirrored", kind: "slack" }),
+        source("tracker", { access: "mirrored", kind: "linear" }),
+        source("meetings", { access: "mirrored", kind: "recording" }),
+        source("mirror", { access: "mirrored" }),
+      ],
       enabled: true,
     });
     vi.mocked(listCodeRepos).mockResolvedValue([
@@ -244,6 +272,9 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
     const dialog = await screen.findByRole("dialog", { name: "New legal hold" });
     await user.type(within(dialog).getByLabelText("Matter or reason"), "Matter 2026-14");
     await user.click(await within(dialog).findByLabelText("drive (copies in the mirror)"));
+    expect(within(dialog).getByLabelText("chat (copies in the mirror)")).toBeEnabled();
+    expect(within(dialog).getByLabelText("tracker (copies in the mirror)")).toBeEnabled();
+    expect(within(dialog).getByLabelText("meetings (copies in the mirror)")).toBeEnabled();
     expect(within(dialog).getByLabelText("mirror (its copies live elsewhere)")).toBeDisabled();
     await user.click(await within(dialog).findByLabelText("git.example/acme/handbook (12 documents)"));
     expect(within(dialog).queryByText(/0123456789|3 documents/)).toBeNull();

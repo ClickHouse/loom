@@ -101,6 +101,15 @@ def test_validate_drops_stray_underscores_from_the_subject() -> None:
     )
 
 
+def test_validate_drops_a_subject_that_ends_in_a_newline() -> None:
+    # The trailing underscore goes after the strip, which leaves `package_manager\n`,
+    # and `$` alone matches before a final newline.
+    found, drops = uc.validate(
+        [_item(subject="package_manager\n_")], [ASSISTANT, USER], [], EXISTING
+    )
+    assert found == [] and drops == {"subject": 1}
+
+
 def test_validate_reads_the_first_items_and_listed_turns_reads_them_all() -> None:
     """`validate` reads at most `MAX_ITEMS` items; `listed_turns` names the turn of every
     item, whether it holds or not, and no turn for an index that is none."""

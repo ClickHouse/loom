@@ -26,6 +26,7 @@ import hmac
 import json
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from pydantic import TypeAdapter
@@ -42,6 +43,34 @@ ROW_NAME = "settings"
 # different value reads and writes the shared rows wrongly, so it is not ready.
 # The embedding space's whole identity: one label at one width can be two spaces.
 MUST_MATCH = embedding_space.FIELDS
+# The MUST_MATCH setting whose value names a host: the embedding endpoint's URL, with its
+# path. A drift line for a reader without a platform admin's token names the setting
+# alone. The provider, model, width and send_dimensions values name no host, and
+# `/v1/health` shows the model and width to anyone.
+_HOST_VALUED = frozenset({"embedding_base_url"})
+
+
+@dataclass(frozen=True)
+class Drift:
+    """One way a process differs from the published snapshot: a MUST_MATCH `setting`
+    with its own value and the deployment's, or, with no setting, a root-secret
+    `finding` in Loom's words (it names no value)."""
+
+    setting: str = ""
+    mine: Any = None
+    theirs: Any = None
+    finding: str = ""
+
+    def line(self, *, hosts: bool) -> str:
+        """The drift as one line; a value in _HOST_VALUED only with `hosts`."""
+        if not self.setting:
+            return self.finding
+        named = f"LOOM_{self.setting.upper()}"
+        if hosts or self.setting not in _HOST_VALUED:
+            named += f"={self.mine!r} differs from the deployment's {self.theirs!r}"
+        else:
+            named += " differs from the deployment's"
+        return f"{named}: the shared rows were made with the deployment's value"
 
 
 # The env's embedding settings once a dashboard configuration replaced the live
@@ -84,8 +113,7 @@ def _fingerprint(secret: str) -> str:
 
 
 def key_fingerprints(s: Settings) -> dict[str, Any]:
-    """The fingerprint of `s`'s root secret, which signs as kid `default` and
-    seals every stored credential and every other signing key."""
+    """The fingerprint of `s`'s root secret, which signs as kid `default`."""
     return {"root": _fingerprint(str(s.jwt_secret))}
 
 
@@ -101,9 +129,8 @@ def check_keys(s: Settings, published: dict[str, Any]) -> None:
     if theirs["root"] != key_fingerprints(s)["root"]:
         raise ValueError(
             "this process's LOOM_JWT_SECRET differs from the deployment's, so its "
-            "tokens, signing keys and stored credentials do not open on the other "
-            "replicas: give it the deployment's LOOM_JWT_SECRET, or publish this one "
-            "with `loom deployment publish`"
+            "tokens do not verify on the other replicas: give it the deployment's "
+            "LOOM_JWT_SECRET, or publish this one with `loom deployment publish`"
         )
 
 
@@ -137,13 +164,19 @@ def _coerce(name: str, value: Any) -> Any:
 
 
 def compare(s: Settings, published: dict[str, Any]) -> list[str]:
+    """`differences` as the operator reads them (`loom deployment publish`): every
+    value named. Empty when `s` agrees."""
+    return [d.line(hosts=True) for d in differences(s, published)]
+
+
+def differences(s: Settings, published: dict[str, Any]) -> list[Drift]:
     """How `s` differs from the published snapshot on what must match: the
     token keys and MUST_MATCH. Empty when it agrees."""
-    problems: list[str] = []
+    problems: list[Drift] = []
     try:
         check_keys(s, published)
     except ValueError as e:
-        problems.append(str(e))
+        problems.append(Drift(finding=str(e)))
     mine = _must_match(s)
     # The published row normalised as this process's own (a trailing slash, an
     # empty provider or userinfo is the same space); a field it lacks is not judged.
@@ -158,16 +191,14 @@ def compare(s: Settings, published: dict[str, Any]) -> list[str]:
         theirs = _identity({**mine, **given})
     except (ValueError, TypeError):
         theirs = {**mine, **given}
-    for name in given:
-        if theirs[name] != mine[name]:
-            problems.append(
-                f"LOOM_{name.upper()}={mine[name]!r} differs from the deployment's "
-                f"{theirs[name]!r}: the shared rows were made with the deployment's value"
-            )
+    problems.extend(
+        Drift(name, mine[name], theirs[name]) for name in given if theirs[name] != mine[name]
+    )
     return problems
 
 
-# The last comparison and the snapshot it read, for drift() and /v1/health.
+# The last comparison (`Drift` entries) and the snapshot it read, for drift() and
+# /v1/health.
 STATE: dict[str, Any] = {
     "drift": [],
     "checked": False,
@@ -177,12 +208,20 @@ STATE: dict[str, Any] = {
 }
 
 
-def drift() -> list[str]:
-    """Why this process disagrees with the deployment's published configuration
-    on what must match; empty when it agrees, when nothing is published yet and
-    outside the deployment (a branch server's env is not the deployment's). A
-    process with drift is not ready."""
-    return list(STATE["drift"])
+def drifted() -> bool:
+    """Whether this process disagrees with the deployment's published configuration
+    on what must match; never when nothing is published yet, nor outside the
+    deployment (a branch server's env is not the deployment's). A process with
+    drift is not ready and refuses its traffic."""
+    return bool(STATE["drift"])
+
+
+def drift(*, hosts: bool = False) -> list[str]:
+    """How this process disagrees (`drifted`), one line each. The lines name no
+    host unless `hosts` (`Drift.line`): the readiness reason, the workers lease's
+    reason and an answer without a platform admin's token show them to anyone;
+    `check` logs the values."""
+    return [d.line(hosts=hosts) for d in STATE["drift"]]
 
 
 def readiness_check() -> readiness.CheckResult:
@@ -191,22 +230,37 @@ def readiness_check() -> readiness.CheckResult:
     if settings.deployment and not STATE["checked"]:
         why = STATE["error"] or "not read yet"
         return readiness.result(False, f"deployment configuration unchecked: {why}"[:300])
-    found = drift()
+    found = drift()  # `/v1/health/ready` answers without a token
     return readiness.result(not found, "; ".join(found)[:300])
 
 
+# One named row; `loom doctor` sends it over HTTP too.
+READ_SQL = (
+    "SELECT value, published_by, toString(published_at) AS published_at "
+    "FROM loom.deployment_config FINAL WHERE name = {name:String}"
+)
+
+
+def stored_object(row: dict[str, Any]) -> dict[str, Any] | None:
+    """A row's value: the JSON object it holds, else None."""
+    value = json.loads(str(row.get("value") or "{}"))
+    return value if isinstance(value, dict) else None
+
+
+async def read_named(ch: Any, name: str) -> dict[str, Any] | None:
+    """The JSON object stored under `name`, None when there is none. A build reads only the
+    names it knows: the `settings` snapshot is one, and a row it does not name is not."""
+    row = await ch.query_one(READ_SQL, params={"name": name})
+    return None if row is None else stored_object(row)
+
+
 async def read_published(ch: Any) -> dict[str, Any] | None:
-    row = await ch.query_one(
-        "SELECT value, published_by, toString(published_at) AS published_at "
-        "FROM loom.deployment_config FINAL WHERE name = {name:String}",
-        params={"name": ROW_NAME},
-    )
+    row = await ch.query_one(READ_SQL, params={"name": ROW_NAME})
     if row is None:
         return None
     STATE["published_by"] = str(row.get("published_by") or "")
     STATE["published_at"] = str(row.get("published_at") or "")
-    value = json.loads(str(row.get("value") or "{}"))
-    return value if isinstance(value, dict) else None
+    return stored_object(row)
 
 
 async def check(ch: Any) -> None:
@@ -222,9 +276,10 @@ async def check(ch: Any) -> None:
         STATE["error"] = error_kind(e)
         log.warning("deployment config check failed; keeping the last verdict: %s", e)
         return
-    found = compare(settings, published) if published else []
+    found = differences(settings, published) if published else []
     if found and found != STATE["drift"]:
-        log.error("this process's configuration differs from the deployment's: %s", found)
+        lines = [d.line(hosts=True) for d in found]
+        log.error("this process's configuration differs from the deployment's: %s", lines)
     STATE.update(drift=found, checked=True, error="")
 
 
@@ -251,12 +306,17 @@ async def publish(ch: Any, *, live: list[dict[str, Any]], published_by: str = ""
 
 async def write(ch: Any, snap: dict[str, Any], *, published_by: str) -> None:
     """Store `snap` as the deployment's snapshot. Raises when the write fails."""
+    await write_named(ch, ROW_NAME, snap, published_by=published_by)
+
+
+async def write_named(ch: Any, name: str, value: dict[str, Any], *, published_by: str) -> None:
+    """Store `value` under `name`, replacing the row before it. Raises when the write fails."""
     await ch.insert(
         "loom.deployment_config",
         [
             {
-                "name": ROW_NAME,
-                "value": json.dumps(snap, sort_keys=True),
+                "name": name,
+                "value": json.dumps(value, sort_keys=True),
                 "published_by": published_by,
                 "build_commit": settings.build_commit,
             }
@@ -273,7 +333,7 @@ def _may_replace(stored: dict[str, Any], live: list[dict[str, Any]]) -> bool:
     do not flip it back and forth."""
     from server.core.instances import instance_id
 
-    if compare(settings, stored):
+    if differences(settings, stored):
         return False
     theirs = _digest(stored)
     return not any(
@@ -284,15 +344,22 @@ def _may_replace(stored: dict[str, Any], live: list[dict[str, Any]]) -> bool:
 __all__ = [
     "KEYS_ENTRY",
     "MUST_MATCH",
+    "READ_SQL",
     "STATE",
+    "Drift",
     "check",
     "check_keys",
     "compare",
+    "differences",
     "drift",
+    "drifted",
     "fingerprints",
     "key_fingerprints",
     "publish",
+    "read_named",
     "read_published",
     "snapshot",
+    "stored_object",
     "write",
+    "write_named",
 ]

@@ -13,10 +13,10 @@ No I/O: every plane's domain and api code may import this module.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, get_args
 
 from pydantic import BaseModel, Field
 
@@ -37,7 +37,10 @@ def record_bound_ns(instant: datetime) -> int:
     """The last nanosecond of the microsecond `instant` names, as an epoch-nanosecond
     stamp (a naive value is UTC). A version stamped inside that microsecond is at or
     below the bound, so a read or a rollback at a version's recorded time holds it."""
-    elapsed = as_aware_utc(instant) - UNIX_EPOCH
+    # An aware instant is subtracted under its own offset: converted to UTC first, the
+    # first or last day a datetime holds would leave its range.
+    aware = instant if instant.tzinfo else instant.replace(tzinfo=UTC)
+    elapsed = aware - UNIX_EPOCH
     micros = (elapsed.days * 86_400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
     return micros * 1_000 + 999
 
@@ -380,6 +383,37 @@ def build_coverage(
             searched=searched,
             gap_phrases=gap_phrases,
         ),
+    )
+
+
+def merged_coverage(instants: Instants, parts: Sequence[Coverage], *, namespace: str) -> Coverage:
+    """One block for an answer whose reads each read at `instants` and answered a block
+    of its own (`parts`): per kind, the entry of the higher level, the earlier part's on
+    a tie, in the order the parts first name them; the gaps and what is today's, each
+    once; the smallest retention window given; the first part's validity basis. Built
+    as a search's block (`build_coverage`), so `complete` and the summary follow the
+    merged parts. No part gives a block with no kind and no gap."""
+    rank = {level: i for i, level in enumerate(get_args(Level))}  # exact ranks first
+    kinds: dict[Kind, KindCoverage] = {}
+    gaps: list[Gap] = []
+    todays: list[str] = []
+    for part in parts:
+        for kind in part.kinds or ():
+            held = kinds.get(kind.kind)
+            if held is None or rank[kind.level] < rank[held.level]:
+                kinds[kind.kind] = kind
+        gaps += [gap for gap in part.gaps if gap not in gaps]
+        todays += [t for t in part.todays or () if t not in todays]
+    windows = [part.retention_days for part in parts if part.retention_days is not None]
+    return build_coverage(
+        instants,
+        namespace=namespace,
+        kinds=list(kinds.values()),
+        gaps=gaps,
+        todays=todays,
+        retention_days=min(windows, default=None),
+        valid_basis=parts[0].valid_basis if parts else None,
+        searched=True,
     )
 
 

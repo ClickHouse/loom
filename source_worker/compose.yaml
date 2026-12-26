@@ -105,7 +105,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     # Above the worker's wait for one op's answer: a stop ends after the op in flight.
-    stop_grace_period: 150s
+    stop_grace_period: 210s
     networks: [worker-egress]
     volumes:
       - type: bind

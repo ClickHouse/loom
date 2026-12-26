@@ -15,10 +15,11 @@ from server.knowledge.api.models_anchors import CheckStateOut, MarkOut
 from server.knowledge.domain.mark_notes import WriteMode
 from server.knowledge.domain.text_owner import TextOwner
 from server.memory.domain.use_guidance import UseGuidance
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 
-class KnowledgeCoveringInput(ReplyChars, AudienceInput):
+class KnowledgeCoveringInput(ReplyResume, PerItemInput, AudienceInput):
     """The sections that describe one file or one symbol of a repository."""
 
     org: str
@@ -69,8 +70,14 @@ class CoveringRow(BaseModel):
     title: str
     # Where the document's text is changed.
     text_owner: TextOwner
+    # The document's source class: `imported` or `external` for text copied from outside
+    # Loom or read live, whose title and repository path an MCP reply fences.
+    source_class: str = ""
     # How lines name the section: `docs/specs/auth.md › Token validation` for a
-    # repository document, else `[source_uri] Title › Heading`.
+    # repository document, else `[source_uri] Title › Heading`. Over MCP, and in the file
+    # hook's rows (`HookDocumentRow`, `AnchoredSection`) on every transport, for a copied
+    # document, the file is named by its field (the file `text_owner.repo_path` names) and
+    # no title is given, and so are the row's lines and note.
     location: Annotated[str, CONTENT]
     # The section's address (heading, or path joined with ` > `, `[2]` for a duplicate);
     # '' for the document level.
@@ -129,7 +136,12 @@ class CheckoutLinesOut(BaseModel):
 
 
 class HookDocumentRow(CoveringRow):
-    """A covering row as the file hook prints it."""
+    """A covering row as the file hook prints it.
+
+    For a document copied from outside Loom (`source_class` `imported` or `external`), on
+    every transport, since the hook prints them as served: its lines name the file by its
+    field, followed on the line by the path, fenced, and the row's own line by a page's
+    title, fenced; its `text` is fenced whole."""
 
     # `  - <location> (<anchor>)`, naming the writer when an agent wrote the section.
     line: Annotated[str, CONTENT]
@@ -142,9 +154,8 @@ class HookDocumentRow(CoveringRow):
     # Printed above `text` when nearer sections are marked and this row's text is shown in
     # their place: "(nearer sections are possibly stale; showing <location>)"; '' otherwise.
     substituted: Annotated[str, CONTENT] = ""
-    # Who wrote the section's revision, and its source class.
+    # Who wrote the section's revision.
     author_kind: Literal["person", "agent", "worker"] = "person"
-    source_class: str = ""
     # Where to read the section: the local file and heading for a repository document,
     # else a knowledge.outline call.
     pointer: Annotated[str, CONTENT]
@@ -161,13 +172,17 @@ class HookDocumentRow(CoveringRow):
 class HookMarkRow(BaseModel):
     """An open mark of the repository document read."""
 
+    # The document's class when its text was copied from outside Loom (`imported`,
+    # `external`), '' for Loom's own: a reply that fences copied text reads it.
+    source_class: str = ""
     location: Annotated[str, CONTENT]
     section: Annotated[str, CONTENT]
     section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     section_ordinal: int = 1
     # The section's current trunk hash (its parse record).
     section_sha256: str
-    # `  - <location>: <note>`.
+    # `  - <location>: <note>`, a decision's text the note quotes fenced as data on the
+    # line.
     line: Annotated[str, CONTENT]
     # `  - <location>`: the line once the session's document budget is spent.
     short_line: Annotated[str, CONTENT]
@@ -176,7 +191,9 @@ class HookMarkRow(BaseModel):
 
 
 class AnchoredSection(BaseModel):
-    """A section that describes a symbol of the file read."""
+    """A section that describes a symbol of the file read.
+
+    Its edit lines name a copied document's file as `HookDocumentRow`'s lines do."""
 
     namespace: str
     source_uri: str
@@ -185,6 +202,8 @@ class AnchoredSection(BaseModel):
     section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     ordinal: int = 1
     text_owner: TextOwner
+    # The document's source class, as `CoveringRow.source_class`.
+    source_class: str = ""
     mark: MarkOut | None = None
     # How the reader changes the section's text.
     write_mode: WriteMode

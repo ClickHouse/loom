@@ -108,6 +108,7 @@ def _row(key: str, **over: Any) -> _Row:
         version=7,
         source_resource_id=f"knowledge:ns/doc.md#{SECTION}",
         status="active",
+        entities=[],
     )
     base.update(over)
     base.setdefault("memory_id", f"id-{key}-{base['agent']}")
@@ -192,8 +193,9 @@ def _flat(text: str) -> str:
 # The world of the running test: a model a test swaps in answers its reads, the world its
 # support checks (`_Routed`).
 _WORLD: Any = None
-# A support check's system prompt opens with one of these: a document's or a PR's.
-_SUPPORT_SYSTEMS = (dx.SUPPORT_SYSTEM, dx.PR_SUPPORT_SYSTEM)
+# A support check's system prompt opens with one of these: a document's, a PR's or a
+# conversation's.
+_SUPPORT_SYSTEMS = (dx.SUPPORT_SYSTEM, dx.PR_SUPPORT_SYSTEM, dx.DISCUSSION_SUPPORT_SYSTEM)
 
 
 class _Routed:
@@ -229,6 +231,13 @@ class _World:
             ]
         }
         self.recorded: list[Any] = []
+        # key -> the entities its last record wrote
+        self.entities: dict[str, list[str]] = {}
+        # The people each recorded decision was written with, in order.
+        self.people: list[Any] = []
+        # The categories a conversation's decisions take: the meeting tests' candidates
+        # keep their design category.
+        self.categories: tuple[str, ...] = ("design:spilling",)
         self.updates: list[Any] = []
         self.refuse_record: Any = None
         # Every document ever ingested in the namespace; the first is the one extracted.
@@ -312,6 +321,7 @@ class _World:
             int(c["id"].split(".")[0]): c["claim"]
             .removeprefix("The document says: ")
             .removeprefix("The description says: ")
+            .removeprefix("The conversation says: ")
             for c in claims
             if c["id"].endswith(".o")
         }
@@ -504,18 +514,22 @@ class _World:
         async def floor(org, ns, memory_type):
             return 0.85, 0.15
 
-        async def decision_record(inp, *, provenance):
+        async def decision_record(inp, *, provenance, entities, people):
             # The extractor's decision answers no question, whatever transport runs it.
             assert provenance == DecisionProvenance()
             if world.refuse_record:
                 raise world.refuse_record
             world.recorded.append(inp)
+            world.entities[svc.decision_key(inp.category, inp.scenario)] = entities
+            world.people.append(people)
             if world.keep_written:
                 key = svc.decision_key(inp.category, inp.scenario)
                 world.rows = [r for r in world.rows if r.memory_key != key]
                 world.add(key, source_resource_id=inp.source_resource_id, version=9)
 
-        async def mem_update(inp):
+        async def mem_update(inp, *, in_namespace):
+            # The write names the namespace of the row the run read.
+            assert in_namespace in {r.namespace for r in world.rows if r.memory_id == inp.memory_id}
             if world.refuse_update:
                 raise world.refuse_update
             if inp.memory_id in world.value_moved:
@@ -554,6 +568,12 @@ class _World:
         async def no_refresh(**kw):
             return []
 
+        from server.identity.app import decision_categories
+
+        async def categories(org, namespace):
+            return world.categories
+
+        mp.setattr(decision_categories, "of", categories)
         mp.setattr(repo_registry, "refresh_db_repos", no_refresh)
         mp.setattr(repo_registry, "registry_read", lambda: True)
         mp.setattr(llm_client, "get_llm_client", lambda: _LLM())
@@ -694,6 +714,64 @@ def test_a_quote_is_stored_as_the_documents_own_words() -> None:
     assert grounded.evidence == ["We spill into sorted runs like ORDER BY."]
 
 
+def test_the_entities_a_row_keeps_are_quoted_canonical_and_capped() -> None:
+    """Fails when a name split across two quotes, a name in no quote, a name a quote holds
+    only inside a longer word (Latin, accented or Cyrillic), or a name past
+    MAX_ROW_ENTITIES is kept, or when a name in unspaced text is dropped."""
+    from server.memory.domain.graph_quality import MAX_ROW_ENTITIES
+
+    cand = _cand(
+        evidence=["Ben: We ship the export on Friday"],
+        reasons=[{"text": "the demo", "evidence": ["Ana Ruiz: The demo is on Monday."]}],
+        rejected=[],
+        entities=["Ben", "friday", "Ana Ruiz", "Friday Ana", "Carol", "Mon", 3, ""],
+    )
+    assert cand.entities == ["Ben", "friday", "Ana Ruiz", "Friday Ana", "Carol", "Mon"]
+    assert cand.named_entities() == ["ben", "friday", "ana ruiz"]
+    many = [f"n{i}" for i in range(MAX_ROW_ENTITIES + 2)]
+    wide = _cand(evidence=[" ".join(many)], reasons=[], rejected=[], entities=many)
+    assert wide.named_entities() == many[:MAX_ROW_ENTITIES]
+    cjk = _cand(
+        evidence=["我们决定使用日志表存储事件"], reasons=[], rejected=[], entities=["日志表"]
+    )
+    assert cjk.named_entities() == ["日志表"]
+    spaced = _cand(
+        evidence=["Zoë: Москва ships the export"],
+        reasons=[],
+        rejected=[],
+        entities=["zo", "мос", "Zoë", "Москва"],
+    )
+    assert spaced.named_entities() == ["zoë", "москва"]
+
+
+def test_a_quote_that_reads_high_grounds_no_entity() -> None:
+    """Fails when a name only a quote holding a credential writes reaches the row (the
+    row's sensitivity check reads no quote), or when a name a clean quote also writes is
+    dropped."""
+    token = "ghp_" + "Ab1" * 12
+    cand = _cand(
+        evidence=["Ben: We ship the export on Friday"],
+        reasons=[{"text": "the runner", "evidence": [f"Carol: the runner token is {token}"]}],
+        rejected=[],
+        entities=["Ben", token, "Carol"],
+    )
+    assert cand.named_entities() == ["ben"]
+
+
+@pytest.mark.parametrize("detail", ["carol@corp.example", "415 555 0100", "DE89370400440532013000"])
+def test_a_quote_with_contact_details_grounds_no_entity(detail: str) -> None:
+    """Fails when a name only a quote holding an email address, a phone number or an IBAN
+    writes reaches the row, whose sensitivity label reads the statement and the record
+    alone, or when a name a clean quote also writes is dropped."""
+    cand = _cand(
+        evidence=["Ben: We ship the export on Friday"],
+        reasons=[{"text": "the contact", "evidence": [f"Carol: reach me at {detail} today"]}],
+        rejected=[],
+        entities=["Ben", detail, "Carol"],
+    )
+    assert cand.named_entities() == ["ben"]
+
+
 def test_a_leading_verb_is_left_out_of_the_outcome() -> None:
     assert _cand(outcome="Decided to spill into sorted runs").outcome == "spill into sorted runs"
     assert _cand(outcome="Proposed: spill").outcome == "spill"
@@ -817,6 +895,37 @@ async def test_a_new_decision_is_written_with_the_extractor_identity_and_its_sou
     assert rec.unresolved == ["#4821 (pr)", "max_bytes_before_external_group_by (setting)"]
     assert report.image_only == ["Spilling > Architecture"]
     assert "At most 3 items whose evidence starts in one section" in world.prompts[0][0]
+
+
+@pytest.mark.asyncio
+async def test_a_decision_is_written_with_the_names_its_quotes_write(monkeypatch) -> None:
+    """Fails when a name the read gave reaches the row though no quote writes it (only the
+    document does, or a quote holds it inside a longer word), or when a quoted one does not
+    reach it in canonical form."""
+    names = ["ORDER BY", "ExternalDistinctTransform", "disk", "random read", "Order by"]
+    world = _World(monkeypatch, [_candidate(entities=names)])
+    await _run()
+    assert world.entities == {_key(_candidate()): ["order by", "disk"]}
+
+
+@pytest.mark.asyncio
+async def test_a_re_record_whose_read_names_none_drops_only_the_names_no_longer_quoted(
+    monkeypatch,
+) -> None:
+    """Fails when the run records its own row again (its files changed) from a read that
+    names no entity, and the row keeps a name only the stored edge's earlier quote wrote
+    (memory.set carries a head's names over the same text), or loses one the new quotes
+    still write or one no text writes."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    names = ["ana ruiz", "order by", "clickhouse"]
+    world.record(_key(c), _same_fields(c), files=[], entities=names)
+    (row,) = world.rows
+    earlier = lineage.Quote("Ana Ruiz: we spill like ORDER BY", None, "", None, None, None, "")
+    world.edges = [_edge(row, quotes=(earlier,))]
+    report = await _run()
+    assert [r.action for r in report.records] == ["revised"]
+    assert world.entities == {_key(c): ["order by", "clickhouse"]}
 
 
 @pytest.mark.asyncio
@@ -1884,6 +1993,94 @@ async def test_the_restatement_search_makes_no_model_call(monkeypatch) -> None:
     assert world.recorded
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("declared", "stored"), [("external", "external"), (None, "derived")])
+async def test_the_restatement_search_names_the_class_of_the_decision_it_restates(
+    monkeypatch, declared, stored
+) -> None:
+    """The restatement search's query is the mined decision's text, so its trace row
+    stores the decision's class: a copied document's decision is fenced in the trace log.
+    Fails when the search is sent with no class, which the log reads as a caller's own
+    query."""
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app import conflicts, decision_extract, search
+
+    seen: list[Any] = []
+
+    async def mem_search(inp):
+        seen.append(inp)
+        return SimpleNamespace(results=[])
+
+    async def floor(*_a, **_k):
+        return 0.9, "default"
+
+    monkeypatch.setattr(search, "handle_memory_search", mem_search)
+    monkeypatch.setattr(conflicts, "resolve_conflict_floor", floor)
+    inp = DecisionRecordInput(
+        org="o",
+        namespace="n",
+        agent="extractor",
+        category="deploy",
+        scenario="Roll back or hotfix?",
+        reasoning="The hotfix is untested.",
+        outcome="Roll back",
+        source_class=declared,
+    )
+    assert (
+        await decision_extract._frozen_restatement("o", "n", "decision:k", inp, rolling=False)
+        is None
+    )
+    (sent,) = seen
+    assert sent._query_class == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "kept"),
+    [
+        ({"source_kind": "notion", "source_name": "notes"}, True),
+        ({"source_kind": "gdrive", "source_name": "plans"}, False),
+        ({"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}, False),
+    ],
+)
+async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_copy(
+    monkeypatch, metadata, kept
+) -> None:
+    """The restatement search's query is the mined decision's text, which the trace log
+    and the query nodes would keep past a rolling copy's window. A Drive copy, mined while
+    its source keeps no window, may be one later, so its search's trace row stores no
+    statement even where the namespace captures text; a Notion copy's row stores it.
+    Fails when the mark is not read from the mined document's metadata."""
+    from server.knowledge.app import document_reads
+    from server.memory.app import search
+    from server.memory.app.search.telemetry import _build_trace_row
+    from server.observability import genai
+
+    world = _World(monkeypatch, [_candidate()])
+    world.metadata = metadata
+    queries: list[tuple[str, str]] = []
+
+    async def mem_search(inp):
+        if inp._query_class:
+            row = _build_trace_row(inp, SimpleNamespace(results=[]), SimpleNamespace(), 1)
+            queries.append((inp.query, row["query"]))
+        return SimpleNamespace(results=[])
+
+    async def no_window(*_a: Any) -> None:
+        return None  # as for an attested Drive source that sets no window: it is mined
+
+    monkeypatch.setattr(document_reads, "rolling_window", no_window)
+    monkeypatch.setattr(search, "handle_memory_search", mem_search)
+    genai.set_identity(org="o", namespace="ns", capture_level="all")
+    try:
+        await _run()
+    finally:
+        genai.set_identity()
+    assert len(world.recorded) == 1
+    ((statement, stored),) = queries
+    assert statement and stored == (statement if kept else "")
+
+
 def _cut(cap: int) -> str:
     return (
         f"reply cut at the token limit ({cap}); lower --window-chars "
@@ -2234,8 +2431,9 @@ async def test_each_write_leaves_the_audit_row_the_transport_would(monkeypatch) 
     ]
     record_subject = next(s for e, _, s in world.audits if e == "decision.record")
     assert record_subject["agent"] == "loom-decisions"
-    # The decision's text is hashed, never stored: the audit log is not erased.
-    assert set(record_subject["scenario"]) == {"sha256", "chars"}
+    # The decision's text keeps its length alone, never the text or a hash of it: the audit
+    # log is not erased and a hash of a short text confirms a guess of it.
+    assert set(record_subject["scenario"]) == {"chars"}
     assert len(world.updates) == 1
 
 
@@ -2555,10 +2753,10 @@ async def test_a_hold_on_a_later_write_keeps_what_was_written_and_retires_nothin
     world = _two(monkeypatch)
     record = decision.handle_decision_record
 
-    async def held_second(inp, *, provenance):
+    async def held_second(inp, *, provenance, entities, people):
         if world.recorded:
             raise ModelCallsDisabled("off")
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, entities=entities, people=people)
 
     monkeypatch.setattr(decision, "handle_decision_record", held_second)
     report = await _run()
@@ -2585,8 +2783,8 @@ async def test_a_decision_whose_publication_is_pending_is_written_audited_and_th
     world.edges = []
     record = decision.handle_decision_record
 
-    async def pending_first(inp, *, provenance):
-        await record(inp, provenance=provenance)
+    async def pending_first(inp, *, provenance, entities, people):
+        await record(inp, provenance=provenance, entities=entities, people=people)
         if len(world.recorded) == 1:
             raise PublicationPending(memory_key=_key(first), record_id="rec-1")
 
@@ -2614,10 +2812,10 @@ async def test_a_cancelled_run_finishes_its_current_write_and_shutdown_drains_it
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp, *, provenance):
+    async def slow(inp, *, provenance, entities, people):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, entities=entities, people=people)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run())
@@ -2647,10 +2845,10 @@ async def test_a_run_s_writes_are_its_own_and_finish_writes_waits_for_those_only
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp, *, provenance):
+    async def slow(inp, *, provenance, entities, people):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, entities=entities, people=people)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run(writes=mine))
@@ -2740,14 +2938,16 @@ async def test_a_row_deleted_before_its_delete_is_a_race(monkeypatch) -> None:
 def _lost_race(monkeypatch: pytest.MonkeyPatch, since: str, newest: str) -> tuple[_World, _Row]:
     """A run whose delete of its row `decision:gone` did not land: the row was
     `deleted_before` or `moved_on` since the read, and the key's newest version is
-    `newest`: a person's delete, another run's retire (`memory.delete_version`), the
-    cascade's tombstone, the rewritten row standing, or none (erased)."""
+    `newest`: a person's delete, a person's withdrawal, another run's retire
+    (`memory.delete_version`), the cascade's tombstone, the rewritten row standing, or
+    none (erased)."""
     world = _World(monkeypatch, [])
     world.record("decision:gone", {"reasoning": "gone"})
     (row,) = world.rows
     getattr(world, since).add(row.memory_key)
     newest_of = {
         "person": _gone(row.memory_id),
+        "withdrawal": _gone(row.memory_id, delete_version_trace(row.version, withdrawn=True)),
         "run": _gone(row.memory_id, delete_version_trace(row.version)),
         "cascade": _gone(row.memory_id, cascade_trace("deleted")),
         "standing": decision_sources.LastVersion(row.memory_id, False, ""),
@@ -2761,6 +2961,8 @@ def _lost_race(monkeypatch: pytest.MonkeyPatch, since: str, newest: str) -> tupl
     ("since", "newest", "put"),
     [
         ("deleted_before", "person", True),
+        # A run never withdraws, so a withdrawal's tombstone is no run's retire.
+        ("deleted_before", "withdrawal", True),
         ("deleted_before", "erased", False),
         ("deleted_before", "run", False),
         ("deleted_before", "cascade", False),
@@ -2821,27 +3023,6 @@ async def test_a_refused_record_is_listed_once_and_counted(monkeypatch, capsys) 
     assert f"dropped [{SECTION}] {_key(c)}: refused: BLACKLISTED" in out
 
 
-def _fake_fallback(monkeypatch, answers: list[str]) -> None:
-    """A real provider configured (inferred `openai`) whose fallback with no key answered:
-    each window's reply comes from the provider named in `answers`."""
-    from server.llm import client as llm_client
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "llm_provider", "openai")
-    monkeypatch.setattr(llm_client, "provider_key_missing", lambda provider: False)
-
-    class _Primary:
-        async def complete(self, *a: Any, **k: Any) -> Any:
-            provider = answers.pop(0)
-            return SimpleNamespace(
-                text=json.dumps({"decisions": [_candidate()]}),
-                stop_reason="",
-                provider=provider,
-            )
-
-    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _Routed(_Primary()))
-
-
 def test_a_document_that_fits_the_window_is_read_whole_across_its_sections() -> None:
     # 2,000 characters before the second heading: past a third of a 3,000-character window,
     # where windows() alone would close the window at the section change.
@@ -2865,31 +3046,6 @@ async def _two_windows(monkeypatch) -> None:
         ]
 
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
-
-
-@pytest.mark.asyncio
-async def test_a_window_the_fallback_fake_answered_is_dropped(monkeypatch) -> None:
-    world = _World(monkeypatch, [])
-    await _two_windows(monkeypatch)
-    _fake_fallback(monkeypatch, ["fake", "openai"])
-    report = await _run(window_chars=len(BODY) + 1)
-    assert [d.reason for d in report.dropped] == [de._FAKE_ANSWER]
-    assert len(world.recorded) == 1 and report.error == ""
-
-
-@pytest.mark.asyncio
-async def test_a_run_the_fallback_fake_answered_wholly_reads_nothing(monkeypatch) -> None:
-    world = _World(monkeypatch, [])
-    world.record("decision:gone", {"reasoning": "gone"})
-    await _two_windows(monkeypatch)
-    _fake_fallback(monkeypatch, ["fake", "fake"])
-    report = await _run(window_chars=len(BODY) + 1)
-    assert report.error == (
-        "no window was read: every model call failed, was answered by the fake model, came "
-        "back unreadable, or answered nothing and failed when read again"
-    )
-    assert cli.exit_code(report) == 1
-    assert world.recorded == [] and world.deletes == []
 
 
 @pytest.mark.asyncio
@@ -3074,12 +3230,24 @@ async def test_a_frozen_restatement_below_keys_of_many_rows_still_blocks(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("answers", "code"), [(["fake", "openai"], 2), (["openai", "openai"], 0)])
-async def test_a_partly_read_document_exits_2(monkeypatch, answers, code) -> None:
-    _World(monkeypatch, [])
+@pytest.mark.parametrize(("first_fails", "code"), [(True, 2), (False, 0)])
+async def test_a_partly_read_document_exits_2(monkeypatch, first_fails, code) -> None:
+    from server.llm import client as llm_client
+
+    world = _World(monkeypatch, [])
     await _two_windows(monkeypatch)
-    _fake_fallback(monkeypatch, answers)
+    failures = [httpx.ConnectError("down")] if first_fails else []
+
+    class _Model:
+        async def complete(self, *a: Any, **k: Any) -> Any:
+            if failures:
+                raise failures.pop()
+            text = json.dumps({"decisions": [_candidate()]})
+            return SimpleNamespace(text=text, stop_reason="")
+
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _Routed(_Model()))
     report = await _run(window_chars=len(BODY) + 1)
+    assert len(world.recorded) == 1
     assert report.error == "" and cli.exit_code(report) == code
 
 
@@ -5770,11 +5938,212 @@ async def test_a_meeting_decision_takes_effect_when_its_outcome_was_said(monkeyp
     assert reads == [[("doc.md", 3)]]
 
 
+# A chat turn that states who decided and who carries the decision out, by when: said on a
+# Wednesday.
+_PLEDGE = (
+    "Dana decided we spill into sorted runs like ORDER BY. "
+    "I will ship the merge of the runs by Friday."
+)
+_PLEDGED = datetime(2026, 11, 4, 9, 0, tzinfo=UTC)
+
+
+def _pledge_chat(monkeypatch: pytest.MonkeyPatch, world: Any) -> None:
+    """The extracted document as a chat whose one turn, Quinn Ito's, is `_PLEDGE`."""
+    from server.knowledge.app import document_reads
+
+    head = "# Spilling\n\n## Final DISTINCT\n\n"
+    world.content = head + _PLEDGE + "\n"
+    world.metadata = {
+        "source_kind": "slack",
+        "source_item_type": "slack_thread",
+        "source_modified_at": _HELD,
+    }
+    turn = Turn(
+        turn_id=1,
+        speaker="Quinn Ito",
+        speaker_ref=-1,
+        offset_start_ms=None,
+        offset_end_ms=None,
+        said_at=_PLEDGED,
+        char_start=len(head),
+        char_end=len(head) + len(_PLEDGE),
+        permalink="",
+        asr_confidence=None,
+    )
+    chat = TurnMap("chat", "slack_thread", _PLEDGED, "turn", None, "", "", (), (turn,), (), False)
+
+    async def turn_maps(org, ns, pairs):
+        return {("doc.md", 3): chat}
+
+    async def chunks(org, ns, uri):
+        return [CorpusChunk(uri, 0, _PLEDGE, ("Spilling", "Final DISTINCT"))]
+
+    monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
+    monkeypatch.setattr(document_reads, "document_chunks", chunks)
+
+
+def _pledged(**people: Any) -> dict[str, Any]:
+    return _candidate(
+        evidence=["we spill into sorted runs like ORDER BY."],
+        reasons=[],
+        rejected=[],
+        mentions=[],
+        **people,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_chat_decision_is_recorded_with_the_people_its_quotes_state(monkeypatch) -> None:
+    """Fails when a quoted decision maker, owner or due date is not handed to the write as
+    stated, or the due date is not the Friday after the day it was said."""
+    from server.memory.domain.decision_people import People, PersonRef
+
+    cand = _pledged(
+        decision_maker={"name": "Dana", "evidence": "Dana decided we spill into sorted runs"},
+        owner={"name": "Quinn Ito", "evidence": "I will ship the merge of the runs by Friday"},
+        due={"text": "by Friday", "evidence": "I will ship the merge of the runs by Friday"},
+    )
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    await _run()
+    assert len(world.recorded) == 1
+    assert world.people == [
+        People(
+            decision_maker=PersonRef("Dana"),
+            decision_maker_basis="stated",
+            owner=PersonRef("Quinn Ito"),
+            owner_basis="stated",
+            due=datetime(2026, 11, 6).date(),
+            due_basis="stated",
+            due_text="by Friday",
+        )
+    ]
+    system, _user = world.prompts[0]
+    assert system.startswith(dx.DISCUSSION_SYSTEM[:40]) and '["design:spilling"]' in system
+
+
+@pytest.mark.asyncio
+async def test_a_mined_decision_never_names_the_extractor_as_its_maker(monkeypatch) -> None:
+    """Fails when a person the model names with a quote that attributes nothing is stored,
+    or a decision with no attribution is written with the extractor as its maker."""
+    from server.memory.domain.decision_people import People
+
+    cand = _pledged(
+        decision_maker={"name": "Quinn Ito", "evidence": "we spill into sorted runs like ORDER BY"}
+    )
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    await _run()
+    (inp,) = world.recorded
+    assert world.people == [People()]
+    assert inp.decision_maker == "" and inp.agent == de.EXTRACTOR_AGENT
+
+    # A design document takes no people from its reply, and records none.
+    world = _World(
+        monkeypatch, [_candidate(decision_maker={"name": "Ana", "evidence": "We spill"})]
+    )
+    await _run()
+    assert world.people == [People()]
+
+
+@pytest.mark.asyncio
+async def test_a_restated_decision_gains_the_people_a_later_run_states(monkeypatch) -> None:
+    """Fails when a decision whose row is otherwise unchanged is left without the people
+    the run's quotes state (mined before every server kept people, or before the thread
+    named them), is rewritten while people are not yet kept, or is rewritten again, or
+    loses them, when a later reply leaves them out."""
+    from server.memory.app import decision_gates
+    from server.memory.domain.decision_people import People, PersonRef, to_record
+
+    ready = False
+
+    async def people_ready() -> bool:
+        return ready
+
+    monkeypatch.setattr(decision_gates, "people_ready", people_ready)
+    pledge = "I will ship the merge of the runs by Friday"
+    cand = _pledged(owner={"name": "Quinn Ito", "evidence": pledge})
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    world.record(_key(cand), _same_fields(cand))
+    report = await _run()
+    assert report.records[0].action == "unchanged" and world.recorded == []
+
+    ready = True
+    report = await _run()
+    owned = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
+    assert report.records[0].action == "revised" and world.people == [owned]
+
+    # Stored with its owner: neither the same reply nor one that leaves the owner out
+    # writes it again.
+    world.record(_key(cand), {**_same_fields(cand), **to_record(owned)})
+    world.reply = [_pledged()]
+    report = await _run()
+    assert report.records[0].action == "unchanged" and world.people == [owned]
+
+
+@pytest.mark.asyncio
+async def test_only_a_restated_decision_keeps_the_people_a_reply_leaves_out(monkeypatch) -> None:
+    """Fails when a decision the conversation now states otherwise is rewritten with the
+    decision maker, owner or due date a quote stated of it before, which no quote states
+    of the new outcome, or when a restated one rewritten for its row loses them."""
+    from server.memory.app import decision_gates
+    from server.memory.domain.decision_people import People, PersonRef, to_record
+
+    async def people_ready() -> bool:
+        return True
+
+    monkeypatch.setattr(decision_gates, "people_ready", people_ready)
+    stated = People(
+        decision_maker=PersonRef("Dana"),
+        decision_maker_basis="stated",
+        owner=PersonRef("Quinn Ito"),
+        owner_basis="stated",
+        due=datetime(2026, 11, 6).date(),
+        due_basis="stated",
+        due_text="by Friday",
+    )
+    cand = _pledged()
+    # Restated, with its row's files stale: rewritten, the stored people kept.
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    world.record(_key(cand), {**_same_fields(cand), **to_record(stated)}, files=["src/Old.cpp"])
+    report = await _run()
+    assert report.records[0].action == "revised" and world.people == [stated]
+
+    # Stated otherwise now: the support check finds the stored decision gone.
+    before = {**_same_fields(cand), "outcome": "keep a hash set", "reasoning": "it fits in memory"}
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    world.record(_key(cand), {**before, **to_record(stated)})
+    report = await _run()
+    assert report.records[0].action == "revised" and world.people == [People()]
+    assert world.recorded[0].outcome == cand["outcome"]
+
+
+@pytest.mark.asyncio
+async def test_a_document_stamped_as_a_pr_description_reads_as_a_design_document(
+    monkeypatch,
+) -> None:
+    """Fails when a knowledge document whose metadata names a PR description is read under
+    the pull request profile, which only a merged pull request's run builds: its prompt,
+    its forced `proposed` stage and its bare citation, which `cited_section` reads none
+    of."""
+    world = _World(monkeypatch, [_candidate()])
+    world.metadata = {"source_item_type": "pr_description"}
+    await _run()
+    system, _user = world.prompts[0]
+    assert system.startswith(dx.SYSTEM[:40])
+    (inp,) = world.recorded
+    assert inp.stage == "decided"
+    assert inp.source_resource_id.startswith("knowledge:ns/doc.md#"), inp.source_resource_id
+
+
 @pytest.mark.asyncio
 async def test_a_document_that_is_no_discussion_reads_no_map_and_sets_no_time(monkeypatch) -> None:
     world = _World(monkeypatch, [_candidate()])
     reads = _meeting(monkeypatch, world)
-    world.metadata = {"source_kind": "gdrive", "ingested_format": "markdown"}
+    world.metadata = {"source_kind": "notion", "ingested_format": "markdown"}
     await _run()
     (inp,) = world.recorded
     assert inp.valid_at is None

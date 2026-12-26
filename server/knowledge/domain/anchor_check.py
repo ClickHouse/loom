@@ -1,4 +1,5 @@
-"""The anchor worker's gate, its per-repository pass detail and a repository's check state.
+"""The anchor worker's gate, its per-repository pass detail, a repository's check state
+and the org of a focus item's key.
 
 The gate decides whether a pass may follow a trunk to its indexed head: only once the
 repository documents of the fetch that brought the head are written (or documents are
@@ -32,6 +33,16 @@ FETCH_TRAIL_S = 600  # not a setting: the lag check's grace adds it (`anchor_lag
 # how long a repository's checked commit may trail its indexed head before it reads `behind`
 BEHIND_AFTER_S = 1_800  # not a setting: what `behind` means to a reader, on every deployment
 FAILING_AFTER = 2  # consecutive failed passes before a repository reads `failing`
+FOCUS_PREFIX = "focus/"  # the state keys of the reconcile leg's items: focus/{org}/{kind}/{id}
+
+
+def focus_kind(org: str, key: str) -> str | None:
+    """The kind of the focus item under `key` when it is one of `org`'s, else None. A kind
+    and an item's id hold no `/`, so a key's org is all that stands between the prefix
+    and its last two parts. An org's name may hold `/`: whoever reads the keys under
+    `focus/{org}/` keeps those this answers a kind for."""
+    scope, _, kind = key.rpartition("/")[0].rpartition("/")
+    return kind if scope == f"{FOCUS_PREFIX}{org}" else None
 
 
 @dataclass(frozen=True)

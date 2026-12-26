@@ -60,6 +60,7 @@ from server.memory.domain.record_kinds import (
     state_sql,
 )
 from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
 from server.memory.domain.upstream import (
     EPOCH,
     NO_UNTIL,
@@ -87,20 +88,22 @@ _HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                 AND memory_key IN {keys:Array(String)}/*scope*/
           )/*scope*/"""
 
-# `past_time._LADDER_SQL` with the columns the rule reads and the label columns
-# `ladder_versions` judges each version by. The move marker is cut out of the trace here,
-# so no trace leaves the server; a `memory.amend` correction is flagged.
+# `past_time._LADDER_SQL` with the columns the rule reads and, while the condition reads
+# them (`/*label_columns*/`), the label columns `ladder_versions` judges each version by.
+# The move marker is cut out of the trace here, so no trace leaves the server; a
+# `memory.amend` correction and an event distilled from a run are flagged.
 _LADDER_VERSIONS_SQL = (
     """
         SELECT namespace, agent, user_id, session_id, memory_key,
-               toString(memory_id) AS memory_id, reach_removed, label_set_id,
+               toString(memory_id) AS memory_id/*label_columns*/,
                version, toString(status) AS status,
                toStringCutToZero(content_sha256) AS sha256, actor, memory_type,
                tombstoned_at, invalid_at, expires_at, valid_to, on_expire, superseded_by,
-               duplicate_of, verified_by, verified_at, verified_sha256, redacted_at,
-               redaction_reason, pinned, lock_mode, lock_until,
+               duplicate_of, verified_by, verified_at, verified_sha256, confirmed_at,
+               redacted_at, redaction_reason, pinned, lock_mode, lock_until,
                startsWith(source_trace, {amend:String}) AS correction,
                startsWith(source_trace, {aside:String}) AS aside,
+               startsWith(source_trace, {event:String}) AS event,
                if(position(source_trace, {marker:String}) > 0,
                   substring(source_trace,
                             position(source_trace, {marker:String}) + length({marker:String})),
@@ -161,10 +164,12 @@ def _version(r: dict[str, Any]) -> Version:
         verified_by=str(r["verified_by"] or ""),
         verified_at=as_aware_utc(r["verified_at"]),
         verified_sha256=str(r["verified_sha256"] or ""),
+        confirmed_at=as_aware_utc(r["confirmed_at"]),
         redacted_at=as_aware_utc(r["redacted_at"]),
         redaction_reason=str(r["redaction_reason"] or ""),
         moved_from=moved_from(MOVE_MARK + r["moved"]) if r["moved"] else None,
         correction=bool(r["correction"]),
+        event=bool(r["event"]),
         held=code_change.held(r | {"sha": sha}),
         pinned=bool(r["pinned"]),
     )
@@ -188,10 +193,10 @@ async def ladder_versions(
 
     Each version is judged by its label columns under `label`, the request's label scope
     of the namespace unless a write passes the plain filter of the one it rewrites
-    (`label_scope.plain`). An identity's list ends above the newest version `label`
+    (`label_scope.every_row`). An identity's list ends above the newest version `label`
     leaves out, and the identity reads as cut there: a hidden head leaves it no version,
     and a hidden version below a readable one never lets the version below it stand for
-    its time."""
+    its time. A scope with nothing to leave out selects and judges no label column."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return out, set()
@@ -203,11 +208,13 @@ async def ladder_versions(
         "amend": AMEND_TRACE,
         "marker": MOVE_MARK,
         "aside": SET_ASIDE_TRACE,
+        "event": EVENT_SOURCE_TRACE,
     }
     if label is None:
         label = await label_scope.scope(org, [namespace])
     sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
     sql = label_scope.fill(sql, label, params)
+    judged = label.reads_labels
     listed: dict[KeyId, int] = {}
     cut: set[KeyId] = set()
     # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
@@ -218,7 +225,9 @@ async def ladder_versions(
         key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
         if key_id in cut:
             continue
-        if listed.get(key_id, 0) >= LADDER_VERSIONS or not label_scope.admits(r, label):
+        if listed.get(key_id, 0) >= LADDER_VERSIONS or (
+            judged and not label_scope.admits(r, label)
+        ):
             cut.add(key_id)
             continue
         listed[key_id] = listed.get(key_id, 0) + 1

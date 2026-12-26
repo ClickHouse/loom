@@ -2,36 +2,46 @@
 and through the server: on a built index a search and the same search by brute force
 return the same rows, a retired, a deleted and a moved-out document never appear, a
 restored one appears in the next search, a filter that keeps most rows is read through
-the index and one that keeps few is not, a graph a replica has not loaded since its
-start is not read, and a search the index cannot answer says why it was ranked by its
-scan.
+the index and one that keeps few is not, label removals that hide most rows from a reader
+send that reader to the scan, a graph a replica has not loaded since its start is not
+read, and a search the index cannot answer says why it was ranked by its scan.
 
 A defect these fail on: a search that does not read a ready index, one whose rows
 differ from the scan's, a retired version, a deleted or a moved-out document served
 from its index row, a restored document the index read leaves out, a fallback where a
 spare key should have answered, a filtered read through the index that returns other
 rows than the exact scan under the same filter or that ClickHouse refuses, a narrow
-filter, a source prefix or a past record time read through the index, a graph read
-before every replica has loaded it since its start, and an answer that names no method
-or no reason.
+filter, a source prefix or a past record time read through the index, a reader whose
+label removals hide most rows read through the index or served a hidden row, one who
+holds the removed namespace kept off the index, a graph read before every replica has
+loaded it since its start, and an answer that names no method or no reason.
 
 The method row is written through the state module, to the store that holds the state,
 before the first write, so the server's writes carry their index rows; the build's
-turns run in the test's process.
+turns run in the test's process, and each test searches only after every server process
+reads the build as ready (`_Namespace.indexed`). The removal entry is seeded to the
+store, as the label lapse tests seed one: no op writes it.
 """
 
 from __future__ import annotations
 
+import asyncio
+import os
+import time
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 
+from server.core.vectors.index import domain as vi
 from tests.integration import _in_process, _vector_index
+from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, unique_org
 
-pytestmark = pytest.mark.oldest_clickhouse
+# Every case waits out one cache period of the org's state (`_Namespace.indexed`).
+pytestmark = [pytest.mark.oldest_clickhouse, pytest.mark.slow]
 
 NS = "docs"
 ANIMALS = (
@@ -52,6 +62,9 @@ PLACES = ("north ridge", "salt marsh", "birch grove", "tidal flat", "chalk quarr
 # Tags: every document but those of the last place (48 of 60, over the share a filtered
 # read through the index must keep), and the herons' five (under it).
 WIDE, HERONS = "wide", "heron"
+# One grant cache TTL (`grant_cache_ttl_seconds`) and a read: a server process adopts a
+# removal entry seeded to the store within it.
+_ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 5.0
 
 
 def _text(animal: str, place: str) -> str:
@@ -79,9 +92,11 @@ class _Namespace:
     def __init__(self, http: httpx.AsyncClient, label: str) -> None:
         self.http, self.org = http, unique_org(label)
 
-    async def op(self, name: str, **body: Any) -> dict[str, Any]:
+    async def op(self, name: str, *, token: str = "", **body: Any) -> dict[str, Any]:
+        """`name` sent for the namespace, as `token`'s caller when one is given."""
         sent = {"org": self.org, "namespace": NS, **body}
-        r = await past_rate_limit(lambda: self.http.post(f"/v1/{name}", json=sent))
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        r = await past_rate_limit(lambda: self.http.post(f"/v1/{name}", json=sent, headers=headers))
         assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:300]}"
         return r.json()
 
@@ -90,15 +105,24 @@ class _Namespace:
         return await self.op("knowledge.search", query=query, namespace_scope="this", **asked)
 
     async def indexed(self) -> None:
-        """Sixty documents under an index that is ready."""
+        """Sixty documents under an index that is ready and that every server process
+        reads as ready. The process that took the write read the org's state before any
+        build row and keeps it for `vi.STATE_CACHE_SECONDS`: until it reads the state
+        again it ranks the namespace by its scan and names it `building`."""
         async with _in_process.stores():
             await _vector_index.set_method(self.org, NS)
         added = await self.op("knowledge.bulk_add", entries=_documents())
+        written = time.monotonic()
         assert len(added["written"]) == len(ANIMALS) * len(PLACES), added
         model = added["embedding_model"]
         async with _in_process.stores():
             state = await _vector_index.build_until_ready(self.org, NS, model=model)
         assert state.detail["rows"] == len(ANIMALS) * len(PLACES), state.detail
+        # The test sends the server nothing for the org between the write and the
+        # build, so a process that keeps a read from before the build began it before
+        # the write was answered, and none is kept past this wait. A poll would show
+        # the state of the one process that answers it, and the server runs several.
+        await asyncio.sleep(max(0.0, written + vi.STATE_CACHE_SECONDS - time.monotonic()))
 
 
 def _rows(answer: dict[str, Any]) -> list[tuple[str, int]]:
@@ -243,13 +267,78 @@ async def test_a_filtered_search_reads_the_index_only_where_its_filter_keeps_eno
         assert set(_rows(then)) == herons
 
 
+async def test_label_removals_that_hide_most_rows_send_their_reader_to_the_scan(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A lapsed removal entry on the chunks of 48 of the 60 documents leaves a reader who
+    does not hold it a fifth of the graph's rows: that reader's search ranks the namespace
+    by its scan, names it `permission` and serves none of the hidden rows. A reader who
+    holds the removed namespace reads the graph."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as http:
+        health = await http.get("/v1/health")
+        if health.json()["storage_authority"] == "postgres":
+            pytest.skip("the seed writes the label columns to ClickHouse alone")
+        ns = _Namespace(http, "idx-removals")
+        await ns.indexed()
+        removed = f"r-{uuid.uuid4().hex[:6]}"
+        kept = "/" + PLACES[-1].replace(" ", "-")
+        ch_client.command(
+            "ALTER TABLE loom.chunks UPDATE reach_removed = [{entry:String}]"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND NOT endsWith(source_uri, {kept:String}) SETTINGS mutations_sync = 2",
+            parameters={
+                "org": ns.org,
+                "ns": NS,
+                "entry": f"{removed}#0:default_label",
+                "kept": kept,
+            },
+        )
+        # `docs` has no default label, so the entry lapsed.
+        ch_client.insert(
+            "loom.label_removals",
+            [[ns.org, NS, removed, 0, "default_label", 48]],
+            column_names=[
+                "org",
+                "namespace",
+                "removed_namespace",
+                "incarnation",
+                "rule",
+                "est_rows",
+            ],
+        )
+        lacking = mint_test_token(org=ns.org, namespaces=[NS], roles=["viewer"])
+        holding = mint_test_token(org=ns.org, namespaces=[NS, removed], roles=["viewer"])
+        query = _text("herons", "salt marsh")
+
+        async def scanned() -> dict[str, Any] | None:
+            answer = await ns.search(query, coverage="full", token=lacking)
+            return answer if answer["vector_index_skipped"] else None
+
+        answer = await eventually(
+            scanned, max_wait=_ADOPTED_S, interval=1.0, description="the removal adopted"
+        )
+        assert answer["vector_index_skipped"] == [{"namespace": NS, "reason": "permission"}]
+        assert answer["vector_methods"] == ["brute_force"] and "degraded" not in answer
+        (leg,) = _vector(answer)
+        assert leg["skipped"] == "permission" and leg["method"] in ("exact", "codes_first")
+        uris = [hit["source_uri"] for hit in answer["results"]]
+        assert len(uris) == 5 and all(uri.endswith(kept) for uri in uris), uris
+
+        held = await ns.search(query, coverage="full", token=holding)
+        assert held["vector_methods"] == ["hnsw"], held.get("degraded")
+        assert held["vector_index_skipped"] == [] and "degraded" not in held
+        assert _vector(held) == [{"namespace": NS, "method": "hnsw"}]
+        herons = {(f"doc://herons/{p.replace(' ', '-')}", 0) for p in PLACES}
+        assert set(_rows(held)) == herons
+
+
 async def test_a_graph_the_replicas_have_not_loaded_since_their_start_is_scanned_as_cold(
     control_plane_url: str,
 ) -> None:
     """A ready index whose every warm-up is older than its replica's start, as after a
     restart: the search reads the scan's rows, names the namespace `cold` in
     `vector_index_skipped` and in its documents leg's tier, with no `degraded` note, and
-    the status answers `warming` with no replica warm."""
+    the documents whole-namespace scope of the status is `warming` with no replica warm."""
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as http:
         ns = _Namespace(http, "idx-cold")
         await ns.indexed()
@@ -269,5 +358,8 @@ async def test_a_graph_the_replicas_have_not_loaded_since_their_start_is_scanned
         assert len(_rows(cold)) == 5 and set(_rows(cold)) == set(_rows(exact))
 
         status = await ns.op("knowledge.vector_search_status")
-        assert (status["serving"], status["reason"]) == (False, "warming"), status
-        assert status["replicas"] and not any(r["warm"] for r in status["replicas"])
+        (documents,) = [c for c in status["classes"] if c["vector_class"] == "documents"]
+        (scope,) = [s for s in documents["scopes"] if s["scope"] == ""]
+        assert scope["serving"] != "hnsw", scope
+        assert (scope["phase"], scope["reason"]) == ("warming", "warming"), scope
+        assert scope["replicas"] and not any(r["warm"] for r in scope["replicas"])

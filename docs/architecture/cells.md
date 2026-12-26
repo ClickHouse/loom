@@ -1001,34 +1001,35 @@ id (the pairing check a single deployment already runs). The bucket, when one is
 identified by its name and prefix (a cell without a bucket takes part in no bucket check),
 which no two cells share on any endpoint: no cell's prefix in a bucket of the same name
 nests inside another's or holds it, each prefix counted together with the roots beside it
-that the cell writes under, the compiler-tier parts' `<prefix>-scip` and the context
-offloads' `<prefix>-offloads`, so an endpoint taken from the environment cannot land inside
-another cell's prefix. No store is identified by its address, so a standby replaced, a
-failover, an address taken from the environment or a restore to a new endpoint changes
-nothing the cell checks. The deployment id, the bucket name and the prefix never change
-after prepare: `loom cell update` refuses a change to any of them, adding a bucket to a cell
-prepared without one included, and moving a cell's data to other stores, or adding one, is a
-design of its own (Operations). Bots are not in it: `loom bot create` adds them at run time,
-each with one org, and placement already bounds them. The cell's own row in `loom.cell_self`
-holds an accepted fingerprint, `current`, and during a change a second, `next`. These rows
-and the cell heartbeat (the cell's Postgres table `loom.cell_heartbeats`) hold no memory
-content and are classified so for erasure. The heartbeat is a row keyed by the process's
-`instance_id`. Under the Postgres authority a server's `loom.instances` row is in the cell's
-Postgres too, and each beat upserts both rows in one transaction, committed after the local
-flush, then reads the live rows, on the process's heartbeat connection, which no request
-takes: a pool full of requests holds no beat, a stalled synchronous standby holds none, and
-the next beat rewrites a row a failover lost. The workers leader deletes rows an hour past
-their last beat, in a task of its own. A ClickHouse-only process writes no cell row, since
-no cell runs there. A workers child writes only the cell heartbeat, pooled, under the
-Postgres authority whatever `LOOM_CELL` says, as a server process does. It writes its first
-cell heartbeat before starting supervised work (with `LOOM_CELL` set, after reading its cell
-state), then refreshes it every `LOOM_INSTANCE_HEARTBEAT_SECONDS`: with `LOOM_CELL` set a
-failed first write refuses boot, and without it the failure is logged; a missed later write
-is logged and retried on the next interval, and the loop stops before guarded retirement.
-The `loom cell` commands judge only the heartbeats of processes with a `loom.instances` row,
-and read a workers child's row only for the provider participant id it carries ([processes
-on another Postgres](#processes-on-another-postgres)). The heartbeat records the `LOOM_CELL`
-it runs with, the state its last read makes, its fingerprint and [the keys beside
+that the cell writes under, the compiler-tier parts' `<prefix>-scip`, the context offloads'
+`<prefix>-offloads` and the governance journal's `<prefix>-governance-journal`, so an
+endpoint taken from the environment cannot land inside another cell's prefix. No store is
+identified by its address, so a standby replaced, a failover, an address taken from the
+environment or a restore to a new endpoint changes nothing the cell checks. The deployment
+id, the bucket name and the prefix never change after prepare: `loom cell update` refuses a
+change to any of them, adding a bucket to a cell prepared without one included, and moving a
+cell's data to other stores, or adding one, is a design of its own (Operations). Bots are
+not in it: `loom bot create` adds them at run time, each with one org, and placement already
+bounds them. The cell's own row in `loom.cell_self` holds an accepted fingerprint,
+`current`, and during a change a second, `next`. These rows and the cell heartbeat (the
+cell's Postgres table `loom.cell_heartbeats`) hold no memory content and are classified so
+for erasure. The heartbeat is a row keyed by the process's `instance_id`. Under the Postgres
+authority a server's `loom.instances` row is in the cell's Postgres too, and each beat
+upserts both rows in one transaction, committed after the local flush, then reads the live
+rows, on the process's heartbeat connection, which no request takes: a pool full of requests
+holds no beat, a stalled synchronous standby holds none, and the next beat rewrites a row a
+failover lost. The workers leader deletes rows an hour past their last beat, in a task of
+its own. A ClickHouse-only process writes no cell row, since no cell runs there. A workers
+child writes only the cell heartbeat, pooled, under the Postgres authority whatever
+`LOOM_CELL` says, as a server process does. It writes its first cell heartbeat before
+starting supervised work (with `LOOM_CELL` set, after reading its cell state), then
+refreshes it every `LOOM_INSTANCE_HEARTBEAT_SECONDS`: with `LOOM_CELL` set a failed first
+write refuses boot, and without it the failure is logged; a missed later write is logged and
+retried on the next interval, and the loop stops before guarded retirement. The `loom cell`
+commands judge only the heartbeats of processes with a `loom.instances` row, and read a
+workers child's row only for the provider participant id it carries ([processes on another
+Postgres](#processes-on-another-postgres)). The heartbeat records the `LOOM_CELL` it runs
+with, the state its last read makes, its fingerprint and [the keys beside
 it](#the-heartbeats-keys). A process matches a value when every field both know is equal, a
 field the value lacks counting as equal only at its default, so builds N and N+1 with the
 same configuration match one row. With `LOOM_CELL` set, while its cell's own row, `first`
@@ -1423,43 +1424,42 @@ read-only scope, lists any tenancy row the directory does not place.
   body that names the org. A bot route reads the bot again under the bot's lock before
   it writes and answers 503 `GRANT_BUSY`, to retry, when a replace moved it to another
   org meanwhile. A platform-admin read that names no org (`audit.summary`,
-  `budget.violations`, `consumers`, `events.tail`, `fleet.cost`, `bots.list` and
-  `revocations`, of which the last three take none, and the repositories of
-  `workers.status`) runs `check_acted_for` once in each org it would read
+  `budget.violations`, `consumers`, `events.tail`, `bots.list`, and `fleet.cost` and
+  `revocations`, which take none, and the repositories of `workers.status`) runs
+  `check_acted_for` once in each org it would read
   (`admin_routes.admitted_orgs`, a few orgs at a time) and leaves out the rows of every
   org that refuses the subject, as if that org held none; a check it cannot read answers
   503, never a partial answer, and on `workers.status` leaves the repositories out.
   With no org admitted it answers empty without reading further; `revocations` then
   lists only the rows that name no org, and `workers.status` its workers with no
   repository. The text of a worker's pass on `workers.status`, a namespace's rate
-  limit, a subject's own revocation and cutoff on `revoke_subject`, and the cutoff of
-  each owner an `sso.adopt` links when it applies without `keep_tokens`, name no org and
-  hold for every org, and the tokens of a bot `bots.create` registers with
-  `platform_admin` act in every org, whichever org its body names: the text is served,
-  the limit set, the revocation or cutoff written and the bot registered only where
-  every org of the namespace directory and every org the cell holds (the rows of
-  `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the subject
-  (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names its org
-  and is decided there and revoked alone. The cell asks an org for as long as it holds
-  the org's name: an org with no namespace yet and a deleted org, whose `loom.tenancy`
-  row is kept, are asked too. An org that holds no account with the verified email of a
-  person refuses a subject that
-  is a handle, so on a cell that requires provisioning the caller every org admits is a
-  registered bot or a person whose subject is a provisioned address, and for the two
-  routes that refuse a service account's token (`sso.adopt` with `apply`, `bots.create`
-  with `platform_admin`) such a person alone. With no org to ask, the caller is
-  admitted: the gate has decided in the token's own org. Orgs that cannot be read
-  answer 503, as a decision that cannot be read does, and `workers.status` then
-  answers without the text. A platform-admin read that names no org is a call
-  in no one org, so it keeps the rows of a suspended org that admits the subject, and
-  the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
-  principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the
-  cell alone, and the census lists them. An op whose org field is named otherwise
-  (`from_org`) reaches the same check through `check_authorized`, and a census test
-  lists every such field. A refusal written before the check (malformed JSON, an unknown
-  argument, a validation failure) names no org the cell does not hold in its telemetry
-  or code trace. A unit test lists every route of the app and fails unless it is marked
-  tenancy-checked or org-free.
+  limit and the cutoff of each owner an `sso.adopt` links when it applies without
+  `keep_tokens` name no org and hold for every org, a subject's own revocation and cutoff
+  on `revoke_subject` also refuse its tokens of no one org, and the tokens of a bot
+  `bots.create` registers with `platform_admin` act in every org, whichever org its body
+  names: the text is served, the limit set, the revocation or cutoff written and the bot
+  registered only where every org of the namespace directory and every org the cell holds
+  (the rows of `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the
+  subject (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names
+  its org and is decided there and revoked alone. The cell asks an org for as long as it
+  holds the org's name: an org with no namespace yet and a deleted org, whose
+  `loom.tenancy` row is kept, are asked too. An org that holds no account with the
+  verified email of a person refuses a subject that is a handle, so on a cell that
+  requires provisioning the caller every org admits is a registered bot or a person whose
+  subject is a provisioned address, and for the two routes that refuse a service
+  account's token (`sso.adopt` with `apply`, `bots.create` with `platform_admin`) such a
+  person alone. With no org to ask, the caller is admitted: the gate has decided in the
+  token's own org. Orgs that cannot be read answer 503, as a decision that cannot be read
+  does, and `workers.status` then answers without the text. A platform-admin read that
+  names no org is a call in no one org, so it keeps the rows of a suspended org that
+  admits the subject, and the same read naming that org answers 403 `ORG_SUSPENDED`. Only
+  those with no verified principal (a sign-up, an agent claim, a signed push, a
+  provider's redirect) check the cell alone, and the census lists them. An op whose org
+  field is named otherwise (`from_org`) reaches the same check through
+  `check_authorized`, and a census test lists every such field. A refusal written before
+  the check (malformed JSON, an unknown argument, a validation failure) names no org the
+  cell does not hold in its telemetry or code trace. A unit test lists every route of the
+  app and fails unless it is marked tenancy-checked or org-free.
 - **The CLI declares its orgs.** Every CLI command that connects goes through
   `run_connected`, `connect_checked` or `connect_declared` (`server/cli/_ch.py`), which take
   the orgs the command writes, or why it writes for none. A command that declares an org
@@ -1493,6 +1493,8 @@ read-only scope, lists any tenancy row the directory does not place.
   `loom provider-lock clear` write through the schema runner's own client and are not gated,
   except that `loom migrate --discard-failed-model-change` runs the write gate before it
   takes the provider lock, since the discard writes settings and copies.
+  `loom backup restore --apply` is not gated either: its restore step runs on a client of
+  its own (`run_restore_step`) in the fresh database its first migrate created.
   A census test fails on a connect that declares neither, on an org-free one that does not
   say which kind it is, on a connect under `server/cli/` outside `_ch.py`, and on a
   `loom code` command that resolves its org without connecting for it. A holder of the
@@ -1536,47 +1538,47 @@ read-only scope, lists any tenancy row the directory does not place.
   `RESET ALL` keeps it), and the migration session sets it after taking the migration
   lock, since a migration's data steps only copy or rewrite rows already stored. On each
   table of the authority with an `org` column (not `loom.tenancy` itself, nor
-  `loom.idempotency` and `loom.idempotency_fences`, keyed by the org a call acted in,
-  which is its caller's token org where the call acts in none, nor
-  the org registry's replica `loom.orgs`, copied from the router directory) a
-  row-level `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a
-  marked session in its `WHEN` (the update one also skips an update that leaves the row's
-  org alone, so an `ON CONFLICT DO UPDATE` that hits an existing row is not refused) and
-  calls one function (migration 011). On a partitioned table (`loom.memory_journal`) the
-  triggers go on the parent, and Postgres gives each partition, one created or attached
-  later included, a clone of them. The function follows the state rule (above): it
-  passes every row while the state is open or a first cell is recording, and in every
-  other state refuses, SQLSTATE `LT001` (503 `TENANCY_REFUSED` to a caller), a row for an
-  org with no tenancy row (never `''`, `'-'` or `'*'`); it reads the state once the row is
-  written, with no row lock, so no write queues behind attach, and step 4 (below) waits
-  out every transaction that could have read `recording`. A boot with migrations on
-  creates the triggers, on every such table it finds in the catalog, only on a fully
-  prepared cell in `enforced`, and, there, sets any it finds not at origin back to origin;
-  each table's DDL waits 100 ms a try for its lock, three tries a second apart (about 2.3
-  s for a busy table, so a boot that finds every guarded table busy waits that long for
-  each in turn, holding the migration lock other booting pods wait on), and the boot
-  serves past a table whose lock it cannot take, logged with the holders of its locks, or
-  one the role cannot alter, logged as such (the third exception under Invariants). A
-  first cell is `recording` until attach sets `enforced` while it runs, so no boot can
-  have created them: attach creates them with `cell_triggers.ensure_table`, passing
-  `recording_first=True`, before step 2 and again before setting `enforced`.
-  The cell goes `serving` only once `cell_triggers.missing` names no defect. A later cell is `enforced` from prepare
-  and gets them at its first migrating boot after prepare, which its attach requires the
-  same way. `loom doctor` names a disabled or altered one in any state, a missing one on
-  an `enforced` cell, and a disabled clone on a partition, which the boot enables through
-  its parent. Origin triggers do not fire for logical replication's apply or under
-  `session_replication_role = replica`, which a cell's scripts do not use. The marker is
-  no privilege boundary: a writer that sets it on purpose passes; the triggers stop
-  writers that do not know it, an older CLI, a pod downgraded past the check, or a script,
-  from adding a row for an org the cell does not hold or moving a row to one; an update
-  that keeps a row's org, and a delete, are not refused. The org triggers' cost is one
-  setting lookup per marked row, and one read of the state and a `loom.tenancy` lookup per
-  unmarked row; the gate they ship under is a `memory.set` p99 rise whose paired interval
-  is not wholly above 10 ms ([what the gate resolves](../benchmarks/results.md#a-cells-org-triggers))
-  and a delivery pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in
-  `enforced` with the orgs held. Every Loom write on a cell is marked, so it pays the
-  setting lookup alone, measured on the statements with the triggers on and off (no cost
-  distinguishable from zero: six rounds range from −0.36 to 0.49 µs a row, [benchmark
+  `loom.idempotency`, `loom.idempotency_fences` and `loom.answer_keys`, keyed by the org a
+  call acted in, which is its caller's token org where the call acts in none, nor the org
+  registry's replica `loom.orgs`, copied from the router directory) a row-level
+  `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a marked
+  session in its `WHEN` (the update one also skips an update that leaves the row's org
+  alone, so an `ON CONFLICT DO UPDATE` that hits an existing row is not refused) and calls
+  one function (migration 011). On a partitioned table (`loom.memory_journal`) the triggers
+  go on the parent, and Postgres gives each partition, one created or attached later
+  included, a clone of them. The function follows the state rule (above): it passes every
+  row while the state is open or a first cell is recording, and in every other state
+  refuses, SQLSTATE `LT001` (503 `TENANCY_REFUSED` to a caller), a row for an org with no
+  tenancy row (never `''`, `'-'` or `'*'`); it reads the state once the row is written, with
+  no row lock, so no write queues behind attach, and step 4 (below) waits out every
+  transaction that could have read `recording`. A boot with migrations on creates the
+  triggers, on every such table it finds in the catalog, only on a fully prepared cell in
+  `enforced`, and, there, sets any it finds not at origin back to origin; each table's DDL
+  waits 100 ms a try for its lock, three tries a second apart (about 2.3 s for a busy table,
+  so a boot that finds every guarded table busy waits that long for each in turn, holding
+  the migration lock other booting pods wait on), and the boot serves past a table whose
+  lock it cannot take, logged with the holders of its locks, or one the role cannot alter,
+  logged as such (the third exception under Invariants). A first cell is `recording` until
+  attach sets `enforced` while it runs, so no boot can have created them: attach creates
+  them with `cell_triggers.ensure_table`, passing `recording_first=True`, before step 2 and
+  again before setting `enforced`. The cell goes `serving` only once `cell_triggers.missing`
+  names no defect. A later cell is `enforced` from prepare and gets them at its first
+  migrating boot after prepare, which its attach requires the same way. `loom doctor` names
+  a disabled or altered one in any state, a missing one on an `enforced` cell, and a
+  disabled clone on a partition, which the boot enables through its parent. Origin triggers
+  do not fire for logical replication's apply or under `session_replication_role = replica`,
+  which a cell's scripts do not use. The marker is no privilege boundary: a writer that sets
+  it on purpose passes; the triggers stop writers that do not know it, an older CLI, a pod
+  downgraded past the check, or a script, from adding a row for an org the cell does not
+  hold or moving a row to one; an update that keeps a row's org, and a delete, are not
+  refused. The org triggers' cost is one setting lookup per marked row, and one read of the
+  state and a `loom.tenancy` lookup per unmarked row; the gate they ship under is a
+  `memory.set` p99 rise whose paired interval is not wholly above 10 ms
+  ([what the gate resolves](../benchmarks/results.md#a-cells-org-triggers)) and a delivery
+  pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in `enforced`
+  with the orgs held. Every Loom write on a cell is marked, so it pays the setting lookup
+  alone, measured on the statements with the triggers on and off (no cost distinguishable
+  from zero: six rounds range from −0.36 to 0.49 µs a row, [benchmark
   results](../benchmarks/results.md)). These statement timings do not establish either
   gate. Both require the end-to-end `memory.set` and delivery-pass acceptance workload on
   an attached cell. `loom.tenancy` itself has its own guard, since a tenancy row makes an
@@ -2033,7 +2035,11 @@ created before owner claims: a platform admin issues one with
   every write that landed. When they are exactly one active SSO-only account in the claim's
   org naming the email, the account the email's SSO sign-in resolves to, the redeem spends
   the claim and makes that account an org admin, writing no account; one whose subject is
-  revoked or refused by SCIM is refused, spending nothing. An email that reaches anything
+  revoked or refused by SCIM is refused, spending nothing. When that grant fails and its
+  row may be live all the same (a commit whose answer was lost, or with no router any
+  failure but a refused lease), the page says that the person may be the org's admin and
+  the redeem writes `auth.org_owner_grant_unconfirmed` naming the org and the account, so
+  an org admin row that landed has an audit row. An email that reaches anything
   else (an account in another org, a linked password account, two owners) is refused,
   spending nothing: sign-in by a verified email lands in exactly one org of the cell and
   fails closed across two ([SCIM and sign-in across cells](#scim-and-sign-in-across-cells)).
@@ -2149,6 +2155,17 @@ would then refuse its reactivation too.
   view is older than the stale bound. A platform-admin read that names no org is a call
   in no one org: it keeps the rows of a suspended org that admits its caller, and the same
   read naming the org answers 403 `ORG_SUSPENDED`.
+- **Sign-ins.** A sign-in in the org mints nothing either, and just-in-time provisioning
+  writes no account in it: each reads the org's state as a call does
+  (`login.refuse_unadmitted_org`; JIT through `tenancy.ensure_held`), with no router from
+  the deployment's own directory. A password sign-in (`/v1/auth/login`) answers 403
+  `ORG_SUSPENDED` with the message a call gets, and an MCP client's password form answers
+  `access_denied` with it. A sign-in through the identity provider (the dashboard's, a
+  device's, an MCP client's) or a device sign-in with a password shows a denied page with
+  that message and, for a device, ends its grant. Such a sign-in also writes an
+  `auth.signin_denied` row whose reason is `org not active` or `org not registered`, whether
+  the check or JIT refused it. Every sign-in answers 503 when the state cannot be read, as a
+  call does.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback
@@ -2207,10 +2224,11 @@ the org active again, and its name is never given to another org.
   the record. A removed delivery's publisher is waited out, and the audit rows it still owed
   move to the outbox, which the worker publishes for the org, since every other pass refuses
   it; a row parked after its attempts is left for the count to find. Then the steps no `org`
-  column reaches (instance transfers, the document bucket, the external backends), the org's
-  usage meter totals, kept in the record, and one delete a ClickHouse table naming every org
-  due, up to 1,000, never while the table's last one runs. While a `loom authority migrate`
-  pre-copy exists, each org is then deleted from its Postgres too, refusals included
+  column reaches (instance transfers, the link target check worker's cursors, the document
+  bucket, the external backends), the org's usage meter totals, kept in the record, and one
+  delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
+  one runs. While a `loom authority migrate` pre-copy exists, each org is then deleted from
+  its Postgres too, refusals included
   ([authority migration](authority-migration.md)), in transactions of at most
   `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of
   the pass's time, never less than one Postgres statement's bound
@@ -2270,7 +2288,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
   `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
   cell. Each write reads the row and writes its next version under the org's lease,
-  the directory's, so the later write wins whatever the clocks say. A refused account write
+  the directory's, so the later write wins whatever the clocks say. A grant of a live row
+  and a revocation of a revoked one write nothing, as on a cell, and the read under the
+  lease is what tells `org.admin.add` and `org.admin.remove` whether the call changed the
+  row. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its
   TTL, so a revoke of that org answers 503 `OVERLOADED` until then. The redeem's revoke of

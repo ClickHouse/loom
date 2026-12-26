@@ -54,10 +54,11 @@ answer; 2 for flags that do not go together.
 """
 # Why a document rule removes its document, as the server records it.
 REASONS: Final = ("privacy", "legal", "quality", "other")
-# The store in a sentence about what comes back, by kind: the dashboard's `storeStill`
-# says the same (frontend/src/lib/knowledgeSources.ts).
+# The store in a sentence about what comes back, by kind, `{days}` the days a recording
+# source lists back: the dashboard's `storeStill` says the same
+# (frontend/src/lib/knowledgeSources.ts).
 STORE_STILL: Final[Mapping[str, str]] = {
-    "recording": "that Zoom still lists (last 30 days)",
+    "recording": "that Zoom still lists (last {days} days)",
     "gdrive": "that Drive still has",
     "notion": "that Notion still has",
     "linear": "that Linear still has",
@@ -546,9 +547,13 @@ def add_answer_lines(
     return [line]
 
 
-def returns_line(answer: Mapping[str, Any], kind: str) -> str:
+# The days a recording source lists back when its config names none.
+BACKFILL_DAYS: Final = 30
+
+
+def returns_line(answer: Mapping[str, Any], kind: str, backfill_days: int = BACKFILL_DAYS) -> str:
     n = int(answer.get("returns_now") or 0)
-    store = STORE_STILL.get(kind, "that the store still has")
+    store = STORE_STILL.get(kind, "that the store still has").format(days=backfill_days)
     least = "at least " if answer.get("returns_now_exact") is False else ""
     come = "comes" if n == 1 else "come"
     return f"{least}{n} {store} {come} back at the next sync."
@@ -682,11 +687,21 @@ def _not_supported() -> str:
 
 
 async def _kind(agent: Any, name: str) -> str:
+    return (await _kind_and_days(agent, name))[0]
+
+
+async def _kind_and_days(agent: Any, name: str) -> tuple[str, int]:
+    """The source's kind and the days it lists back (`config.backfill_days`, else
+    `BACKFILL_DAYS`); '' for a kind inspect did not answer."""
     try:
         listed = await agent.call(INSPECT, {"name": name})
     except LoomError:
-        return ""
-    return str(listed.get("kind") or "")
+        return "", BACKFILL_DAYS
+    config = listed.get("config")
+    days = config.get("backfill_days") if isinstance(config, dict) else None
+    if not isinstance(days, int) or isinstance(days, bool):
+        days = BACKFILL_DAYS
+    return str(listed.get("kind") or ""), days
 
 
 async def _ask_name(out: TextIO) -> str:
@@ -736,8 +751,8 @@ async def _remove(args: argparse.Namespace, agent: Any, namespace: str, out: Tex
     at_terminal = not (args.dry_run or args.confirm) and sys.stdin.isatty()
     if args.dry_run or at_terminal:
         preview = await agent.call(SET_RULES, {**body, "dry_run": True})
-        kind = await _kind(agent, name)
-        lines = [f"Removing rule {_line(args.rule)}: {returns_line(preview, kind)}"]
+        kind, days = await _kind_and_days(agent, name)
+        lines = [f"Removing rule {_line(args.rule)}: {returns_line(preview, kind, days)}"]
         if args.dry_run:
             if args.json:
                 print(json.dumps(preview, indent=2, default=str))

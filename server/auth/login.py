@@ -33,14 +33,15 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import attempts, org_host
+from server.auth import attempts, org_host, sign_in_client, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_mirrors, pg_registry, write_deadline
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.core.principals import subject_refusal
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -77,6 +78,12 @@ BAD_CREDENTIALS = (
     "or on its org's host."
 )
 _BAD_CREDS = {"code": "AUTH_INVALID", "message": BAD_CREDENTIALS}
+# Why an account whose login handle no Loom token carries signs in to nothing
+# (`handle_refusal`).
+RESERVED_HANDLE = (
+    "no Loom token carries this account's login handle, so it signs in to nothing; ask "
+    "your Loom operator for an account under another handle"
+)
 # Why a password is refused for an org that signs in through its own identity provider.
 ORG_SSO_ONLY = "this org signs in through its identity provider; use its org host"
 
@@ -546,6 +553,12 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
     if resolved is None:
         raise HTTPException(status_code=401, detail=_BAD_CREDS)
     subject, org, namespaces, roles = resolved
+    if refused := handle_refusal(subject):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "AUTH_INSUFFICIENT", "message": refused, "reason": "public_reserved"},
+        )
+    await refuse_unadmitted_org(org)
     token = mint_token(
         subject=subject,
         org=org,
@@ -554,6 +567,7 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         ttl_seconds=_JWT_TTL_SECONDS,
         is_service_account=False,
         issued_at=issued_at,
+        sign_in_client=sign_in_client.DASHBOARD,
         credential_kind="person",
     )
     expires_at = datetime.fromtimestamp(issued_at + _JWT_TTL_SECONDS, UTC).replace(tzinfo=None)
@@ -564,6 +578,22 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         namespaces=namespaces,
         expires_at=expires_at,
     )
+
+
+def handle_refusal(subject: str) -> str:
+    """Why the account signed in as `subject` gets no token, '' when it may: no Loom token
+    carries its login handle (`subject_refusal`), as for `public`, which an older build let
+    an account take before it was reserved. Every sign-in checks it before its mint."""
+    return RESERVED_HANDLE if subject_refusal(subject) else ""
+
+
+async def refuse_unadmitted_org(org: str) -> None:
+    """Refuse a sign-in to `org` as a call in it is refused (`tenancy.check_registry`):
+    403 ORG_SUSPENDED for an org that is suspended or being deleted, 404 ORG_NOT_FOUND for
+    one the required registry has no row for, 503 when the registry cannot be read. A sign-in
+    that mints a person's token checks it first, so nobody gets one that every call refuses."""
+    write_deadline.start()  # before the check that admits the org
+    await tenancy.check_registry(org)
 
 
 async def sso_only_refusal(org: str) -> str:

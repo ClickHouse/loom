@@ -982,7 +982,7 @@ async def test_the_run_helper_reaches_reported_and_served_for_a_row_written_agai
 
     ns = _ns("helper")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
-        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        await a.memory.set("snapshots", FIRST, memory_type="semantic", wait_for_verdict=True)
         indexed = int((await a.memory.get("snapshots"))["version"])
         await _read(a, "memory.lock", memory_key="snapshots", **LOCK)
 

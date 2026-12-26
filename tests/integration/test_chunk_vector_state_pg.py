@@ -8,11 +8,13 @@ NULL; a layered write that loses a fill start another writer stamped; a version 
 not newer than the held row's or not a whole millisecond; two resets that lock their rows
 in different orders and deadlock; a read whose rows or ages differ from ClickHouse's on
 the same rows; a purge window whose close differs from the one ClickHouse's statement
-writes; a build-slot read that walks the postings rows; a detail holding a NUL or a
-lone surrogate that Postgres refuses or reads back changed; a boot copy of the
-ClickHouse table that copies a row twice, loses its version or its detail, or fails on a
-name Postgres cannot store; and a build whose chunk keys hold a NUL that never reaches
-`ready`.
+writes; a build-slot read that walks the postings rows; a state read that loses the
+model or the total a row's detail holds; a detail holding a NUL or a lone surrogate that
+Postgres refuses or reads back changed; a boot copy of the ClickHouse table that copies
+a row twice, loses its version or its detail, or fails on a name Postgres cannot store;
+a build whose chunk keys hold a NUL that never reaches `ready`; and a threshold watch's
+row that the report reads without its latest value or its class, or that the watch's
+statement writes over an index slot.
 """
 
 from __future__ import annotations
@@ -30,17 +32,19 @@ import pytest
 from server.core import mode_steps, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc
-from server.core.vectors.index import budget, pg_state
+from server.core.vectors.index import budget, methods, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.domain import ReportSlot
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_memory
 from server.knowledge.app import vector_state_boot
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms as terms_store
+from server.knowledge.store import vector_method_watch as watch_store
 from server.settings import settings
-from tests.integration import _vector_index
+from tests.integration import _copy_vectors, _vector_index
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -520,8 +524,8 @@ async def test_the_reads_answer_as_clickhouses_statements_on_the_same_rows(
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, None),
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, ["a", "e"]),
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, ["f"]),
-            await steps_memory.chunk_terms_fill_wait_seconds(org, None),
-            await steps_memory.chunk_terms_fill_wait_seconds(org, ["t"]),
+            await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, org, None),
+            await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, org, ["t"]),
         ]
     limit = vi.FILL_TIME_LIMIT_SECONDS
     pg_waits = [
@@ -661,8 +665,14 @@ async def test_the_build_slot_reads_walk_no_postings_row(dsn: str) -> None:
     ):
         plan = "\n".join(r[0] for r in await pg.fetch(f"EXPLAIN {statement}", *args))
         assert "chunk_vector_state_build" in plan, plan
+    await pg.execute(
+        _PG_ROW, org, "a", methods.COPY_SLOT, vi.READY, {"model": "m", "total": 12}, at
+    )
     state = await pg_state.read_state(org)
-    assert len(state) == 1003 and set(state[0]) == {"namespace", "slot", "value", "reason"}
+    assert len(state) == 1004
+    assert set(state[0]) == {"namespace", "slot", "value", "reason", "model", "total"}
+    [copy] = [r for r in state if r["slot"] == methods.COPY_SLOT]
+    assert (copy["model"], copy["total"]) == ("m", 12)
 
 
 async def test_a_chunk_key_postgres_cannot_store_is_kept_exactly(dsn: str, ch: Any) -> None:
@@ -719,6 +729,55 @@ async def test_a_name_postgres_cannot_store_has_no_state(dsn: str) -> None:
     assert (await pg_state.build_state(org, bad)).reset == 0
     assert await pg_state.fill_wait_seconds(org, [bad], slot=vi.BUILD, limit_s=120) == 0.0
     assert await pg_state.read_state("org\x00") == []
+
+
+async def test_the_threshold_slots_are_written_and_read_back(dsn: str, ch: Any) -> None:
+    """The threshold watch's rows: a document or code scope's in Postgres, upserted, a
+    memory scope's in ClickHouse, each read back by the report's reads with its latest
+    value; the statement leaves out a row of any other slot."""
+    org = unique_org("cvs")
+
+    def row(ns: str, cls: Any, kind: str, scope: str, value: str, share: float) -> ReportSlot:
+        slot = watch_store.slot(kind, cls, scope)
+        return ReportSlot(org, ns, cls, slot, value, json.dumps({"share": share}))
+
+    await watch_store.write_slots(
+        [
+            row("docs", "documents", watch_store.THRESHOLD, "", "report", 0.9),
+            row("docs", "documents", watch_store.NOT_HELPING, "", "clear", 0.9),
+            row("api-main", "code", watch_store.THRESHOLD, "", "report", 0.85),
+            row("support", "memory", watch_store.THRESHOLD, "shared", "report", 0.8),
+        ]
+    )
+    await watch_store.write_slots(
+        [row("docs", "documents", watch_store.THRESHOLD, "", "over", 1.1)]
+    )
+    found = await watch_store.report_slots(org)
+    assert {(r.namespace, r.slot): (r.value, r.detail) for r in found} == {
+        ("docs", "threshold/documents/"): ("over", {"share": 1.1}),
+        ("docs", "not_helping/documents/"): ("clear", {"share": 0.9}),
+        ("api-main", "threshold/code/"): ("report", {"share": 0.85}),
+        ("support", "threshold/memory/shared"): ("report", {"share": 0.8}),
+    }
+    held = await pg.fetch(
+        "SELECT namespace, slot, vector_class, actor FROM loom.chunk_vector_state "
+        "WHERE org = $1 ORDER BY namespace, slot",
+        org,
+    )
+    assert [tuple(r.values()) for r in held] == [
+        ("api-main", "threshold/code/", "code", watch_store.WATCH_ACTOR),
+        ("docs", "not_helping/documents/", "documents", watch_store.WATCH_ACTOR),
+        ("docs", "threshold/documents/", "documents", watch_store.WATCH_ACTOR),
+    ]
+    one = await watch_store.namespace_slots(org, "docs", ["documents", "code"])
+    assert one["code"] == []
+    assert sorted((r.slot, r.value) for r in one["documents"]) == [
+        ("not_helping/documents/", "clear"),
+        ("threshold/documents/", "over"),
+    ]
+    index_slot = ReportSlot(org, "docs", "documents", vi.METHOD, vi.HNSW, "{}")
+    await pg_state.write_report_slots([index_slot], actor="x")
+    assert ("docs", vi.METHOD) not in await _rows(org)
 
 
 async def test_booting_processes_copy_the_clickhouse_state_once(dsn: str, ch: Any) -> None:
@@ -785,6 +844,8 @@ async def test_a_namespace_whose_chunk_keys_hold_a_nul_builds_to_ready(dsn: str,
     assert width, "the index table declares no vector index"
     params = {"org": org, "ns": "docs", "model": model, "dim": width, "n": 300}
     await ch.execute(_NUL_CHUNKS, params)
+    # Their copy rows, which the index fill takes each vector from.
+    await _copy_vectors.copy_written(org, "docs")
     await _vector_index.set_method(org, "docs")
 
     state = await _vector_index.build_until_ready(org, "docs", model=model)

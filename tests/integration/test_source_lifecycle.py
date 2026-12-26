@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration._archived import (  # noqa: F401 — fixture reuse
     ARCHIVED_ON,
     NEW,
@@ -42,6 +43,12 @@ async def _search(client: Any, bearer: str, world: World, **options: Any) -> dic
     r = await post(client, bearer, "knowledge.search", body)
     assert r.status_code == 200, r.text[:500]
     return r.json()
+
+
+def _lifecycle(answer: dict[str, Any]) -> list[dict[str, Any]]:
+    """The answer's `applied` entries for `lifecycle`: a client that names no build of
+    this release is also told what its per-item scope left out."""
+    return [entry for entry in answer["applied"] if entry["field"] == "lifecycle"]
 
 
 def _source(hit: dict[str, Any]) -> str:
@@ -262,13 +269,14 @@ async def test_down_rank_names_the_factor_it_used_and_where_it_came_from(
     assert r.status_code == 200, r.text[:300]
     ranked = await _search(served, reader, world, lifecycle="down_rank")
     assert _order(ranked) == [NEW, OLD]
-    assert ranked["applied"] == [
+    assert _lifecycle(ranked) == [
         {
             "field": "lifecycle",
             "requested": "down_rank",
             "served": 0.1,
             "setting": "archived_down_rank_factor",
             "reason": None,
+            "left_out": None,
         }
     ]
 
@@ -276,7 +284,7 @@ async def test_down_rank_names_the_factor_it_used_and_where_it_came_from(
         served, admin, "namespace.register", {**register, "archived_down_rank_factor": None}
     )
     assert r.status_code == 200, r.text[:300]
-    [named] = (await _search(served, reader, world, lifecycle="down_rank"))["applied"]
+    [named] = _lifecycle(await _search(served, reader, world, lifecycle="down_rank"))
     assert named["setting"] == "search_archived_down_rank_factor"
 
 
@@ -319,7 +327,6 @@ async def test_an_archive_field_waits_for_every_replica_and_writes_nothing(
     served: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth import machines
-    from server.core import instances
 
     org, ns = unique_org("lifecycle-gate"), f"wiki-{uuid.uuid4().hex[:6]}"
     admin = token(mint_test_token, org, [ns], "admin")

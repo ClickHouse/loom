@@ -45,7 +45,11 @@ class _Repo:
 
     def __init__(self, base: str, mint: Any, org: str, repo_id: str) -> None:
         self.base, self.org, self.tag = base, org, f"repo:{repo_id}"
-        self.admin = mint(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+        self._mint = mint
+        self.admin = self._token()
+        # The token each namespace's memories are written under: a write is a read of its
+        # namespace, which would label one token's write into another namespace.
+        self._writers: dict[str, str] = {}
         self._at = int(time.time()) - 10_000
 
     def remember(
@@ -59,9 +63,17 @@ class _Repo:
             "memory_key": key,
             "value": f"Run the formatter before each commit ({key}).",
             "tags": [self.tag],
+            "labels": [],  # what a test remembers is from outside Loom
             **fields,
         }
-        return _ok(self.base, self.admin, "memory.set", body)
+        if namespace not in self._writers:
+            self._writers[namespace] = self._token()
+        return _ok(self.base, self._writers[namespace], "memory.set", body)
+
+    def _token(self) -> str:
+        return str(
+            self._mint(org=self.org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+        )
 
     def sync(
         self,
@@ -162,7 +174,7 @@ def test_sync_hides_with_header_only(control_plane_url: str, mint_test_token: An
     org, ns = unique_org("instructions-hide"), f"app-{uuid.uuid4().hex[:6]}"
     repo = _Repo(control_plane_url, mint_test_token, org, uuid.uuid4().hex[:10])
     key, path = "conventions/format", "src/widgets/app.py"
-    written = repo.remember(ns, key, files=[path])
+    written = repo.remember(ns, key, files=[path], wait_for_verdict=True)  # searched below
     text = f"Run the formatter before each commit ({key})."
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     repo.sync_until_present(writer, [ns], [_marker(written)], loaded_by=("claude-code",))

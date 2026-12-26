@@ -19,7 +19,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.entity_edges` (+ `entity_edge_memories`, `entity_edge_rows`)       | One row per co-occurrence observation (`co_occur = 1`); readers sum per pair. Source key per pair, and the row and value that named it. |
 | `loom.entity_triples` (+ `entity_triple_memories`, `entity_triple_rows`) | Typed triples with `confidence` and the extractor model as `adapter_name`. Source key per triple, and the row and value that stated it. |
-| `loom.entity_type_rows`                                                  | The accepted type an extraction gave an entity in one row ([entity types](#entity-types)).                                              |
+| `loom.entity_type_rows`                                                  | The accepted type a writer or an extraction gave an entity in one row, and when ([entity types](#entity-types)).                        |
 | `loom.entity_degree`                                                     | Each entity's total co-occurrence degree (`SummingMergeTree`); the hub rules read it.                                                   |
 | `loom.entity_canonical_map`                                              | Mention text → canonical entity.                                                                                                        |
 | `loom.entity_name_keys`                                                  | The blocking keys of each name the map holds, by which a new name's candidates are read.                                                |
@@ -42,12 +42,15 @@ The memory row lands first; the graph rows are projections of it. A failed proje
 never fails the write. A `high`-sensitivity bulk entry projects nothing; a `high` `memory.set` projects only the
 edges of the entities its writer declared, never its text.
 
-1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. The
-   `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
-   needs a real LLM provider. A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to
-   `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS`
-   values (20) of one namespace, user and session; all three are live settings. No new group of values is sent in the
-   second half of the pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), and the calls still running at three
+1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. A
+   decision mined from a document, a meeting or a chat comes with the names the read that mined it found in its
+   quotes ([extracting decisions](tasks-and-decisions.md#extract-decisions-from-a-document)). The `entity_extractor`
+   worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags the semantic, procedural, preference and decision rows
+   written without them, off the write path, except a superseded or rejected one; it needs a real LLM provider.
+   A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY`
+   model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS` values (20) of one
+   namespace, user and session; all three are live settings. No new group of values is sent in the second
+   half of the pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), and the calls still running at three
    quarters of it are cut, so a slow pass writes what its finished calls extracted and the other rows wait. It sends a
    value in a call of its own when the answer leaves it out or garbles it, or when the provider rejects the call for
    what it carries. Entity text is canonicalised the same way on write and read (articles and possessives stripped, head
@@ -79,15 +82,38 @@ edges of the entities its writer declared, never its text.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
-   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected.
+   cardinality. A verb or entity type the set does not hold as written draws a note on the write's answer
+   (`ontology_notes`, [team vocabulary](team-vocabulary.md#notes-on-a-write)); nothing is rejected. A verb is compared
+   in the form triples store it with the stored form of each accepted name and alias.
    A verb entry can also carry the fields links read (an inverse, a direction, an authority class, endpoint types,
-   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)); triples ignore them.
+   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)). A triple stated under an
+   accepted verb's alias is stored under the verb's own form (with `client_of` an alias of `customer_of`,
+   `[acme, client_of, bob]` is stored as `custom_of`, as `customer_of` is); any other verb, an inverse included, is
+   stored as stated. A fact written before the alias was registered keeps the alias's form. A verb's declared
+   cardinality covers its aliases, a closure over it walks its aliases' facts too, and a closure over its inverse
+   walks its facts the other way ([below](#following-one-transitive-relation)), and a read serves the
+   facts stored under its aliases and its inverse under its name ([relation names](#relation-names)).
    Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
-   not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
+   not attest get `invalid_at`. A clause the new row keeps word for word still states its fact, in the words of any of
+   the verb's forms: "client of Bob" keeps `[acme, custom_of, bob]` when `client_of` is an alias of `customer_of`.
+   For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
+   A verb declared `one` or `many` applies to the triples stored under its name and under each alias, in the form
+   triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. The forms hold one
+   value together: a new value closes the current one under whichever form it is stored, so a value stored under the
+   alias's form before the alias was registered is closed by the verb's next one, and is stated again when that
+   value's row is deleted (below). Its inverse is not covered, since one value holds per stored subject. An entry of
+   a seed relation's name that sets no relation field takes the seed's aliases and inverse, so `references` declared
+   `one` covers `related_to` as well. A form two
+   verbs claim, or one verb claims both as stated and from the other end (`owns` with the inverse `owned_by` and the
+   alias `own_by`), declares nothing until the claim is removed: a retire, the removal of an alias or another inverse
+   ([closure refusals](#following-one-transitive-relation)). The server logs a `relation_lemma_collision` warning
+   naming the form once per snapshot build of the namespace's ontology (about once per
+   `namespace_ontology_cardinality_ttl_s` per process). An entry this server cannot read (a later build's format)
+   declares nothing.
    - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
      that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
      Within one write, the later-stated value is newer.
@@ -165,21 +191,77 @@ the list, and its pairs are linked to the new value.
 ### Entity types
 
 `namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its description.
-A type can also carry usage notes, code refs and aliases, other names of the type; extraction
-reads none of them ([team vocabulary](team-vocabulary.md)).
+A type can also carry usage notes, code refs, aliases (other names of the type) and a parent type; extraction reads
+its aliases and its parent type, not its notes or refs ([team vocabulary](team-vocabulary.md)).
 Each server process caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds
 by default), so an accepted type reaches another process's extraction and reads within that time. While a namespace has
-accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its
-description, in its extraction prompt (not in a session capture's), beside the first 20 of the namespace's accepted
-verbs as preferred relation words for a relation the text states, read subject first. A relation the text denies, or
-says has ended without a date, keeps its own words; one that ended on a date keeps the listed word, with that date as
-the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first reading left with two or more
-entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type. A type
-outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
-stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
+accepted types, `memory.set_from_messages` offers them in its extraction prompt (not in a session capture's), each
+with its parent type, its first 3 aliases and the first 160 characters of its description
+(`- payment_service (a kind of service; also: payments, pay): Takes card payments.`), beside the namespace's accepted
+verbs (a seed relation only while memory facts use it) as preferred relation words for a relation the text states,
+read subject first. A relation the text denies, or says has ended without a date, keeps its own words; one that ended
+on a date keeps the listed word, with that date as the fact's `valid_to`. The relation backfill, which gives a
+relation to a fact the first reading left with two or more entities and no relation, is not offered the verbs. Each
+extraction call, one per segment of a long ingest, is offered at most 20 types and 20 verbs:
 
-- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once:
-  a row whose value was given two types votes for the first by name. An entity typed in more than 256 rows is voted on
+- While every accepted type and verb fits, each call is offered all of them by name, in the system prompt, which is
+  then the same for every call of the namespace, so the provider can reuse its cached prefix.
+- Past 20 of either, a call is offered first the types its messages name, by name or any alias, in the order they
+  name them, then the parent types of those, then the rest by name; and its verbs the same way, without the parent
+  step. That list ends the user prompt, and the system prompt says in one fixed line that the types come with the
+  input. A name is found in the first 20,000 characters of the call's messages as
+  [delivery](team-vocabulary.md#matching-a-prompt) finds one, a common word in prose too, since a match here only
+  moves a type up the list. Types and verbs are found apart, so a verb `customer_of` does not hide a type `customer`.
+
+`namespace.list_ontology` answers `extraction` (the accepted types, 20 per input) and, past 20 accepted types, the
+`types_over_offer` section warning, which `namespace.validate` reports as its `types_over_offer` check. A fact may
+give some of its entities a listed type, by its name or an alias in any case or number (`Services` and an alias `svc`
+both give `service`). A type the accepted set does not hold that way is not stored and draws a note
+([team vocabulary](team-vocabulary.md#notes-on-a-write)). Each typed entity of a row the write stores becomes a
+`loom.entity_type_rows` row, under the entity's name as the row stores it.
+
+**A writer's types.** `memory.set`, `memory.pin`, `memory.update`, `memory.update_by_id` and each `memory.bulk_set`
+entry take `entity_types`, a map of at most 32 entities to a type's name or alias (over HTTP and in the SDKs' typed
+operations, not in the MCP listing). A pair is stored when its entity is one the write names, in `entities` or as an
+end of a triple it keeps, and its type resolves to an accepted one; any other pair draws a note
+([team vocabulary](team-vocabulary.md#notes-on-a-write)) and is not stored. A write that sends no `entities` names the
+ones its row keeps: a `memory.set` or a `memory.bulk_set` entry that restates the value its key holds names that row's,
+and a `memory.update` or `memory.update_by_id` all the stored ones over an unchanged value, else the stored ones its
+new value still names. A map sets exactly the value's types: each pair it resolves is stored as a type row. A row
+keeps its id across its values, so the type rows an earlier write gave a value vote again whenever the row holds that
+value. A map sent to a key that held a row therefore clears (an empty type) each entity typed in the value the row now
+holds that the map leaves out, of those the write names or the row it replaces named: a re-type or an empty map takes
+effect over the unchanged value and over a value the row held before. A typing that an earlier write of that value gave
+an entity neither names keeps its vote while the row holds the value. An entity the map names with a type that is not
+stored keeps its typing. A `memory.update` or `memory.update_by_id` that sends no `entity_types` and changes the value keeps the
+type of each entity the new value still names, the row's latest typing of it to a type still accepted, and none when
+its vocabulary cannot be read (`identity: ontology_unread` in its degradations); a `memory.set` of a new value keeps
+none. A `memory.bulk_set` entry answered as unchanged types the stored row it restates and
+answers the notes on its types; it writes no triple, so it answers no note on a relation.
+
+Each type row is stamped with the time of the write (`typed_at`), or 1 ms past the row's latest typing of the entities
+the write types or clears when a server whose clock runs ahead stamped that one later, so the latest write's typing takes the vote whatever server wrote the
+one before. A write that types the row its key already held reads that row's type rows for both, the entities a map
+clears and the latest typing, by the key range of each entity it types or may clear, about one 128-row granule an
+entity whatever the namespace holds: one read per write, one per `memory.bulk_set` batch in a statement per form
+field's worth of entities (an extraction's types included, which ask only for the entities they type). A revision that
+keeps types reads them, and that latest typing, by the names it keeps. The answer's `types_resolved` counts the pairs of its entries' maps that resolved on a row whose facts the write
+stores, which it stores as type rows (absent when no entry sent a map, 0 on a dry run, which resolves none). A `memory.set`, `memory.pin`, `memory.update`
+or `memory.update_by_id` row that states no graph fact gets no type and answers no notes: a `high`, proposed, deleted
+or expired one, or one a labelled write stores in its target's derived shadow. A `memory.bulk_set` entry's types are
+written with its triples, so a `high` row and one stored in a derived shadow get none; a proposal gets its types and
+notes, and its types vote once it is accepted, which keeps its id and value. While a namespace accepts no type a map
+stores and clears nothing.
+
+**A memory's types.** `memory.get` and `memory.get_by_id` with `with_entity_types: true` answer `entity_types`, the
+served type of each entity of the row's `entities` that has one, from the vote the facts reads take; `null` when that
+vote failed (`entity_types_unread` in the degradations), never a failed read. They read today's state: a read at
+another time that asks for them is refused. `facts.list` and `facts.related` serve the type of an entity the row names
+only as a relation end. The dashboard's Memory inspector names each typed entity's type in brackets after it.
+
+- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once,
+  for the latest typing of its value (`typed_at`): of the types one write gave it, the first by name, and none for a
+  clear. A clear and a type of the same instant leave the type. An entity typed in more than 256 rows is voted on
   256 of them, chosen by a hash of the row id among every row that ever gave it an accepted type, so a retired or
   deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
   and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
@@ -190,16 +272,17 @@ stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
 - A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or making
   it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does not: a
   type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served, and its rows
-  take no place in an entity's 256 votes: the read takes the accepted types from `loom.namespace_ontology` in the same
-  statement, and the table's sort key skips the granules that hold only the other types' rows, so those count toward no
-  row cap.
-- Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
-  row stored before its namespace accepted a type gets one only when a write changes it.
+  take no place in an entity's 256 votes: the read binds the types the namespace's cached vocabulary accepts, and the
+  table's sort key skips the granules that hold only the other types' rows, so those count toward no row cap. A row
+  whose latest typing is to such a type votes for the typing before it.
+- An extraction types only the rows it stores: one that restates a stored fact unchanged stores nothing, so a row
+  stored before its namespace accepted a type gets one only when a write changes it or a writer's map types it.
 - `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
   votes stop: an entity only they typed reads untyped until a later write types it again.
 - A failed type write is neither logged to `loom.memory_projection_failures` nor replayed: it loses that write's votes
-  only, and an entity keeps its type while another live row gives it. `memory.set_from_messages` names it
-  `entity_types_dropped` in the reply's degradations; a deferred extraction (`defer=true`) logs it.
+  only, and an entity keeps its type while another live row gives it. `memory.bulk_set` and `memory.set_from_messages`
+  name it `entity_types_dropped` in the reply's degradations, a point write `entity_types_unwritten`; a deferred
+  extraction (`defer=true`) logs it.
 - The read takes the type rows of the page's entities and checks those that vote against their `loom.memory` row
   under `FINAL`, found by the row's identity, which the type row carries and which is that table's sort key. Both
   tables keep 128-row granules, so the read costs the page's type rows, read three times, and about one `loom.memory`
@@ -208,7 +291,17 @@ stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
   one): past it the page is answered without types and the reply's degradations name `entity_types_unread`. The
   256-vote limit keeps one heavily typed entity from carrying its page past that cap; a page of several, in a
   namespace of millions of rows spread over many months, can still pass it.
-- `memory.set` and the `entity_extractor` worker type no entity.
+- The `entity_extractor` worker types entities in a namespace that accepts a type: each call, a value sent alone
+  included, offers every accepted type by name while 20 fit, verbs aside, since it offers none; past 20 types, the
+  types its values name first, as an ingest offers them, each value read whole and in the order the call carries them.
+  It asks for a listed type per entity, or none. A value whose typed answer cannot be read is asked again for its names
+  alone, so it keeps its entities, untyped. A type that names an accepted one by name or alias, one the call did not
+  list too, is stored as a type row of the row's value, stamped 1970-01-01 so any writer's typing of that entity in
+  that value takes the vote; an entity a type row already types in that value gets none. The type rows are written
+  after the entities, only for a row that still holds the value read. A namespace whose vocabulary cannot be read is
+  extracted untyped, a failed read of the types the values hold writes no type, and a failed write of the type rows
+  keeps the entities written; each of the three marks the pass partial (`entity_types`), since those values are not
+  extracted again. A namespace with no accepted type keeps the untyped prompts.
 - `namespace.tune` drafts the verbs a namespace's facts already use and, on an admin's request, entity types a model
   groups the entities its facts are most about into; nothing is registered until an admin accepts a draft
   ([ontology drafts](namespaces-and-sharing.md#ontology-drafts)).
@@ -228,14 +321,14 @@ of a live status, not expired, its validity not ended. A triple also needs a row
 triple's own interval is tested as well, and it is half-open: a triple is served from its `valid_from` up to, not
 including, its `valid_to`.
 
-| The row is                                            | Its facts                                                                                                                                                                                                                                               |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deleted                                               | Not served. A fact another live row states stays, with that row as its source, until that row is retired too.                                                                                                                                           |
-| Revised                                               | Those of the new value. A triple the new value still states is served at once; one it no longer states is not served on the strength of that row. Its pairs are those the new version is linked to ([entities on a revision](#entities-on-a-revision)). |
-| Expired                                               | Not served from the second the expiry passes, before any sweep. A touch that extends the row serves them again.                                                                                                                                         |
-| Rejected, superseded, or past the end of its validity | Not served. A triple the winner of a supersession still states is served from the winner.                                                                                                                                                               |
-| A proposal                                            | Its pairs are served once it is accepted. Its relations are written neither when it is proposed nor when it is accepted: they are served once a later write states them.                                                                                |
-| Restored (`memory.restore`)                           | Served again: the row holds a value its links were written for. A rollback restates no triple a revision ended ([limits](#limits)).                                                                                                                     |
+| The row is                                            | Its facts                                                                                                                                                                                                                                                                                 |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deleted                                               | Not served. A fact another live row states stays, with that row as its source, until that row is retired too.                                                                                                                                                                             |
+| Revised                                               | Those of the new value. A triple the new value still states is served at once; one it no longer states is not served on the strength of that row. Its pairs are those the new version is linked to ([entities on a revision](#entities-on-a-revision)).                                   |
+| Expired                                               | Not served from the second the expiry passes, before any sweep. A touch that extends the row serves them again.                                                                                                                                                                           |
+| Rejected, superseded, or past the end of its validity | Not served. A triple the winner of a supersession still states is served from the winner.                                                                                                                                                                                                 |
+| A proposal                                            | Its pairs are served once it is accepted. A `memory.bulk_set` proposal's triples are written with it and served once it is accepted; a `memory.set` proposal's relations are written neither when it is proposed nor when it is accepted: they are served once a later write states them. |
+| Restored (`memory.restore`)                           | Served again: the row holds a value its links were written for. A rollback restates no triple a revision ended ([limits](#limits)).                                                                                                                                                       |
 
 **`as_of`.** The fact's recorded interval is tested at `as_of`, and the rows behind it are tested now: the graph
 keeps no history of which row stood behind a fact at a past time. An observation with no recorded end counts while
@@ -243,7 +336,9 @@ a live row states the fact now. An observation with a recorded end counts while 
 of its values, is not deleted, not rejected and not a proposal nobody accepted; for a triple, also while that row is
 not `high` and the version that stated it is not redacted. A deleted row's facts are served at no time. A fact that
 only a value written before rows were linked to facts stated is not served at a past time when that value was
-replaced before the `graph_relink` worker linked its row.
+replaced before the `graph_relink` worker linked its row. An answer read with `as_of` carries a coverage statement
+that names the graph at level `today_only` and is never complete; `known_as_of` is refused
+([past-time reads](./memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).
 
 **Single-valued relations.** A `one` relation (employer, location) has one current value. Where a deleted or
 rejected row's value was the current one, the newest value a live row still states is stated again shortly after the
@@ -356,6 +451,17 @@ times the entities asked for, reads the identity of those names and keeps the st
 them adds nothing to its cluster's count. A taxonomy community leaves hidden names out of its top entities, and one
 whose label is hidden takes its first remaining top entity as its label, or is left out when none remains.
 
+A memory written with a label or removals adds no entity, edge or relation to the graph: a point or bulk write of one
+stores the row but states none of its `relations` and projects no entity or edge, and the entity extractor never
+sends a labelled row, a row of a derived shadow, or a row that carries removals to its model. The communities pass
+takes only registered namespaces, those opted in to consolidation or whose graph was read lately, which no derived
+shadow is. A build that does not run migration 420 projects entities and edges from a row that carries removals, and
+the graph keeps them, and no graph read tests a removal. So a reader for whom a removal of the namespace lapsed, or
+whose removals could not be read, is served none of the namespace's graph: no relation, neighbour, walk or path, no
+hub, ranked entity or community, no memory by a shared entity, and no graph-mode expansion, relation match or entity
+boost of a search. Its identity answers each name as written, and `entity.decide` answers 503 `identity_unavailable`
+([labels](../architecture/labels.md#derived-rows)).
+
 The `entity_communities` worker, `loom entity-export` and `memory.consolidate` read the namespace's whole identity:
 every join of the alias map and every decision in force, the decisions read with sequential consistency in the
 read-your-writes window after a decision. The communities pass reads each pair between the display names of its two
@@ -372,6 +478,111 @@ cluster out, and keeps each triple with its ends named by their clusters. `--no-
 `namespace.taxonomy` keeps its answer in each process and publishes it for the others, under the namespace's newest
 memory, map and decision versions: a write, a join, a decision or a revoke makes the next call compute it again. The
 versions are read as the decisions are. An answer computed while the identity could not be read is not kept.
+
+### Relation names
+
+The graph reads serve each relation under the name the namespace registers for it
+([team vocabulary](team-vocabulary.md#terms-and-fields)), whatever spelling the writer stored. A fact stored under an
+alias is served under the verb's name, and a fact stored under the verb's inverse is read the other way round:
+`acme owned_by bob` is served as `bob owns acme`, so it and `bob owns acme` stored as stated are one fact.
+
+| Read                                                                | A fact stored under an alias        | A fact stored under the inverse                                                                   |
+| ------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `facts.list` with `subject` or `object` alone, and no `relation`    | The name, ends as stored            | The inverse's name, ends as stored: the end asked for stays on its side                           |
+| `facts.list` with `entity`, both `subject` and `object`, or no name | The name, ends as stored            | The name, ends swapped, `via_inverse: true` and `read_from`, the inverse's name                   |
+| `facts.list` with `relation`                                        | The spelling's name, ends as stored | The spelling's name, ends swapped, `via_inverse` and `read_from`; the asked end stays on its side |
+| `facts.traverse` and `facts.path` with `relations`                  | The spelling's name                 | The spelling's name, `via_direction` or `direction` flipped, `via_inverse` and `read_from`        |
+| `facts.traverse` and `facts.path` with `labeled`                    | The name                            | The name, the direction flipped, `via_inverse` and `read_from`                                    |
+
+The `relation` and `relations` rows hold for a verb asked by its name or an alias. Asked by its inverse, the two columns
+trade places: `relation=owned_by` serves a fact stored under `owns` or an alias with its ends swapped (a walk flips its
+direction), `via_inverse` and `read_from` `owns`, the verb's name, and reads a fact stored under `owned_by` as stated.
+
+- **A pair.** With no `relation`, `subject` and `object` together read the facts stored with `subject` first: a fact
+  stored the other way under the inverse is read by the pair asked the other way round, and served under the name with
+  `via_inverse`. The dashboard's Inspector reads an edge's pair both ways and merges the rows.
+- **One row a fact.** Rows that then state one fact are merged: `co_occur` summed, the latest `last_seen` and the
+  strongest tier, the sources of both, `stale` only when both are and `current` only when both are. A merged page may
+  hold fewer than `limit` rows with `truncated: true`: raise `limit`. Walked edges of one pair and relation merge the
+  same way.
+- **`relation`.** A list or a walk asked for a registered name, an alias or the inverse reads every spelling of the
+  verb in one statement and serves its rows under the spelling's name, as the table gives: `relation=owned_by` lists
+  `acme owned_by bob` for `bob owns acme`. A list's statements carry `facts.oriented` after the request's tag in
+  `system.query_log.log_comment`, and each such list is counted in `loom.ontology.oriented_reads`
+  ([telemetry](observability/telemetry.md#retrieval-quality)).
+- **A relation that is its own inverse.** A list asked for it with `subject`, `object` or both reads its facts from both
+  ends: `subject=ann` and `subject=ann object=bob` list a stored `bob married_to ann` as `ann married_to bob`, with
+  `via_inverse` and `read_from`. A fact both ends would read, such as `cy married_to cy` from `cy`, is read once, as
+  stated. With `entity` or no name, the list reads the facts as stated, so each is listed once.
+- **`min_co_occur`.** A list asked for a `relation` tests the count of the merged row. A list with no `relation`, a walk
+  and a path test the count of each stored spelling before the rows of one fact merge, so a fact whose count is split
+  between an alias and the inverse can pass a list asked for its `relation` and not the others: `bob owns acme` and
+  `acme owned_by bob`, each seen once, pass `min_co_occur=2` with `relation=owns` only.
+- **`relation_stored`.** A row, node or edge carries the verb as stored when it is not the stored form of the name
+  served (an alias's, or the inverse's). The command line and the dashboard print `read_from` and never the stored
+  verb; `--json` and the API carry it.
+- **`facts.related`.** `role` counts a fact stored under an inverse as its verb reads it: the neighbour of `acme
+owned_by bob` from `acme` is a `subject`.
+- **Single values.** A `one` relation holds one value per stored subject, so a row read the other way is never marked
+  not `current`.
+- **As stored.** A verb the namespace does not register, one whose stored form two registered spellings share
+  ([how the graph is built](#how-the-graph-is-built), step 4), and every verb of a namespace with no registered verb
+  are served as stored, with the statements those reads run with no registry. A read that cannot read the namespace's
+  ontology serves the verbs as stored too and lists `<op>: ontology_unread` in `degraded`.
+- **Recall.** The graph leg of `memory.search` matches a query's verb against its aliases' facts too, never its
+  inverse's: a query triple binds each end to its side.
+
+### Entity-type filters
+
+`facts.list` takes `subject_type` and `object_type`, `facts.related` takes `neighbor_type`, and `facts.traverse` takes
+`node_types` (at most 8). Each names an accepted entity type by its name or an alias, and keeps the entities whose type
+is that type or a subtype at any depth: with `microservice` under `service` under `component`, `component` keeps all
+three. The type tested is the one the read serves (`subject_type`, `object_type`, `entity_type`), so a served row's
+type always lies in the filter. An entity with no type passes no filter.
+
+- **The served end.** `subject_type` tests the subject a row is served with: a fact stored under an inverse and read
+  the other way round ([relation names](#relation-names)) is tested on its served subject, the stored object.
+- **An anchor's own side.** With `subject` alone and `subject_type`, or `object` alone and `object_type`, the anchor is
+  on that side in every row, so the types of the stored names it matches are read before the facts, each name by its
+  own cluster: the read keeps the names in the filter (`repo` and `repos` stored as two entities can be of two types),
+  and when none is, the list is empty and no fact is read.
+- **No anchor.** A `facts.list` with no `subject`, `object` or `entity` reads the entities the type rows give the type
+  first and binds them on the served end. A type of more than 10,000 entities in the namespace is refused with
+  `entity_type_too_broad`: add `subject`, `object` or `entity`, or name a subtype, which the refusal suggests. A
+  namespace whose type rows that read cannot scan within its 4,000,000-row cap is refused with the same reason, and the
+  refusal says so: a subtype reads the same rows, so only an anchor helps.
+- **`facts.related`.** Each neighbour kept carries `entity_type`. Like hidden names, neighbours of another type take
+  places in the read, which is read again at up to four times `top_k`; `truncated: true` says the list may be short.
+- **`facts.traverse`.** Each hop reads four times `top_k_per_hop` a parent, keeps the nodes of the types asked and then
+  the first `top_k_per_hop` of them a parent in the order the walk's `rank_by` ranks them. A node of another type is
+  neither listed nor walked through; the seed always is. Each node carries `entity_type`. A closure drops a node of
+  another type the way it drops a hidden name.
+- **The label budget.** A request reads the types of at most 4,000 stored names, a cluster's names counted, in at most
+  4 reads of 1,000; a read binds a name once, however many of its entities share the cluster. Once the budget or a
+  read's 2,000,000-row cap runs out, the read serves the rows it could check, never one it could not, sets
+  `truncated: true` and lists `<op>: entity_types_capped` in `degraded`; a walk stops after the hop, and a closure's
+  hop reads no more rows. `loom facts` prints "Type labels ran out, so some facts were left out: add subject, object
+  or entity" for a list. Only the names a filter tests count: the type of a row's other end, or of `facts.related`'s
+  entity, is read apart, as a read with no filter reads it.
+- **Refusals.** A spelling that names no accepted type, or names a retired, hidden or ambiguous one, is refused with
+  `entity_type_unknown`, and a pending type with `entity_type_pending`; each refusal lists up to 20 accepted types. A
+  filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,
+  `entity_types_unread`, `retry_after_s: 10`): a filtered read never answers unfiltered.
+- **Searches.** `memory.search` and `search.query` take `entity_type` and keep the memory rows naming an entity of the
+  type ([memories of one entity type](memory/search-and-ask.md#memories-of-one-entity-type)). They match the names a
+  row stores, so an entity typed only under another name of its identity cluster is missed by a search and found by
+  a read above that names it.
+- **Counts.** `namespace.list_ontology` with `counts: true` adds `type_counts`, the entities of each accepted type,
+  whatever the list's filters, each entity under the type most of its rows give it by their latest typing, as the vote
+  counts them, so a re-type or a clear counts as it is served; the count is approximate, as it does not check that each
+  row still holds the value that typed it, and a row that gave an entity two types at one instant (written before
+  `typed_at`) counts it under either. A failed count answers `type_counts: null` and lists
+  `namespace.list_ontology: type_counts_unread` in `degraded`. `loom ontology list --counts` prints them.
+
+Each filtered facts read is counted in `loom.ontology.type_filter_reads` by `kind`: `anchored`, or `set` for a list with no
+anchor. A search counts each namespace it reads as `set` when its legs bind the type's entities or `ranked` when only its
+ranked hits are checked, and a type check past its row cap as `capped`
+([telemetry](observability/telemetry.md#retrieval-quality)).
 
 ### `facts.list`
 
@@ -420,6 +631,14 @@ From the command line, the triples about one entity with their sources, and the 
 ```bash
 loom call facts.list --namespace local subject=alice include_source_status:=true
 loom call facts.list --namespace local as_of="$AS_OF"
+```
+
+`loom facts list` takes the same fields and prints one line a fact, a fact read the other way marked
+`(read from <inverse>)`; `loom facts related`, `traverse` and `path` print a neighbour or an edge a line:
+
+```bash
+loom facts list --namespace local subject=alice
+loom facts traverse --namespace local seed_entity=checkout relations=depends_on
 ```
 
 ### `facts.traverse`
@@ -478,11 +697,13 @@ has not gone past, a walk follows every open pair and every open triple.
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
 a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
 of the value or of a row that held no pair (an expired one made live again), a touch that extends an expired row, a
-restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write over a live row that
+restore, a rollback, a confidence the expiry sweep lowered and an accepted proposal. A memory write over a live row that
 retires nothing and changes no value records none, so the remembered walks stay. A row that expires or whose
 validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends. A walk
 from a seed too long to be an entity name (more than 256 characters as written or once normalised) is not remembered:
-no node is stored under such a name.
+no node is stored under such a name. A closure is remembered per the stored forms and the direction its relation
+resolves to as well, and a walk over typed triples per the namespace's relation names: once a process's ontology
+cache holds a change of a relation's aliases or inverse, its next walk reads again.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
@@ -496,16 +717,39 @@ it depends on, for `depends_on`), and `in` what reaches the seed (everything tha
 recorded in memories, not code imports: for code dependencies use `code.impact` or `code.callers`.
 
 `relations` must name exactly one relation, with `labeled` false, or the call is refused 422 with reason
-`closure_needs_one_relation`. The relation must be an accepted relation of the namespace marked transitive
-([team vocabulary](team-vocabulary.md#terms-and-fields)); otherwise the call is refused 422 with reason
-`relation_not_transitive` and `detail.relation`, and the message says why (not marked, retired, or no such relation)
-and gives the `loom ontology` command that changes it, with `--namespace`.
+`closure_needs_one_relation`. The relation must name an accepted relation of the namespace marked transitive
+([team vocabulary](team-vocabulary.md#terms-and-fields)), by its name, an alias or its inverse; a seed relation
+counts once the namespace stores an entry of its name, which takes the seed's aliases and inverse when it sets no
+relation field: `references` marked transitive walks the `related_to` facts too. An alias walks as the name does.
+The inverse walks the other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed.
+Every hop reads the facts stored under the relation's name and each alias, and those stored under its inverse from the
+other end: a fact written `payment needed_by checkout` is walked as `checkout depends_on payment`, with
+`via_inverse` and `read_from` ([relation names](#relation-names)). A relation that is its own inverse is walked from
+both ends of its facts: from `ann`, `bob linked_to ann` is walked as `ann linked_to bob`, with `via_inverse` and
+`read_from`. Otherwise the call is refused 422 with reason
+`relation_not_transitive` and `detail.relation`. The message says why: not marked, pending, retired, no such
+relation, two relations stored as one verb, one relation that stores a spelling both as stated and from the other end
+(an alias, or its name, stored as its inverse is), or a name stored as no verb (one character or none, under which no
+fact is stored). A relation whose name or an alias is stored as one of those two collisions is refused however it is
+asked, by its other aliases and its inverse too, since a walk over its other forms would miss that form's facts; a
+relation whose inverse alone is stored as another relation's spelling still walks by its name and aliases. It gives the
+`loom ontology` command that changes it, with `--namespace`: the mark, accept or restore, and for spellings stored as
+one verb, what takes the verb off all but one of them: the retire of a relation whose name is stored so, or the
+removal of an alias. An inverse stored so, or a name stored as its own inverse, takes another inverse through
+`namespace.register_ontology`, which `loom ontology set` does not send, and a name stored as no verb has no command.
+An alias or the inverse of a relation is refused in that relation's name, a seed relation's with no entry too: `causes`
+is refused as `caused_by`, with the command that marks it. A relation whose own name is the spelling comes first: a
+pending `fixed_by` of the namespace is refused as `fixed_by`, with the command that accepts it, not as the seed `fixes`
+whose inverse it spells.
 
-A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
+A closure reads one direction of the relation per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity
 is listed once, at the first hop that reaches it, through its strongest fact, so a cycle ends the chain it closes. Each
-node carries `chain`, the stored facts from the seed to it in order: `entity_a` is the end nearer the seed, and
-`direction` is `out` when `entity_a` is the subject. `via_relation`, `via_direction`, `via_co_occur` and the validity
+node carries `chain`, the facts from the seed to it in order, each served under the name of the relation asked, the
+verb's name for an alias: `entity_a` is the end nearer the seed, and `direction` is `out` when `entity_a` is the
+subject as served. A fact the closure read from the inverse carries `via_inverse: true` and `read_from`, and
+`relation_stored` names the verb as stored; the dashboard and
+`loom ontology closure` name `read_from` on its arrow. `via_relation`, `via_direction`, `via_co_occur` and the validity
 fields are those of the chain's last fact. Identity clusters and hidden names apply as in a walk: a cluster is one
 node and takes one place under `max_nodes`, and a hidden name is neither listed nor walked through and takes none.
 
@@ -680,7 +924,10 @@ Graph links an older build wrote can hold the name a join gave them rather than 
 The `entity_redecide` worker runs once over every namespace, after every replica runs the build that keys names
 (`loom.entity_name_keys`), in three steps across the deployment:
 
-1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate.
+1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate. A map row can hold a
+   name longer than writes allow; one longer than 258 characters (the 256 a new name can have and the two more its
+   window keys read) gets no keys: no new name or spelling variant joins it or reaches its head through it, and neither
+   an `entity.history` prefix nor a `did_you_mean` lists it.
 2. **Repair.** A graph link whose endpoint a join gave it is written again under the name its own memory's text names.
    The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text does not
    name it and names exactly one other name of its group is re-derived to that name, with its aggregate and type rows,
@@ -708,10 +955,104 @@ is never visited again, also by a walk that starts over once its cursor expires 
 `memory.health` reports the pass in `identity`: `pending`, `swept` or `not_needed`, with the namespace's counts once it
 has swept it.
 
+## Entity suggestions
+
+A link to an entity address (`entity:<kind>/<value>`, as an extractor writes a mention) resolves when it is read,
+for the caller who reads it: by the record's key or a declared alias (`exact`), by a value a record holds as a
+verified key (`verified`), or to several records that stay leads (`tied`) unless the kind's tie rule picks one by the
+mentioning item's facet or by recency. A links read carries the answer on each entity edge as `entity`, with
+`targets`, `strength`, `outcome` and the `rule` that chose
+([resolving a mention](../architecture/entity-identity.md#resolving-a-mention)).
+
+A mention that names no record, only a name, never resolves to one. The `entity_resolution` worker pairs it with the
+records whose names score best, and pairs two records whose names score alike or that hold one key without being one
+identity, as suggestions for a namespace admin; the mention's outcome is then `suggested`. The name score is
+deterministic, and a pair is never derived from two other pairs
+([the suggestion pass](../architecture/entity-identity.md#the-suggestion-pass)).
+
+| Setting                                                    | Default | What it bounds                                                                            |
+| ---------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX`                | 4       | Suggestions one name-only mention keeps open, best name score first.                      |
+| `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX`                    | 10,000  | Open suggestions a namespace keeps; past it the oldest are dropped.                       |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_SECONDS`        | 300     | Seconds between suggestion passes.                                                        |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` | 15      | Seconds before the next pass when one left a namespace a full window, or ran out of time. |
+
+Limits:
+
+- A pass reads at most 2,000 entity addresses that new mention links name and 2,000 changed records a namespace; the
+  rest wait for the next pass, which follows after the behind interval. A link or record written in the last 2 minutes
+  waits for a later pass too.
+- A verified key joins at most 8 records, each from a different origin. A key held by more is a shared address, and
+  its holders stay leads.
+- A dropped suggestion keeps its pair shut for 90 days, then may open again from new evidence.
+- A resolution names at most 10 records.
+
+### Entity suggestions and decisions on addresses
+
+A namespace admin reviews the suggestions in the dashboard's Review queue → **Entity suggestions**, or with
+`entity.suggestions` (`loom call entity.suggestions kind=person`). Each pair lists its two addresses, lesser first,
+what each end is, and the evidence: the names of the match keys both ends hold (never their values), the name score
+(0 to 1) and the items of the namespace that mention both (1000 means 1000 or more). A record end shows up to three of
+its names, its origin, its partition and whether it is live or retired. A name-only mention shows its text and one item
+the admin can read that mentions it, named as a links read names it, which may sit in another namespace the admin
+reads; none when none of the first three items read that mention it is one the admin can read. `state` lists the open
+suggestions (the default), the decided ones with the decision in force, or the dropped ones with why (`over_cap` or
+`outranked`); `kind` narrows the list to one entity kind. `open_total` and `dropped_total` count the namespace's
+suggestions under the same filters. A suggestion a decision in force holds is decided, even when the commit failed
+before settling it, so it is listed as decided and not counted as open. A decided one with no decision in force is one
+whose revoke failed before opening it again: a revoke by both addresses finishes it, and the dashboard offers that
+revoke. A page holds 1 to 200 pairs (`limit`, 50 by default); `next_cursor` continues it with the same filters. The
+answer depends on what the admin can read when it is asked, so a retry with the same idempotency key reads again.
+
+`entity.decide` takes two entity addresses of one kind in `entity` and `other`, with the same `dry_run` and `reason`
+as for names:
+
+| `decision`  | Effect on reads                                                                                                                                                                                       |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `same`      | A name-only mention and a record: the mention resolves to the record, `exact`, its rule `decision:<id>`. Two records: a link that reaches both resolves to the one `keep` names (`other` by default). |
+| `different` | The two are not one entity: two records that hold one verified key stop being joined, and neither lists the other as joined.                                                                          |
+| `revoke`    | By `decision_id`, or by both addresses (the newest decision in force): the decision stops applying, and its suggestion opens again unless another decision holds the pair.                            |
+
+A decision joins its two ends only: a `same` on A and B and another on B and C never join A and C, and the records
+joined to A list B alone, while B is a record the read serves. The dry run, the default, lists up to 50 mention links
+the admin can read that the decision resolves differently, each as it resolves now and as it will after the commit
+(`re_resolved`). `re_resolved_total` counts those among the first 1,001 links read, a lower bound when the read reached
+that limit. `re_resolved_capped` is true when the read reached it and the admin can read every link it read, so more
+may follow; a read that reached it with a link the admin cannot read leaves it false.
+A commit answers `applied: true` with the decision in `address_decision`, and a links read on any replica after the
+answer applies it. A repeat of a decision in force, and a revoke of a revoked one, write nothing and answer
+`applied: false`. An answer lists what the admin can read when it is asked, so a retry with the same idempotency key
+runs again, and a retry of a commit that landed answers `applied: false`.
+
+What it refuses, each a 422 with its `reason` and `field` unless stated:
+
+- `address_and_name`: one of `entity` and `other` is an address and the other a name. `decision_not_allowed`:
+  `not_entity` on an address; decide `different` instead.
+- `address_invalid`, `kind_mismatch` (two kinds), `kind_unknown` (no entity kind of that name in the namespace),
+  `pair_invalid` (neither address names a record of the namespace, or both are one address) and `keep_invalid`
+  (`keep` naming the mention of a mention and a record).
+- 409 `blocking_decisions` when another decision is in force on the pair: revoke it first.
+- 503 `rollout_incomplete` until every Loom server runs this version.
+
+`allow_unknown` and `allow_identifier_mismatch` apply to names; sent with addresses they are listed in `warnings` as
+`allow_unknown_ignored` and `allow_identifier_mismatch_ignored`. Whether an address names a record is read in the
+request's namespace only, so a record of another namespace is treated as a name-only mention.
+
+`entity.history` with an address in `entity` lists its decisions newest first (`address_decisions`, paged by `limit`
+and `cursor`, revoked ones unless `include_revoked: false`), and to a namespace admin the suggestions that name it
+(`address_suggestions`, on the first page); any other filter is refused with `field_not_allowed`. When the admin
+check cannot be read, `address_suggestions` is null and `degraded` names `identity: address_suggestions_unverified`.
+
+`namespace.worklist` lists one `entity_suggestion` entry per entity kind with open suggestions, to a namespace admin:
+the kind, its open suggestions (`open_count`) and when the oldest opened. The kind's `total` is the number of entity
+kinds and its `open_total` the open suggestions across them, so `loom worklist` prints
+`entity_suggestion: 4 open in 1 kind, settled by admin (entity.decide)`, and a decision lowers the count.
+
 ## Settings
 
 | Setting                                      | Section                                                                                                                      |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_ENTITY_*`                    | [Knowledge](../reference/configuration.md#knowledge)                                                                         |
 | `LOOM_FACTS_TRAVERSE_HUB_SHARE`, `…_RANK_BY` | [Namespace health, knowledge graph, communities](../reference/configuration.md#namespace-health-knowledge-graph-communities) |
 | `LOOM_ENTITY_COMMUNITIES_*`                  | Same section.                                                                                                                |
 | `LOOM_ENTITY_EXTRACT_*`                      | [Consolidation](../reference/configuration.md#consolidation)                                                                 |
@@ -787,6 +1128,21 @@ has swept it.
   lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the row that
   states the older one is superseded, expires or is deleted. Under two names the identity joins, the older value is
   served with `current: false` ([a name's cluster](#a-names-cluster)); no row is closed.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same way everywhere: the
+dashboard, the command line and MCP. HTTP and the five SDKs serve every operation.
+
+- `entity.suggestions` ([reference](../reference/operations/entity.md#entitysuggestions)): a namespace admin lists
+  them in the dashboard, Review queue → **Entity suggestions**; with `loom call entity.suggestions kind=<kind>`;
+  `loom worklist` counts them. Not served over MCP: an admin reads them.
+- `entity.decide` ([reference](../reference/operations/entity.md#entitydecide)): in the dashboard, Review queue →
+  **Entity suggestions** (**Same**, **Different**, **Revoke**) and the Graph view's Identity section; with
+  `loom call entity.decide`. Not served over MCP: only a person decides identity.
+- `entity.history` ([reference](../reference/operations/entity.md#entityhistory)): in the dashboard, the Graph view's
+  Identity section and Settings → Structure → **Entity identity**; with `loom call entity.history entity=<name>`, or
+  an entity address in `entity`; over MCP through `loom_op`.
 
 ## Related
 

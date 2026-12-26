@@ -182,7 +182,9 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "erasure.request",
         "erasure.status",
         "erasure.list",
-        "erasure.speaker_preview",  # a speaker's words in every user's meetings and chats
+        # A speaker's words in every user's meetings and chats, and the rows its requester
+        # adds by id, read over every user and session.
+        "erasure.speaker_preview",
         "erasure.suppressions_list",  # an entry keeps a person out of every user's writes
         "erasure.suppressions_remove",
         "audit.list",
@@ -196,6 +198,7 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "namespace.worklist",  # served rows carry no user or session to narrow the counts by
         "namespace.findings_history",  # a stored count has no user or session to narrow by
         "namespace.tune_apply",  # the guide and the categories are the whole namespace's
+        "namespace.remove_category",  # a category is the whole namespace's, as its links are
         "knowledge.suites.get",  # a suite row carries no user: a case is the namespace's
         "knowledge.suites.list",
         "knowledge.suites.publish",
@@ -206,6 +209,8 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "code.agent_use",  # an agent-use row carries its principal: no read filters by user
         "code.agent_sessions",
         "code.session_timeline",
+        "session.receipt",  # as those three: a session's rows go by principal
+        "session.list",
         "code.hook_events",  # writes the hook events those three show
         "code.why",  # its linked runs carry no user filter
         "code.catch_up",  # as code.why
@@ -335,6 +340,8 @@ _ACTS_AS_A_USER = [
     # A set-aside changes the caller's own rows: unresolved, it would act as user '-'.
     "memory.set_aside",
     "memory.set_from_messages",
+    # A request counts the session that asks: unresolved, it would count as one of nobody.
+    "memory.suggest_change",
     # A decision sets a kind on the caller's own rows: unresolved, it would act as user '-'.
     "memory.suggestion_decide",
     "memory.touch",
@@ -715,22 +722,22 @@ def test_a_conflict_verdict_names_only_peers_inside_the_scope() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_two_asks_filtered_to_different_users_never_share_a_precedent() -> None:
+async def test_two_asks_filtered_to_different_users_never_share_a_precedent() -> None:
     from server.memory.api.models_ask import MemoryAskInput
     from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import settings
 
     set_current_auth(None)
 
-    def shape(**kw: Any) -> str:
-        return ask_shape_sha256(
+    async def shape(**kw: Any) -> str:
+        return await ask_shape_sha256(
             MemoryAskInput(org="o", namespace="n", agent="a", query="who holds the key?", **kw),
             settings,
         )
 
-    assert shape(user_id="u1") != shape(user_id="u2")
-    assert shape(user_id="u1") != shape()
-    assert shape() == shape(user_id="-")
+    assert await shape(user_id="u1") != await shape(user_id="u2")
+    assert await shape(user_id="u1") != await shape()
+    assert await shape() == await shape(user_id="-")
 
 
 async def test_the_review_badge_counts_are_cached_per_scope() -> None:
@@ -777,22 +784,40 @@ async def test_the_literal_completion_reads_only_the_scopes_turns() -> None:
 
 
 async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() -> None:
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import deep_evidence
 
     _bind(PINNED, U1)
     ch = _CH([{"memory_key": "k", "evidence_id": "00000000-0000-0000-0000-000000000001"}])
     await deep_evidence.fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["k"],
+        search_input=MemorySearchInput(org="o", namespace="n", query="q"),
+        hits=[SimpleNamespace(memory_key="k", _row_identity=("a", "u1", "-"))],
         max_chars_per_memory=99,
         max_chars_total=99,
         ch=ch,
     )
     assert len(ch.calls) == 2
     # The links come only from the memory rows the scope reaches.
-    assert "memory_id IN (" in ch.calls[0][0]
+    assert "(memory_key, memory_id) IN (" in ch.calls[0][0]
     _bound_to_u1(ch)
+
+
+async def test_source_bodies_read_only_the_links_of_the_scopes_rows(monkeypatch) -> None:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import payload
+
+    _bind(PINNED, U1)
+    ch = _CH()
+    monkeypatch.setattr(payload, "get_client", lambda: ch)
+    await payload._expand_source_bodies(
+        [SimpleNamespace(memory_key="k", _row_identity=("a", "u1", "-"))],
+        MemorySearchInput(org="o", namespace="n", query="q", user_id="u1", bodies="source"),
+    )
+    _bound_to_u1(ch)
+    # Both reads of the rows: the one that selects the links and the one that names them.
+    [(links_sql, _)] = ch.calls
+    assert links_sql.count("FROM loom.memory\n") == 2
+    assert links_sql.count("user_id = {scope_uid:String}") == 2
 
 
 def _peer(mid: str, uid: str, *, pinned: bool = False) -> Any:
@@ -803,17 +828,18 @@ def _peer(mid: str, uid: str, *, pinned: bool = False) -> Any:
 
 def _set_write(**body: Any) -> Any:
     from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.set_commit import _SetWrite
 
     inp = MemorySetInput(org="o", namespace="n", agent="a", user_id="u1", value="v", **body)
     # a first write of the key: no live row (`existing`) to revise
-    return SimpleNamespace(
+    return _SetWrite(
         input=inp,
-        existing=None,
-        retyped_from="",
         version=1,
+        retyped_from="",
+        existing=None,
+        expires_at=None,
         new_sha="new",
         memory_id="mine",
-        memory_row={},
     )
 
 
@@ -896,6 +922,8 @@ async def test_a_pinned_blocker_outside_the_scope_blocks_but_is_not_named(monkey
     _, _, peers, out = await set_commit._set_conflict_verdict(_w(True), _cfg())
     assert out is not None and out.conflict_verdict == "rejected"
     assert [p.memory_id for p in peers] == ["mine-old"]
+    # The dry run keeps the 409 its write raises: a bulk entry written alone answers it.
+    assert out._refusal == detail
 
 
 def test_a_duplicate_of_another_users_row_does_not_name_it() -> None:
@@ -1112,3 +1140,23 @@ def test_policy_check_is_refused_to_a_narrowed_token() -> None:
 def test_a_narrowed_token_cannot_set_a_namespace_wide_rule(name: str) -> None:
     with pytest.raises(AuthInsufficientError):
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace(user_id="u1"))
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(
+        op.name
+        for op in ALL_OPERATIONS
+        if op.name.startswith(("knowledge.source.worker.", "knowledge.source.worker_"))
+    ),
+)
+@pytest.mark.parametrize(
+    "token", [PINNED, _auth(read_scope="own_user")], ids=["pinned", "own_user_ceiling"]
+)
+def test_a_narrowed_token_works_no_turn_of_a_source(name: str, token: AuthInfo) -> None:
+    """A worker turn and its setup read and write the whole namespace's copies, users and
+    group members, which no token bounded to one user may do: neither a token pinned to
+    a reader nor a service account's token whose read scope is narrowed with no pin."""
+    assert not honours_read_scope(name)
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(OPERATIONS_BY_NAME[name], token, SimpleNamespace(user_id="u1"))

@@ -7,10 +7,13 @@
 // person's open offers: a correction they gave in two or more sessions. Each is
 // a slot-6 line asking the agent to ask the person first, and words for the
 // person naming the sessions it was given in. An offer reopened with
-// `memory.user_corrections.undecline` is a new item.
+// `memory.user_corrections.undecline` is a new item. An offer whose words were
+// copied from outside Loom prints them in a recalled-data block above the
+// section instead (copiedOfferWords).
 
 import { durableStateDir, noticeShown } from "./attention.mjs";
 import { envSwitch, loomConfig, postBounded, requestTimeoutMs } from "./loom-client.mjs";
+import { recalledDataBlock } from "./prompt-recall.mjs";
 
 export const COUNTED_NOTICE_KEY = "user-corrections-counted";
 export const COUNTED_NOTICE_VERSION = 1;
@@ -68,38 +71,52 @@ function sessionsNamed(sessions) {
     .join("; ");
 }
 
-function offerItem(offer, { serverUrl, namespace }) {
+/** Whether an offer's words were copied from outside Loom: only "" names Loom's
+ *  own text, so `imported`, `external`, an unknown class and no class at all (a
+ *  server that does not send it) count as copied. */
+const copiedOffer = (offer) => offer.source_class !== "";
+
+function offerItem(offer, { serverUrl, namespace, systemMessage }) {
   const instruction = oneLine(offer.instruction);
+  const copied = copiedOffer(offer);
   const n = Number(offer.n);
   const sessions = sessionsNamed(offer.sessions);
   const link = memoriesUrl(serverUrl, namespace, oneLine(offer.stated_key));
   // An undecline reopens the offer as a new item, shown at the next start.
   const reopened = oneLine(offer.reopened_at);
+  const given = `${n} sessions${sessions ? ` (${sessions})` : ""}`;
   return {
     slot: 6,
     key: `user-correction:${offer.offer_id}${reopened ? `:${reopened}` : ""}`,
-    line: `Ask the user whether to pin ${offer.offer_id} (corrected in ${n} sessions); accept only on yes, decline on no: ${instruction}`,
+    // A line holds no data block: a copied offer's words print in one above the section.
+    line: `Ask the user whether to pin ${offer.offer_id} (corrected in ${n} sessions); accept only on yes, decline on no: ${copied ? "the copied words in the block above" : instruction}`,
     noun: ["repeated correction", "repeated corrections"],
     // Counted once in "Also waiting"; shown again when its sessions rose.
     onRise: true,
     rise: n,
+    // Only the person reads a systemMessage. Without one the notice is a line of the
+    // section, which the agent reads, so it names no copied words and no source.
     person:
-      `Loom: you corrected the agent on "${instruction}" in ${n} sessions${sessions ? ` (${sessions})` : ""}. ` +
+      (copied && !systemMessage
+        ? `Loom: a correction given in ${given}. `
+        : `Loom: you corrected the agent on "${instruction}" in ${given}. `) +
       `Your agent will ask whether to pin it.${link ? ` ${link}` : ""}`,
     trailer: `${TRAILER}${namespace}; ask first.`,
+    ...(copied ? { words: `${offer.offer_id}: ${instruction}` } : {}),
   };
 }
 
 /** The slot-6 items of the open offers, and the notice telling the person
  *  once that Loom counts their corrections here. Nothing for no reply, or
- *  where the namespace does not count them. */
-export function userCorrectionsAttention(reply, { serverUrl, namespace }) {
+ *  where the namespace does not count them. `systemMessage`: the host shows
+ *  the person the notice, which the agent does not read. */
+export function userCorrectionsAttention(reply, { serverUrl, namespace, systemMessage = false }) {
   if (!reply || reply.counting !== true || !namespace) return { items: [], notices: [] };
   const offers = (Array.isArray(reply.offers) ? reply.offers : []).filter(
     (o) => o && /^uc_[0-9a-f]{16}$/.test(String(o.offer_id)) && Number(o.n) >= 2 && oneLine(o.instruction),
   );
   return {
-    items: offers.map((offer) => offerItem(offer, { serverUrl, namespace })),
+    items: offers.map((offer) => offerItem(offer, { serverUrl, namespace, systemMessage })),
     notices: [
       {
         priority: 3,
@@ -114,6 +131,16 @@ export function userCorrectionsAttention(reply, { serverUrl, namespace }) {
       },
     ],
   };
+}
+
+/** The words of each printed offer (`printed`, compose's keys) copied from
+ *  outside Loom, as one recalled-data block for the primer to print above the
+ *  section, whose line names it; "" for none. */
+export function copiedOfferWords(reply, printed, where) {
+  const words = userCorrectionsAttention(reply, where)
+    .items.filter((item) => item.words && printed.includes(item.key))
+    .map((item) => item.words);
+  return words.length ? recalledDataBlock(words.join("\n"), { shared: false }) : "";
 }
 
 /** The capture's declaration: `count_user_corrections` once the person was

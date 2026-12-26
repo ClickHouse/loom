@@ -126,7 +126,7 @@ def test_the_block_names_the_current_row_beside_a_capped_restatement() -> None:
     """The served paragraph of a capped chunk or digest says which
     row is current, so the reader's most-recent rule cannot pick the older
     transcript line over the edited fact."""
-    from server.memory.app.ask.reader_render import render_reader_block
+    from server.memory.app.ask.reader_render import reader_block
 
     fact = _hit("where_i_live", 0.488, excerpt='"xyz" (#where_i_live)')
     chunk = _hit(
@@ -142,7 +142,7 @@ def test_the_block_names_the_current_row_beside_a_capped_restatement() -> None:
         excerpt="[user] and where do i live? [assistant] I'll check.",
     )
     assert defer_citing_rows([fact, chunk, plain]) == 1
-    block = render_reader_block([plain, fact, chunk], "where does the user live")
+    block = reader_block([plain, fact, chunk], "where does the user live")[0]
     paras = block.split("\n\n")
     restated = [p for p in paras if "[chunk:a3f0:0]" in p][0]
     assert restated.endswith(
@@ -152,7 +152,7 @@ def test_the_block_names_the_current_row_beside_a_capped_restatement() -> None:
     assert "restates" not in [p for p in paras if "[where_i_live]" in p and "chunk" not in p][0]
     assert "restates" not in [p for p in paras if "[chunk:6518:0]" in p][0]
     # The cited row outside the served window: no note points at a row the reader cannot see.
-    assert "restates" not in render_reader_block([chunk, plain], "where does the user live")
+    assert "restates" not in reader_block([chunk, plain], "where does the user live")[0]
 
 
 def test_a_recall_echo_chunk_is_capped_under_the_weakest_fact_even_without_a_key() -> None:

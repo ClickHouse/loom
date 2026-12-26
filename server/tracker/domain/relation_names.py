@@ -8,7 +8,10 @@ apply to a stored row. A retired relation keeps its spellings, since its stored 
 stay served. An inverse spelling is left out: an edge row states its direction by
 `from_id` and `to_id`, so a row spelled by an inverse would be served backwards. A
 pending relation, which `normalise` refuses, and a memory verb, which claims no
-spelling, are left out too, and a spelling the registry does not map is not served.
+spelling, are left out too, and a spelling the registry does not map is not served. So is
+a decision relation (`reserved`): only decision lineage states one, and a view's row is
+not decision lineage, so no row under `supersedes` or `decided_in` is served, whatever
+namespace relation once listed the spelling.
 """
 
 from __future__ import annotations
@@ -30,12 +33,13 @@ class RelationNames:
 
     @classmethod
     def of(cls, index: RelationIndex) -> RelationNames:
-        """The forward spellings of each accepted or retired relation of the index. A
-        spelling the index drops (one two namespace entries claim) is absent here too."""
+        """The forward spellings of each accepted or retired relation of the index but a
+        decision relation. A spelling the index drops (one two namespace entries claim) is
+        absent here too."""
         served = {
             name
             for name, rel in index.relations.items()
-            if rel.status in _SERVED and rel.has_relation_fields()
+            if rel.status in _SERVED and rel.has_relation_fields() and not rel.reserved
         }
         return cls(
             {

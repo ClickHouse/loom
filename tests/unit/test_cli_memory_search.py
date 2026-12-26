@@ -55,6 +55,7 @@ def test_the_body_org_follows_flag_then_token_then_dev(
         reviewed_only=False,
         since=None,
         until=None,
+        entity_type=None,
         tags=None,
         memory_type=None,
         explain=False,
@@ -149,6 +150,7 @@ def _search_args(**more: Any) -> argparse.Namespace:
         "reviewed_only": False,
         "since": None,
         "until": None,
+        "entity_type": None,
         "tags": None,
         "memory_type": None,
         "explain": False,
@@ -405,6 +407,41 @@ def test_an_ignored_date_window_prints_no_hit_and_exits_1(
     assert printed.out == ""
 
 
+def test_an_entity_type_is_sent_and_its_type_check_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--entity-type` does not reach the request, when a search without it sends
+    the field, or when the text or the agent envelope leaves out what `type_check` says."""
+    check = {"ranked_only": ["team-a"], "skipped": ["team-b"], "partial": True}
+    hit = {"memory_key": "acct", "content_excerpt": "acme renews in May", "similarity": 0.9}
+    sent = _answering(monkeypatch, {"results": [hit], "type_check": check})
+    assert shell._cmd_memory_search(_search_args(entity_type="account")) == 0
+    assert sent[0]["entity_type"] == "account"
+    out = capsys.readouterr().out
+    assert "  account is not an accepted entity type in team-b; not searched\n" in out
+    assert "  account checked on the ranked hits alone in team-a, so fewer hits may show\n" in out
+    assert "Some hits could not be type-checked and were left out." in out
+    assert shell._cmd_memory_search(_search_args(entity_type="account", json_agent=True)) == 0
+    assert json.loads(capsys.readouterr().out)["type_check"] == check
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "entity_type" not in sent[2]
+    parsed = _parser().parse_args([*_SEARCH, "--entity-type", "account"])
+    assert parsed.entity_type == "account"
+
+
+def test_an_ignored_entity_type_prints_no_hit_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server that does not know `entity_type` answers hits of every type and names it in
+    `ignored_args`. Fails when the command prints one of them or exits 0."""
+    hit = {"memory_key": "untyped", "content_excerpt": "of any type", "similarity": 0.9}
+    _answering(monkeypatch, {"results": [hit], "ignored_args": ["entity_type"]})
+    assert shell._cmd_memory_search(_search_args(entity_type="account")) == 1
+    printed = capsys.readouterr()
+    assert printed.err.strip() == "this server did not apply --entity-type"
+    assert printed.out == ""
+
+
 @pytest.mark.parametrize(
     "left_out",
     [
@@ -483,16 +520,16 @@ def test_the_human_output_prints_the_dispute_items(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a disputed definition is printed alone, when another claim is printed
-    without its writer or the lead, when its body spans lines, passes 160 characters or
-    carries a control character to the terminal, or when the read that lists every
-    claim is named on no item or on more than the first."""
+    without its writer or the lead, when its body spans lines, passes 160 characters,
+    is cut with no mark of the cut or carries a control character to the terminal, or
+    when the read that lists every claim is named on no item or on more than the first."""
     lead = (
         'DISPUTED with definition/a (name "active%20user"): none is preferred, so show '
         "both or ask which applies."
     )
     _answering(monkeypatch, {"results": [_disputed_hit()]})
     assert shell._cmd_memory_search(_search_args()) == 0
-    body = ("ninety days [2J " + "x" * 300)[:160]
+    body = ("ninety days [2J " + "x" * 300)[:159] + "…"
     assert capsys.readouterr().out.splitlines() == [
         "  1 hit(s) for 'secret query text':",
         "   1. definition/a  (sim=0.900)",
@@ -520,6 +557,23 @@ def test_the_human_output_prints_the_dispute_items(
     assert capsys.readouterr().out.splitlines()[-1] == (
         '      DISPUTED with definition/a (name "active user"): none is preferred, so show '
         "both or ask which applies. ninety days"
+    )
+
+
+@pytest.mark.parametrize(("chars", "printed"), [(160, "n" * 160), (161, "n" * 159 + "…")])
+def test_the_human_output_cuts_a_claims_body_past_160_characters(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], chars: int, printed: str
+) -> None:
+    """Fails when a claim's body that is exactly as long as an excerpt may be is cut, or
+    one a character longer is printed whole or cut with no mark."""
+    hit = _disputed_hit()
+    hit["use_guidance"]["definition_dispute"]["others"][0]["body"] = "n" * chars
+    _answering(monkeypatch, {"results": [hit]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out.splitlines()[3] == (
+        '      - [definition/b by=agent:b] DISPUTED with definition/a (name "active%20user"): '
+        f"none is preferred, so show both or ask which applies. {printed}"
+        " (every claim: memory.definitions.disputes)"
     )
 
 
@@ -1001,6 +1055,95 @@ def test_json_agent_carries_what_the_answer_left_out(
     assert envelope["results"][0]["why"] == "key_match"
     assert "why" not in envelope["results"][1]
     assert envelope["taken_up_results"][0]["why"] == "foreign+1.00"
+
+
+def _code_hit(key: str, state: str, commit: str = "", **more: Any) -> dict[str, Any]:
+    """A hit linked to code in `state`, as `memory.search` serves it."""
+    return {**_PLAIN, "memory_key": key, "code_state": state, "code_changed_since": commit, **more}
+
+
+_CHANGED = " (its code changed since it was written, commit 4be1c22d0e: check before relying on it)"
+_MISSING = " (the code it is about is gone: check before relying on it)"
+
+
+def test_a_hits_line_ends_with_what_became_of_its_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a hit whose code changed, is gone or moved reads like any other, in the
+    home, the taken-up or the private block, when the cut of a long excerpt drops the note,
+    when a path in it reaches the terminal with a control character, or when a hit whose
+    code stands or that names none gets a note."""
+    moved = {"path": "b\x1b[2J.py", "symbol": "run", "was_path": "a.py", "was_symbol": "run"}
+    answer = {
+        "results": [
+            _code_hit("changed", "changed", "4be1c22d0e", content_excerpt="x" * 300),
+            _code_hit("missing", "missing"),
+            _code_hit("fresh", "fresh"),
+            _code_hit("moved", "moved", code_moved=[moved]),
+            _PLAIN,
+        ],
+        "taken_up_results": [_code_hit("theirs", "changed", "4be1c22d0e", namespace="team-a")],
+        "private_results": [_code_hit("note", "missing", namespace="me")],
+    }
+    _answering(monkeypatch, answer)
+    assert shell._cmd_memory_search(_search_args()) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert [line for line in out if line.startswith("      ")] == [
+        f"      {'x' * 160}{_CHANGED}",
+        f"      my note{_MISSING}",
+        "      my note",
+        "      my note (code moved: `run` is now at b [2J.py)",
+        "      my note",
+        f"      my note{_CHANGED}",
+        f"      my note{_MISSING}",
+    ]
+
+
+def test_json_agent_carries_the_state_of_stale_code_and_the_scope(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an agent reads a hit whose code changed or is gone, or one kept for a
+    branch, as any other, or when a hit whose code stands gains a key."""
+    scope = "(branch feat/oauth only)"
+    hits = [
+        _code_hit("changed", "changed", "4be1c22d0e"),
+        _code_hit("missing", "missing"),
+        _code_hit("unresolved", "unresolved", "4be1c22d0e", fact_scope_label=scope),
+        _code_hit("fresh", "fresh"),
+        _code_hit("unlinked", "unlinked", fact_scope_label=""),
+    ]
+    _answering(monkeypatch, {"results": hits, "private_results": [hits[0]]})
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    envelope = json.loads(capsys.readouterr().out)
+    names = ("code_state", "code_changed_since", "fact_scope_label")
+    marks = [{n: hit[n] for n in names if n in hit} for hit in envelope["results"]]
+    changed = {"code_state": "changed", "code_changed_since": "4be1c22d0e"}
+    assert marks == [
+        changed,
+        {"code_state": "missing", "code_changed_since": ""},
+        {**changed, "code_state": "unresolved", "fact_scope_label": scope},
+        {},
+        {},
+    ]
+    assert changed.items() <= envelope["private_results"][0].items()
+
+
+def test_an_answer_with_no_hit_says_where_it_looked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the server's sentence is dropped for `(no hits)`, in the text or in the
+    agent envelope, or when an answer without one prints anything but `(no hits)`."""
+    searched = "Nothing found. Searched: n and your private notes, nothing else."
+    _answering(monkeypatch, {"results": [], "searched": searched})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out == f"  {searched}\n"
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    assert json.loads(capsys.readouterr().out)["searched"] == searched
+    _answering(monkeypatch, {"results": []})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out == "  (no hits)\n"
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    assert "searched" not in json.loads(capsys.readouterr().out)
 
 
 def test_json_prints_the_ops_answer_and_nothing_else(

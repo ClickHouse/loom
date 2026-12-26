@@ -96,6 +96,8 @@ async function find(user: ReturnType<typeof userEvent.setup>, query = "events") 
 }
 
 const box = (name: string) => screen.findByRole("checkbox", { name });
+/** The live sources control; the filter row's Source choice holds checkboxes too. */
+const liveGroup = () => screen.getByRole("group", { name: "Live sources" });
 const outcomes = () =>
   within(screen.getByRole("list", { name: "Live source outcomes" }))
     .getAllByRole("listitem")
@@ -184,7 +186,7 @@ describe("LibraryPassages live sources", () => {
     });
     open();
     await box("wiki in docs");
-    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+    expect(within(liveGroup()).getAllByRole("checkbox")).toHaveLength(3);
     for (const name of ["wiki", "drive", "tickets"]) {
       expect(screen.getByRole("checkbox", { name: `${name} in docs` })).toBeInTheDocument();
     }
@@ -299,11 +301,12 @@ describe("LibraryPassages live sources", () => {
   it("the control is absent when the source lists fail or hold no source", async () => {
     sourcesIn({ team: [source("theirs", { owned_by_caller: false })] });
     const { user } = open({ namespaces: ["team"], everywhere: true });
-    await waitFor(() => expect(listKnowledgeSources).toHaveBeenCalledTimes(2));
+    // Each place once for the control, and the place shown once more for the Source choice.
+    await waitFor(() => expect(listKnowledgeSources).toHaveBeenCalledTimes(3));
     await find(user);
     await waitFor(() => expect(searchKnowledge).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("group", { name: "Live sources" })).toBeNull();
-    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: / in (docs|team)$/ })).toBeNull();
     expect(searchKnowledgeLive).not.toHaveBeenCalled();
   });
 
@@ -312,20 +315,37 @@ describe("LibraryPassages live sources", () => {
     let running = 0;
     let most = 0;
     vi.mocked(listKnowledgeSources).mockImplementation(async (id) => {
+      // The place shown fails at once: the reads counted are the other places'.
+      if (id.namespace === "docs") throw new TypeError("Failed to fetch");
       most = Math.max(most, ++running);
       await new Promise((resolve) => setTimeout(resolve, 1));
       running--;
-      if (id.namespace === "docs") throw new TypeError("Failed to fetch");
       return { sources: [source(`src-${id.namespace}`)], enabled: true } as KnowledgeSourceList;
     });
     open({ namespaces: others, everywhere: true });
     await box("src-p0 in p0");
-    expect(vi.mocked(listKnowledgeSources).mock.calls.map(([id]) => id.namespace)).toEqual([
-      "docs",
-      ...others.slice(0, 9),
-    ]);
+    // The place shown is read twice: once for the facet panel and the live source picker,
+    // and once more for the filter row's Source choice.
+    const read = vi.mocked(listKnowledgeSources).mock.calls.map(([id]) => id.namespace);
+    expect(read.filter((namespace) => namespace === "docs")).toHaveLength(2);
+    expect(read.filter((namespace) => namespace !== "docs")).toEqual(others.slice(0, 9));
     expect(most).toBe(4);
-    expect(screen.getAllByRole("checkbox")).toHaveLength(9);
+    expect(within(liveGroup()).getAllByRole("checkbox")).toHaveLength(9);
+  });
+
+  // Fails when the facet panel and the picker each read the place's source list. The
+  // filter row's Source choice reads it once more.
+  it("reads the place's source list once for the picker and the facet panel", async () => {
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [source("wiki")],
+      enabled: true,
+      facet_fields: [{ field: "component", types: ["keyword"] }],
+      facet_count_fields_max: 2,
+    } as KnowledgeSourceList);
+    open();
+    await box("wiki in docs");
+    await screen.findByRole("region", { name: "Facets" });
+    expect(listKnowledgeSources).toHaveBeenCalledTimes(2);
   });
 
   // Fails when a later read of the lists draws its loader at once: each read waits, so a
@@ -347,7 +367,8 @@ describe("LibraryPassages live sources", () => {
     again({ namespaces: ["team"], everywhere: true });
     // Checked before any wait, so no time has passed since the read began.
     expect(screen.queryByText("Loading live sources")).toBeNull();
-    await waitFor(() => expect(pending).toHaveLength(2));
+    // The panel's own place, read once, is not read again.
+    await waitFor(() => expect(pending).toHaveLength(1));
     expect(await screen.findByText("Loading live sources")).toBeInTheDocument();
     for (const answer of pending.splice(0)) answer();
     await box("src-team in team");
@@ -459,7 +480,7 @@ describe("LibraryPassages live sources", () => {
     await user.click(await box("drive in team"));
     await user.click(await box("wiki in docs"));
     again({ namespaces: [], everywhere: false, knownAsOf: "2031-01-01T00:00:00Z" });
-    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Live sources" })).toBeNull();
     again({ namespaces: ["team"], everywhere: true, knownAsOf: null });
     expect(await box("drive in team")).toBeChecked();
     expect(await box("wiki in docs")).toBeChecked();
@@ -507,7 +528,7 @@ describe("LibraryPassages live sources", () => {
       coverage: { known_as_of: "2031-01-01T00:00:00Z" } as never,
     });
     again({ knownAsOf: "2031-01-01T00:00:00Z" });
-    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Live sources" })).toBeNull();
     await find(user);
     await waitFor(() => expect(searchKnowledge).toHaveBeenCalledTimes(1));
     expect(searchKnowledgeLive).not.toHaveBeenCalled();

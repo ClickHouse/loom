@@ -228,3 +228,61 @@ test("each script in a shared hook process names itself", () => {
     rmSync(dir, { recursive: true });
   }
 });
+
+test("a hook request names the listing its install mounts, never one the server does not know", async () => {
+  const { toolsetHeaders } = await import("../lib/loom-client.mjs");
+  const owned = {
+    CLAUDE_PLUGIN_ROOT: "/plugin",
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.example/mcp?toolset=coding%2Bcontext&schema_profile=plugin",
+    LOOM_CLIENT: "claude-code",
+  };
+  assert.deepEqual(toolsetHeaders(owned), { "x-loom-toolset": "coding+context" });
+  // The owned endpoint decides: LOOM_TOOLSET labels only the other clients' requests.
+  assert.deepEqual(toolsetHeaders({ ...owned, LOOM_TOOLSET: "core" }), { "x-loom-toolset": "coding+context" });
+  const unknown = "https://loom.example/mcp?toolset=nope&schema_profile=plugin";
+  assert.deepEqual(toolsetHeaders({ ...owned, CLAUDE_PLUGIN_OPTION_SERVER_URL: unknown }), {});
+  for (const [value, expected] of [
+    ["coding+context", { "x-loom-toolset": "coding+context" }],
+    ["coding context", { "x-loom-toolset": "coding+context" }],
+    ["nope", {}],
+    [undefined, {}],
+  ])
+    assert.deepEqual(toolsetHeaders({ LOOM_CLIENT: "codex", LOOM_TOOLSET: value }), expected, String(value));
+});
+
+test("every hook request carries the install's listing", () => {
+  const url = new URL("../lib/loom-client.mjs", import.meta.url).href;
+  const script = `
+    const { readStdinJson, requestJson } = await import(${JSON.stringify(url)});
+    await readStdinJson();
+    for (const op of ["memory.get", "conversation.append", "run.progress"]) {
+      await requestJson("http://127.0.0.1:1/v1/" + op, {
+        body: {},
+        fetchImpl: async (_url, { headers }) => {
+          console.log(headers["x-loom-toolset"] ?? "");
+          return { status: 200, json: async () => ({}) };
+        },
+      });
+    }
+  `;
+  const sent = (env) => {
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      input: JSON.stringify({ session_id: "c" }),
+      encoding: "utf8",
+      timeout: 5000,
+      env: {
+        ...process.env,
+        CLAUDE_PLUGIN_ROOT: "",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: undefined,
+        CLAUDE_CODE_MCP_SERVER_URL: undefined,
+        LOOM_CONFIG_FILE: "/nonexistent/loom-config.json",
+        LOOM_API_KEY_FILE: "/nonexistent/loom-token",
+        ...env,
+      },
+    });
+    assert.equal(child.status, 0, child.stderr);
+    return child.stdout.split("\n").slice(0, -1);
+  };
+  assert.deepEqual(sent({ LOOM_CLIENT: "codex", LOOM_TOOLSET: "coding+context" }), Array(3).fill("coding+context"));
+  assert.deepEqual(sent({ LOOM_CLIENT: "codex", LOOM_TOOLSET: "nope" }), Array(3).fill(""));
+});

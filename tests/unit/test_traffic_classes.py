@@ -346,7 +346,7 @@ async def test_the_assistants_auth_off_stand_in_classes_as_a_call_without_a_prin
     )
     charged: list[str] = []
 
-    def charge_route(op: str, auth: object, *, traffic_class: str) -> SimpleNamespace:
+    def charge_route(op: str, auth: object, *, traffic_class: str, bot: str) -> SimpleNamespace:
         charged.append(traffic_class)
         return SimpleNamespace(settle=lambda: None)
 

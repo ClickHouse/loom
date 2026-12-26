@@ -15,7 +15,9 @@ from server.memory.app.read_receipts import note_row
 from server.memory.app.search import pg_validation
 from server.memory.app.search.context import StaleVersions
 from server.memory.app.search_tag_filter import stamp_row_tags
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_sql import hard_tag_filter
+from server.memory.domain.trust import attests
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -119,6 +121,14 @@ async def _prepend_tier(
                 similarity=0.0,
                 rank_score=0.0,
                 created_at=str(getattr(r, "created_at", "") or ""),
+                # the class the fence reads the row's text by, and whether an attestation
+                # binds it, which memory.ask's probation reads
+                source_class=fenced_class(str(getattr(r, "source_class", "") or "")),
+                verified=attests(
+                    getattr(r, "verified_by", ""),
+                    getattr(r, "verified_sha256", ""),
+                    getattr(r, "content_sha256", ""),
+                ),
                 score_components={tier: 1.0},
             )
         except Exception as exc:  # noqa: BLE001 — a row the hit model refuses is left out
@@ -127,6 +137,7 @@ async def _prepend_tier(
         who = [getattr(r, c, None) for c in ("agent", "user_id", "session_id")]
         if None not in who:
             hit._row_identity = (str(who[0]), str(who[1]), str(who[2]))
+        hit._row_namespace = str(getattr(r, "namespace", "") or "")
         hit._row_version = int(getattr(r, "version", 0) or 0)
         # The body served: guidance takes the head's review only for this one.
         hit._row_content_sha256 = hash_text(getattr(r, "content_sha256", ""))

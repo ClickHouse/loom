@@ -1,0 +1,696 @@
+"""What a refused agent asks a person to change on a pinned or protected memory: the
+offer a refusal carries (`explain`, `offer`), the request itself (`suggest`), and the cards
+a person reads and decides (`list_cards`, `decide`).
+
+A request is stored apart from the memory, which keeps its text, its pin and its
+protection until a person decides. An accept writes the suggested text as that person's
+own revision; nothing here writes a memory for an agent.
+
+The list and the count read the open changes and the memories' current heads. A change the
+memory itself settled (`is_settled`) is left out and closed after the response, so the
+read that found it pays for it once; a memory the caller may not read is left out and
+never counted."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import nullcontext
+from dataclasses import replace
+from datetime import date
+from typing import Any, Final
+
+from server.auth.authz import row_reach
+from server.auth.machines import require_fleet_cached
+from server.auth.single_user import single_user_person
+from server.code.app.member_writes import admitted_as_code_member
+from server.core import label_scope
+from server.core.background import create_deferred_task
+from server.core.ch import get_client, sequential_reads
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.datetimes import naive_utc_now
+from server.core.errors import (
+    AuthInsufficientError,
+    ChangeRequestLimitError,
+    MemoryMovedError,
+    NotFoundError,
+    NotProtectedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.core.hashing import sha256_value
+from server.core.ifc import copied_class
+from server.core.instances import fleet_at_cached
+from server.core.logging_config import request_id_var
+from server.core.naming import SENTINEL, is_shadow, named, target_of
+from server.core.read_envelope import NextCall
+from server.core.ttl_cache import TtlCache
+from server.identity.app import reviewers
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import row_in_read_scope
+from server.memory.api.models_change_requests import (
+    ChangeRequestCard,
+    ChangeRequestDecideInput,
+    ChangeRequestDecideOutput,
+    ChangeRequestsInput,
+    ChangeRequestsOutput,
+    ChangeSuggestion,
+    CurrentMemory,
+    SuggestChangeInput,
+    SuggestChangeOutput,
+)
+from server.memory.app import blacklist_guard
+from server.memory.app.provenance import deciding_actor, writer_actor
+from server.memory.domain import protection
+from server.memory.domain.change_requests import (
+    CARD_SUGGESTIONS,
+    CHANGE_REQUESTS_MIGRATION,
+    LABELS,
+    MAX_NEXT_VALUE,
+    MAX_OPEN,
+    NEEDS_BASE,
+    Card,
+    Group,
+    History,
+    State,
+    cards,
+    encodes,
+    fingerprint,
+    is_settled,
+    moved_since,
+    requester,
+)
+from server.memory.domain.conflicts import refused_advice
+from server.memory.domain.proposal_review import row_field
+from server.memory.domain.protection import MemoryProtectedError, RefusedChange
+from server.memory.domain.provenance import fenced_class
+from server.memory.domain.sensitivity import HIGH, value_reads_high
+from server.memory.domain.trust import row_content_sha256
+from server.memory.domain.worklist import CHANGE_REQUEST, Caller, Entry
+from server.memory.store import change_requests as store
+from server.memory.store import history, reads, refusals
+from server.memory.store.rows import MemoryRow
+from server.observability import audit, invocation
+from server.operations.base import Role
+
+log = logging.getLogger(__name__)
+
+# not a setting: a full queue empties at a person's pace, so a count of one this old still
+# holds. A count below the limit is never kept: the next change filed makes it wrong.
+_TOTAL_TTL_S: Final = 10.0
+_TOTALS: TtlCache[tuple[str, str], int] = TtlCache(
+    _TOTAL_TTL_S, name="memory.change_request_totals"
+)
+
+_PERSON_ONLY: Final = "Only a person decides what an agent asked for."
+
+
+# ---------------------------------------------------------------- the refusal's offer
+
+
+def next_for(change: RefusedChange) -> dict[str, Any]:
+    """The call that asks a person for `change`, bound to the version it was refused on. A
+    text past `MAX_NEXT_VALUE` is left out: the agent adds it. The version is decimal text,
+    since a JavaScript client rounds a number that large."""
+    arguments: dict[str, Any] = {
+        "org": change.org,
+        "namespace": change.namespace,
+        "memory_id": change.memory_id,
+        "action": change.action,
+        "if_version": str(change.version),
+    }
+    if change.action == "text" and not _too_long(change):
+        arguments["value"] = change.value
+    return NextCall(op="memory.suggest_change", arguments=arguments).model_dump()
+
+
+def _too_long(change: RefusedChange) -> bool:
+    return change.action == "text" and len(_as_text(change.value)) > MAX_NEXT_VALUE
+
+
+def _as_text(value: Any) -> str:
+    """A requested value as the blacklist reads it."""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+async def offer(change: RefusedChange | None) -> tuple[str, dict[str, Any]]:
+    """What a refusal of `change` advises, and the fields that go with it: `next`, or the
+    day a person rejected the same change (`rejected_on`). ('', {}) where nothing can be
+    sent (`_sendable`; no `change` for a memory the caller may not read). A failed read
+    leaves the refusal as it is."""
+    try:
+        if change is None or not await _sendable(change):
+            return "", {}
+        fp = fingerprint(change.action, change.value)
+        past = History.of(
+            await store.for_change(change.org, change.namespace, change.memory_id, fp)
+        )
+        if past.rejected_on is not None:
+            advice = refused_advice(change.action, rejected=_day(past.rejected_on))
+            return advice, {"rejected_on": past.rejected_on.isoformat()}
+        advice = refused_advice(change.action, sendable=True, too_long=_too_long(change))
+        return advice, {"next": next_for(change)}
+    except Exception as e:  # noqa: BLE001 — the refusal itself must reach the caller
+        log.warning("a refused change was not offered for review: %s", type(e).__name__)
+        return "", {}
+
+
+def _agents_call() -> bool:
+    """Whether an agent's call is refused: a worker reads no refusal, and a person asks
+    nobody."""
+    return bool(invocation.call_transport()) and not reviewers.own_call()
+
+
+async def _sendable(change: RefusedChange) -> bool:
+    """Whether the caller can ask a person for `change`: an agent's call that the refusal
+    answers (`protection.unanswered`); by a writer, which a member of a code namespace may not
+    be; on a fleet that holds requests; for a memory it may read, stored in the namespace
+    itself, since a request finds none in the derived shadow; and with no text that a request
+    does not store: one written from a namespace that the memory's readers may not read
+    (`RefusedChange.apart`), one that is `high`, that the blacklist refuses, that was deleted
+    or that UTF-8 cannot encode."""
+    if not _agents_call() or protection.unanswered_now():
+        return False
+    if change.apart or is_shadow(change.namespace):
+        return False
+    if admitted_as_code_member():
+        return False
+    if not await fleet_at_cached(CHANGE_REQUESTS_MIGRATION):
+        return False
+    if change.head is not None and not (await _readable(change.org, change.namespace))(change.head):
+        return False
+    if change.action != "text":
+        return True
+    if change.high or not encodes(change.value) or value_reads_high(change.value):
+        return False
+    if await blacklist_guard.find_match(
+        org=change.org, namespace=change.namespace, value=_as_text(change.value)
+    ):
+        return False
+    for user_id in change.users:
+        key = (change.org, change.namespace, user_id)
+        if await refusals.refused_values(get_client(), key, [change.value], erasure_only=False):
+            return False
+    return True
+
+
+async def explain(e: MemoryProtectedError) -> None:
+    """Add to a refusal of a protected memory what the agent may do about it
+    (`protection_gate.use_next`), and take out of it what names a memory the caller may not
+    read, or one no read could tell it may: of the refusal of one row of many too, which the
+    call reports."""
+    change = e.change
+    if change is not None and change.head is not None and _agents_call():
+        try:
+            readable = (await _readable(change.org, change.namespace))(change.head)
+        except Exception as error:  # noqa: BLE001 — the refusal itself must reach the caller
+            log.warning("a refused change names no memory: %s", type(error).__name__)
+            readable = False
+        if not readable:
+            e.withhold()
+            return
+        change = replace(change, head=None)  # checked: `offer` does not ask again
+    advice, fields = await offer(change)
+    if advice:
+        e.advise(advice, fields)
+
+
+def _day(day: date) -> str:
+    """`3 December`, with the year when it is not this one."""
+    year = "" if day.year == naive_utc_now().year else f" {day.year}"
+    return f"{day.day} {day:%B}{year}"
+
+
+# ---------------------------------------------------------------- the memories named
+
+
+async def _readable(org: str, namespace: str) -> Callable[[Any], bool]:
+    """Whether the caller may read a head of the namespace, or of its derived shadow: in its
+    label scope and its token's read scope."""
+    label, scope = await label_scope.scope(org, [target_of(namespace)]), request_scope()
+
+    def readable(head: Any) -> bool:
+        return label_scope.admits(head, label) and row_in_read_scope(
+            scope, row_field(head, "user_id"), row_field(head, "session_id")
+        )
+
+    return readable
+
+
+async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
+    """The current head of `memory_id`, None for one the caller may not read."""
+    heads = await reads.heads_by_ids(org, namespace, [memory_id], strong=True)
+    head = heads.get(memory_id)
+    if head is None or not row_in_read_scope(request_scope(), head.user_id, head.session_id):
+        return None
+    return head
+
+
+async def _head_at_key(org: str, namespace: str, memory_key: str) -> MemoryRow | None:
+    """The head the caller may read at `memory_key`: of several, the one that is pinned or
+    protected. 409 AMBIGUOUS_KEY when more than one is."""
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.app.update import ambiguous_key, live_rows_for_key
+
+    asked = MemoryUpdateInput(org=org, namespace=namespace, memory_key=memory_key)
+    rows = await live_rows_for_key(asked, get_client())
+    ids = [str(r["memory_id"]) for r in rows]
+    heads = await reads.heads_by_ids(org, namespace, ids, strong=True)
+    readable = await _readable(org, namespace)
+    held = [head for head in heads.values() if readable(head)]
+    guarded = [head for head in held if _guarded(head)]
+    if len(guarded) > 1:
+        raise ambiguous_key(
+            memory_key,
+            namespace,
+            [r for r in rows if str(r["memory_id"]) in {str(h.memory_id) for h in guarded}],
+            narrow="send the memory_id of one of them",
+            other="",
+        )
+    return next(iter(guarded or held), None)
+
+
+def _guarded(head: MemoryRow) -> bool:
+    """Whether an agent's change of `head` may be refused, whatever the namespace's rule."""
+    return bool(head.pinned) or protection.is_protected(head)
+
+
+async def _bases(
+    org: str, namespace: str, wanted: Sequence[tuple[str, str, int]]
+) -> dict[tuple[str, int], MemoryRow]:
+    """The stored versions of each (memory id, key, version), by id and version."""
+    pairs = sorted({(key, version) for _, key, version in wanted})
+    rows = await history.fetch_version_rows(org, namespace, pairs)
+    return {(str(r.memory_id), int(r.version)): r for r in rows}
+
+
+# ---------------------------------------------------------------- the open changes
+
+
+async def _open_changes(
+    org: str, namespace: str, *, memory_id: str = ""
+) -> tuple[list[Group], dict[str, MemoryRow]]:
+    """The changes that wait, newest first, and the current head of each memory named,
+    whoever may read it. Every page is read: settled ones never hide an open one."""
+    waiting: list[Group] = []
+    heads: dict[str, MemoryRow] = {}
+    after: Group | None = None
+    while True:
+        page = await store.open_page(org, namespace, after=after, memory_id=memory_id)
+        settled = await _settled(org, namespace, page, heads)
+        waiting += [g for g in page if g not in settled]
+        if settled:
+            create_deferred_task(_close(org, namespace, settled), name="change_requests.close")
+        if len(page) < store.PAGE:
+            return waiting, heads
+        after = page[-1]
+
+
+async def _settled(
+    org: str, namespace: str, groups: Collection[Group], heads: dict[str, MemoryRow]
+) -> set[Group]:
+    """The changes of `groups` that their memories settled. `heads` holds the current heads
+    read so far, and gains those of `groups`."""
+    ids = {g.memory_id for g in groups}
+    heads |= await reads.heads_by_ids_for_write(org, namespace, sorted(ids - heads.keys()))
+    based = [
+        (g.memory_id, heads[g.memory_id].memory_key, g.base_version)
+        for g in groups
+        if g.action in NEEDS_BASE and g.memory_id in heads
+    ]
+    bases = await _bases(org, namespace, based) if based else {}
+    return {
+        g
+        for g in groups
+        if is_settled(
+            g.action,
+            g.value_sha256,
+            heads.get(g.memory_id),
+            bases.get((g.memory_id, g.base_version)),
+        )
+    }
+
+
+async def _close(org: str, namespace: str, groups: Collection[Group]) -> None:
+    """Close the changes of `groups` that are settled on a current read: the replica that
+    served the list may hold a request and not yet the version it was refused on."""
+    try:
+        with sequential_reads():
+            settled = await _settled(org, namespace, groups, {})
+        await store.put([store.decision_row(org, namespace, g, "closed") for g in settled])
+    except Exception as e:  # noqa: BLE001 — the next read finds the changes settled again
+        log.warning("settled change requests were not closed: %s", type(e).__name__)
+
+
+async def open_total(org: str, namespace: str) -> int:
+    """How many changes of the namespace wait, whoever may read their memories."""
+    if (held := _TOTALS.get((org, namespace))) is not None:
+        return held
+    waiting, _ = await _open_changes(org, namespace)
+    if len(waiting) >= MAX_OPEN:
+        _TOTALS.put((org, namespace), len(waiting))
+    return len(waiting)
+
+
+async def _cards(org: str, namespace: str) -> list[Card]:
+    """The cards of the memories the caller may read, the one asked about last first."""
+    waiting, heads = await _open_changes(org, namespace)
+    readable = await _readable(org, namespace)
+    return cards(waiting, {mid: head for mid, head in heads.items() if readable(head)})
+
+
+# ---------------------------------------------------------------- memory.suggest_change
+
+
+async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
+    """File an agent's request for a person. The memory is not changed."""
+    await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
+    if input.memory_id:
+        head = await _head(input.org, input.namespace, input.memory_id)
+    else:
+        head = await _head_at_key(input.org, input.namespace, input.memory_key)
+    if head is None:
+        raise NotFoundError("no live memory has that id or key in the namespace")
+    if not _guarded(head):
+        raise NotProtectedError(head.memory_key)
+    base = await _base_read(input, head)
+    value_sha256 = sha256_value(input.value) if input.action == "text" else ""
+    if is_settled(input.action, value_sha256, head, base):
+        return SuggestChangeOutput(recorded=False)
+    await _refuse_text(input, head)
+
+    fp = fingerprint(input.action, input.value)
+    with sequential_reads():
+        past = History.of(
+            await store.for_change(input.org, input.namespace, str(head.memory_id), fp)
+        )
+        if past.rejected_on is not None:
+            return SuggestChangeOutput(recorded=False, rejected_on=past.rejected_on)
+        # Requests under way at once do not count each other and may pass the limit together.
+        if not past.open and await open_total(input.org, input.namespace) >= MAX_OPEN:
+            raise ChangeRequestLimitError(f"{MAX_OPEN} changes wait for a person already.")
+    actor, agent = writer_actor(), named(input.agent) or ""
+    asker = requester(actor, input.session_id, input.run_id, request_id_var.get() or "")
+    await store.put(
+        [
+            store.ask_row(
+                RefusedChange(
+                    org=input.org,
+                    namespace=input.namespace,
+                    memory_id=str(head.memory_id),
+                    memory_key=head.memory_key,
+                    version=int(input.if_version or head.version),
+                    action=input.action,
+                    value=input.value,
+                ),
+                fingerprint=fp,
+                requester=asker,
+                identity={
+                    "agent": head.agent,
+                    "user_id": head.user_id,
+                    "session_id": head.session_id,
+                },
+                reason=input.reason,
+                # "" for a version no longer stored: nobody knows what the asker read.
+                base_sha256=row_content_sha256(base) if base is not None else "",
+                asked_by=actor,
+                asked_agent=agent,
+                asked_session=named(input.session_id) or "",
+                now=naive_utc_now(),
+            )
+        ]
+    )
+    askers = {**past.askers, asker: agent}
+    return SuggestChangeOutput(recorded=True, asked=len(askers), agents=len(set(askers.values())))
+
+
+async def _base_read(input: SuggestChangeInput, head: MemoryRow) -> MemoryRow | None:
+    """The version the caller read, `head` when it names none or that one. None when Loom no
+    longer stores it."""
+    version = int(input.if_version or 0)
+    if version in (0, int(head.version)):
+        return head
+    mid = str(head.memory_id)
+    bases = await _bases(input.org, input.namespace, [(mid, head.memory_key, version)])
+    return bases.get((mid, version))
+
+
+async def _refuse_text(input: SuggestChangeInput, head: MemoryRow) -> None:
+    """Refuse a request whose text the namespace blocks, that rewrites a `high` memory or
+    that reads as a secret, which a queue every reader of the namespace opens never holds.
+    One that was deleted is refused at the insert (`store.put`)."""
+    if input.action == "text" and head.sensitivity == HIGH:
+        raise ValidationError(
+            f"`{head.memory_key}` is highly sensitive, and a request stores no text for it. "
+            "Tell the user what you would change.",
+            reason="high_sensitivity",
+        )
+    sent = [input.value] if input.action == "text" else []
+    for value in [*sent, *([input.reason] if input.reason else [])]:
+        if value_reads_high(value):
+            raise ValidationError(
+                "The request reads as a secret, and a request stores none. Tell the user.",
+                reason="high_sensitivity",
+            )
+        await blacklist_guard.enforce_on_insert(
+            org=input.org, namespace=input.namespace, value=_as_text(value)
+        )
+
+
+# ---------------------------------------------------------------- memory.change_requests
+
+
+async def list_cards(input: ChangeRequestsInput) -> ChangeRequestsOutput:
+    """The cards the caller may read, a page of them with their texts."""
+    org, namespace = input.org, input.namespace
+    scope = request_scope()
+    bound = ("memory.change_requests", org, namespace, scope.user_id or "", scope.session_id or "")
+    after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
+    with sequential_reads() if input.fresh else nullcontext():
+        waiting = await _cards(org, namespace)
+        rest = [
+            c for c in waiting if after is None or (c.last_asked, c.groups[0].memory_id) < after
+        ]
+        page = rest[: input.limit]
+        shown = {(g.memory_id, g.fingerprint) for c in page for g in c.groups[:CARD_SUGGESTIONS]}
+        texts = await store.texts(org, namespace, shown)
+    may_decide = bool(page) and _decides() and await row_reach(org, namespace, Role.WRITER) is True
+    last = page[-1] if len(rest) > len(page) else None
+    return ChangeRequestsOutput(
+        cards=[_card(c, texts, may_decide=may_decide) for c in page],
+        total=len(waiting),
+        next_cursor=encode_bound_cursor(bound, last.last_asked, last.groups[0].memory_id)
+        if last
+        else "",
+    )
+
+
+def _card(
+    card: Card, texts: Mapping[tuple[str, str], tuple[str, str]], *, may_decide: bool
+) -> ChangeRequestCard:
+    head = card.head
+    current = _current(head)
+    suggestions = []
+    for g in card.groups[:CARD_SUGGESTIONS]:
+        text, reason = texts.get((g.memory_id, g.fingerprint), ("", ""))
+        if current.withheld:  # labelled `high` after the ask, whose words are about its text
+            text = reason = ""
+        moved = moved_since(g, head)
+        suggestions.append(
+            ChangeSuggestion(
+                fingerprint=g.fingerprint,
+                action=g.action,
+                value=json.loads(text) if text else None,
+                reason=reason,
+                asked=g.asked,
+                agents=g.agents,
+                asked_agent=g.asked_agent,
+                asked_at=g.last_asked,
+                changed_by=current.changed_by if moved else "",
+                changed_at=current.changed_at if moved else None,
+            )
+        )
+    return ChangeRequestCard(
+        memory_id=str(head.memory_id),
+        memory_key=head.memory_key,
+        current=current,
+        suggestions=suggestions,
+        more_suggestions=len(card.groups) - len(suggestions),
+        may_decide=may_decide,
+    )
+
+
+def _current(head: MemoryRow) -> CurrentMemory:
+    """The memory as it is now; a `high` one without its text, whose reads are audited."""
+    withheld = head.sensitivity == HIGH
+    return CurrentMemory(
+        value=None if withheld else head.value,
+        withheld=withheld,
+        version=int(head.version),
+        version_text=str(int(head.version)),
+        changed_by=str(head.actor or ""),
+        changed_at=head.updated_at,
+        source_class=copied_class(fenced_class(str(head.source_class or ""))),
+    )
+
+
+async def waiting_for_worklist(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The `change_request` kind of `namespace.worklist`: the cards as
+    `memory.change_requests` counts them, and the first `limit` in its order. An entry
+    names the memory, the newest change asked for and when, and none of its text."""
+    waiting = await _cards(org, namespace)
+    return len(waiting), False, [_entry(c) for c in waiting[:limit]]
+
+
+def _entry(card: Card) -> Entry:
+    newest = card.groups[0]
+    return Entry(
+        kind=CHANGE_REQUEST,
+        target_kind="memory",
+        target_key=card.head.memory_key,
+        agent=str(card.head.agent) or SENTINEL,
+        ref=newest.memory_id,
+        revision=None,
+        state="open",
+        label=f"An agent asks to {LABELS[newest.action]}",
+        waiting_since=newest.last_asked,
+    )
+
+
+# ---------------------------------------------------------------- memory.change_request_decide
+
+
+def _decides() -> bool:
+    """Whether the request may decide: a person's own call, or the one user of a server
+    only their machine reaches."""
+    return reviewers.own_call() or bool(single_user_person())
+
+
+async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
+    """A person's decision on one asked change. An accept revises the memory as that person;
+    a memory that moved since they read it is left as it is (409 MEMORY_MOVED)."""
+    if not _decides():
+        raise AuthInsufficientError(_PERSON_ONLY, reason="person_only")
+    await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
+    org, namespace = input.org, input.namespace
+    with sequential_reads():
+        head = await _head(org, namespace, input.memory_id)
+        if head is None:
+            raise NotFoundError("no live memory has that id in the namespace")
+        if int(head.version) != input.if_version:
+            raise _moved(head)
+        group, text = await _asked_change(input)
+        if group is None:
+            past = History.of(
+                await store.for_change(org, namespace, input.memory_id, input.fingerprint)
+            )
+            # An open one that does not wait: the memory settled it, and `_close` has yet to.
+            state = "closed" if past.open else past.state
+            return ChangeRequestDecideOutput(decided=False, state=state)
+    if input.decision == "reject":
+        await _record(input, group, "rejected")
+    else:
+        await _accept(input, group, head, text)
+        try:
+            await _record(input, group, "accepted")
+        except Exception as e:  # noqa: BLE001 — the text is written, which settles the change
+            log.warning("an accepted change request was not recorded: %s", type(e).__name__)
+    _TOTALS.pop((org, namespace))
+    await audit.emit(
+        "memory.change_request",
+        org=org,
+        namespace=namespace,
+        actor=deciding_actor(),
+        subject={
+            "memory_id": group.memory_id,
+            "decision": input.decision,
+            "action": group.action,
+            "fingerprint": group.fingerprint,
+            "asked_by": group.asked_by,
+            "asked_agent": group.asked_agent,
+        },
+        request_id=request_id_var.get() or "",
+    )
+    return ChangeRequestDecideOutput(
+        decided=True, state="accepted" if input.decision == "accept" else "rejected"
+    )
+
+
+async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, str]:
+    """The change a decision names, None when it does not wait, and the text (JSON) that an
+    accept of it writes, "" for a change of no text."""
+    waiting, _ = await _open_changes(input.org, input.namespace, memory_id=input.memory_id)
+    group = next((g for g in waiting if g.fingerprint == input.fingerprint), None)
+    if group is None or input.decision == "reject" or group.action != "text":
+        return group, ""
+    pair = (group.memory_id, group.fingerprint)
+    text, _ = (await store.texts(input.org, input.namespace, [pair])).get(pair, ("", ""))
+    return (group if text else None), text  # none: the request was erased since it was listed
+
+
+async def _record(input: ChangeRequestDecideInput, group: Group, state: State) -> None:
+    now = naive_utc_now()
+    await store.put(
+        [
+            store.decision_row(
+                input.org,
+                input.namespace,
+                group,
+                state,
+                decided_by=deciding_actor(),
+                # An ask of this very millisecond was read, and is decided with the rest.
+                decided_at=max(now, group.last_asked),
+            )
+        ]
+    )
+
+
+async def _accept(
+    input: ChangeRequestDecideInput, group: Group, head: MemoryRow, text: str
+) -> None:
+    """Write the suggested `text` (JSON) over `head` as the person's own revision, which
+    keeps the pin and the protection. A pin on another row of the key or a lock refuses it
+    as it refuses any edit of theirs, and the change keeps waiting."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app.update import revise_fetched_row
+
+    if group.action != "text":
+        raise ValidationError(
+            "Only a new text is accepted here. Open the memory to make this change.",
+            reason="no_text",
+        )
+    if head.sensitivity == HIGH:
+        raise ValidationError(
+            "The memory is highly sensitive, so the suggested text is withheld. Reject the "
+            "request, or edit the memory.",
+            reason="high_sensitivity",
+        )
+    try:
+        out = await revise_fetched_row(
+            MemoryUpdateByIdInput(
+                org=input.org,
+                memory_id=group.memory_id,
+                value=json.loads(text),
+                char_limit=head.char_limit,  # None would drop the row's cap
+            ),
+            head,
+            op="memory.change_request_decide",
+        )
+    except PreconditionFailedError as e:
+        raise await _moved_now(input) from e
+    if not out.updated:
+        raise NotFoundError("no live memory has that id in the namespace")
+
+
+async def _moved_now(input: ChangeRequestDecideInput) -> Exception:
+    head = await _head(input.org, input.namespace, input.memory_id)
+    if head is None:
+        return NotFoundError("no live memory has that id in the namespace")
+    return _moved(head)
+
+
+def _moved(head: MemoryRow) -> MemoryMovedError:
+    return MemoryMovedError(head.memory_key, _current(head).model_dump(mode="json"))

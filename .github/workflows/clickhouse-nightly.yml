@@ -1,0 +1,272 @@
+name: ClickHouse nightly
+
+# A rolling ClickHouse upgrade's mixed pair: one replica on the newest patch of the
+# oldest minor Loom runs on, the other on the release CI tests, each reading what the
+# other wrote, then the roll (dev/clickhouse_mixed_pair.sh). The LoomReplicaDown runbook on
+# two replicas, one lost with its disk, under each storage authority. A restore drill of
+# every group into a second ClickHouse, under each storage authority. Each job's file is
+# the only evidence for what it covers, so a skipped case fails the job (tests/_no_skips.py).
+# That holds for the mixed pair too: while the floor's minor is the latest release's, both
+# replicas run one line and the job fails on its skip, the intended sign that no roll Loom
+# supports is tested until a later line is released.
+# It runs each night, and on a pull request that changes these tests, the backup, restore,
+# reconcile, journal, upgrade and vector index build code they run, or the scripts that
+# start their stacks.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  pull_request:
+    paths:
+      - .github/workflows/clickhouse-nightly.yml
+      - dev/ci_start_clickhouse.sh
+      - dev/ci_start_postgres.sh
+      - dev/clickhouse-ci/**
+      - dev/clickhouse-replicas/**
+      - dev/clickhouse_mixed_pair.sh
+      - dev/clickhouse_release.sh
+      - dev/docker-compose.ch-replicas-2.yml
+      - server/cli/backup.py
+      - server/cli/journal_replay.py
+      - server/cli/restore.py
+      - server/cli/restore_drill.py
+      - server/cli/upgrade_check.py
+      - server/core/backup_groups.py
+      - server/core/backup_points.py
+      - server/core/governance_journal*.py
+      - server/core/object_store.py
+      - server/core/schema/preflight.py
+      - server/core/vectors/index/**
+      - server/knowledge/app/connected_restore.py
+      - server/knowledge/app/restore_reconcile.py
+      - server/knowledge/app/vector_index_build.py
+      - server/knowledge/app/vector_ivf_build.py
+      - server/knowledge/domain/vector_index.py
+      - server/knowledge/store/vector_centroids.py
+      - server/knowledge/store/vector_index.py
+      - server/memory/app/vector_index_build.py
+      - server/memory/domain/vector_index.py
+      - server/memory/store/vector_index.py
+      - tests/_no_skips.py
+      - tests/integration/_journal.py
+      - tests/integration/_op_calls.py
+      - tests/integration/_pg_database.py
+      - tests/integration/_replica_shapes.py
+      - tests/integration/_replicated_database.py
+      - tests/integration/test_clickhouse_mixed_versions.py
+      - tests/integration/test_restore_drill.py
+      - tests/integration/test_two_replica_recovery.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clickhouse-nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  clickhouse:
+    name: the ClickHouse releases this run tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+      oldest_image: ${{ steps.resolve.outputs.oldest_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Assigned first: a failed lookup then fails the step instead of writing "image=".
+      - id: resolve
+        run: |
+          image=$(bash dev/clickhouse_release.sh)
+          oldest_image=$(bash dev/clickhouse_release.sh oldest)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "oldest_image=$oldest_image" >> "$GITHUB_OUTPUT"
+
+  mixed-versions:
+    name: a mixed-version replica pair reads every part the other writes
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOM_ENV_FILE: ""
+      LOOM_SETTINGS_FILE: ""
+      LOOM_CH_IMAGE_A: ${{ needs.clickhouse.outputs.oldest_image }}
+      LOOM_CH_IMAGE_B: ${{ needs.clickhouse.outputs.image }}
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_BACKGROUND_WORKERS: "off"
+      # A process outside the compose deployment must say who launched it.
+      LOOM_INSTANCE_LABEL: "ci:clickhouse-nightly"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+      - name: Start the mixed pair
+        run: bash dev/clickhouse_mixed_pair.sh up
+      - name: Read across the releases, then roll
+        run: .venv/bin/python -m pytest tests/integration/test_clickhouse_mixed_versions.py -q -rs -p tests._no_skips
+      - name: Stop the mixed pair
+        if: always()
+        run: bash dev/clickhouse_mixed_pair.sh down
+
+  two-replica:
+    name: the surviving replica recovers by the runbook (${{ matrix.authority }} authority)
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        authority: [clickhouse, postgres]
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOM_ENV_FILE: ""
+      LOOM_SETTINGS_FILE: ""
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_INSTANCE_LABEL: "ci:clickhouse-nightly"
+      # The stack's first replica (dev/docker-compose.ch-replicas-2.yml), which the test
+      # loses: the session's own purge would find it gone.
+      LOOM_CH_HOST: 127.0.0.1
+      LOOM_CH_PORT: "28123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_SECURE: "false"
+      LOOM_IT_KEEP_ROWS: "1"
+      LOOM_TEST_REPLICA_LOSS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+      - name: Start two replicas and three Keeper nodes
+        run: docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait
+      # The bucket the ClickHouse authority's governance journal is on.
+      - name: Start a local S3-compatible store
+        if: matrix.authority == 'clickhouse'
+        run: |
+          docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
+            motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5000/ >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:5000/ >/dev/null
+          echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
+      - name: Start Postgres with a synchronous standby
+        if: matrix.authority == 'postgres'
+        run: |
+          bash dev/ci_start_postgres.sh
+          echo "LOOM_PG_DSN=postgres://loom:loomdev@localhost:5432/loom" >> "$GITHUB_ENV"
+      - name: Lose the live replica and recover the stopped one
+        env:
+          AUTHORITY: ${{ matrix.authority }}
+        run: .venv/bin/python -m pytest tests/integration/test_two_replica_recovery.py -q -rs -p tests._no_skips -k "$AUTHORITY"
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f dev/docker-compose.ch-replicas-2.yml down -v
+
+  restore-drill:
+    name: a restore drill of every group into a second ClickHouse passes (${{ matrix.authority }} authority)
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        authority: [clickhouse, postgres]
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOM_ENV_FILE: ""
+      LOOM_SETTINGS_FILE: ""
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_INSTANCE_LABEL: "ci:clickhouse-nightly"
+      LOOM_CH_HOST: 127.0.0.1
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_SECURE: "false"
+      # The test's deployment has databases of its own, which the session's purge does
+      # not read.
+      LOOM_IT_KEEP_ROWS: "1"
+      # The drill's ClickHouse, empty, with its own Keeper and the same backups directory.
+      LOOM_TEST_DRILL_CH_PORT: "18123"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+      - name: Start the deployment's ClickHouse and the drill's, on one backups directory
+        run: |
+          backups="$RUNNER_TEMP/clickhouse-backups"
+          mkdir -p "$backups"
+          chmod 0777 "$backups"
+          LOOM_CH_BACKUPS_DIR="$backups" bash dev/ci_start_clickhouse.sh
+          LOOM_CH_BACKUPS_DIR="$backups" LOOM_CH_CONTAINER=loom-ch-drill \
+            LOOM_CH_HOST_PORT=18123 LOOM_CH_NATIVE_HOST_PORT=19000 bash dev/ci_start_clickhouse.sh
+      # The bucket the ClickHouse authority's governance journal is on.
+      - name: Start a local S3-compatible store
+        if: matrix.authority == 'clickhouse'
+        run: |
+          docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
+            motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5000/ >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:5000/ >/dev/null
+          echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
+      - name: Start Postgres with a synchronous standby
+        if: matrix.authority == 'postgres'
+        run: |
+          bash dev/ci_start_postgres.sh
+          echo "LOOM_PG_DSN=postgres://loom:loomdev@localhost:5432/loom" >> "$GITHUB_ENV"
+      - name: Back up, erase, and drill the restore
+        env:
+          AUTHORITY: ${{ matrix.authority }}
+        run: .venv/bin/python -m pytest tests/integration/test_restore_drill.py -q -rs -p tests._no_skips -k "$AUTHORITY"

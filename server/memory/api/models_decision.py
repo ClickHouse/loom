@@ -4,7 +4,7 @@
 searchable memory row under the same key, and causal edges to what led to it.
 `decision.precedents` is semantic search over past decisions, optionally
 within a category. `decision.outcome` records what actually happened and credits
-the memories the deciding run relied on. `decision.review` is a person's
+the memories the deciding run used. `decision.review` is a person's
 confirmation, correction or mark of a decision, or its withdrawal;
 `decision.review_queue` lists the meeting and chat decisions that wait for one, and
 the decisions marked wrong. Handlers: server/memory/app/decision.py,
@@ -14,51 +14,84 @@ server/memory/app/review_queue.py for decision.review_queue.
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Annotated, Literal
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic_core import PydanticCustomError
 
 from server.core.content_tag import CONTENT
+from server.core.input_bounds import ClosedModel
 from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
-from server.memory.api.models_trust import Confirmation, DecisionTrustOut, QuoteOut
+from server.memory.api.models_trust import (
+    Confirmation,
+    DecisionPeopleOut,
+    DecisionTrustOut,
+    QuoteOut,
+)
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, CallerReview
 from server.memory.domain.use_guidance import UseGuidance
-from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
-class DecisionRecordInput(AudienceInput):
+class EvidenceRef(ClosedModel):
+    """A stored meeting or chat turn that states who decided, who carries the decision out
+    or when it is due, named by its document and its turn or its time in the recording."""
+
+    # The namespace holding the document, one you can read; `@me` for your personal
+    # collection; '' is the decision's.
+    namespace: str = Field(default="", max_length=200)
+    # The document, as knowledge.get names it.
+    source_uri: str = Field(min_length=1, max_length=2048)
+    # The turn (1-based, as a decision's quote names it); the turns either side are read
+    # with it. Send this or `offset_ms`.
+    turn: int | None = Field(default=None, ge=1)
+    # Milliseconds into the recording; the turns said within 30 seconds of it are read.
+    # Send this or `turn`.
+    offset_ms: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _one_place(self) -> EvidenceRef:
+        if (self.turn is None) == (self.offset_ms is None):
+            raise PydanticCustomError(
+                "evidence_ref_invalid", "an evidence reference names `turn` or `offset_ms`"
+            )
+        return self
+
+
+class DecisionRecordInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str
     user_id: IdentityName = Field(default=SENTINEL)
     session_id: IdentityName = Field(default=SENTINEL)
     # The run this decision was made in (run.begin). Joins the decision to the
-    # ledger and lets decision.outcome credit the memories the run relied on.
+    # ledger and lets decision.outcome credit the memories the run used.
     run_id: str = Field(default=SENTINEL)
     # category + scenario identify the decision: re-deciding the same scenario
     # supersedes the earlier record (history keeps it).
-    category: str = Field(min_length=1, max_length=120)
+    category: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=120)
     # The situation that needed deciding; `decision.precedents` matches a query against
     # the decision's statement, which opens with the scenario.
-    scenario: str = Field(min_length=1, max_length=2000)
+    scenario: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=2000)
     # Why this outcome was chosen.
-    reasoning: str = Field(min_length=1, max_length=4000)
+    reasoning: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=4000)
     # What was decided.
-    outcome: str = Field(min_length=1, max_length=1000)
+    outcome: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=1000)
     # What was considered and not chosen — the field every "why not X"
     # question needs and most decision logs omit. The record keeps each one up to 300
     # characters, a longer one cut at a space (or between two CJK characters) and ending
     # in "…".
-    alternatives: list[str] = Field(default_factory=list, max_length=10)
+    alternatives: Annotated[list[str], LEDGER_WITHHELD] = Field(default_factory=list, max_length=10)
     # The decider's confidence, 0-1; 0 records none (the memory row and edges then
     # carry 1.0).
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -68,8 +101,23 @@ class DecisionRecordInput(AudienceInput):
     # "Decided ...", and its row is tagged `decision:proposed`; recording it again as
     # "decided", or recording its outcome with decision.outcome, drops both.
     stage: Stage = "decided"
-    # Who decided, a person or an agent; "" records the calling `agent`.
+    # Who decided, a person or an agent; "" records the calling `agent`. An email of
+    # someone with a Loom account, or a person's address, links the person; other text is
+    # kept as a name and is not linked. The server sets how it is known
+    # (`people.decision_maker_basis`): a decision maker left out or equal to the caller is
+    # `self`.
     decision_maker: str = Field(default="", max_length=200)
+    # Who carries the decision out; "" records none. An email of someone with a Loom
+    # account, or a person's address, links the person; other text is kept as a name and
+    # is not linked.
+    owner: str = Field(default="", max_length=200)
+    # The date the owner committed to; null records none.
+    due: date | None = None
+    # Stored meeting or chat turns that state the decision maker, the owner or the due
+    # date, at most 10: the only way a field is stored as `stated`. Each field is checked
+    # against the turns you can read; one they do not state is stored as `asserted`. A
+    # person signed in to their own session needs none: their fields are `reviewed`.
+    evidence: list[EvidenceRef] = Field(default_factory=list, max_length=10)
     # What prompted the decision; never flagged. Each key becomes a `caused` edge
     # (memory.link) with this call as its evidence. Direction: cause → this decision.
     caused_by: list[str] = Field(default_factory=list, max_length=20)
@@ -124,6 +172,10 @@ class RestingDocumentOut(BaseModel):
     source_uri: str
     # Its title, else its source_uri.
     title: str
+    # The document's class when it was copied from outside Loom (`imported` or
+    # `external`): a synced or mirrored document's title is then fenced as data over MCP;
+    # '' otherwise, and for one named by its source_uri.
+    source_class: str = ""
 
 
 class DecisionRecordOutput(AudienceEcho):
@@ -171,8 +223,18 @@ class DecisionRecordOutput(AudienceEcho):
     # How many you can read of the first 1000 documents resting on those decisions, in
     # (namespace, source_uri) order.
     resting_documents_total: int = 0
-    # Request fields not applied: `answered_via` when it was not stored as sent.
+    # The people fields as stored, each with the basis the server set and each person's
+    # address for you; a field not stored is left out, and `unlinked` names the persons
+    # stored as a name alone. A basis sent in the request is never stored and is named in
+    # `ignored_args`.
+    people: DecisionPeopleOut = Field(default_factory=DecisionPeopleOut)
+    # Request fields not applied: `answered_via` when it was not stored as sent, and
+    # `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets.
     ignored_args: list[str] = Field(default_factory=list)
+    # Reads that failed and what they left out, as "<plane>: <effect>" notes:
+    # `decision_evidence: unread` when the evidence could not be read or checked, so no
+    # field was stored as `stated`.
+    degraded: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
     next: str = ""
 
@@ -181,6 +243,9 @@ class DecisionRow(DecisionTrustOut):
     memory_key: str
     # The namespace the decision is recorded in.
     namespace: str = ""
+    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
+    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
+    source_class: str = ""
     # The live row's id, content hash and version: feed memory.get_by_id without another
     # read. '' and 0 when the row was not read.
     memory_id: str = ""
@@ -195,7 +260,6 @@ class DecisionRow(DecisionTrustOut):
     outcome: Annotated[str, CONTENT] = ""
     alternatives: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float | None = None
-    decision_maker: str = ""
     run_id: str = ""
     realized_outcome: Annotated[str, CONTENT] = ""
     success: bool | None = None
@@ -219,7 +283,7 @@ class DecisionRow(DecisionTrustOut):
     record_id: str = ""
 
 
-class DecisionPrecedentsInput(ReplyChars, AudienceInput):
+class DecisionPrecedentsInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -233,24 +297,36 @@ class DecisionPrecedentsInput(ReplyChars, AudienceInput):
     with_outcome_only: bool = False
     # Other namespaces to search besides `namespace`, each one you can read; up to 10.
     namespaces: Annotated[NamedNamespaces, Field(max_length=10)] = Field(default_factory=list)
+    # A page an earlier answer's `cut.next` names: the precedents a reply budget left out
+    # of it, each read again by key under the caller's access now, with no search. Empty
+    # searches. An unknown or expired page answers no precedents, with `decision.precedents:
+    # page_expired` in `degraded`.
+    page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
 
 
 class DecisionPrecedentsOutput(AudienceEcho):
     # Active past decisions of every namespace searched, the most similar decision
     # statement first, `top_k` in all.
     precedents: list[DecisionRow]
-    # The embedder the underlying memory search used.
+    # The embedder the underlying memory search used; '' on a page.
     embedding_model: str = ""
+    # The memory search hit each precedent was read from, in the same order: a reply
+    # budget's cut parks those of the precedents it leaves out
+    # (`search_pages.hit_list_parker`).
+    _hits: list[Any] = PrivateAttr(default_factory=list)
+    # On a page, the notes the page carried from the answer its hits were ranked in, which
+    # a cut of the page parks again in place of the request's own; None for a first answer.
+    _page_notes: list[str] | None = PrivateAttr(default=None)
 
 
-class DecisionOutcomeInput(AudienceInput):
+class DecisionOutcomeInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The active decision to update; answers 404 when there is none, or when the record's
     # writer has no live decision row under the key.
     memory_key: str = Field(min_length=1)
     # What actually happened, stored on the decision record.
-    realized_outcome: str = Field(min_length=1, max_length=2000)
+    realized_outcome: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=2000)
     # None keeps the record's verdict; True/False sets it and credits (or marks) the
     # deciding run's memories.
     success: bool | None = None
@@ -305,13 +381,15 @@ class DecisionReviewInput(BaseModel):
     # ignored for withdraw.
     if_match_sha256: str = ""
     # correct only (refused with another action: fields): the fields you changed.
-    fields: CorrectFields | None = None
+    fields: Annotated[CorrectFields | None, LEDGER_WITHHELD] = None
     # reject only (refused with another action: reason): why it is wrong (at most 500
-    # characters), shown to writers of the namespace.
-    reason: str = Field(default="", max_length=MAX_REASON_CHARS)
+    # characters), shown to writers of the namespace. It and the note are kept with a
+    # review of a decision whose tier the call cannot tell, so the ledger row keeps only
+    # their lengths.
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_REASON_CHARS)
     # A note kept with the review (at most 500 characters), shown to writers of the
     # namespace.
-    note: str = Field(default="", max_length=MAX_NOTE_CHARS)
+    note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_NOTE_CHARS)
 
 
 class DecisionReviewOutput(BaseModel):
@@ -348,7 +426,7 @@ class DecisionReviewOutput(BaseModel):
     as_admin: bool = False
 
 
-class DecisionReviewQueueInput(ReplyChars, AudienceInput):
+class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # meeting or chat; unset lists both (with marked_wrong, every origin).
@@ -418,11 +496,14 @@ class QueueRow(DecisionTrustOut):
     namespace: str
     # The decision's key; sent as memory_key, it lists this decision alone.
     memory_key: str
-    # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
-    # are '', its check_flags and more_quotes are empty, its quote keeps who said it, when
-    # and its link with text '' and no turns or spans, and the reviews naming the hash are
-    # refused with reason `sensitive`: its read by id (memory.get_by_id, audited) serves
-    # them.
+    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
+    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
+    source_class: str = ""
+    # '' | low | medium | high. A high decision's content_sha256, outcome, scenario and
+    # decision_maker are '', its other people fields are left out, its check_flags and
+    # more_quotes are empty, its quote keeps who said it, when and its link with text ''
+    # and no turns or spans, and the reviews naming the hash are refused with reason
+    # `sensitive`: its read by id (memory.get_by_id, audited) serves them.
     sensitivity: str = ""
     # The hash of the text read, which a review naming the hash sends back; '' for a
     # decision whose sensitivity is high.

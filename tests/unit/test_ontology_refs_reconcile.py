@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch, governance_journal
 from server.identity.app import code_refs
 from server.identity.app import ontology_refs as refs
 from server.identity.app.code_refs import ResolvedRef
@@ -24,6 +25,8 @@ from tests.unit.ontology_refs_fake import CNS, NS, ORG, RID, T0, Entries, Leases
 A = f"{RID}:models/customer.py#Customer"
 B = f"{RID}:models/account.py#Account"
 C = f"{RID}:models/plan.py"
+# The store's own delete: the `table` fixture stands a fake in its place.
+DELETE_CODE_NAMESPACE = store.delete_code_namespace
 
 
 @pytest.fixture
@@ -225,11 +228,16 @@ async def test_a_register_resolution_is_used_and_a_kept_one_resolved_again(
 def plane(
     monkeypatch: pytest.MonkeyPatch, table: RefsTable, entries: Entries, leases: Leases
 ) -> dict[str, Any]:
-    """The reconcile pass's reads: every org takes work, CNS is configured and nothing is
-    retired, unless a test says otherwise; `cursors` holds the pass's cursor."""
+    """The reconcile pass's reads: every org takes work, CNS is configured, nothing is
+    retired and the registry read succeeds, unless a test says otherwise; `cursors` holds
+    the pass's cursor."""
     state: dict[str, Any] = {
         "configured": {CNS},
         "retired": set(),
+        "registry_read": True,
+        "registered": set(),
+        "sequential": [],
+        "asked": [],
         "listed": [],
         "forgot": [],
         "cursors": {},
@@ -254,8 +262,14 @@ def plane(
         state["forgot"].append((org, list(cnss)))
         return 0
 
-    async def no_refresh(**_: Any) -> list[Any]:
-        return []
+    async def read_registry() -> bool:
+        state["sequential"].append(ch.sequential_reads_active())
+        return bool(state["registry_read"])
+
+    async def registered(org: str, cns: str) -> bool:
+        name = refs.lease_name(org, cns)
+        state["asked"].append((cns, name in leases.taken and name not in leases.released))
+        return cns in state["registered"]
 
     async def being_erased(_org: str, _cns: str) -> bool:
         return False
@@ -282,7 +296,8 @@ def plane(
     monkeypatch.setattr(refs, "forget_owed", forget_owed)
     monkeypatch.setattr(refs, "repo_for_namespace", lambda _o, c: c in state["configured"])
     monkeypatch.setattr(refs, "retired_code_namespace", lambda _o, c: c in state["retired"])
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", no_refresh)
+    monkeypatch.setattr(repo_registry, "read_registry", read_registry)
+    monkeypatch.setattr(repo_registry, "registered", registered)
     monkeypatch.setattr(refs.erasing, "being_erased", being_erased)
     return state
 
@@ -321,6 +336,38 @@ async def test_a_busy_or_unanswered_lease_leaves_the_repository_to_the_next_run(
     await refs.reconcile(result, until=time.monotonic() + 60)
     # counted busy, not a failed namespace
     assert (result.busy, result.namespaces, result.errors, table.inserted) == (1, 1, [], [])
+
+
+async def test_a_code_namespace_that_fails_leaves_the_others_of_its_namespace_to_the_pass(
+    plane: dict[str, Any],
+    table: RefsTable,
+    entries: Entries,
+    leases: Leases,
+    resolved: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass takes a namespace's code namespaces in order: the one that fails first,
+    every hour, would keep every one after it."""
+    failing = "code-audit"  # sorted before CNS
+    table.put(row(B, code_namespace=failing))
+    plane["configured"] = {failing, CNS}
+    entries.put([A])
+
+    async def being_erased(_org: str, cns: str) -> bool:
+        if cns == failing:
+            raise ConnectionError("the erasure read did not answer")
+        return False
+
+    monkeypatch.setattr(refs.erasing, "being_erased", being_erased)
+    result = refs.RefsReconcileResult()
+    await refs.reconcile(result, until=time.monotonic() + 60)
+    assert leases.taken == [refs.lease_name(ORG, failing), refs.lease_name(ORG, CNS)]
+    assert result.errors == [f"{ORG}/{NS}/{failing}: ConnectionError"]
+    assert sorted((r["code_namespace"], r["declared"]) for r in table.live()) == [
+        (failing, B),
+        (CNS, A),
+    ]
+    assert (result.namespaces, result.inserted) == (1, 1)
 
 
 async def test_a_kept_row_of_a_ref_no_longer_stored_loses_its_keep_where_no_other_row_is(
@@ -410,6 +457,123 @@ async def test_only_a_retired_repositorys_rows_are_deleted(
     assert [r["code_namespace"] for r in table.final()] == ["code-absent"]
     assert plane["forgot"] == [(ORG, ["code-gone"])]
     assert result.retired_repositories == 1
+    # one registry read for the pass, which sees every write before it
+    assert plane["sequential"] == [True]
+
+
+async def test_a_registry_read_that_failed_retires_nothing(
+    plane: dict[str, Any], table: RefsTable, leases: Leases
+) -> None:
+    """A failed read keeps the last snapshot, which may hold the retirement of a
+    repository added again since: the pass deletes nothing on it."""
+    table.put(row(A, code_namespace="code-gone"))
+    plane["listed"], plane["retired"] = [(ORG, "code-gone")], {"code-gone"}
+    plane["registry_read"] = False
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    assert [r["code_namespace"] for r in table.final()] == ["code-gone"]
+    assert (plane["forgot"], leases.taken, result.retired_repositories) == ([], [], 0)
+    assert result.errors == ["retired repositories: registry unread"]
+
+
+async def test_a_repository_added_again_before_its_lease_is_held_keeps_its_rows(
+    plane: dict[str, Any], table: RefsTable, leases: Leases
+) -> None:
+    """The pass's read showed the retirement; the registry asked again under the lease
+    holds the repository, added again since."""
+    table.put(row(A, code_namespace="code-back"), row(B, code_namespace="code-gone"))
+    plane["listed"] = [(ORG, "code-back"), (ORG, "code-gone")]
+    plane["retired"] = {"code-back", "code-gone"}
+    plane["registered"] = {"code-back"}
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    assert [r["code_namespace"] for r in table.final()] == ["code-back"]
+    assert (plane["forgot"], result.retired_repositories) == ([(ORG, ["code-gone"])], 1)
+    assert leases.taken == [refs.lease_name(ORG, "code-back"), refs.lease_name(ORG, "code-gone")]
+    # each asked once, while its lease is held
+    assert plane["asked"] == [("code-back", True), ("code-gone", True)]
+
+
+async def test_a_registry_that_does_not_answer_under_the_lease_deletes_nothing(
+    plane: dict[str, Any],
+    table: RefsTable,
+    entries: Entries,
+    leases: Leases,
+    resolved: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import repo_registry
+
+    async def unanswered(_org: str, _cns: str) -> bool:
+        raise ConnectionError("the registry did not answer")
+
+    monkeypatch.setattr(repo_registry, "registered", unanswered)
+    table.put(row(B, code_namespace="code-gone"))
+    plane["listed"], plane["retired"] = [(ORG, "code-gone")], {"code-gone"}
+    entries.put([A])
+    result = refs.RefsReconcileResult()
+    await refs.reconcile(result, until=time.monotonic() + 60)
+    assert [r["code_namespace"] for r in table.final() if r["declared"] == B] == ["code-gone"]
+    assert (plane["forgot"], result.retired_repositories) == ([], 0)
+    # the lease is given back at once, and the namespace reconcile still runs
+    assert leases.released[0] == refs.lease_name(ORG, "code-gone")
+    assert result.errors == [f"retiring {ORG}/code-gone: ConnectionError"]
+    assert (result.namespaces, result.inserted) == (1, 1)
+
+
+async def test_a_retired_repository_that_fails_leaves_the_others_to_the_sweep(
+    plane: dict[str, Any], table: RefsTable, leases: Leases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep takes them in order: the one that fails first, every hour, would keep
+    every one after it."""
+    table.put(row(A, code_namespace="code-failing"), row(B, code_namespace="code-gone"))
+    plane["listed"] = [(ORG, "code-failing"), (ORG, "code-gone")]
+    plane["retired"] = {"code-failing", "code-gone"}
+    delete = table.delete_code_namespace
+
+    async def failing(org: str, cns: str, **kw: Any) -> None:
+        if cns == "code-failing":
+            raise ConnectionError("the delete did not answer")
+        await delete(org, cns, **kw)
+
+    monkeypatch.setattr(store, "delete_code_namespace", failing)
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    assert [r["code_namespace"] for r in table.final()] == ["code-failing"]
+    assert (plane["forgot"], result.retired_repositories) == ([(ORG, ["code-gone"])], 1)
+    assert result.errors == [f"retiring {ORG}/code-failing: ConnectionError"]
+
+
+async def test_a_retired_repositorys_deletes_run_inside_the_removal_that_recorded_it(
+    plane: dict[str, Any], leases: Leases, strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both tables hold content, so the guard refuses a delete outside a removal path.
+    cursors = "loom.code_index_state"
+    monkeypatch.setattr(governance_journal, "_census", frozenset({store.TABLE, cursors}))
+    sent: list[tuple[str, bool]] = []
+
+    class Client:  # hands each statement to the guard, as `CHClient.execute` does
+        async def execute(self, sql: str, _params: Any = None) -> None:
+            governance_journal.observe_statement(sql)
+            sent.append((sql.split(" WHERE ")[0], ch.quorum_writes_var.get()))
+
+    async def forget_owed(_org: str, _cnss: list[str]) -> int:
+        # Stands in for the owed items' delete: a delete from the cursor table, which
+        # the guard refuses unless the pass awaits it inside the path.
+        await Client().execute(f"DELETE FROM {cursors} WHERE state_key IN {{keys:Array(String)}}")
+        return 1
+
+    monkeypatch.setattr(store, "_default_client", Client)
+    monkeypatch.setattr(store, "delete_code_namespace", DELETE_CODE_NAMESPACE)
+    monkeypatch.setattr(refs, "forget_owed", forget_owed)
+    plane["listed"], plane["retired"] = [(ORG, "code-gone")], {"code-gone"}
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    # the store's own statement, then the stand-in, each as a quorum write
+    assert sent == [(f"DELETE FROM {store.TABLE}", True), (f"DELETE FROM {cursors}", True)]
+    assert result.retired_repositories == 1
+    assert governance_journal.scope_tables() == frozenset()  # the path ends with the delete
+    assert not ch.quorum_writes_var.get()
 
 
 async def test_an_unanswered_lease_or_an_erasure_under_it_deletes_nothing(
@@ -445,17 +609,14 @@ async def test_a_failed_retirement_sweep_still_reconciles_every_namespace(
     resolved: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.index import repo_registry
+    async def unanswered() -> set[tuple[str, str]]:
+        raise ConnectionError("the owed items did not answer")
 
-    async def unread(**_: Any) -> list[Any]:
-        raise RuntimeError("the registry did not answer")
-
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", unread)
-    plane["listed"] = [(ORG, "code-gone")]
+    monkeypatch.setattr(refs, "owed_code_namespaces", unanswered)
     entries.put([A])
     result = refs.RefsReconcileResult()
     await refs.reconcile(result, until=time.monotonic() + 60)
-    assert result.errors == ["retired repositories: RuntimeError"]
+    assert result.errors == ["retired repositories: ConnectionError"]
     assert (result.namespaces, result.inserted) == (1, 1)
     assert [r["declared"] for r in table.live()] == [A]
 

@@ -68,7 +68,7 @@ def test_a_page_splits_at_its_headings_and_skips_fenced_ones() -> None:
 def test_site_frontmatter_stays_out_of_the_title_outline_and_search(metadata: str) -> None:
     path = "features/sharing.md"
     ix = docs_index.build([(path, f"---\n{metadata}\n---\n\n{_PAGE}")])
-    page = docs_index.section_text(ix, path, ())
+    page = docs_index.section_text(docs_index.page_sections(ix, path), ())
     assert page is not None and page.title == "Sharing"
     assert page.text.startswith("# Sharing")
     assert docs_index.page_sections(ix, path)[0].anchor == "sharing"
@@ -114,14 +114,14 @@ def test_search_finds_a_section_by_its_words_folded_and_without_question_words()
 
 
 def test_section_text_holds_its_subsections_and_the_empty_breadcrumb_is_the_page() -> None:
-    ix = docs_index.build([("features/sharing.md", _PAGE)])
-    first = docs_index.section_text(ix, "features/sharing.md", ("Sharing", "Collections"))
+    sections = docs_index.split_page("features/sharing.md", _PAGE)
+    first = docs_index.section_text(sections, ("Sharing", "Collections"))
     assert first is not None and "Run grants.create" in first.text
     assert "The same heading again" not in first.text
-    page = docs_index.section_text(ix, "features/sharing.md", ())
+    page = docs_index.section_text(sections, ())
     assert page is not None and "The same heading again" in page.text
-    assert docs_index.section_text(ix, "features/sharing.md", ("Nope",)) is None
-    assert docs_index.section_text(ix, "../secrets.md", ()) is None
+    assert docs_index.section_text(sections, ("Nope",)) is None
+    assert docs_index.section_text([], ()) is None
 
 
 @pytest.fixture
@@ -199,6 +199,213 @@ def test_a_page_that_cannot_be_read_is_left_out(tmp_path: Path) -> None:
     (tmp_path / "good.md").write_text("# Good\n\nsharing\n")
     (tmp_path / "bad.md").write_bytes(b"# Bad\n\n\xff\xfe sharing\n")
     assert [p for p, _ in docs.pages(tmp_path)] == ["good.md"]
+
+
+def _reads() -> list[HelpGetInput]:
+    """A page, a section by its headings, one by its anchor, a cut read's rest, a
+    section the page lacks, a page this build does not ship, and a path that names a
+    shipped page only once it is joined to the docs folder."""
+    page = "features/sharing.md"
+    return [
+        HelpGetInput(path=page),
+        HelpGetInput(path=f"docs/{page}", section="Sharing > Collections"),
+        HelpGetInput(path=page, anchor="collections-1"),
+        HelpGetInput(path=page, offset=30),
+        HelpGetInput(path=page, section="Sharing > Nope"),
+        HelpGetInput(path="development/testing.md"),
+        HelpGetInput(path="features/../features/sharing.md"),
+    ]
+
+
+def test_a_read_before_any_search_splits_its_page_and_builds_no_index(
+    shipped_docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the first help.get of a process waits for every page to be indexed, or
+    answers anything a read from the index does not."""
+    builds: list[int] = []
+    real = docs_index.build
+    monkeypatch.setattr(docs_index, "build", lambda pages: builds.append(1) or real(pages))
+    alone = [asyncio.run(docs.handle_help_get(read)) for read in _reads()]
+    assert builds == []
+    # The two paths the build does not ship are never kept.
+    assert docs._split_shipped.cache_info().currsize == 1
+    assert [(got.available, got.found) for got in alone] == [
+        (True, True),
+        (True, True),
+        (True, True),
+        (True, True),
+        (True, False),
+        (True, False),
+        (True, False),
+    ]
+    assert alone[1].text.startswith("## Collections") and alone[1].sections == []
+    assert asyncio.run(docs.handle_help_search(HelpSearchInput(query="grant"))).available
+    assert builds == [1]
+    indexed = [asyncio.run(docs.handle_help_get(read)) for read in _reads()]
+    assert indexed == alone
+
+
+def test_reads_of_one_page_split_it_once(shipped_docs, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when each read of a page, with no index built, splits its file again: the
+    reads of one `--help` name one page."""
+    splits: list[str] = []
+    real = docs_index.split_page
+    monkeypatch.setattr(
+        docs_index, "split_page", lambda path, text: splits.append(path) or real(path, text)
+    )
+    for read in _reads()[:5]:
+        assert asyncio.run(docs.handle_help_get(read)).available
+    assert splits == ["features/sharing.md"]
+
+
+def test_a_read_during_the_first_build_does_not_wait_for_it(
+    shipped_docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a help.get that arrives while a search builds the index waits for the
+    build."""
+    started, release = threading.Event(), threading.Event()
+    real = docs_index.build
+
+    def slow(pages):
+        started.set()
+        release.wait(5)
+        return real(pages)
+
+    monkeypatch.setattr(docs_index, "build", slow)
+
+    async def read_meanwhile() -> tuple[bool, bool, bool]:
+        search = asyncio.create_task(docs.handle_help_search(HelpSearchInput(query="grant")))
+        await asyncio.to_thread(started.wait, 5)
+        got = await docs.handle_help_get(HelpGetInput(path="features/sharing.md"))
+        building = not search.done()
+        release.set()
+        return got.found, building, (await search).available
+
+    assert asyncio.run(read_meanwhile()) == (True, True, True)
+
+
+def test_a_read_finds_its_page_after_an_index_that_failed_to_build(
+    shipped_docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read's answer changes once a search has tried to build the index
+    and could not."""
+
+    def broken(pages):
+        raise ValueError("bad page")
+
+    monkeypatch.setattr(docs_index, "build", broken)
+    read = HelpGetInput(path="features/sharing.md")
+    before = asyncio.run(docs.handle_help_get(read))
+    assert before.found
+    assert not asyncio.run(docs.handle_help_search(HelpSearchInput(query="grant"))).available
+    assert asyncio.run(docs.handle_help_get(read)) == before
+
+
+def test_a_page_whose_split_raises_is_not_found_and_fails_no_other_read(
+    shipped_docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a fault in splitting a page reaches the caller of a read, goes
+    unlogged, or stops the read of another page; or when the read answers one thing
+    before a search and another after it."""
+    (shipped_docs / "features" / "other.md").write_text("# Other\n\nA second page.\n")
+    docs.reset()
+    real = docs_index.split_page
+
+    def broken(path, text):
+        if path == "features/sharing.md":
+            raise ValueError("bad page")
+        return real(path, text)
+
+    monkeypatch.setattr(docs_index, "split_page", broken)
+    read = HelpGetInput(path="features/sharing.md")
+    with caplog.at_level("WARNING", logger="server.help.app.docs"):
+        before = asyncio.run(docs.handle_help_get(read))
+    assert (before.available, before.found) == (True, False)
+    assert "help cannot split features/sharing.md: bad page" in caplog.text
+    assert asyncio.run(docs.handle_help_get(HelpGetInput(path="features/other.md"))).found
+    assert not asyncio.run(docs.handle_help_search(HelpSearchInput(query="grant"))).available
+    assert asyncio.run(docs.handle_help_get(read)) == before
+
+
+def test_a_query_word_is_folded_without_being_kept() -> None:
+    """Fails when the words of a search's query are kept for the life of the process:
+    the kept folds hold words of the shipped pages alone."""
+    docs_index._fold_shipped.cache_clear()
+    assert docs_index.query_terms("embedding zebras") == ["embed", "zebra"]
+    assert docs_index._fold_shipped.cache_info().currsize == 0
+    assert docs_index.term_counts("embedding") == {"embed": 1}
+    assert docs_index._fold_shipped.cache_info().currsize == 1
+
+
+def test_a_read_answers_the_same_after_a_search_that_found_no_page_to_index(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a read of docs whose every page is unreadable answers one thing before
+    a search and another after it."""
+    (tmp_path / "bad.md").write_bytes(b"# Bad\n\n\xff\xfe sharing\n")
+    monkeypatch.setattr(docs, "DOCS_DIR", tmp_path)
+    docs.reset()
+    read = HelpGetInput(path="bad.md")
+    before = asyncio.run(docs.handle_help_get(read))
+    assert (before.available, before.found) == (True, False)
+    assert not asyncio.run(docs.handle_help_search(HelpSearchInput(query="sharing"))).available
+    assert asyncio.run(docs.handle_help_get(read)) == before
+    docs.reset()
+
+
+def test_a_read_of_a_page_that_cannot_be_read_finds_nothing(shipped_docs) -> None:
+    (shipped_docs / "features" / "bad.md").write_bytes(b"# Bad\n\n\xff\xfe sharing\n")
+    docs.reset()
+    alone = asyncio.run(docs.handle_help_get(HelpGetInput(path="features/bad.md")))
+    assert alone.available and not alone.found
+    assert asyncio.run(docs.handle_help_search(HelpSearchInput(query="grant"))).available
+    assert asyncio.run(docs.handle_help_get(HelpGetInput(path="features/bad.md"))) == alone
+
+
+def test_a_read_with_no_docs_answers_unavailable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(docs, "DOCS_DIR", tmp_path / "absent")
+    docs.reset()
+    got = asyncio.run(docs.handle_help_get(HelpGetInput(path="features/sharing.md")))
+    assert not got.available and not got.found
+    docs.reset()
+
+
+def test_terms_are_counted_with_each_word_folded_and_each_identifier_whole() -> None:
+    counts = docs_index.term_counts("Keys key, sharing SHARED: loom.memory_set and settings a.b x")
+    assert counts == {
+        "key": 2,
+        "shar": 2,
+        "loom": 1,
+        "memory": 1,
+        "set": 2,
+        "and": 1,
+        "loom.memory_set": 1,
+        "a.b": 1,
+    }
+    assert docs_index.term_counts("tracker.source.add") == {
+        "tracker": 1,
+        "sourc": 1,
+        "add": 1,
+        "tracker.source.add": 1,
+    }
+
+
+def test_a_heading_weighs_each_of_its_terms_as_often_as_it_holds_it() -> None:
+    """Fails when a term a heading repeats is weighed once, or a section's length leaves
+    out its heading's weight."""
+    ix = docs_index.build([("a.md", "# Guide\n\n## Keys and keys\n\nA key.\n")])
+    counts = {term: dict(zip(*posting, strict=True)) for term, posting in ix.postings.items()}
+    weight = docs_index._HEADING_WEIGHT
+    # The second section holds `key` three times in its text and twice in its heading,
+    # `and` once in each, and the page's title once.
+    assert counts == {
+        "guid": {0: 2 + weight, 1: 1},
+        "key": {1: 3 + 2 * weight},
+        "and": {1: 1 + weight},
+    }
+    assert list(ix.lengths) == [2 + weight, 5 + 3 * weight]
 
 
 def test_only_doc_sources_are_indexed_after_a_site_build(tmp_path: Path) -> None:
@@ -356,9 +563,7 @@ def test_plurals_and_suffixes_fold_to_one_term() -> None:
 
 def test_a_long_read_is_read_to_its_end_by_offset(shipped_docs, monkeypatch) -> None:
     monkeypatch.setattr(docs, "MAX_TEXT_CHARS", 20)
-    ix = asyncio.run(docs.index())
-    assert ix is not None
-    expected = docs_index.section_text(ix, "features/sharing.md", ())
+    expected = docs_index.section_text(docs_index.split_page("features/sharing.md", _PAGE), ())
     assert expected is not None
     read, offset = "", 0
     while True:
@@ -380,7 +585,11 @@ def test_every_shipped_section_longer_than_one_read_is_read_to_its_end() -> None
     long = [
         whole
         for s in ix.sections
-        if (whole := docs_index.section_text(ix, s.path, s.breadcrumb, s.anchor))
+        if (
+            whole := docs_index.section_text(
+                docs_index.page_sections(ix, s.path), s.breadcrumb, s.anchor
+            )
+        )
         and len(whole.text) > docs.MAX_TEXT_CHARS
     ]
     assert long, "no shipped section is longer than one read"

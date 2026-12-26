@@ -1,22 +1,25 @@
 """The release leg's run of an erasure's waiting documents (`hold_waits.run_released`),
 against fakes: a released document runs its erasure's runner and its row is made `done`
 with one audit row (one insert per call), a document a hold still covers is not run, a
-runner's ReleaseLeft or failure leaves rows waiting, the index is rebuilt once per call, a
+runner's ReleaseLeft or failure leaves rows waiting, the index is rebuilt once per call,
+also for vectors only the index's staging table holds, which the count after it reads, a
 stop leaves later pages waiting, and done rows past 90 days are deleted with every version
 at or below the `done` one."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.erasure.app import hold_waits
 from server.erasure.domain.held_scope import FilterOverflow
 from server.erasure.store import hold_waits as store
+from server.erasure.store import steps_index_vectors
 from server.knowledge.domain.legal_holds import HeldSet
 from server.workers import pass_context
 
@@ -195,6 +198,28 @@ def test_no_rebuild_when_no_released_document_had_vectors(w: World) -> None:
     assert _run() == (1, False) and w.rebuilds == []
 
 
+def test_the_runs_and_the_rebuild_delete_inside_the_erasures_journal_path(
+    w: World, census_guard: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The leg finishes erasures whose records cover what it deletes: the strict guard lets
+    a runner's delete from a content table and the rebuild's partition drop through."""
+    from server.erasure.app import saga_steps
+
+    def purge(_docs: Sequence[str]) -> None:
+        governance_journal.observe_statement("DELETE FROM loom.chunks WHERE org = {org:String}")
+        hold_waits.note_index_due(NS)
+
+    rebuild = saga_steps.rebuild_document_index  # the fixture's
+
+    async def drop(org: str, names: Sequence[str], **kw: Any) -> int:
+        governance_journal.observe_statement(steps_index_vectors.DROP_PARTITION)
+        return await rebuild(org, names, **kw)
+
+    monkeypatch.setattr(saga_steps, "rebuild_document_index", drop)
+    w.rows, w.behaviour = [_row("doc://a")], purge
+    assert _run() == (1, False) and w.rebuilds == [NS]
+
+
 def test_a_stop_before_a_page_leaves_it_and_what_finished_waiting(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -365,6 +390,108 @@ def test_a_users_runner_asks_for_a_rebuild_by_the_users_vectors_only(
         hold_waits._run_user_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[{"user_id": "ana"}])
     )
     assert asked == ["ana"]
+
+
+class _StagedOnly:
+    """Answers a read of the index's staging table with `rows` and any other with none,
+    keeping the tables read in order."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.tables: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        staged = " FROM loom.chunk_vectors_staging " in sql
+        self.tables.append("staging" if staged else "index")
+        return self.rows if staged else []
+
+
+def test_a_released_documents_vectors_only_the_staging_table_holds_ask_for_the_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A build that refilled the staging table after an erasure's drop holds a released
+    document's vectors there while the index table holds none: the runner asks for the
+    rebuild, which drops both tables. Fails when the runner reads the index table alone:
+    no rebuild is asked for, and the build's swap moves the vectors into the index."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, steps_held
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    ch = _StagedOnly([{"1": 1}])
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "_default_client", lambda: ch)
+    monkeypatch.setattr(saga_steps, "authority_steps", lambda _steps: [])
+    monkeypatch.setattr(census, "document_residue", residue)
+    with hold_waits.index_due() as due:
+        asyncio.run(hold_waits._run_namespace_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[]))
+    assert due == {NS}
+    assert ch.tables == ["staging"]
+
+
+def test_the_count_after_a_rebuild_counts_a_vector_left_in_the_staging_table() -> None:
+    """A released document's vector the rebuild left in the staging table keeps its row
+    waiting, as one left in the index table does: the count reads both, the staging table
+    first. Fails when it reads the index table alone."""
+    ch = _StagedOnly([{"source_uri": "doc://a", "n": 2}])
+    left = asyncio.run(store.released_vectors_left(ORG, NS, ["doc://a", "doc://b"], ch=ch))  # type: ignore[arg-type]
+    assert left == {"doc://a": 2}
+    assert ch.tables == ["staging", "index"]
+
+
+def test_a_users_runner_rewrites_the_users_name_after_the_documents_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a user's release leg leaves out `document_people.scrub`, runs it before
+    `documents.tombstone`, or runs it outside the released documents' include filter: a
+    released document of another writer would keep the user's name."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, mutations, steps_held
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    ran: list[str] = []
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def no_vectors(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def spellings(_org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    def step(name: str) -> Any:
+        async def run(_org: str, user_id: str) -> int:
+            saga, at = mutations.current_saga()
+            assert mutations.current_doc_filter() == f and (saga, user_id) == (E1, "ana")
+            ran.append(at)
+            return 0
+
+        return run
+
+    names = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
+    monkeypatch.setattr(saga_steps, "USER_STEPS", tuple((n, step(n)) for n in names))
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", no_vectors)
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(census, "document_residue", residue)
+    asyncio.run(
+        hold_waits._run_user_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[{"user_id": "ana"}])
+    )
+    assert ran[-1] == "release:document_people.scrub"
+    released = saga_steps.DOCUMENT_STEPS.intersection(names) - {"chunk_vectors.drop"}
+    assert sorted(ran) == sorted(f"release:{name}" for name in released)
 
 
 def test_a_runner_reads_its_keys_before_any_step_and_runs_under_their_filter(
@@ -607,3 +734,54 @@ def test_discovery_reads_no_final_and_pages_by_key(monkeypatch: pytest.MonkeyPat
     out = asyncio.run(store.waiting_versions(days=90, ch=Paged()))  # type: ignore[arg-type]
     assert out == {("a", "x"): 1, ("a", "y"): 2, ("b", "x"): 3}
     assert [(p["a_org"], p["a_ns"]) for p in seen] == [("", ""), ("a", "y")]
+
+
+def _wait_row(namespace: str, erasure_id: str, uri: str, state: str, version: int) -> str:
+    return f"('{ORG}', '{namespace}', '{erasure_id}', '{uri}', 'test', [1], '{state}', {version})"
+
+
+def test_an_erasure_waits_on_the_asked_addresses_that_hold_a_waiting_row_of_it() -> None:
+    """Of the addresses asked, in any namespace, an erasure waits on those whose newest
+    row of it reads `waiting`: not one whose row is `done`, one only another erasure
+    waits on, one with no row, or one that was not asked. The `done` version is a part
+    of its own, as the release leg writes it: a read of the parts as they lie would
+    answer its `waiting` version."""
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    rows = [
+        _wait_row(NS, E1, "doc://waiting", "waiting", 1),
+        _wait_row("open", E1, "doc://waiting", "waiting", 1),
+        _wait_row(NS, E1, "doc://finished", "waiting", 1),
+        _wait_row(NS, E2, "doc://of-another", "waiting", 1),
+        _wait_row(NS, E1, "doc://not-asked", "waiting", 1),
+    ]
+    insert = (
+        "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri, "
+        "scope_type, hold_ids, state, version) VALUES "
+    )
+    ch = LocalCH(
+        ddl("erasure_hold_waits"),
+        insert + ", ".join(rows),
+        insert + _wait_row(NS, E1, "doc://finished", "done", 2),
+    )
+    asked = [
+        (NS, "doc://waiting"),
+        ("open", "doc://waiting"),
+        (NS, "doc://finished"),
+        (NS, "doc://of-another"),
+        (NS, "doc://no-row"),
+    ]
+    waited = asyncio.run(store.waiting_addresses(ORG, E1, asked, ch=ch))  # type: ignore[arg-type]
+    assert waited == {(NS, "doc://waiting"), ("open", "doc://waiting")}
+    assert asyncio.run(store.waiting_addresses(ORG, E2, asked, ch=ch)) == {  # type: ignore[arg-type]
+        (NS, "doc://of-another")
+    }
+    assert asyncio.run(store.waiting_addresses("another-org", E1, asked, ch=ch)) == set()  # type: ignore[arg-type]
+
+
+def test_no_address_asked_reads_no_wait_row() -> None:
+    ch = _CH([])
+    assert asyncio.run(store.waiting_addresses(ORG, E1, [], ch=ch)) == set()  # type: ignore[arg-type]
+    assert ch.reads == []

@@ -18,12 +18,15 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.store import refusals
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.rows import (
+    ATTESTATION_COLUMNS,
     EMBEDDING_PERSISTED_COLS,
     IDENTITY_COLUMNS,
     IdentityKey,
     KeyInNamespace,
+    attested_flag,
     build_embedding_row,
     created_month,
     identity_key,
@@ -84,6 +87,51 @@ async def live_embedding_rows_for_key(
     )
 
 
+# The most models `vector_models` lists for one key, which holds a row per model.
+VECTOR_MODELS_MAX = 64  # not a setting: a bound on one statement's rows
+
+
+async def vector_models(
+    org: str,
+    namespace: str,
+    ident: KeyInNamespace,
+    content_sha256: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The embedding models of which the key at `ident` (agent, user_id, session_id,
+    memory_key) holds a live vector of the text whose hash is `content_sha256`, sorted:
+    memory.get's `embedding_models`. A vector stored with no content hash (written before
+    hashes, or copied from such a row) counts, as search serves it; a stub
+    (`embedding_dim = 0`), a tombstone and a vector of another text's hash do not. Only the
+    key's own rows (`private`), one per model under FINAL, with the sort-key columns in
+    PREWHERE; no vector column is read."""
+    if not content_sha256:
+        return []
+    agent, user_id, session_id, memory_key = ident
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT embedding_model
+        FROM loom.memory_embeddings FINAL
+        PREWHERE {EMB_KEY_PREWHERE} AND scope = 'private'
+        WHERE tombstoned_at IS NULL AND embedding_dim > 0
+          AND (content_sha256 = {{sha:String}} OR NOT match(content_sha256, '^[0-9a-f]{{64}}$'))
+        ORDER BY embedding_model
+        LIMIT {VECTOR_MODELS_MAX}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "a": agent,
+            "u": user_id,
+            "s": session_id,
+            "k": memory_key,
+            "sha": content_sha256,
+        },
+    )
+    return [str(r["embedding_model"]) for r in rows]
+
+
 async def mirror_status_to_embeddings(
     memory_rows: list[dict[str, Any]],
     *,
@@ -105,15 +153,18 @@ async def mirror_status_to_embeddings(
 
     `carry` names more columns copied from the memory row (a decision's `tags`): a vector
     whose carried column differs is re-emitted even when its status is mirrored already.
+    `verified` among them is derived (`_carried`): loom.memory holds the attestation, and
+    a search reads the flag from the vector row. It needs whole version rows: one without
+    the attestation columns raises KeyError.
 
     `judged` (a verdict reached after the write): only the vectors of the memory row's
-    `content_sha256` are copied, at a version drawn before a sequential read, so a
+    content (`_of_content`) are copied, at a version drawn before a sequential read, so a
     metadata copy stays below it and a newer revision's vector stays above it; a vector
     a retire hid meanwhile stays hidden."""
     ch = ch or _default_client()
     drawn = next_version() if judged else 0
     wanted: dict[IdentityKey, dict[str, Any]] = {}
-    shas: dict[IdentityKey, str] = {}
+    heads: dict[IdentityKey, dict[str, Any]] = {}
     for m in memory_rows:
         key = (
             str(m.get("org") or ""),
@@ -125,7 +176,7 @@ async def mirror_status_to_embeddings(
         )
         overrides: dict[str, Any] = {
             "status": m.get("status"),
-            **{column: m.get(column) for column in carry},
+            **{column: _carried(m, column) for column in carry},
         }
         # A served head's None is its value too: a vector served again loses the end a
         # retirement stamped on it.
@@ -137,7 +188,7 @@ async def mirror_status_to_embeddings(
             overrides["tombstoned_at"] = m.get("tombstoned_at")
         if judged:
             overrides["version"] = drawn
-            shas[key] = hash_text(m.get("content_sha256"))
+            heads[key] = m
         elif m.get("version"):
             overrides["version"] = int(m["version"])
         wanted[key] = overrides
@@ -157,7 +208,7 @@ async def mirror_status_to_embeddings(
             want = wanted.get(identity_key(r))
             if (
                 judged
-                and hash_text(r.get("content_sha256")) != shas.get(identity_key(r))
+                and not _of_content(r, heads[identity_key(r)])
                 and not _unproven_retirement(r, want)
             ):
                 continue  # another revision's vector
@@ -188,6 +239,26 @@ async def mirror_status_to_embeddings(
             _log.warning("status mirror: embeddings re-emit failed (%d rows): %s", len(out), e)
             return 0
     return len(out)
+
+
+def _of_content(vector: Mapping[str, Any], memory_row: Mapping[str, Any]) -> bool:
+    """Whether a vector row is of the content its memory row holds. A verification stores
+    the hash of the value as served on the memory row alone, so a vector written before it
+    can hold the value's other hash (`refusals.holds`)."""
+    sha = hash_text(vector.get("content_sha256"))
+    return sha == hash_text(memory_row.get("content_sha256")) or refusals.holds(memory_row, sha)
+
+
+def _carried(memory_row: Mapping[str, Any], column: str) -> Any:
+    """What a vector row takes for a carried `column` of `memory_row`: the row's value.
+    `verified` is no loom.memory column: it is the flag the row's search document is
+    written with (`rows.attested_flag`) and the drift repair reads, so a decision that
+    attests sets it and one that removes the attestation clears it."""
+    if column != "verified":
+        return memory_row.get(column)
+    # Indexed: a row without the attestation columns fails here; read with a default it
+    # would clear a live flag.
+    return attested_flag({c: memory_row[c] for c in ATTESTATION_COLUMNS})
 
 
 async def _retire_held_status_copies(
@@ -488,7 +559,7 @@ async def stub_heads(
 async def conflict_marks(
     keys: list[IdentityKey], *, model: str, ch: _CHClient | None = None
 ) -> dict[IdentityKey, tuple[str, datetime | None]]:
-    """The content hash and conflict resolver mark of each identity key's live private
+    """The content hash and conflict resolver mark of each identity key's own live
     row of `model`, the row a stub of the key replaces (absent when there is none), at
     most `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()
@@ -1283,12 +1354,37 @@ async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | Non
     vector scan of it reads (the chunk leg's `memory_chunks` are not counted). A scan of one
     scope reads up to all of them, as the sort key holds the scope after the agent, user and
     session, so the index skips the other scope's granules only as far as those sort them
-    apart. The scan filters tombstones after `FINAL`, so tombstoned rows and versions not
-    yet merged away count; another model's rows count too, though the index may skip some of
-    their granules."""
+    apart. The scan filters tombstones after the head test (`fact_sql.head_test_sql`), so
+    tombstoned rows and versions not yet merged away count; another model's rows count too,
+    though the index may skip some of their granules."""
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS vector_rows FROM loom.memory_embeddings "
         "WHERE org = {org:String} AND namespace = {ns:String}",
         {"org": org, "ns": namespace},
     )
     return int(row["vector_rows"]) if row else 0
+
+
+async def holds_user_rows(
+    org: str,
+    namespaces: Sequence[str],
+    statuses: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether any of `namespaces` holds a live memory vector of one user (a `user_id`
+    other than `-`) in one of `statuses`, the ones the search serves. Read without
+    `FINAL`: a version a later one replaced or tombstoned answers until the two merge, so
+    the answer can overstate for that long, never understate. The sort key holds the
+    user after the agent, so a namespace whose every row is `-` is read whole, its user
+    column alone."""
+    if not namespaces:
+        return False
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS held FROM loom.memory_embeddings "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND user_id != '-' "
+        "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)} "
+        "LIMIT 1",
+        {"org": org, "nss": sorted(set(namespaces)), "statuses": list(statuses)},
+    )
+    return row is not None

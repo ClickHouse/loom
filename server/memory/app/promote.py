@@ -1,4 +1,4 @@
-"""memory.promote + memory.demote — private → namespace-shared lifecycle."""
+"""memory.promote + memory.demote — one of the namespace's own rows ↔ its shared layer."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, jobs, leases, naming, pg
+from server.core import governance_journal, jobs, leases, pg, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -42,13 +42,13 @@ from server.memory.app import shared_publish
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.sensitivity_level import decoded_text, detect_level
-from server.memory.domain import labels
 from server.memory.domain.definition_check import liveness_lapse, sensitivity_lapse
 from server.memory.domain.definitions import (
     DEFINITION_KEY_PREFIX,
     definition_names,
     names_of,
 )
+from server.memory.domain.labels import refuse_labelled_copy
 from server.memory.domain.memory_types import (
     is_definition,
     is_searchable_type,
@@ -240,10 +240,11 @@ async def _promotion_admission(
                 floor = await shared_repo.newest_shared_vector_version(
                     source.org, source.namespace, target_key
                 )
-        publication = await stack.enter_async_context(
-            refusals.source_publication(get_client(), source, target_key)
-        )
-        yield _Held(publication, source, floor)
+        async with refusals.source_publication(get_client(), source, target_key) as publication:
+            yield _Held(publication, source, floor)
+        if pg.enabled():
+            # The head committed as the publication closed, before the claim's release.
+            request_work.note_accepted()
 
 
 async def _write_shared(
@@ -342,21 +343,15 @@ async def _approved_definition_names(
     return names
 
 
-# A labelled row is refused before the shared layer is read or anything is embedded.
-LABELLED_ROW_TEXT = (
-    "memory.promote refuses a labelled row: the shared layer carries no label, so the copy "
-    "would reach readers the label excludes. Write a fresh unlabelled value instead."
-)
-
-
 def _refuse_unshareable(src: MemoryRow) -> None:
     """Refuse a row the shared layer cannot carry: a labelled row (stored in a derived
     shadow, or carrying a label or a removal), a block row or a 'high' one. The source was
     read under the caller's label scope, so the refusal names nothing it cannot read."""
     from server.memory.domain.proposal_review import pending_review
 
-    if naming.is_shadow(src.namespace) or labels.labelled(labels.row_label(src)):
-        raise ValidationError(LABELLED_ROW_TEXT, reason="labelled_row")
+    # loom.shared has no label column: refused before the shared layer is read or anything
+    # is embedded, with the code of every other copy out of a labelled row's namespace.
+    refuse_labelled_copy(src, "memory.promote", into=None)
     if pending_review(src):
         raise AuthInsufficientError("An unreviewed proposal cannot be promoted")
     # Block rows are per-agent working memory; loom.shared has no char_limit,
@@ -631,6 +626,8 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
                 # Under the promotions' claim, reading what a promotion before it wrote.
                 await stack.enter_async_context(_definition_claim(input.org, input.namespace))
             retired = await _retire_head(input, definition=definition, bound_s=bound_s)
+            if retired is not None:
+                request_work.note_accepted()
         if retired is None:
             # No live head, so no commit: nothing is recorded, as on ClickHouse.
             governance_journal.removed_nothing()

@@ -498,6 +498,9 @@ def transports(repository, monkeypatch):
     monkeypatch.setattr(files, "_not_covered_output", lambda *a: None)
     monkeypatch.setattr(files, "schedule_code_trace", lambda **kw: None)
     monkeypatch.setattr(files, "index_as_of", AsyncMock(return_value={"commit": "indexed-head"}))
+    monkeypatch.setattr(
+        "server.code.app.common.index_as_of", AsyncMock(return_value={"commit": "indexed-head"})
+    )
     read = AsyncMock(return_value=([{"path": "src/private.py", "lang": "python"}], 1))
     monkeypatch.setattr(files.CodeRepo, "list_files", read)
     op = OPERATIONS_BY_NAME["code.files"]

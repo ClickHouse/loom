@@ -43,6 +43,7 @@ async def test_plain_memory_write_has_hash_only_receipt(
         )
         assert response.status_code == 200, response.text
         written = response.json()
+        request_id = response.headers["X-Request-Id"]
         response = await client.post("/v1/memory.get", json=identity)
         assert response.status_code == 200, response.text
         stored = response.json()
@@ -57,7 +58,7 @@ async def test_plain_memory_write_has_hash_only_receipt(
 
     async def receipts() -> Any:
         return ch_client.query(
-            "SELECT event_type, actor, subject, row_hash FROM loom.audit_log "
+            "SELECT event_type, actor, subject, row_hash, request_id FROM loom.audit_log "
             "WHERE org = {org:String} AND namespace = {namespace:String} "
             "AND event_type IN ('memory.set', 'memory.revision') "
             "AND JSONExtractString(subject, 'memory_key') = {memory_key:String} "
@@ -67,24 +68,36 @@ async def test_plain_memory_write_has_hash_only_receipt(
 
     rows = await eventually(receipts, description="plain write audit receipt")
     assert len(rows) == 1
-    event, actor, raw_subject, row_hash = rows[0]
+    event, actor, raw_subject, row_hash, row_request_id = rows[0]
+    # The receipt is a row of the request that wrote the memory.
+    assert row_request_id == request_id
     subject = json.loads(raw_subject)
     assert subject["memory_key"] == identity["memory_key"]
     assert subject["memory_id"] == written["memory_id"]
-    assert subject["content_sha256"] == sha256_value(value)
+    if high:
+        # An unkeyed hash of a short value names it to whoever hashes the guesses.
+        assert "content_sha256" not in subject
+    else:
+        assert subject["content_sha256"] == sha256_value(value)
     assert subject["source_class"] == "external"
     assert subject["pinned"] is True
     assert actor == (stored["actor"] or "-")
     if event == "memory.set":
         assert subject["verdict"] == ""
+        # The row's own fields, then the label fields of a write over the wire
+        # (`labels.audit_fields`); a plain write sends none of the optional ones.
         assert set(subject) == {
             "memory_key",
             "memory_id",
-            "content_sha256",
             "source_class",
             "verdict",
             "pinned",
-        }
+            "writer_rule",
+            "writer_kind",
+            "label_checked",
+            "declaration",
+            "derived_from_run",
+        } | (set() if high else {"content_sha256"})
     assert "value" not in subject and "serialized_value" not in subject
     assert value["private_note"] not in raw_subject
     if isinstance(row_hash, bytes):

@@ -173,6 +173,26 @@ async def test_every_statement_sends_its_class_deadline(monkeypatch: pytest.Monk
     )
 
 
+async def test_read_checks_are_scoped_separately_from_write_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch, _FakeAsync())
+    checks: list[str] = []
+    with (
+        ch_mod.checked_attempts(lambda: checks.append("write")),
+        ch_mod.checked_read_attempts(lambda: checks.append("outer")),
+    ):
+        await client.execute("ALTER TABLE loom.t UPDATE a = 1 WHERE 1")
+        with ch_mod.checked_read_attempts(lambda: checks.append("inner")):
+            await client.query_all("SELECT 1")
+        with ch_mod.shared_work():
+            await client.query_all("SELECT 2")
+        await asyncio.create_task(client.query_all("SELECT 3"), context=ch_mod.shared_context())
+        await client.query_one("SELECT 4")
+    await client.query_all("SELECT 5")
+    assert checks == ["write", "outer", "inner", "outer"]
+
+
 async def test_the_driver_read_timeout_is_the_largest_class(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -334,6 +354,43 @@ async def test_execute_insert_gets_a_token_and_a_mutation_does_not(
     assert "insert_deduplication_token" not in alt
 
 
+async def test_an_insert_sent_without_dedup_gets_no_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an `INSERT … SELECT` whose retry selects again what is left carries a
+    token: ClickHouse names each block of it by its index, so a retry after a cut
+    attempt would drop its first blocks as the attempt's, whatever they hold."""
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake)
+    bounds = {"min_insert_block_size_rows": 10}
+    await c.execute("INSERT INTO loom.t (a) SELECT 1", settings=bounds, dedup=False)
+    [sent] = (s for k, _t, s in fake.calls if k == "command")
+    assert "insert_deduplication_token" not in sent and "insert_deduplicate" not in sent
+    assert sent["min_insert_block_size_rows"] == 10
+
+
+async def test_execute_answers_the_rows_its_summary_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an `INSERT … SELECT` caller cannot read what the statement wrote: the
+    summary's `written_rows`, and 0 for an answer without one or with form parameters."""
+    from types import SimpleNamespace
+
+    fake = _FakeAsync()
+    answers = iter([SimpleNamespace(summary={"written_rows": "12"}), None])
+
+    async def command(sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        await fake._act("command", sql, settings)
+        return next(answers)
+
+    monkeypatch.setattr(fake, "command", command)
+    c = _client(monkeypatch, fake)
+    assert await c.execute("INSERT INTO loom.t (a) SELECT 1") == 12
+    assert await c.execute("INSERT INTO loom.t (a) SELECT 1") == 0
+    alter = "ALTER TABLE loom.t UPDATE a = {a:String} WHERE 1"
+    assert await c.execute(alter, {"a": "x"}, form_params=True) == 0
+
+
 async def test_form_params_send_long_parameters_in_the_body_under_the_class_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -388,6 +445,143 @@ async def test_a_hung_statement_is_cut_at_the_class_deadline_and_not_retried(
     assert len([1 for k, _t, _s in fake.calls if k == "query"]) == 1 and len(c.fakes) == 1
     r = ch_mod.pool_reading()
     assert r["in_use"] == 0 and r["timeouts_total"] == before + 1
+
+
+async def _cut_once(sent: Any, run: Any) -> TimeoutError:
+    """`run()` under a bound that ends once `sent()` holds: the TimeoutError it raises.
+    When `sent()` never holds the bound ends all the same and the wait's failure is
+    raised."""
+    with pytest.raises(TimeoutError) as cut:
+        async with asyncio.timeout(None) as bound:
+
+            async def _cut() -> None:
+                try:
+                    await _until(sent)
+                finally:
+                    bound.reschedule(asyncio.get_running_loop().time())
+
+            cutter = asyncio.create_task(_cut())
+            await run()
+    await cutter
+    return cut.value
+
+
+@pytest.mark.parametrize(
+    ("statement", "may_run"),
+    [
+        ("INSERT INTO loom.t (a) SELECT 1", True),
+        ("DELETE FROM loom.t WHERE a = 1", True),
+        ("SELECT 1", False),
+    ],
+)
+async def test_a_bound_that_cuts_a_sent_write_statement_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch, statement: str, may_run: bool
+) -> None:
+    """The server runs what it was sent whoever stopped waiting for the answer: a bound
+    that cuts a write or DDL statement in flight reads that, and a read leaves nothing."""
+    fake = _FakeAsync(plan={statement: [asyncio.Event()]})
+    c = _client(monkeypatch, fake)
+    send = c.execute if may_run else c.query_all
+    cut = await _cut_once(lambda: fake.calls, lambda: send(statement))
+    assert ch_mod.timeout_cut_a_write(cut) is may_run
+
+
+async def test_a_bound_that_cuts_a_sent_insert_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeAsync(plan={"loom.t": [asyncio.Event()]})
+    c = _client(monkeypatch, fake)
+    cut = await _cut_once(
+        lambda: [k for k, _key, _s in fake.calls if k == "insert"],
+        lambda: c.insert("loom.t", [{"a": 1}]),
+    )
+    assert ch_mod.timeout_cut_a_write(cut) is True
+
+
+async def test_a_bound_that_cuts_a_write_still_waiting_for_a_slot_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that never reached the driver cannot land."""
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=60_000)
+    holder = asyncio.create_task(c.query_all("SELECT slow"))
+    await _until(lambda: fake.calls)
+    cut = await _cut_once(
+        lambda: ch_mod.pool_reading()["waiters"],
+        lambda: c.execute("INSERT INTO loom.t (a) SELECT 1"),
+    )
+    assert ch_mod.timeout_cut_a_write(cut) is False
+    assert [k for k, _key, _s in fake.calls] == ["query"]
+    held.set()
+    await holder
+
+
+@pytest.mark.parametrize(
+    "failed",
+    [
+        OperationalError(_NET),
+        DatabaseError("Code: 242. DB::Exception: Table is in readonly mode. (TABLE_IS_READ_ONLY)"),
+    ],
+    ids=["dropped", "replica-bound"],
+)
+async def test_a_bound_that_cuts_the_reconnect_after_a_failed_write_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch, failed: Exception
+) -> None:
+    """A write whose socket dropped may have reached the server before the drop, and the
+    cut cannot tell a replica's refusal from a write it ran."""
+    fake = _FakeAsync(plan={"INSERT": [failed]})
+    c = _client(monkeypatch, fake)
+    reconnecting = asyncio.Event()
+
+    async def _never_connects() -> None:
+        reconnecting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(c, "connect", _never_connects)
+    cut = await _cut_once(reconnecting.is_set, lambda: c.execute("INSERT INTO loom.t (a) SELECT 1"))
+    assert ch_mod.timeout_cut_a_write(cut) is True
+
+
+async def test_a_bound_that_cuts_a_quorum_insert_between_its_two_sends_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A quorum insert whose status is unknown may be in force while the client reads the
+    active replicas for its second send."""
+    unknown = "Code: 319. DB::Exception: Unknown quorum status. (UNKNOWN_STATUS_OF_INSERT)"
+    fake = _FakeAsync(
+        plan={"loom.t": [DatabaseError(unknown)], ch_mod._ACTIVE_REPLICAS: [asyncio.Event()]}
+    )
+    c = _client(monkeypatch, fake)
+
+    async def _insert() -> None:
+        with ch_mod.quorum_writes():
+            await c.insert("loom.t", [{"a": 1}])
+
+    cut = await _cut_once(lambda: [k for _, k, _s in fake.calls if "system.replicas" in k], _insert)
+    assert ch_mod.timeout_cut_a_write(cut) is True
+    assert [k for k, _key, _s in fake.calls].count("insert") == 1
+
+
+async def test_a_bound_that_cuts_an_insert_at_its_re_describe_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An insert into a table whose rows are projected onto its live columns is sent again
+    with the columns read anew: the insert that failed may be in force while the client
+    reads them. The client does not tell a refusal from a lost answer there, so the cut
+    is marked after either."""
+    unknown = "Code: 319. DB::Exception: Unknown status of insert. (UNKNOWN_STATUS_OF_INSERT)"
+    fake = _FakeAsync(plan={"loom.t": [DatabaseError(unknown)], "DESCRIBE": [asyncio.Event()]})
+    c = _client(monkeypatch, fake)
+    monkeypatch.setattr(ch_mod, "PROJECTED_TABLES", frozenset({"loom.t"}))
+    # The columns are known, so the first send reads none.
+    monkeypatch.setitem(ch_mod._COLUMN_TYPES, "loom.t", {"a": "Int64"})
+    cut = await _cut_once(
+        lambda: [k for _, k, _s in fake.calls if k.startswith("DESCRIBE")],
+        lambda: c.insert("loom.t", [{"a": 1}]),
+    )
+    assert ch_mod.timeout_cut_a_write(cut) is True
+    assert [k for k, _key, _s in fake.calls].count("insert") == 1
 
 
 # ------------------------------------------------------------ slot gate

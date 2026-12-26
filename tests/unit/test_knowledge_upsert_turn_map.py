@@ -514,6 +514,41 @@ def test_a_recut_of_a_discussion_snaps_to_its_live_map(monkeypatch: pytest.Monke
     monkeypatch.setattr(ingest_run, "_vectors", vectors)
     live = _head()
     r = ingest_run._Recheck(live, hidden_text.Rendered(TEXT, (), {}), True, None, "")  # type: ignore[arg-type]
-    rows, content_class = asyncio.run(ingest_run._recut_rows({}, r, version=4))
+    rows, content_class, _ = asyncio.run(ingest_run._recut_rows({}, r, version=4, keys=None))
     assert content_class == "transcript" and _speakers(rows) == ["Speakers: Ana"]
     assert maps.reads == [[("team", "zoom://m/1", 2)]] and maps.inserts == []
+
+
+@pytest.mark.parametrize(
+    ("fleet", "head_kind", "turn_kind", "kinds"),
+    [
+        (False, "", "bot", [""]),  # before the gate, over a head that holds no kind
+        (True, "", "bot", ["bot"]),
+        (False, "agent", "", ["agent"]),  # a kind stored past the gate is carried
+    ],
+)
+def test_a_recut_states_kinds_only_where_a_write_would(
+    monkeypatch: pytest.MonkeyPatch, fleet: bool, head_kind: str, turn_kind: str, kinds: list[str]
+) -> None:
+    """A recut takes each chunk's kind from its turns, else the document's, only where a
+    write of the same text decides kinds (`writes._plan`): once every live process stores
+    them, or over a head that holds one; before, each chunk stores ''."""
+    store = _Store(monkeypatch, _head())
+    maps = _Maps(monkeypatch, store)
+    spoken = _spoken("live")
+    turns = tuple(replace(t, author_kind=turn_kind) for t in spoken.turns)
+    maps.stored[("team", "zoom://m/1", 2)] = replace(spoken, turns=turns)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: _FakeEmbedder())
+
+    async def vectors(job: Any, inputs: list[str], embedder: Any, **_: Any) -> Any:
+        return [[0.0] * embedder.dim for _ in inputs], 0
+
+    async def fleet_at(migration: int) -> bool:
+        return fleet
+
+    monkeypatch.setattr(ingest_run, "_vectors", vectors)
+    monkeypatch.setattr(ingest_run, "fleet_at_cached", fleet_at)
+    live = _head(author_kind=head_kind)
+    r = ingest_run._Recheck(live, hidden_text.Rendered(TEXT, (), {}), True, None, "")  # type: ignore[arg-type]
+    rows, _, _ = asyncio.run(ingest_run._recut_rows({}, r, version=4, keys=None))
+    assert [row["author_kind"] for row in rows] == kinds

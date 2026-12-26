@@ -479,12 +479,13 @@ def test_inspect_answers_no_selected_id_to_an_admin_or_a_reader(
     assert _post(base, reader, "knowledge.source.inspect", at).json()["worker"]["status"] is None
 
 
-def test_inspect_answers_the_assignments_fields_to_the_registrant_alone(
+def test_inspect_answers_an_assignments_fields_to_the_registrant_and_its_digest_to_an_admin(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when the connection, generation or profile of an assignment is answered to
-    anyone but the subject that assigned it, or when that subject cannot read back what
-    it wrote."""
+    """Fails when the connection or generation of an assignment is answered to anyone but
+    the subject that assigned it, when the digest of its profile is answered to anyone
+    else but a namespace administrator, who reads it once as the contract's spec digest,
+    or when that subject cannot read back what it wrote."""
     base = control_plane_url
     org, host, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "wsc-block")
     at = {"org": org, "namespace": HOME, "name": "notes"}
@@ -499,10 +500,13 @@ def test_inspect_answers_the_assignments_fields_to_the_registrant_alone(
     }
     other = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject="ada")
     reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="rita")
-    for token in (other, reader, worker):
+    # `ada` administers the namespace by her token, the worker's subject by its grant.
+    for token, administers in ((other, True), (reader, False), (worker, True)):
         answer = _post(base, token, "knowledge.source.inspect", at)
         assert answer.status_code == 200 and answer.json()["assignment"] is None
-        assert DIGEST not in answer.text and "notes-1" not in answer.text
+        assert "notes-1" not in answer.text
+        assert answer.json()["contract"]["spec_digest"] == (DIGEST if administers else "")
+        assert answer.text.count(DIGEST) == int(administers)
     # The list is read by every member and carries no block.
     assert "assignment" not in _entry(base, host, org, HOME, "notes")
 
@@ -530,12 +534,12 @@ def test_a_caller_of_another_namespace_reads_a_missing_source(
         assert "handbook" not in closed.text and "paused" not in closed.text
 
 
-def test_a_live_or_native_source_refuses_what_does_not_apply(
+def test_a_live_source_refuses_a_refresh_and_a_native_source_pauses_alone(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when a `live` registration takes a refresh request though it stores nothing,
-    when a native source takes a pause, or when a pause carries an item change into a
-    worker source."""
+    when a native source's pause or resume is refused or not read back, or when a pause
+    carries an item change into a worker source."""
     base = control_plane_url
     org = worker_source_org(unique_org("wsc-refusals"))
     _store(_registration(org, name="lookup", mode="live"))
@@ -546,9 +550,13 @@ def test_a_live_or_native_source_refuses_what_does_not_apply(
     assert _code(live) == (422, "BAD_CONFIG"), live.text[:300]
     assert live.json()["detail"]["message"] == "a live source stores nothing to refresh"
     assert _requested(ch_client, org, TEAM, "lookup") == ""
-    native = _post(base, admin, "knowledge.source.update", {**at, "name": NATIVE, "paused": True})
-    assert _code(native) == (422, "BAD_CONFIG"), native.text[:300]
-    assert native.json()["detail"]["message"] == "paused: only a worker source is paused"
+    for paused in (True, False):
+        native = _post(
+            base, admin, "knowledge.source.update", {**at, "name": NATIVE, "paused": paused}
+        )
+        assert native.status_code == 200, native.text[:300]
+        seen = _post(base, admin, "knowledge.source.inspect", {**at, "name": NATIVE})
+        assert seen.json()["paused"] is paused, seen.text[:300]
     before = _version(ch_client, org, TEAM, "lookup")
     for change in (
         {"add_items": [{"type": "file", "id": "f1"}]},

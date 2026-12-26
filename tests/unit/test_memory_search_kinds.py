@@ -281,6 +281,9 @@ def _svc(key: str, sim: float, *tags: str, text: str = "") -> SearchHit:
         distance=1.0 - sim,
         rank_score=sim,
         tags=list(tags),
+        # written in Loom: a row that stores no class is read as copied text, which the
+        # reader block fences under a nonce it draws for each block
+        source_class="asserted",
     )
 
 
@@ -973,11 +976,16 @@ def test_a_shared_row_is_served_its_copy_in_loom_shared(search_state, monkeypatc
 @pytest.mark.parametrize("reader", ["memory.search", "loom_search"])
 def test_a_shared_row_over_the_body_budget_keeps_its_clip(search_state, monkeypatch, reader: str):
     """A shared row whose copy the body budget leaves out keeps its clip. memory.get reads no
-    copy, so its `next` is memory.search with a larger `body_budget_tokens`; search.query
-    takes no `body_budget_tokens`, so there it ends with the mark alone."""
+    copy, so its `next` is the search it was served by with a larger `body_budget_tokens`:
+    memory.search, or search.query."""
 
     import server.memory.store as repo
-    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, cut_mark, rest_call
+    from server.memory.domain.cut_mark import (
+        LARGER_BUDGET_NEXT,
+        SEARCH_QUERY_LARGER_BUDGET_NEXT,
+        cut_mark,
+        rest_call,
+    )
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
         return [SimpleNamespace(memory_key=k, value="w" * 8_000, sensitivity="") for k in keys]
@@ -998,7 +1006,7 @@ def test_a_shared_row_over_the_body_budget_keeps_its_clip(search_state, monkeypa
         payload = _sections([], namespace_scope="this", bodies="unit")
         (row,) = payload["memory"]["results"]
         block = payload["memory"]["reader_block"]
-        call = ""
+        call = SEARCH_QUERY_LARGER_BUDGET_NEXT
     assert row["content_excerpt"] == text
     assert row["body_truncated"] is True and row["next"] == call and rest_call(row) == call
     assert block.endswith(cut_mark(call)) and "memory.get" not in block
@@ -1057,6 +1065,7 @@ def test_a_record_keeps_the_text_read_from_its_own_row(search_state, monkeypatch
         source="record",
         source_resource_id="r1",
         memory_type="record",
+        source_class="",  # a record hit names no class
     )
     search_state.hits_by_ns["ns"] = [record]
     out = _search(top_k=1, bodies="unit", render="reader")
@@ -1067,14 +1076,17 @@ def test_a_record_keeps_the_text_read_from_its_own_row(search_state, monkeypatch
     assert "[cut here" not in out.reader_block
 
 
-def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budget(monkeypatch):
+def test_search_query_names_itself_for_a_governed_definition_over_the_body_budget(monkeypatch):
     """memory.search names itself for a governed definition over the body budget, with the
-    same arguments and a larger `body_budget_tokens`. search.query takes no
-    `body_budget_tokens`: its search names no larger budget, so there the definition, a
-    shared row, ends with the mark alone."""
+    same arguments and a larger `body_budget_tokens`, and under search.query the
+    definition, a shared row, names search.query so."""
     from server.memory.app import search
     from server.memory.app.search.payload import _expand_unit_bodies
-    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, rest_mark
+    from server.memory.domain.cut_mark import (
+        LARGER_BUDGET_NEXT,
+        SEARCH_QUERY_LARGER_BUDGET_NEXT,
+        rest_mark,
+    )
 
     def term() -> Any:
         h = _hit("glossary/ttl", 0.9, text="TTL: " + "the time a row lives. " * 1000, ns="ns")
@@ -1098,19 +1110,19 @@ def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budg
     monkeypatch.setattr(search, "handle_memory_search", handle)
     payload = _sections([], namespace_scope="this", bodies="unit")
     (row,) = payload["memory"]["results"]
-    assert row["body_truncated"] is True and row["next"] == "" and rest_mark(row) == " [cut here]"
-    assert payload["memory"]["reader_block"].endswith(" [cut here]")
+    assert row["body_truncated"] is True and row["next"] == SEARCH_QUERY_LARGER_BUDGET_NEXT
+    assert payload["memory"]["reader_block"].endswith(rest_mark(row))
 
 
-def test_search_query_names_no_call_for_a_governed_definition_on_a_later_page(
+def test_search_query_names_itself_for_a_governed_definition_on_a_later_page(
     search_state, monkeypatch
 ):
     """A later page reads its governed definitions' bodies again under `unit`; under
-    search.query, whose search names no larger budget on any page, a definition over the
-    budget ends with the mark alone."""
+    search.query a definition over the budget names search.query with a larger budget on
+    every page."""
     from server.memory.app import search_pages as sp
     from server.memory.app.search import term_leg
-    from server.memory.domain.cut_mark import rest_mark
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 
     term = _hit("glossary/ttl", 0.9, text="TTL: " + "the time a row lives. " * 1000, ns="ns")
     term.governed = True
@@ -1137,7 +1149,7 @@ def test_search_query_names_no_call_for_a_governed_definition_on_a_later_page(
     payload = _sections([], page=page, namespace_scope="this", top_k=1, bodies="unit")
     (row,) = payload["memory"]["results"]
     assert row["memory_key"] == "glossary/ttl" and row["body_truncated"] is True
-    assert row["next"] == "" and rest_mark(row) == " [cut here]"
+    assert row["next"] == SEARCH_QUERY_LARGER_BUDGET_NEXT
 
 
 def test_a_later_page_names_a_larger_budget_only_where_the_largest_budget_serves_whole(

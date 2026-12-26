@@ -1,6 +1,6 @@
-// Date / value formatters shared across views. The shell imports none of them, so they load
-// with the first view: what the shell reads is in lib/chTime.ts, lib/errors.ts and
-// lib/grantSubject.ts.
+// Date / value formatters, and the parser of a comma-separated field, shared across views.
+// The shell imports none of them, so they load with the first view: what the shell reads is
+// in lib/chTime.ts, lib/errors.ts and lib/grantSubject.ts.
 
 import { parseChTime } from "./chTime";
 
@@ -55,6 +55,12 @@ function calendarDay(d: Date): string {
 export function shortDay(time: string | null | undefined): string {
   const d = parseChTime(time);
   return d ? calendarDay(d) : "";
+}
+
+/** A time's month and year in UTC: "Mar 2026"; "" for no time or one that does not parse. */
+export function monthYear(time: string | null | undefined): string {
+  const d = parseChTime(time);
+  return d ? fmt("utc-month-year", { month: "short", year: "numeric", timeZone: "UTC" }).format(d) : "";
 }
 
 export function dayLabel(time: string): string {
@@ -125,6 +131,31 @@ export function utcDay(day: string): string {
 export function utcDate(time: string | null | undefined): string {
   const d = parseChTime(time);
   return d ? utcMonthDayYear(d) : "";
+}
+
+/** A time's UTC day as a sentence names it: "12 November", or "12 November 2025" in another
+ *  year; "" for no time or one that does not parse. */
+export function utcDayWords(time: string | null | undefined): string {
+  const d = parseChTime(time);
+  if (!d) return "";
+  const day = `${d.getUTCDate()} ${fmt("utc-month", { month: "long", timeZone: "UTC" }).format(d)}`;
+  return d.getUTCFullYear() === new Date().getUTCFullYear() ? day : `${day} ${d.getUTCFullYear()}`;
+}
+
+/** A time's UTC time of day, "14:05", to the second with `seconds` ("14:05:30"), and after
+ *  its day with `day` ("Dec 3, 14:05"); "" for no time or one that does not parse. */
+export function utcTime(time: string | null | undefined, { day = false, seconds = false } = {}): string {
+  const d = parseChTime(time);
+  if (!d) return "";
+  const f = fmt(`utc-clock${day ? "-day" : ""}${seconds ? "-seconds" : ""}`, {
+    ...(day && { month: "short", day: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(seconds && { second: "2-digit" }),
+    hourCycle: "h23",
+    timeZone: "UTC",
+  });
+  return f.format(d);
 }
 
 function utcMonthDayYear(d: Date): string {
@@ -205,6 +236,11 @@ export function truncate(s: string, max: number): string {
   return `${kept.trimEnd()}…`;
 }
 
+/** The entries of a comma-separated field, as typed: trimmed, once each, none empty. */
+export function commaEntries(typed: string): string[] {
+  return [...new Set(typed.split(",").map((entry) => entry.trim()))].filter(Boolean);
+}
+
 /** A bounded preview of a value for a card: the first `max` characters of the string, or
  *  of a compact serialisation of the object — never a pretty-print of the whole value,
  *  which a list of a hundred cards paid for to show two lines each. */
@@ -269,6 +305,9 @@ export function fmtInt(n: number | null | undefined): string {
   return _int.format(Number(n ?? 0));
 }
 
+/** `n` with its noun picked by count: "1 row", "1,200 rows". */
+export const fmtCount = (n: number, one: string, many = `${one}s`): string => `${fmtInt(n)} ${n === 1 ? one : many}`;
+
 /** A full local date and time for tooltips: the cached formatter, not a
  *  `Date.toLocaleString()` that builds one per row. */
 export function absoluteTime(time: string | null | undefined): string {
@@ -283,8 +322,11 @@ export const SENSITIVE_READ_BY_KEY = "Sensitive: read it by key in Memories";
 
 /** What an undecided memory (the server's `stage`) is, and how a person decides one. */
 export const UNDECIDED_TIP =
-  "Undecided: put forward in a session, never decided. Left out of session start and the " +
-  "profile; search still finds it, labelled. To decide it, pin it or edit it.";
+  "Undecided: put forward in a session, never decided. Left out of session start, prompts, " +
+  "file edits and the profile; search still finds it, labelled. To decide it, pin it or edit it.";
+
+/** What the word Protected on a memory says. */
+export const PROTECTED_TIP = "Only a person can change it.";
 
 // Tags a chip prints in words; the stored tag stays the value a chip filters by.
 export const PROPOSED_TAG = "decision:proposed";

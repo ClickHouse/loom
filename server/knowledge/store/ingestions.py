@@ -25,7 +25,9 @@ from server.core.ch_params import chunks
 from server.core.datetimes import to_naive_utc
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.job_routes import NONE_HELD, HeldRoutes
 from server.knowledge.domain.media import Waits
+from server.knowledge.domain.owed_originals import INGESTION_SHAS
 
 UPLOADS = "loom.knowledge_uploads"
 INGESTIONS = "loom.knowledge_ingestions"
@@ -51,6 +53,40 @@ def lane_sql(lane: Lane, alias: str = "") -> str:
     """The lane's condition on a row of loom.knowledge_ingestions (`alias.` its columns)."""
     held = _IN_TRANSCRIBE.format(a=f"{alias}." if alias else "")
     return held if lane is Lane.TRANSCRIBE else f"NOT {held}"
+
+
+def route_column(lane: Lane, alias: str = "") -> str:
+    """The column of a row of `lane` its route is read by (`job_routes.route_format`): a
+    document job's `route_format`, and a transcription's `format`, which every build
+    writes on an audio or video job."""
+    a = f"{alias}." if alias else ""
+    return f"{a}format" if lane is Lane.TRANSCRIBE else f"{a}route_format"
+
+
+def held_sql(held: HeldRoutes, lane: Lane, alias: str, params: dict[str, Any]) -> str:
+    """The condition that leaves out the jobs of `lane` (`alias.` its columns) routed to a
+    held service (`job_routes.HeldRoutes`), its lists bound in `params`; '1' with none
+    held. A job's media type is its `content_type` up to the first `;`, trimmed and
+    lowercased (`routing_media_type`)."""
+    if not held:
+        return "1"
+    params.update(
+        held_own=list(held.own),
+        held_default=list(held.by_default),
+        held_media=list(held.by_media),
+        held_kept=list(held.kept),
+    )
+    fmt, a = route_column(lane, alias), f"{alias}." if alias else ""
+    # The media type as `routing_media_type` reads it: no parameters, spaces and tabs
+    # trimmed, ASCII letters lowercased (`lower` lowers no other letter).
+    media = f"lower(trimBoth(splitByChar(';', {a}content_type)[1], ' \\t'))"
+    pair = f"concat({fmt}, ' ', {media})"
+    return (
+        f"NOT (has({{held_own:Array(String)}}, {fmt})"
+        f" OR has({{held_media:Array(String)}}, {pair})"
+        f" OR (has({{held_default:Array(String)}}, {fmt})"
+        f" AND NOT has({{held_kept:Array(String)}}, {pair})))"
+    )
 
 
 def served_sql(lane: Lane) -> str:
@@ -86,7 +122,16 @@ INGESTION_COLUMNS = (
     "next_attempt_at",
     "error_code",
     "error_message",
+    # Whose fault a failed or held job's last failure was: `item` (its own) or
+    # `dependency` (an embedder, extractor or store that did not answer); '' on a job
+    # that did not fail, and on a row a build before the column wrote, read as `item`.
+    # Not the report class knowledge.inspect derives from `error_code`.
+    "failure_class",
     "format",
+    # The format the job's extractor route is read by, stored when it is queued
+    # (`job_routes.route_format`), so a queue read leaves out the jobs of a held route;
+    # '' for a job with no route and on a row an earlier build wrote.
+    "route_format",
     "coverage",
     "warnings",
     "artifact_sha256",
@@ -104,6 +149,9 @@ INGESTION_COLUMNS = (
     "session_id",
     "actor",
     "source_class",
+    # The author kind of the job's text ('' unknown), decided when it is queued, where the
+    # uploader's token is read (`writes.writer_author_kind`).
+    "author_kind",
     "created_at",
     "updated_at",
     "version",
@@ -123,7 +171,9 @@ _DEFAULTS: dict[str, Any] = {
     "attempts": 0,
     "error_code": "",
     "error_message": "",
+    "failure_class": "",
     "format": "",
+    "route_format": "",
     "coverage": "",
     "warnings": [],
     "artifact_sha256": "",
@@ -137,6 +187,7 @@ _DEFAULTS: dict[str, Any] = {
     "session_id": "-",
     "actor": "",
     "source_class": "",
+    "author_kind": "",
 }
 
 
@@ -328,10 +379,12 @@ _SELECT = (
     " toString(content_type) AS content_type, title, description, tags, metadata, options,"
     " expected_revision, allow_partial, state, toString(stage) AS stage,"
     " attempts, next_attempt_at, toString(error_code) AS error_code, error_message,"
-    " toString(format) AS format, coverage, warnings, artifact_sha256, transcript_sha256, media,"
+    " toString(failure_class) AS failure_class,"
+    " toString(format) AS format, toString(route_format) AS route_format,"
+    " coverage, warnings, artifact_sha256, transcript_sha256, media,"
     " chunks, revision,"
     " doc_version, agent, user_id, session_id, actor,"
-    " toString(source_class) AS source_class,"
+    " toString(source_class) AS source_class, toString(author_kind) AS author_kind,"
     f" created_at, updated_at, version FROM {INGESTIONS} FINAL"
 )
 
@@ -340,10 +393,12 @@ _SELECT = (
 # offers or waits on them, and `knowledge.inspect` leaves them out (`pg_jobs.TTL` is the
 # same window).
 UNEXPIRED = "updated_at >= now64(3) - INTERVAL 30 DAY"
-# The waits of a job its namespace's own daily audio quota or spend share holds back, a SQL
-# list: such a job waits on purpose whatever its route, so the queue's age leaves it out
-# until the wait's `next_attempt_at`.
-QUOTA_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}')"
+# The waits the queue's age leaves out until their `next_attempt_at`, a SQL list: a job its
+# namespace's own daily audio quota or spend share holds back, or one its source cannot take
+# now (`source_busy`; in the transcribe lane, the only one the age reads, a source paused or
+# held by its environment tier, or a credential checkout that did not answer). Each waits
+# whatever its route, so a route outage beside it pages no one.
+AGE_EXEMPT_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}', '{Waits.SOURCE_BUSY}')"
 
 
 def _job(row: dict[str, Any]) -> dict[str, Any]:
@@ -368,6 +423,7 @@ async def due(
     stale_after_s: float,
     refused: Sequence[str],
     lane: Lane = Lane.INGEST,
+    held: HeldRoutes = NONE_HELD,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The `lane`'s queue across tenants.
@@ -388,10 +444,13 @@ async def due(
     count as the ingest queue's service, and a transcription handed on still counts as
     the transcribe lane's. The `refused`
     orgs (`org_registry.work_refused`) offer none, so a suspended org's backlog takes
-    no turn."""
+    no turn. A candidate routed to a `held` service (`held_sql`) is left out after its
+    source's pick, so its source's later jobs still wait behind it and its namespace
+    offers its next due one on a route that is up."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"stale": int(stale_after_s * 1000), "lim": int(limit)}
     left_out = org_registry.ch_refused_sql("org", refused, params)
+    up = held_sql(held, lane, "h", params)
     rows = await ch.query_all(
         "SELECT c.* FROM (SELECT h.* FROM ("
         f"{_SELECT} WHERE state IN ('pending', 'processing') AND {UNEXPIRED}{left_out}"
@@ -399,7 +458,7 @@ async def due(
         " WHERE ((h.state = 'pending' AND h.next_attempt_at <= now64(3))"
         " OR (h.state = 'processing'"
         " AND h.updated_at <= now64(3) - toIntervalMillisecond({stale:UInt64})))"
-        f" AND {lane_sql(lane, 'h')}"
+        f" AND {lane_sql(lane, 'h')} AND {up}"
         " ORDER BY h.state = 'processing' DESC, h.next_attempt_at"
         " LIMIT 1 BY h.org, h.namespace) AS c"
         " LEFT JOIN (SELECT org, namespace, max(updated_at) AS last_served"
@@ -467,16 +526,16 @@ async def oldest_open(
 ) -> dict[tuple[str, str], datetime]:
     """When the oldest unexpired open job of `lane` of each format and org was queued (naive
     UTC), by (format, org); a pair with none is absent. Left out: mirrors (a figure read
-    here leaves the mirror) and a job its namespace's quota or spend share holds back while
-    that wait lasts (`QUOTA_WAITS_SQL`). The caller leaves out the orgs a pass refuses
-    (`ingest_jobs.oldest_open`): with one row a format and org, they crowd out no other
-    org's row, as they would under `due`'s LIMIT. A scan of the open jobs, as `due` reads
-    them."""
+    here leaves the mirror) and a job its namespace's quota or spend share, or its source,
+    holds back while that wait lasts (`AGE_EXEMPT_WAITS_SQL`). The caller leaves out the
+    orgs a pass refuses (`ingest_jobs.oldest_open`): with one row a format and org, they
+    crowd out no other org's row, as they would under `due`'s LIMIT. A scan of the open
+    jobs, as `due` reads them."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT format, org, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
         f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}"
-        f" AND NOT (error_code IN {QUOTA_WAITS_SQL} AND next_attempt_at > now64(3))"
+        f" AND NOT (error_code IN {AGE_EXEMPT_WAITS_SQL} AND next_attempt_at > now64(3))"
         f" AND {not_reserved_sql()} GROUP BY format, org"
     )
     return {(str(r["format"]), str(r["org"])): to_naive_utc(r["oldest"]) for r in rows}
@@ -511,6 +570,77 @@ async def open_for_source(
         params={"org": org, "ns": namespace, "uri": source_uri, "lim": int(limit)},
     )
     return [str(r["id"]) for r in rows]
+
+
+async def open_at(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The `ingestion_id` and `sha256` of at most `limit` jobs still to run or running at
+    any of `source_uris`: one read over the `(org, namespace)` key prefix, whatever the
+    number of addresses. Sequentially consistent, so it holds a job a put just queued on
+    another replica."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT toString(ingestion_id) AS ingestion_id, toString(sha256) AS sha256"
+            f" FROM {INGESTIONS} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND has({uris:Array(String)}, source_uri)"
+            f" AND state IN ('pending', 'processing') AND {UNEXPIRED} LIMIT {{lim:UInt32}}",
+            params={"org": org, "ns": namespace, "uris": list(source_uris), "lim": int(limit)},
+        )
+    return [{"ingestion_id": str(r["ingestion_id"]), "sha256": str(r["sha256"])} for r in rows]
+
+
+async def latest_media_jobs(
+    org: str,
+    namespace: str,
+    prefix: str,
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, Any]]:
+    """The latest unexpired job (the last one queued) of each `source_uri` under `prefix`
+    (one source's media jobs), by URI: its `state`, `error_code`, `media`, `created_at`,
+    `updated_at` and `sha256`; the lowest `limit` URIs past `after`. A page of them a read:
+    the URI is outside the table's key, so a read per item would scan the namespace once
+    per item."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT source_uri, toString(state) AS state, toString(error_code) AS error_code,"
+        " media, created_at, updated_at, toString(sha256) AS sha256"
+        f" FROM {INGESTIONS} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" AND startsWith(source_uri, {{prefix:String}}) AND source_uri > {{after:String}}"
+        f" AND {UNEXPIRED}"
+        " ORDER BY source_uri, created_at DESC, updated_at DESC LIMIT 1 BY source_uri"
+        " LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "lim": limit},
+    )
+    return {str(r.pop("source_uri")): r for r in rows}
+
+
+async def open_media_items(
+    org: str, namespace: str, prefix: str, *, besides: str = "", ch: _CHClient | None = None
+) -> int:
+    """How many `source_uri` under `prefix` (one source's media items) but `besides` have
+    an unexpired job still to run or running: a count, with no column of a job read.
+    Sequentially consistent, so it counts the jobs the caller's turn just queued."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        row = await ch.query_one(
+            f"SELECT uniqExact(source_uri) AS n FROM {INGESTIONS} FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND startsWith(source_uri, {prefix:String}) AND source_uri != {besides:String}"
+            f" AND state IN ('pending', 'processing') AND {UNEXPIRED}",
+            params={"org": org, "ns": namespace, "prefix": prefix, "besides": besides},
+        )
+    return int(row["n"]) if row else 0
 
 
 async def unfinished_count(*, ch: _CHClient | None = None) -> int:
@@ -555,7 +685,8 @@ async def versions(
 # `blobs.owed_originals` read them), and a projection left open after its job ended holds
 # nothing. An audio or video upload is the job's to read, not the document's to keep: it is
 # released once a job of it has ended, unless another open job reads it. An open job holds
-# its transcript too ('' for a job with none, which names no original).
+# the file it was uploaded with, the transcript it reads and the artifact it stored ('' for
+# one it does not name, which names no original).
 HELD_SQL = (
     f"SELECT toString(sha256) AS sha FROM {UPLOADS}"
     " WHERE org = {org:String} AND namespace = {ns:String} AND expires_at > now64(3)"
@@ -564,7 +695,7 @@ HELD_SQL = (
     " WHERE org = {org:String} AND namespace = {ns:String}"
     " AND state NOT IN ('pending', 'processing')))"
     " UNION DISTINCT"
-    " SELECT arrayJoin([toString(sha256), transcript_sha256]) AS sha"
+    f" SELECT {INGESTION_SHAS} AS sha"
     f" FROM {INGESTIONS} FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND state IN ('pending', 'processing')"
 )

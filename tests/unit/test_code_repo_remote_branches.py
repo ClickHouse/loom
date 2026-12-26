@@ -222,6 +222,41 @@ async def test_non_github_remote_is_canonical_and_keeps_its_clone_url(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_the_branch_listing_reads_the_remote_of_a_host_in_brackets(monkeypatch) -> None:
+    """Fails when the remote `parse_remote` gives for a URL on a host written in brackets
+    is one the branch listing cannot parse again, or reaches git, the job's port, the
+    host its network is checked against or the token's URL prefix in another form than
+    the URL as written: `code.repo.add` lists the branch on that remote before it
+    registers, so it would add no repository on such a host."""
+    from server.code.app.index import sandbox
+    from server.code.domain.index.remote import parse_remote, remote_host
+
+    seen: dict[str, Any] = {}
+
+    async def _job(argv: list[str], **job: Any) -> Any:
+        seen.update(argv=list(argv), **job)
+        return SimpleNamespace(returncode=0, stdout=b"abc123\trefs/heads/main\n", stderr=b"")
+
+    monkeypatch.setattr(sandbox, "run_job", _job)
+    spec = parse_remote("https://[2001:db8::1]:8443/acme/api.git")
+    head = await reg.remote_has_branch(
+        spec.repo, "main", "made-up", git_remote=spec.url, by_path=False
+    )
+    assert head == "abc123"
+    assert seen["argv"] == [
+        "git",
+        "ls-remote",
+        "--heads",
+        "--",
+        "https://[2001:db8::1]:8443/acme/api.git",
+        "refs/heads/main",
+    ]
+    assert seen["allow_remote_port"] == 8443
+    assert remote_host(seen["network_git"].remote) == "2001:db8::1"
+    assert "http.https://[2001:db8::1]:8443/acme/.extraheader" in seen["env"].values()
+
+
+@pytest.mark.asyncio
 async def test_add_without_branch_uses_remote_default(monkeypatch) -> None:
     registered: list[dict[str, Any]] = []
     monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
@@ -242,8 +277,8 @@ async def test_add_without_branch_uses_remote_default(monkeypatch) -> None:
             remote=kw["git_remote"],
             provider=kw["provider"],
             branch=kw["branch"],
-            join_policy=kw["join_policy"],
-            classification=kw["classification"],
+            join_policy=kw["entry"]["join_policy"],
+            classification=kw["entry"]["classification"],
         )
 
     monkeypatch.setattr(admin, "_register", _register)
@@ -261,6 +296,17 @@ async def test_remote_branches_refusals(monkeypatch) -> None:
             CodeRepoRemoteBranchesInput(org=ORG, repo="not-a-repo")
         )
     assert ei.value.to_detail()["code"] == "BAD_REPO"
+    # A URL whose port is no number: the answer holds no part of the value sent.
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_remote_branches(
+            CodeRepoRemoteBranchesInput(
+                org=ORG, repo="https://ci:made-up%40git.example/acme/api.git"
+            )
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "BAD_REPO"
+    assert detail["message"] == "repository must be owner/name or an HTTPS/SSH Git URL"
+    assert "made-up" not in str(detail) and "made-up" not in str(ei.value)
 
     async def _refused(repo: str, token: str, **kw):
         raise ValueError(
@@ -282,6 +328,148 @@ async def test_remote_branches_refusals(monkeypatch) -> None:
     assert ei.value.to_detail()["code"] == "SELF_SERVICE_OFF"
     op = next(o for o in OPERATIONS if o.name == "code.repo.remote_branches")
     assert op.required_role == Role.VIEWER and op.skip_namespace_authz and op.idempotent
+
+
+@pytest.mark.asyncio
+async def test_remote_branches_hands_on_the_refusal_of_a_job_that_does_not_start(
+    monkeypatch,
+) -> None:
+    """Fails when `code.repo.remote_branches` answers a validation error, or another
+    code or status than `EGRESS_REFUSED` and 503, where the job of the remote is refused
+    by the outbound host allowlist: the handler hands the refusal on as the job raised
+    it."""
+    from server.code.domain.index.state import EGRESS_REMOTE_REFUSAL
+    from server.core.errors import EgressRefused
+
+    async def _refused(repo: str, token: str, **kw):
+        raise EgressRefused(EGRESS_REMOTE_REFUSAL)
+
+    monkeypatch.setattr(reg, "remote_branches", _refused)
+    with pytest.raises(EgressRefused) as ei:
+        await admin.handle_code_repo_remote_branches(
+            CodeRepoRemoteBranchesInput(org=ORG, repo="acme/api")
+        )
+    assert not isinstance(ei.value, ValidationError | ValueError)
+    assert str(ei.value) == EGRESS_REMOTE_REFUSAL
+    assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chosen", [{}, {"branch": "main"}], ids=["the branch listing", "the branch probe"]
+)
+async def test_add_hands_on_the_refusal_of_a_job_and_registers_nothing(
+    monkeypatch, chosen: dict[str, str]
+) -> None:
+    """Fails when `code.repo.add` answers a validation error, or another code or status
+    than `EGRESS_REFUSED` and 503, where the job of its branch listing or of its branch
+    probe is refused by the outbound host allowlist, or when it registers an entry for
+    that remote."""
+    from server.code.domain.index.state import EGRESS_REMOTE_REFUSAL
+    from server.core.errors import EgressRefused
+
+    registered: list[dict[str, Any]] = []
+
+    async def _refused(*a: Any, **kw: Any):
+        raise EgressRefused(EGRESS_REMOTE_REFUSAL)
+
+    async def _register(**kw: Any):
+        registered.append(kw)
+
+    monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr(reg, "active_count", AsyncMock(return_value=0))
+    monkeypatch.setattr(reg, "remote_branches", _refused)
+    monkeypatch.setattr(reg, "remote_has_branch", _refused)
+    monkeypatch.setattr(admin, "_register", _register)
+    with pytest.raises(EgressRefused) as ei:
+        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/api", **chosen))
+    assert not isinstance(ei.value, ValidationError | ValueError)
+    assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
+    assert str(ei.value) == EGRESS_REMOTE_REFUSAL and registered == []
+
+
+# A remote `parse_remote` refuses in its first line though it takes the scheme and the
+# host: port 0, a `login@host:path` whose path starts with `//` or whose login starts
+# with `-`, a character that does not print, and an SSH URL whose user info ends with a
+# `:`.
+_REFUSED_FORMS = {
+    "port 0": "https://git.example:0/acme/api.git",
+    "port 0 after an address in brackets": "ssh://git@[2001:db8::1]:00/acme/api.git",
+    "port 0 on a known host": "https://github.com:0/acme/api.git",
+    "a path that starts with two slashes": "git@git.example://acme/api.git",
+    "a login that starts with a dash": "-git@git.example:acme/api.git",
+    "DEL in a path": "git@git.example:acme/api\x7f.git",
+    "a tab after the scheme": "https:\t//git.example/acme/api.git",
+    "a no-break space in a path": "https://git.example/acme/api\u00a0team.git",
+    "a control character in a login": "ssh://g\x01it@git.example/acme/api.git",
+    "a colon after the login of an SSH URL": "ssh://git:@git.example:2222/acme/api.git",
+    "a colon alone as the user info of an SSH URL": "ssh://:@git.example/acme/api.git",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repo", _REFUSED_FORMS.values(), ids=_REFUSED_FORMS.keys())
+async def test_the_listing_and_the_add_refuse_such_a_remote_before_any_job(
+    monkeypatch, repo: str
+) -> None:
+    """Fails when `code.repo.remote_branches` or `code.repo.add`, sent with a branch,
+    with none or for an index another Loom instance holds, takes a remote with port 0,
+    a `login@host:path` whose path starts with `//` or whose login starts with `-`, a
+    remote that holds a character that does not print, or an SSH URL whose user info
+    ends with a `:`: when it asks the remote for its branches, registers an entry,
+    answers another code than `BAD_REPO` or another text than the parser's sentence,
+    which holds no part of the value."""
+    asked: list[str] = []
+    registered: list[dict[str, Any]] = []
+
+    async def _branches(*a: Any, **kw: Any) -> dict[str, Any]:
+        asked.append("remote_branches")
+        return reg.parse_ls_remote(LS_REMOTE.replace("master", "main"))
+
+    async def _head(*a: Any, **kw: Any) -> str:
+        asked.append("remote_has_branch")
+        return "abc123"
+
+    async def _register(**kw: Any) -> CodeRepoAddOutput:
+        registered.append(kw)
+        return CodeRepoAddOutput(
+            org=kw["org"],
+            namespace=kw["namespace"],
+            repo=kw["repo"],
+            remote=kw["git_remote"],
+            provider=kw["provider"],
+            branch=kw["branch"],
+            join_policy=kw["entry"]["join_policy"],
+            classification=kw["entry"]["classification"],
+        )
+
+    monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr(admin, "_onboarding_warnings", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reg, "active_count", AsyncMock(return_value=0))
+    monkeypatch.setattr(reg, "refresh_db_repos", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reg, "remote_branches", _branches)
+    monkeypatch.setattr(reg, "remote_has_branch", _head)
+    monkeypatch.setattr(admin, "_register", _register)
+    monkeypatch.setattr(repos, "configured_repos", lambda: [])
+    # The add of an index another Loom instance holds is taken only with this setting.
+    monkeypatch.setattr(settings, "code_paths_apply_enabled", True)
+    listing = CodeRepoRemoteBranchesInput(org=ORG, repo=repo)
+    add = CodeRepoAddInput(org=ORG, repo=repo, branch="main")
+    unnamed = CodeRepoAddInput(org=ORG, repo=repo)
+    external = CodeRepoAddInput(org=ORG, repo=repo, branch="main", indexer="external")
+    for handler, sent in (
+        (admin.handle_code_repo_remote_branches, listing),
+        (admin.handle_code_repo_add, add),
+        (admin.handle_code_repo_add, unnamed),
+        (admin.handle_code_repo_add, external),
+    ):
+        with pytest.raises(ValidationError) as ei:
+            await handler(sent)
+        detail = ei.value.to_detail()
+        assert detail["code"] == "BAD_REPO"
+        assert detail["message"] == "repository must be owner/name or an HTTPS/SSH Git URL"
+        assert not any(part in str(detail) for part in ("git.example", "github.com", "2001:db8"))
+    assert asked == [] and registered == []
 
 
 # ---------------------------------------------------------------- add with branches
@@ -318,8 +506,8 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
             namespace=kw["namespace"],
             repo=kw["repo"],
             branch=kw["branch"],
-            join_policy=kw["join_policy"],
-            classification=kw["classification"],
+            join_policy=kw["entry"]["join_policy"],
+            classification=kw["entry"]["classification"],
             index_stage="queued",
             remote_head=kw["remote_head"],
         )
@@ -369,7 +557,8 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
     )
     assert [r["branch"] for r in registered] == ["master", "26.8", "26.7"]
     # every extra index inherits rule, token and paths from the add
-    assert all(r["github_token"] == "ghp_t" and r["join_policy"] == "open" for r in registered)
+    entries = [r["entry"] for r in registered]
+    assert all(e["github_token"] == "ghp_t" and e["join_policy"] == "open" for e in entries)
     # the quota applies per branch: at 9 of 10 only the primary fits; every extra is refused
     count["n"] = 9
     out2 = await admin.handle_code_repo_add(
@@ -433,17 +622,59 @@ async def test_a_path_remote_is_read_as_its_clone_and_fetch_read_it(
     named = remote if written == "file-url" else mirror
     started = _jobs(monkeypatch, sandbox.JobResult(0, b"abc123\trefs/heads/main\n", b""))
     head = await reg.remote_has_branch(
-        "acme/widgets", "main", "ghp_unused", git_remote=remote, timeout_s=7.0
+        "acme/widgets", "main", "ghp_unused", git_remote=remote, timeout_s=7.0, by_path=False
     )
     assert head == "abc123"
     ((argv, options),) = started
     upload_pack = gitrepo.upload_pack_args(named)
     assert len(upload_pack) == 1 and upload_pack[0].startswith("--upload-pack=")
-    assert argv == ["git", "ls-remote", *upload_pack, "--heads", named, "refs/heads/main"]
+    assert argv == ["git", "ls-remote", *upload_pack, "--heads", "--", named, "refs/heads/main"]
     env = options.pop("env")
     assert options == {"timeout_s": 7.0, "keep_stdout": True, "readonly": [Path(mirror)]}
     assert _git_config(env)["protocol.file.allow"] == "always"
     assert "ghp_unused" not in " ".join([*argv, *env.values()])  # no token reads a path
+
+
+def _a_directory_to_list(tmp_path: Path) -> Path:
+    """A directory that is there, with its links resolved, as the setting holds a
+    listed one."""
+    src = Path(os.path.realpath(tmp_path)) / "work" / "src"
+    src.mkdir(parents=True)
+    return src
+
+
+@pytest.mark.asyncio
+async def test_a_path_under_a_listed_directory_is_read_with_that_directory_mounted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A repository the one user of a single-user server added by path sits under a
+    directory LOOM_CODE_LOCAL_ROOTS lists. Fails when a read of it, the branch listing
+    or the check of one branch, mounts the path itself or anything beside the listed
+    directory, has the network, or lets git fetch an object the repository lacks; or
+    when a path under no listed directory is mounted any other way than itself."""
+    from server.code.app.index import sandbox
+
+    src = _a_directory_to_list(tmp_path)
+    monkeypatch.setattr(settings, "code_local_roots", str(src))
+    started = _jobs(monkeypatch, sandbox.JobResult(0, LS_REMOTE.encode(), b""))
+    name, path, elsewhere = "local/0123456789/widgets", f"{src}/team/widgets", "/srv/widgets.git"
+    listed = await reg.remote_branches(name, "", git_remote=path, by_path=True)
+    assert listed["default_branch"] == "master"
+    await reg.remote_has_branch(name, "master", "", git_remote=path, by_path=True)
+    await reg.remote_has_branch("acme/widgets", "master", "", git_remote=elsewhere, by_path=False)
+    assert [(path in argv, elsewhere in argv) for argv, _options in started] == [
+        (True, False),
+        (True, False),
+        (False, True),
+    ]
+    mounted = []
+    for _argv, options in started:
+        env = options.pop("env")
+        assert env["GIT_NO_LAZY_FETCH"] == "1"
+        assert _git_config(env)["protocol.allow"] == "never"
+        mounted.append(options.pop("readonly"))
+        assert options == {"timeout_s": 25.0, "keep_stdout": True}  # no network
+    assert mounted == [[src], [src], [Path(elsewhere)]]
 
 
 @pytest.mark.asyncio
@@ -463,10 +694,11 @@ async def test_a_network_remote_is_read_through_the_egress_proxy(
         git_remote=remote,
         proxy_identity="acme.indexer",
         timeout_s=7.0,
+        by_path=False,
     )
     assert listed["default_branch"] == "master" and len(listed["branches"]) == 6
     ((argv, options),) = started
-    assert argv == ["git", "ls-remote", "--symref", remote, "HEAD", "refs/heads/*"]
+    assert argv == ["git", "ls-remote", "--symref", "--", remote, "HEAD", "refs/heads/*"]
     env = options.pop("env")
     assert options == {
         "timeout_s": 7.0,
@@ -481,10 +713,10 @@ async def test_a_network_remote_is_read_through_the_egress_proxy(
     assert "secret" not in " ".join(argv)
     # a bare name is GitHub's, read at the remote derived from it
     started.clear()
-    await reg.remote_has_branch("acme/app", "master", "")
+    await reg.remote_has_branch("acme/app", "master", "", by_path=False)
     ((argv, options),) = started
     remote = "https://github.com/acme/app.git"
-    assert argv == ["git", "ls-remote", "--heads", remote, "refs/heads/master"]
+    assert argv == ["git", "ls-remote", "--heads", "--", remote, "refs/heads/master"]
     assert options["network_git"] == NetworkGit(remote, "") and "readonly" not in options
 
 
@@ -502,14 +734,22 @@ _PATH_UNREAD = (
 )
 
 
+def _resolved(path: Path) -> Path:
+    """`path` with its links resolved, as the listed directories are held."""
+    return Path(os.path.realpath(path))
+
+
 @pytest.mark.asyncio
 async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     """git's words for a path with no repository are its words for a private remote. For
     a path the sentence names the entry and says whom to ask; it holds no path (the
     operator's, which the caller did not name) and no advice about a token. git's words,
-    which name the path, are in the server log, where the operator reads them."""
+    which name the path, are in the server log, where the operator reads them. The
+    sentence for an entry added by path says no one to ask: its reader named the path.
+    The caller says which entry it reads, and the name does not: an operator's entry
+    named in the form of one added by path is read as the operator's."""
     from server.code.app.index import sandbox
 
     def _logged() -> list[str]:
@@ -521,7 +761,7 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     path = "/srv/mirrors/widgets.git"
     _jobs(monkeypatch, sandbox.JobResult(128, b"", _NO_REPOSITORY))
     with pytest.raises(ValueError) as local:
-        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
+        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path, by_path=False)
     assert str(local.value) == _PATH_UNREAD
     assert _logged() == [
         f"git ls-remote of acme/widgets at {path} exited 128: " + _NO_REPOSITORY.decode().strip()
@@ -529,7 +769,7 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     # a remote over the network keeps its sentence, and its words are not logged: they
     # can hold what the remote sent
     with pytest.raises(ValueError) as network:
-        await reg.remote_has_branch("acme/widgets", "main", "")
+        await reg.remote_has_branch("acme/widgets", "main", "", by_path=False)
     assert str(network.value) == (
         "github remote refused acme/widgets: the repository does not exist, or it is "
         "private and the token has no access to it"
@@ -538,16 +778,44 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     # any other failure of a path reads the same, with its own words in the log
     _jobs(monkeypatch, sandbox.JobResult(1, b"", b"fatal: unable to read tree\n"))
     with pytest.raises(ValueError) as other:
-        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
+        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path, by_path=False)
     assert str(other.value) == _PATH_UNREAD
     assert _logged() == [
         f"git ls-remote of acme/widgets at {path} exited 1: fatal: unable to read tree"
     ]
+    # an entry added by path is read for the one who named the path: the sentence sends
+    # its reader to no one, and git's words go to the log all the same. Its job mounts
+    # a listed directory, so its path is under one.
+    name = "local/0123456789/widgets"
+    listed = _resolved(tmp_path)
+    monkeypatch.setattr(settings, "code_local_roots", str(listed))
+    under = f"{listed}/widgets.git"
+    with pytest.raises(ValueError) as added:
+        await reg.remote_has_branch(name, "main", "", git_remote=under, by_path=True)
+    assert str(added.value) == (
+        f"could not read the repository {name!r} at its path (the server log has git's reason)"
+    )
+    assert _logged() == [f"git ls-remote of {name} at {under} exited 1: fatal: unable to read tree"]
+    # the operator's entry of that name, at a path no listed directory holds: the job
+    # starts, and the sentence says whom to ask
+    with pytest.raises(ValueError) as named_so:
+        await reg.remote_has_branch(name, "main", "", git_remote=path, by_path=False)
+    assert str(named_so.value) == _PATH_UNREAD.replace("acme/widgets", name)
+    assert _logged() == [f"git ls-remote of {name} at {path} exited 1: fatal: unable to read tree"]
+    # under no listed directory its job does not start: the rule's sentence, nothing logged
+    started = _jobs(monkeypatch, sandbox.JobResult(1, b"", b"fatal: unable to read tree\n"))
+    with pytest.raises(ValueError) as unlisted:
+        await reg.remote_has_branch(name, "main", "", git_remote=path, by_path=True)
+    assert str(unlisted.value) == (
+        "repository added by path, no clone or fetch: no repository job reads its path under "
+        "a directory LOOM_CODE_LOCAL_ROOTS lists"
+    )
+    assert started == [] and _logged() == []
     # the log keeps the end of what git printed, where its `fatal:` line is
     printed = "warning: " + "x" * 700 + "\nfatal: unable to read tree\n"
     _jobs(monkeypatch, sandbox.JobResult(1, b"", printed.encode()))
     with pytest.raises(ValueError):
-        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
+        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path, by_path=False)
     kept = printed.strip()[-600:]
     assert len(kept) == 600 and kept.endswith("\nfatal: unable to read tree")
     assert _logged() == [f"git ls-remote of acme/widgets at {path} exited 1: {kept}"]
@@ -556,5 +824,7 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     _jobs(monkeypatch, TimeoutError())
     for remote in (path, "mirrors/widgets.git"):
         with pytest.raises(ValueError) as slow:
-            await reg.remote_has_branch("acme/widgets", "main", "", git_remote=remote)
+            await reg.remote_has_branch(
+                "acme/widgets", "main", "", git_remote=remote, by_path=False
+            )
         assert str(slow.value) == "git remote did not answer in time; try again"

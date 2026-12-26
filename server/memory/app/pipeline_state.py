@@ -6,7 +6,12 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from server.identity.domain.ontology_notes import Note
+
+if TYPE_CHECKING:
+    from server.identity.domain.ontology_layers import OntologySnapshot
 
 
 @dataclass
@@ -39,6 +44,9 @@ class WorkflowState:
     # The downgrade the request declared for every extracted fact (`imported`); None
     # stores the class the fact's trace implies, `extracted`.
     source_class: str | None = None
+    # Whether the extraction queue's worker replays the window (`extraction_queue.replay_row`):
+    # it runs after the request that queued it, under no token and no request id.
+    queued: bool = False
     # Per-call fallback for bi-temporal `valid_at`: the first stand-in start for a fact
     # the extractor gave no start, or one on a later day than its end, unless the fact
     # ended on or before it (`_stand_in_start`). None = no call default.
@@ -63,10 +71,10 @@ class WorkflowState:
     # {name, description, summary}. The extractor sees these so emitted
     # tags anchor to the registered taxonomy instead of inventing synonyms.
     namespace_categories: list[dict[str, str]] = field(default_factory=list)
-    # The namespace's accepted entity types, (name, description) in name order, and its
-    # accepted verbs: the extraction prompt offers them, the write keeps only those types.
-    namespace_entity_types: list[tuple[str, str]] = field(default_factory=list)
-    namespace_verbs: list[str] = field(default_factory=list)
+    # The namespace's ontology, from which each extraction call is offered the entity types
+    # and verbs its own messages name (`pipeline._offer_blocks`). None: unread, or a session
+    # capture, whose prompt takes none.
+    ontology: OntologySnapshot | None = None
 
     # Populated by llm_extract step
     extracted_facts: list[dict[str, Any]] = field(default_factory=list)
@@ -99,6 +107,8 @@ class WorkflowState:
     # Memories retired because the user asked to forget them.
     forgotten: int = 0
     forgotten_keys: list[str] = field(default_factory=list)
+    # Keys left as they are, for only a person changes the memory they hold.
+    skipped_protected: list[str] = field(default_factory=list)
     # Requests to forget read from the user's own sentences and resolved by
     # content (a window's latest MAX_FORGET_REQUESTS).
     forget_requests: int = 0
@@ -129,6 +139,9 @@ class WorkflowState:
 
     # Populated by bulk_write step
     written: list[dict[str, Any]] = field(default_factory=list)
+    # The ontology notes of the facts whose rows state them, each once, in the order first
+    # noted: read before the write, kept once it stored the row.
+    ontology_notes: dict[Note, None] = field(default_factory=dict)
     # Stored undecided memories revised into the decision a user turn made (adopted),
     # and (memory_key, memory_id, fact) of each, for its evidence links.
     adopted: int = 0
@@ -149,6 +162,8 @@ class WorkflowState:
     skipped_non_durable: int = 0
     skipped_unverified: int = 0
     skipped_session_echo: int = 0
+    # Facts that repeat a private note of the session's person.
+    dropped_private: int = 0
     # Text the session's own Loom tool calls carried.
     session_values: list[str] = field(default_factory=list)
     # The files the client found changed in the checkout when the session ended, each

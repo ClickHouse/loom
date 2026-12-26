@@ -22,6 +22,15 @@ Registered at import for the release leg of `knowledge_source_governance`
   source is gone (the duty to delete outlives the source). Once that clock stopped (a
   rotation, a token that passed, a refusal with another word), it is kept (`cancel`),
   even when a newer clock runs: that one's purge hands the document again once it is due.
+- `excluded_author`: a thread every message of which an author the source leaves out
+  wrote (`exclude_authors`) is removed while the source's list still names every entry
+  that left its messages out (the record's `rule_id`, `slack_domain.excluded_by`), and
+  when the source is gone; once the list drops one of them the thread is kept (`cancel`),
+  as the next pass writes it again. A thread the bot thread rule left out
+  (`slack_domain.BOT_THREAD_MARK`) is removed while the rule is on and does not keep its
+  channel, and kept (`cancel`) once either changes; the next pass decides it again. Until
+  every live process runs the migration that stores the rule it stays deferred (`keep`):
+  a build that copies such threads may still take the source's turns.
 """
 
 from __future__ import annotations
@@ -33,11 +42,16 @@ from typing import Any
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.core.instances import fleet_at_cached
 from server.knowledge.app import document_state, hold_release, source_controls
 from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.source_controls import ControlsUnreadable
+from server.knowledge.domain.source_controls import (
+    BOT_THREADS_MIGRATION,
+    BotThreads,
+    ControlsUnreadable,
+)
 from server.knowledge.domain.sources import KnowledgeSource, channel_items, json_object
 from server.knowledge.store import sources as sources_store
 
@@ -159,10 +173,55 @@ def _revoked_verdict(r: Removal, since: datetime | None) -> Verdict:
     return "remove"
 
 
+async def excluded_author(
+    src: KnowledgeSource | None, removals: Sequence[Removal]
+) -> dict[str, Verdict]:
+    """Remove each record while an active Slack source's `exclude_authors` still names
+    every entry that left the thread's messages out (the record's `rule_id`), so the
+    next pass would leave it empty again, or for a thread the bot thread rule left out,
+    while the rule is on and does not keep the thread's channel; `cancel` once that no
+    longer holds, as the next pass writes the thread again. `keep` (asked next pass) when
+    the controls cannot be read, and for a bot thread until every live process runs the
+    migration that stores the rule, so a build that copies the thread and one that removes
+    it never take turns. No Slack request."""
+    if src is None or not src.active or src.kind != "slack":
+        return {r.removal_id: "remove" for r in removals}
+    try:
+        controls = await source_controls.controls_of(src)
+    except ControlsUnreadable:
+        return {r.removal_id: "keep" for r in removals}
+    listed = {slack_domain.excluded_mark(e) for e in controls.exclude_authors}
+    rule = controls.bot_threads
+    if any(slack_domain.BOT_THREAD_MARK in _named(r) for r in removals):
+        rule_live = await fleet_at_cached(BOT_THREADS_MIGRATION)
+    else:
+        rule_live = True  # no record asks
+    return {r.removal_id: _excluded_verdict(r, listed, rule, rule_live) for r in removals}
+
+
+def _named(r: Removal) -> set[str]:
+    """The entries a record's `rule_id` names (`slack_domain.excluded_by`)."""
+    return set(filter(None, r.rule_id.split(",")))
+
+
+def _excluded_verdict(r: Removal, listed: set[str], rule: BotThreads, rule_live: bool) -> Verdict:
+    """`remove` while `listed` (the source's entries, each as `excluded_mark` records it)
+    holds every entry the record names, the bot thread mark counting as listed while
+    `rule` leaves out threads of the record's channel; else `cancel`. A bot thread record
+    is `keep` until the rule is live on every process (`rule_live`)."""
+    named = _named(r)
+    if slack_domain.BOT_THREAD_MARK in named and not rule_live:
+        return "keep"
+    if rule.exclude and slack_domain.channel_of(r.source_uri) not in rule.keep_channels:
+        listed = listed | {slack_domain.BOT_THREAD_MARK}
+    return "remove" if named and named <= listed else "cancel"
+
+
 hold_release.register("slack", "store_deleted", store_deleted)
 hold_release.register("slack", "channel_change", channel_change)
 hold_release.register("slack", "optout", optout)
 hold_release.register("slack", "credential_revoked", credential_revoked)
+hold_release.register("slack", "excluded_author", excluded_author)
 
 
-__all__ = ["channel_change", "credential_revoked", "optout", "store_deleted"]
+__all__ = ["channel_change", "credential_revoked", "excluded_author", "optout", "store_deleted"]

@@ -18,15 +18,19 @@ from typing import Any
 import pytest
 
 from server import boot
+from server.auth import oauth_store
 from server.code.app.index import repo_registry
+from server.code.domain import inheritance
 from server.code.store.index import CodeRepo
-from server.core import mode_steps, pg, pg_code_repos, pg_mirrors
+from server.core import audit_keys, mode_steps, pg, pg_code_repos, pg_mirrors
 from server.core.errors import ValidationError
 from server.erasure.store import steps_pg
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "098_code_repos.sql"
 ORG = "acme"
+_ALTER = re.compile(r"ALTER TABLE loom\.code_repos\s([^;]*);")
+_ADDED = re.compile(r"ADD COLUMN IF NOT EXISTS (\w+) ")
 
 
 def _clickhouse_columns() -> list[tuple[str, str]]:
@@ -41,20 +45,18 @@ def _clickhouse_columns() -> list[tuple[str, str]]:
 
 
 def _postgres_columns() -> list[str]:
-    """The head's columns: the table's CREATE, then each later migration's added column."""
+    """The table's columns as the Postgres migrations leave it: the ones it is created
+    with, then each a later file adds, in file order."""
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.code_repos (", 1)[1]
     body = body.split("\n)", 1)[0]
-    columns = [
+    created = [
         m.group(1)
         for line in body.splitlines()
         if (m := re.match(r" {4}(\w+) ", line)) and m.group(1) != "PRIMARY"
     ]
-    for path in sorted(MIGRATION.parent.glob("*.sql")):
-        if path.name > MIGRATION.name:
-            columns += re.findall(
-                r"ALTER TABLE loom\.code_repos\s+ADD COLUMN IF NOT EXISTS (\w+)", path.read_text()
-            )
-    return columns
+    later = sorted(p for p in MIGRATION.parent.glob("*.sql") if p.name > MIGRATION.name)
+    alters = [a for p in later for a in _ALTER.findall(p.read_text())]
+    return created + [c for a in alters for c in _ADDED.findall(a)]
 
 
 def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
@@ -65,33 +67,60 @@ def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
     assert "PRIMARY KEY (org, namespace)" in MIGRATION.read_text()
 
 
-def _looped(tree: ast.AST, module: Any) -> dict[str, list[Any]]:
-    """Each name a `for` statement binds over the values of a dict of its module (`for _,
-    step in TABLE.values()`), and every value it takes."""
-    out: dict[str, list[Any]] = {}
-    for loop in ast.walk(tree):
-        if not isinstance(loop, ast.For | ast.AsyncFor) or not isinstance(loop.iter, ast.Call):
-            continue
-        func = loop.iter.func
-        if not (isinstance(func, ast.Attribute) and func.attr == "values"):
-            continue
-        table = getattr(module, func.value.id, None) if isinstance(func.value, ast.Name) else None
-        if not isinstance(table, dict):
-            continue
-        if isinstance(loop.target, ast.Name):
-            out[loop.target.id] = list(table.values())
-        elif isinstance(loop.target, ast.Tuple):
-            for i, target in enumerate(loop.target.elts):
-                if isinstance(target, ast.Name):
-                    out[target.id] = [v[i] for v in table.values()]
-    return out
+def _step_value(node: ast.expr, module: Any, imported: dict[str, str]) -> str:
+    if isinstance(node, ast.Constant):
+        value = node.value
+    elif isinstance(node, ast.Name):
+        value = getattr(module, node.id)
+    else:
+        assert isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name), (
+            f"{module.__name__}:{node.lineno}: pass a step name this test can resolve"
+        )
+        value = getattr(importlib.import_module(imported[node.value.id]), node.attr)
+    assert isinstance(value, str)
+    return value
+
+
+def _looped(
+    tree: ast.AST, arg: ast.Name, module: Any, imported: dict[str, str]
+) -> list[str] | None:
+    """Resolve the gate's loop variable only in the loop that binds it."""
+    loops = [node for node in ast.walk(tree) if isinstance(node, ast.For | ast.AsyncFor)]
+    for loop in reversed(loops):
+        if isinstance(loop.target, ast.Tuple):
+            targets = loop.target.elts
+        else:
+            targets = [loop.target]
+        for i, target in enumerate(targets):
+            if not isinstance(target, ast.Name) or target.id != arg.id or arg not in ast.walk(loop):
+                continue
+            unpack = isinstance(loop.target, ast.Tuple)
+            where = f"{module.__name__}:{loop.lineno}"
+            if isinstance(loop.iter, ast.Tuple):
+                values = []
+                for row in loop.iter.elts:
+                    if unpack:
+                        assert isinstance(row, ast.Tuple), f"{where}: write each row as a tuple"
+                        row = row.elts[i]
+                    values.append(_step_value(row, module, imported))
+                return values
+            func = loop.iter.func if isinstance(loop.iter, ast.Call) else None
+            assert (
+                isinstance(func, ast.Attribute)
+                and func.attr == "values"
+                and isinstance(func.value, ast.Name)
+            ), f"{where}: loop over a tuple written in place or a module dict's .values()"
+            table = getattr(module, func.value.id)
+            assert isinstance(table, dict), f"{where}: {func.value.id} is not a dict"
+            return [v[i] if unpack else v for v in table.values()]
+    return None
 
 
 def _gated_steps() -> dict[str, list[str]]:
     """Each `mode_steps.ready(...)` and `mode_steps.require_passed(...)` call under server/,
     by `<path>:<line>`, and the step names its argument resolves to: a constant, a name of
-    its module, a name of a module it imports, or each value a loop over a table of its
-    module binds."""
+    its module, a name of a module it imports, or each value bound by a loop over a tuple
+    or a module dictionary."""
     found = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
@@ -105,7 +134,6 @@ def _gated_steps() -> dict[str, list[str]]:
             if isinstance(node, ast.ImportFrom)
             for alias in node.names
         }
-        looped = _looped(tree, module)
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call):
                 continue
@@ -118,17 +146,10 @@ def _gated_steps() -> dict[str, list[str]]:
             ):
                 continue
             (arg,) = call.args
-            if isinstance(arg, ast.Constant):
-                values = [arg.value]
-            elif isinstance(arg, ast.Name) and arg.id in looped:
-                values = looped[arg.id]
-            elif isinstance(arg, ast.Name):
-                values = [getattr(module, arg.id)]
-            else:
-                assert isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name), (
-                    f"{path}:{call.lineno}: pass a step name this test can resolve"
-                )
-                values = [getattr(importlib.import_module(imported[arg.value.id]), arg.attr)]
+            values = _looped(tree, arg, module, imported) if isinstance(arg, ast.Name) else None
+            if values is None:
+                values = [_step_value(arg, module, imported)]
+            assert values, f"{path}:{call.lineno}: no step names found"
             found[f"{path.relative_to(ROOT)}:{call.lineno}"] = values
     return found
 
@@ -141,6 +162,10 @@ def test_every_gate_names_a_step_the_first_boot_runs() -> None:
         site: step for site, steps in gated.items() for step in steps if step not in boot.MODE_STEPS
     }
     assert unknown == {}
+    # Every row of the reseal's loop: were only the first resolved, `oauth_store.STEP` is a
+    # boot step and `unknown == {}` above would still pass.
+    copies = [oauth_store.STEP, boot.COPY_PROVIDERS, pg_code_repos.STEP, audit_keys.STEP]
+    assert copies in [steps for site, steps in gated.items() if "secrets.py" in site]
     # The in-use check's gate reads each step from the table of the heads it reads.
     assert any(
         steps == [pg_code_repos.STEP] and "steps_pg" in site for site, steps in gated.items()
@@ -213,7 +238,7 @@ def _marked(sent: list[tuple[str, tuple[Any, ...]]], org: str = ORG) -> list[Any
     change lock (`pg_code_repos.mark`)."""
     *write, (lock, _), (change, args) = sent
     assert lock == pg_code_repos._CHANGE_LOCK
-    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == (org,)
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == ([org],)
     return write
 
 
@@ -294,8 +319,22 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
     (update, args), (owe, _) = _marked(head["sent"])
     assert update.startswith("UPDATE loom.code_repos AS c SET classification = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
-    assert args == (ORG, "code-a", "restricted", "closed", "ann")
+    # No inheritance value given: the row keeps its own.
+    assert "inherits_trunk_access = coalesce($6, c.inherits_trunk_access)" in update
+    assert args == (ORG, "code-a", "restricted", "closed", "ann", None)
     assert "mirror_deliveries" in owe and head["landed"] == []
+    head["sent"].clear()
+    await repo_registry.upsert_access(
+        cfg,
+        classification="standard",
+        join_policy="open",
+        created_by="ann",
+        current=current,
+        inherits_trunk_access=0,
+        ch=_RefusingClickHouse(),
+    )
+    (_update, args), _ = _marked(head["sent"])
+    assert args == (ORG, "code-a", "standard", "open", "ann", 0)
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(
@@ -322,6 +361,71 @@ async def test_a_removal_is_one_update_and_false_with_no_active_row(
     head["answer"] = None
     assert not await pg_code_repos.deactivate(ORG, "gone")
     assert len(head["sent"]) == 1  # no delivery owed, no change marked
+
+
+async def test_a_decision_sets_the_value_and_the_version_and_no_time(
+    head: dict[str, Any],
+) -> None:
+    """The registrar orders the row's `updated_at` against the directory row's, and a
+    decision of `inherits_trunk_access` changes no access."""
+    assert await pg_code_repos.decide_inheritance(ORG, "code-a", inheritance.YES)
+    (update, args), (owe, _) = _marked(head["sent"])
+    assert "SET inherits_trunk_access = $3, version = " in update
+    assert "updated_at" not in update
+    assert args == (ORG, "code-a", inheritance.YES, inheritance.UNDECIDED)
+    assert "mirror_deliveries" in owe
+
+
+async def test_an_external_entry_keeps_its_indexer_in_the_head_its_mirror_and_the_registry(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The add's row, the mirror's read of it and the registry read all carry `indexer`:
+    left out of any of them, the entry would read as local and be cloned."""
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    await repo_registry.insert_entry(
+        org=ORG,
+        namespace="code-a",
+        repo="o/a",
+        branch="main",
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        created_by="ann",
+        indexer="external",
+        ch=_RefusingClickHouse(),
+    )
+    ((upsert, args), _) = _marked(head["sent"])
+    columns = upsert.split("(", 1)[1].split(")", 1)[0].split(", ")
+    assert args[columns.index("indexer")] == "external"
+
+    class _Delivery:
+        async def fetch(self, sql: str, *_a: Any) -> list[Any]:
+            head["reads"].append((sql, ()))
+            return []
+
+    await pg_code_repos._read_keys(_Delivery(), [(ORG, "code-a")])
+    assert "indexer" in head["reads"][-1][0].split("FROM", 1)[0]
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        assert ", indexer," in sql
+        return [
+            {"org": ORG, "namespace": "code-a", "repo": "o/a", "git_branch": "main"}
+            | {"indexer": "external", "row_kind": "page", "active": True}
+        ]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    repo_registry.reset_for_tests()
+    try:
+        assert await repo_registry.read_registry()
+        (entry,) = repos.registry_repos()
+        assert repos.externally_indexed(entry)
+    finally:
+        repo_registry.reset_for_tests()
 
 
 # -- reads ----------------------------------------------------------------------------------
@@ -578,7 +682,7 @@ async def test_a_table_already_rebuilt_is_copied_with_no_token_and_its_keys_logg
 
     with caplog.at_level(logging.WARNING):
         assert await page.insert(Conn(sent)) == 3
-    assert f"{ORG}/code-a" in caplog.text and "enter its token again" in caplog.text
+    assert f"{ORG}/code-a" in caplog.text and "add it again with its token" in caplog.text
     for namespace in ("code-b", "code-c", "code-d"):
         assert f"{ORG}/{namespace}" not in caplog.text
 
@@ -738,3 +842,20 @@ async def test_the_export_lists_repositories_from_the_head(
     assert all("loom.code_repos" not in s for s in ch.sent)
     ((sql, args),) = [r for r in head["reads"] if "loom.code_repos" in r[0]]
     assert "AND active" in sql and args == ([ORG], [f"{ORG}/code-a", f"{ORG}/"])
+
+
+async def test_marking_many_orgs_takes_the_change_lock_once() -> None:
+    """Fails when a write over many orgs marks them one statement pair at a time: every
+    other registry write waits at the change lock for the whole of it."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append((sql, args))
+
+    await pg_code_repos.mark_orgs(_Conn(), ["beta", "acme", "beta"])
+
+    (lock, _), (change, args) = sent
+    assert lock == pg_code_repos._CHANGE_LOCK
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and "unnest($1" in change
+    assert args == (["acme", "beta"],)

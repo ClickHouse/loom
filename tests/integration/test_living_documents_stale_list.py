@@ -78,9 +78,19 @@ async def test_the_stale_list_holds_the_stale_document_with_its_check_state(
     out = await _list(repo, repo.ns, repo.trunk, stale=True, order="stale_since")
     assert [r.source_uri for r in out.rows] == [stale]
     kept = await _list(
-        repo, repo.ns, repo.trunk, stale=True, order="stale_since", exclude_replaced=True
+        repo,
+        repo.ns,
+        repo.trunk,
+        stale=True,
+        order="stale_since",
+        exclude_replaced=True,
+        uri_contains="STALE-",
     )
     assert [r.source_uri for r in kept.rows] == [stale]
+    other = await _list(
+        repo, repo.ns, repo.trunk, stale=True, order="stale_since", uri_contains="fresh-"
+    )
+    assert not other.rows
     (row,) = out.rows
     assert [m.state for m in row.marks] == ["changed"] and row.tracks_code_in == [repo.rid]
     assert row.text_owner is not None and row.text_owner.kind == "loom"

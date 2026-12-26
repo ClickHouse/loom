@@ -8,14 +8,17 @@ when it is one of these classes; `None` means it may be returned.
 - ``transcript`` — a trajectory row ("Step 2/5 · After Bash …", an
   observe.record slice): evidence of a run, never a claim.
 - ``narration`` — what an agent or the user DID in a session ("User read lines
-  1001-2000 …", "Claude ran a command on …"), from `activity_facts`' rule.
+  1001-2000 …", "Claude ran a command on …"), from `activity_facts`' rule. On a row no
+  coding session wrote, only a sentence that names code, files or Loom's tools, or is
+  about the assistant: "User ran a half marathon." in a chat is a fact.
 - ``code_location`` — where a symbol or file sits (a path with a line number,
   a plugin-cache path): the code index answers it exactly, and the stored copy
   goes stale with the next merge.
 - ``probe`` — a test/probe/placeholder write (a probe key, a value that
   describes the test itself, a placeholder value like "xyz").
 - ``session_status`` — the state of one moment of one session ("User is
-  checking if …", "for this run", "this morning").
+  checking if …", "for this run", "this morning"). What an actor is doing counts under
+  the condition of ``narration``.
 
 The classes are conservative by construction: each was checked against every real fact
 of a labelled set and must never fire on one. Precision over recall — a junk row that
@@ -37,7 +40,9 @@ import re
 from functools import lru_cache
 from typing import Any, NamedTuple
 
-from server.memory.domain.activity_facts import is_activity_narration
+from server.memory.domain.activity_facts import about_work, is_activity_narration
+from server.memory.domain.memory_stage import is_coding_row, may_be_undecided
+from server.memory.domain.search_types import is_replaced
 from server.memory.domain.transcript_rows import is_hint_key, is_transcript_row
 from server.settings import settings
 
@@ -85,6 +90,7 @@ class _ActorPatterns(NamedTuple):
     """The patterns that name a session's actor, built for one deployment's names."""
 
     code_location: re.Pattern[str]
+    actor_status: re.Pattern[str]
     session_status: re.Pattern[str]
     more_narration: re.Pattern[str]
     file_stats: re.Pattern[str]
@@ -113,10 +119,13 @@ def _actor_patterns(names: str) -> _ActorPatterns:
             r"|\bbase directory for the skill\b",
             re.IGNORECASE,
         ),
-        session_status=re.compile(
+        actor_status=re.compile(
             rf"^\W*(?:the\s+)?(?:user|assistant|claude{alt})\b[^.]{{0,40}}?\b(?:is|was)\s+"
-            r"(?:checking|testing|looking|trying|asking|using the|currently)\b"
-            r"|\bfor this run\b|\bthis morning\b|\bin this session\b"
+            r"(?:checking|testing|looking|trying|asking|using the|currently)\b",
+            re.IGNORECASE,
+        ),
+        session_status=re.compile(
+            r"\bfor this run\b|\bthis morning\b|\bin this session\b"
             # a verdict of one moment of one investigation, not a standing fact
             r"|\bshould file (?:it|this issue) as a new\b|\bthe search included\b"
             r"|^\W*(?:the\s+)?(?:user|assistant)(?:'s)?\s+(?:case|found no|new issue advice)\b"
@@ -202,26 +211,27 @@ def junk_class(
     ):
         return "procedure"
     p = _patterns()
-    if p.actor_start.search(text) and (
-        is_activity_narration(text) or p.more_narration.search(text)
+    coding = is_coding_row(tags or ())
+    work = coding or about_work(text)
+    if (
+        work
+        and p.actor_start.search(text)
+        and (is_activity_narration(text, coding=coding) or p.more_narration.search(text))
     ):
         return "narration"
     if p.code_location.search(text) or p.file_stats.search(text):
         return "code_location"
     if _TOOL_DOC_RE.search(text):
         return "tool_doc"
-    if p.session_status.search(text):
+    if p.session_status.search(text) or (work and p.actor_status.search(text)):
         return "session_status"
-    return _capture_junk_class(text, tags)
+    return _capture_junk_class(text, tags, coding=coding)
 
 
 # The write-side `durable_facts` shapes, applied to rows already stored. A
 # coding-session capture (`source:claude-code` / `source:codex` …) restating what a tool
 # returned, and an observe replay's actor-led action.
-_CODING_SOURCE_TAGS = ("source:claude-code", "source:codex", "source:cursor")
-
-
-def _capture_junk_class(text: str, tags: Any) -> str | None:
+def _capture_junk_class(text: str, tags: Any, *, coding: bool) -> str | None:
     from server.memory.domain import durable_facts
 
     tag_set = {str(t).lower() for t in (tags or [])}
@@ -230,7 +240,7 @@ def _capture_junk_class(text: str, tags: Any) -> str | None:
         # bisect script for …") is left to the narration rule above.
         if durable_facts.replay_action_class({"value": text}, named=False):
             return "narration"
-    if tag_set & set(_CODING_SOURCE_TAGS) or "from_observation" in tag_set:
+    if coding:
         cls = durable_facts.capture_outcome_class({"value": text}) or (
             durable_facts.session_action_class({"value": text})
         )
@@ -272,6 +282,15 @@ def chunk_junk_class(text: str) -> str | None:
     return None
 
 
+def digest_junk_class(text: str) -> str | None:
+    """A digest is its session's first facts, one per line, and carries no tags. It is junk
+    only when every line is, so that one line hides no other. A line may open with its
+    date ("On <date>, the user edited …")."""
+    lines = [_DIGEST_DATE_RE.sub("", line) for line in text.splitlines() if line.strip()]
+    classes = [junk_class("", line) for line in lines]
+    return classes[0] if classes and all(classes) else None
+
+
 def facts_first(hits: list[Any], *, margin: float = FACT_LEAD_MARGIN) -> list[Any]:
     """A distilled fact ahead of the transcript it came from: every `fact` hit
     whose similarity is within `margin` of the best non-fact hit moves ahead
@@ -307,13 +326,18 @@ def facts_first(hits: list[Any], *, margin: float = FACT_LEAD_MARGIN) -> list[An
     return lead + [h for h in hits if id(h) not in lead_ids]
 
 
-def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, int]]:
+def drop_junk_and_restatements(
+    hits: list[Any], *, settled_only: bool = False
+) -> tuple[list[Any], dict[str, int]]:
     """The fused pool without junk-class fact rows and without
     a fact whose claim is contained in a higher-ranked fact's (the same
     statement stored under a second key — "espresso" and "User's coffee type
     is Espresso"). A hint note is never tested as a fact's restatement, nor a fact as
-    its. Chunks and summaries pass untouched (they are not rows this classifier judges).
-    Order is kept; returns (kept, counts by reason)."""
+    its, nor is a replaced fact: it stands beside the fact that replaced it. A chunk
+    (`chunk_junk_class`) and a digest (`digest_junk_class`) are judged by rules of their
+    own.
+    With `settled_only` the caller drops the undecided facts later, so one that may be
+    undecided takes no other row with it. Order is kept; returns (kept, counts by reason)."""
     kept: list[Any] = []
     seen: list[frozenset[str]] = []
     dropped: dict[str, int] = {}
@@ -322,8 +346,8 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
         if src != "fact":
             if src == "chunk":
                 ccls = chunk_junk_class(_hit_text(h))
-            elif src == "summary":  # a digest line: "On <date>, the user edited …"
-                ccls = junk_class("", _DIGEST_DATE_RE.sub("", _hit_text(h)))
+            elif src == "summary":
+                ccls = digest_junk_class(_hit_text(h))
             else:
                 ccls = None
             if ccls:
@@ -345,13 +369,17 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
         if cls:
             dropped[cls] = dropped.get(cls, 0) + 1
             continue
+        if is_replaced(h):
+            kept.append(h)
+            continue
         words = content_words(text)
         if words and any(words <= prev or prev <= words for prev in seen if prev):
             dropped["restatement"] = dropped.get("restatement", 0) + 1
             continue
-        seen.append(words)
+        if not (settled_only and may_be_undecided(h)):
+            seen.append(words)
         kept.append(h)
-    ordered = _drop_redundant_evidence(facts_first(kept), dropped)
+    ordered = _drop_redundant_evidence(facts_first(kept), dropped, settled_only=settled_only)
     lifted = sum(
         1 for h in ordered if "fact_first_lift" in (getattr(h, "score_components", None) or {})
     )
@@ -360,11 +388,15 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
     return ordered, dropped
 
 
-def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[Any]:
+def _drop_redundant_evidence(
+    hits: list[Any], dropped: dict[str, int], *, settled_only: bool = False
+) -> list[Any]:
     """A summary or chunk that states a fact ranked above it adds nothing the
     fact does not (the fact was distilled from it): the non-fact whose words
     contain a higher-ranked kept fact's claim leaves. A hint note is a note of several
-    claims: it neither drops evidence nor is dropped as evidence."""
+    claims: it neither drops evidence nor is dropped as evidence. Nor does a replaced fact
+    drop any (the passage may say why it changed), nor one that may be undecided under
+    `settled_only`."""
     out: list[Any] = []
     facts: list[frozenset[str]] = []
     for h in hits:
@@ -374,7 +406,7 @@ def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[A
             continue
         words = content_words(_hit_text(h))
         if src == "fact":
-            if words:
+            if words and not is_replaced(h) and not (settled_only and may_be_undecided(h)):
                 facts.append(words)
             out.append(h)
             continue

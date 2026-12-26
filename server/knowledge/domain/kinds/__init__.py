@@ -20,7 +20,7 @@ from typing import Any
 from server.core.errors import BadConfigError
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import TurnMap, normalize_name
-from server.knowledge.domain.kinds import gdrive, linear, notion, recording, slack
+from server.knowledge.domain.kinds import gdrive, github, linear, notion, recording, slack
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     CAPABILITY_WORDS,
@@ -29,9 +29,11 @@ from server.knowledge.domain.kinds.base import (
     KindLag,
     KindSpec,
     NativeDocument,
+    NumberedItems,
     OptionSpec,
     Status,
     Support,
+    answer_attested,
 )
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 
@@ -39,7 +41,10 @@ AUTHOR_TAG_PREFIX = "author:"
 AUTHOR_TAG_MAX_CHARS = 128  # not a setting: wire contract, an author tag's length
 
 SPECS: Mapping[str, KindSpec] = MappingProxyType(
-    {s.kind: s for s in (gdrive.SPEC, linear.SPEC, notion.SPEC, recording.SPEC, slack.SPEC)}
+    {
+        s.kind: s
+        for s in (gdrive.SPEC, github.SPEC, linear.SPEC, notion.SPEC, recording.SPEC, slack.SPEC)
+    }
 )
 # The kind options only a person sends: refused over MCP (`Operation.person_fields`).
 PERSON_ONLY: frozenset[str] = frozenset(
@@ -49,6 +54,12 @@ PERSON_ONLY: frozenset[str] = frozenset(
 
 def spec(kind: str) -> KindSpec | None:
     return SPECS.get(kind)
+
+
+def created_date_kinds() -> tuple[str, ...]:
+    """The kinds whose documents a search dates by their creation when the request names
+    no date (`KindSpec.default_date`)."""
+    return tuple(sorted(k for k, s in SPECS.items() if s.default_date == "created"))
 
 
 def takes_options(kind: str, credential_mode: str, *, worker: bool = False) -> bool:
@@ -67,6 +78,11 @@ def option_spec(kind: str, key: str) -> OptionSpec | None:
     return next((o for o in found.options if o.key == key), None) if found else None
 
 
+def items_take(found: OptionSpec, items: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a source of `items` takes the option `found` (`OptionSpec.for_items`)."""
+    return found.for_items is None or found.for_items(items)
+
+
 def parse_kind_options(
     kind: str, raw: Mapping[str, Any], *, prior: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -74,7 +90,7 @@ def parse_kind_options(
     `prior` holds that this build does not know kept as stored; a key sent null keeps
     what is stored. BAD_CONFIG (reason `kind_options`) naming the first key sent with a
     value that the kind does not take or whose value its option refuses
-    (`OptionSpec.expects`)."""
+    (`OptionSpec.expects`), or what the kind's `check` refuses of the result."""
     out = dict(prior)
     for key, value in raw.items():
         if value is None:
@@ -90,6 +106,10 @@ def parse_kind_options(
             raise BadConfigError(
                 f"kind_options.{key}: {found.expects}", reason="kind_options"
             ) from None
+    found_spec = SPECS.get(kind)
+    refused = found_spec.check(out) if found_spec and found_spec.check else None
+    if refused is not None:
+        raise BadConfigError(f"kind_options.{refused}", reason="kind_options")
     return out
 
 
@@ -102,25 +122,20 @@ def option(src: KnowledgeSource, key: str) -> Any:
     return src.kind_options.get(key, found.default)
 
 
-def answer_attested(stored: Any) -> bool | None:
-    """An attestation's answer: true once one (`{at, sha256}`) is stored, else None. The
-    time and the hash stay in the registry and the audit row."""
-    return True if isinstance(stored, Mapping) and stored.get("at") else None
-
-
 def answer_withheld(stored: Any) -> None:
     """A write-only option's answer: None whatever is stored."""
     return None
 
 
 def entry_options(src: KnowledgeSource) -> dict[str, Any] | None:
-    """A source entry's `kind_options`: each option the kind declares, as its `answer`
-    gives its value (`option`), never a stored key the kind does not declare; None for a
-    source that takes none (`takes_options`)."""
+    """A source entry's `kind_options`: each option the kind declares that a source of
+    its items takes (`items_take`), as its `answer` gives its value (`option`), never a
+    stored key the kind does not declare; None for a source that takes none
+    (`takes_options`)."""
     found = SPECS.get(src.kind)
     if found is None or not _takes(src):
         return None
-    return {o.key: o.answer(option(src, o.key)) for o in found.options}
+    return {o.key: o.answer(option(src, o.key)) for o in found.options if items_take(o, src.items)}
 
 
 def author_tags_on(src: KnowledgeSource, item_type: str) -> bool:
@@ -198,6 +213,7 @@ __all__ = [
     "KindLag",
     "KindSpec",
     "NativeDocument",
+    "NumberedItems",
     "OptionSpec",
     "Status",
     "Support",
@@ -208,7 +224,9 @@ __all__ = [
     "author_tags",
     "author_tags_on",
     "author_types",
+    "created_date_kinds",
     "entry_options",
+    "items_take",
     "option",
     "option_spec",
     "parse_kind_options",

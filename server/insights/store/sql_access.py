@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import mode_steps, pg, pg_code_repos
-from server.core.ch import sequential_reads, uncaptured
+from server.core.ch import decision_reads, sequential_reads, uncaptured
 from server.core.ch_names import database, quote
 from server.core.repo_base import _CHClient, _default_client
 from server.insights.domain import analysis as boundary
@@ -102,14 +102,16 @@ async def restricted(org: str, *, ch: _CHClient | None = None) -> set[tuple[str,
     """The namespaces of `org` (every org for ALL) the directory or the code
     registry classifies restricted; the views leave out the same. Under the Postgres
     authority both are read from their heads, as the views read them: a restriction
-    committed and not yet delivered to a mirror counts."""
+    committed and not yet delivered to a mirror counts. A decision statement: a grant
+    whose scope names one of them is refused."""
     if pg.enabled():
         rows = await pg_sql_access.restricted(org)
         found = {(str(r["org"]), str(r["namespace"])) for r in rows}
         return found | await pg_code_repos.restricted(org)
     ch = ch or _default_client()
     sql = f"{_RESTRICTED_NAMESPACES} UNION ALL {_RESTRICTED_REPOS}"
-    rows = await ch.query_all(sql, params={"org": org})
+    with decision_reads():
+        rows = await ch.query_all(sql, params={"org": org})
     return {(str(r["org"]), str(r["namespace"])) for r in rows}
 
 

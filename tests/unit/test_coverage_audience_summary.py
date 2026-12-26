@@ -1,7 +1,8 @@
 """The coverage of a read cut to an audience: a leg partly read or skipped for the
 audience is named in no clause of the summary, yet keeps the answer incomplete; a leg
 searched whole reads partly searched once the request lost a namespace to its
-audience."""
+audience, unless its reads counted what the audience cut from it; and that count keeps
+the answer incomplete while the summary never states it."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ import pytest
 
 from server.auth import reach
 from server.auth.jwt import AuthInfo
+from server.code.app import repo_scope
+from server.code.domain.index.repos import RegistryUnread
 from server.core.read_envelope import (
     ABSENCE_SENTENCE,
     LegCoverage,
@@ -142,18 +145,150 @@ def test_a_fan_out_that_lost_a_namespace_reads_no_leg_whole() -> None:
     assert [leg.state for leg in whole.legs] == ["searched", "searched", "searched", "skipped"]
 
 
+def test_a_narrowed_summary_gives_no_count_of_what_the_audience_withheld() -> None:
+    """The count stays in `withheld` and keeps the answer incomplete; the summary keeps
+    the other counts and the sources the audience reads, and states it only outside a
+    narrowed read."""
+    legs = [LegCoverage(leg="knowledge", state="searched", hits=2)]
+    behind = [SourceCoverage(name="Wiki", kind="gdrive", state="behind")]
+    withheld = {"audience": 3, "stale_copy": 2}
+    cov = present_coverage(
+        legs, sources=behind, withheld=withheld, empty=False, view="full", narrowed=True
+    )
+    assert cov.complete is False and cov.withheld == withheld
+    assert [leg.state for leg in cov.legs] == ["searched"]
+    assert "3" not in cov.summary and "not readable by the audience" not in cov.summary
+    assert "2 stale copies" in cov.summary and "Wiki" in cov.summary
+    assert cov.summary.endswith(ABSENCE_SENTENCE)
+    named = present_coverage(legs, withheld=withheld, empty=False, view="full")
+    assert "3 not readable by the audience" in named.summary
+
+
+def test_an_audience_that_cost_no_candidate_leaves_the_answer_complete() -> None:
+    legs = [LegCoverage(leg="knowledge", state="searched", hits=2)]
+    cov = present_coverage(legs, withheld={}, empty=False, view="full", narrowed=True)
+    assert cov.complete is True
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_a_section_that_counted_what_the_audience_cost_it_reads_searched_unless_part_was_lost(
+    cut: bool,
+) -> None:
+    """A section that counted is marked when part of what the audience cost it went
+    uncounted, whether or not the request lost a namespace; one that counted nothing is
+    marked when the request lost one."""
+
+    def section(name: str, lost: bool | None) -> SectionResult:
+        leg = LegCoverage(leg=name, state="searched")
+        return SectionResult(name, None, leg, withheld={"audience": 1}, audience_lost=lost)
+
+    results = [section("knowledge", False), section("memory", True), section("tracker", None)]
+    cov = fanout._coverage(results, {}, {}, cut=cut)
+    assert [(leg.leg, leg.state, leg.reason) for leg in cov.legs] == [
+        ("knowledge", "searched", None),
+        ("memory", "partial", "audience"),
+        ("tracker", "partial" if cut else "searched", "audience" if cut else None),
+    ]
+    assert cov.withheld == {"audience": 3}
+
+
+@pytest.mark.parametrize(
+    ("scope", "trunk", "cut"),
+    [
+        (("acme", "code-app"), "code-app", True),
+        (("acme", "code-app"), "", False),  # not a repository index
+        (("acme", "code-app"), "code-lib", False),  # refused by the caller's own grants
+        (("acme", "code-app"), RegistryUnread("unread"), False),
+        (("other", "code-app"), "code-app", False),  # a scope of another org
+        (None, "code-app", False),
+    ],
+)
+def test_only_a_repository_the_audience_cut_reads_as_cut(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: tuple[str, str] | None,
+    trunk: str | Exception,
+    cut: bool,
+) -> None:
+    """The legs count no repository document or decision, so a repository the audience
+    cut marks them all; one the plan could not read for another reason does not."""
+
+    def trunk_of(org: str, code_namespace: str) -> str:
+        if isinstance(trunk, Exception):
+            raise trunk
+        return trunk
+
+    monkeypatch.setattr(repo_scope, "current_code_scope", lambda: scope)
+    monkeypatch.setattr(repo_scope, "trunk_namespace_of", trunk_of)
+    monkeypatch.setattr(repo_scope.reach, "withheld_namespaces", lambda: frozenset({"code-app"}))
+    assert repo_scope.repo_cut_in_scope("acme") is cut
+
+
+@pytest.mark.parametrize(("repo_namespace", "cut"), [("", True), ("code-app", False)])
+async def test_the_plan_records_the_repository_cut_when_it_reads_none(
+    monkeypatch: pytest.MonkeyPatch, repo_namespace: str, cut: bool
+) -> None:
+    """A plan that reads the repository was never cut from it."""
+    from server.memory.app.loom_search import plan as plan_module
+    from tests.unit._search_plan import search_plan
+
+    monkeypatch.setattr(plan_module, "repo_cut_in_scope", lambda org: True)
+    built = await search_plan(
+        org="acme",
+        namespace="k",
+        query="renewal",
+        namespace_scope="this",
+        repo_namespace=repo_namespace,
+        sections=["memory"],
+    )
+    assert built.repo_cut is cut
+
+
+@pytest.mark.parametrize("uncounted", [False, True])
+def test_a_pack_keeps_its_knowledge_leg_searched_when_its_reads_counted(
+    monkeypatch: pytest.MonkeyPatch, uncounted: bool
+) -> None:
+    """The pack's knowledge reads count what the audience cut from them; its other
+    sections count nothing and read partly searched for the audience."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app import context_pack
+
+    monkeypatch.setattr(context_pack.reach, "audience_cut", lambda: True)
+    monkeypatch.setattr(context_pack.reach, "narrowed", lambda: True)
+    input = ContextPackInput(
+        org="acme", namespace="k", agent="a", query="renewal", include_knowledge=True
+    )
+    st = context_pack._PackState(input, dict(context_pack._DEFAULT_SECTION_TOKENS[input.mode]))
+    st.sources = []
+    st.tally.withheld["audience"] = {("s", "doc/1")}
+    st.tally.audience_uncounted = uncounted
+    cov = context_pack._pack_coverage(st, empty=False)
+    states = {leg.leg: (leg.state, leg.reason) for leg in cov.legs}
+    assert states["knowledge"] == (("partial", "audience") if uncounted else ("searched", None))
+    others = [
+        state
+        for name, state in states.items()
+        if name != "knowledge" and state[0] in ("searched", "partial")
+    ]
+    assert others and all(state == ("partial", "audience") for state in others)
+    assert cov.withheld == {"audience": 1} and cov.complete is False
+    assert "1" not in cov.summary
+
+
 def test_a_namespace_withheld_for_its_label_is_counted_and_an_audience_cut_is_not() -> None:
     """A namespace cut because the audience does not read its default label's namespaces
-    counts under `withheld.label`; one the audience alone does not read only marks the
-    legs."""
-    results = [SectionResult("memory", None, LegCoverage(leg="memory", state="searched"))]
+    counts under `withheld.labelled_namespace`, apart from a section's rows under
+    `withheld.label`; one the audience alone does not read only marks the legs."""
+    leg = LegCoverage(leg="memory", state="searched")
+    results = [SectionResult("memory", None, leg, withheld={"label": 2})]
     group = reach.Reach(org="acme", audience=reach.Audience("group", "g", "group:g"))
     with reach.bound(group):
-        reach.note_withheld("team", "label")
+        reach.note_withheld("team", "labelled_namespace")
         reach.note_withheld("col-k")
         counted = reach.withheld_counts()
         cov = fanout._coverage(results, {}, {}, cut=reach.audience_cut(), withheld=counted)
-    assert counted == {"label": 1} and cov.withheld == {"label": 1}
+    assert counted == {"labelled_namespace": 1}
+    assert cov.withheld == {"labelled_namespace": 1, "label": 2}
     assert [(leg.state, leg.reason) for leg in cov.legs] == [("partial", "audience")]
-    shown = present_coverage(cov.legs, withheld=counted, empty=False, view="full")
-    assert shown.complete is False and "1 labelled for other readers" in shown.summary
+    shown = present_coverage(cov.legs, withheld=cov.withheld, empty=False, view="full")
+    counts = "2 labelled for other readers, 1 namespace labelled for other readers"
+    assert shown.complete is False and counts in shown.summary

@@ -22,6 +22,7 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import predicates, steps_pg
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.definition_queue_fake import install
 
@@ -34,13 +35,23 @@ class _StubCH:
 
     async def query_one(self, sql, params=None):
         self.counts.append((sql, params or {}))
+        if "loom._migrations" in sql:  # the receipt stream's start, which the markers need
+            return {"applied_at": datetime(2026, 1, 1)}
+        if " AS unmarked " in sql:  # every receipt the step deletes is marked
+            return {"unmarked": 0}
         # count=0 also stands for "no Keeper": the claims table is absent.
         return {"n": self.count, "engine": "KeeperMap" if self.count else ""}
 
-    async def execute(self, sql, params=None):
+    async def execute(self, sql, params=None, **kw):
         self.commands.append((sql, params or {}))
 
     async def query_all(self, sql, params=None):
+        if "toStartOfHour(ts) AS h" in sql:  # one hour holds the receipts to mark
+            return [{"h": datetime(2026, 12, 1), "n": 1}]
+        # Every mutation is done; any other read, such as of the memories naming a user,
+        # finds no row.
+        if "system.mutations" not in sql:
+            return []
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 
 
@@ -48,6 +59,27 @@ def _tables(ch: _StubCH) -> list[str]:
     """The table each `ALTER TABLE` or lightweight `DELETE FROM` names, in order."""
     words = [" ".join(sql.split()).split() for sql, _ in ch.commands]
     return [w[2] for w in words if w[:2] in (["ALTER", "TABLE"], ["DELETE", "FROM"])]
+
+
+def _receipt_deletes(ch: _StubCH) -> list[tuple[str, dict[str, Any]]]:
+    """The receipt deletes, each checked to follow the removal marker insert that reads
+    the same table under the same predicate and values."""
+    marker = "INSERT INTO loom.audit_removal_markers"
+    assert len(ch.commands) % 2 == 0
+    deletes = []
+    for (mark_sql, mark_params), (sql, params) in zip(
+        ch.commands[::2], ch.commands[1::2], strict=True
+    ):
+        assert mark_sql.lstrip().startswith(marker), mark_sql
+        tag = erasure_mutations._MUTATION_TAG_PARAM
+        where = " ".join(sql.split()).split(" WHERE ", 1)[1]
+        where = where.split(f" AND ({{{tag}:String}}")[0].split(" SETTINGS ")[0]
+        assert f"WHERE {where} AND ts >= {{marker_from:DateTime}} AND " in " ".join(
+            mark_sql.split()
+        )
+        assert {k: v for k, v in params.items() if k != tag}.items() <= mark_params.items()
+        deletes.append((sql, params))
+    return deletes
 
 
 def test_conversations_step_deletes_three_tables() -> None:
@@ -87,6 +119,37 @@ def test_query_history_registration_leaves_with_its_namespace(monkeypatch) -> No
     assert "loom.query_history_sources" in sql
     assert "org = {org:String}" in sql and params["org"] == "o"
     assert "namespace IN {ns:Array(String)}" in sql and params["ns"] == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("namespace", "scope"),
+    [("a", "namespace = {ns:String}"), (["a", "b"], "namespace IN {ns:Array(String)}")],
+    ids=["one namespace", "a list"],
+)
+def test_composite_reads_leave_with_their_namespace(namespace: Any, scope: str) -> None:
+    """Every version of the namespace's composite reads is counted and deleted by the
+    namespace alone, whatever its state, with no FINAL, so an approved one serves no card
+    and no digest the audit log keeps can be approved again. Its place in the saga is in
+    `test_erasure_step_order.py` (`NS_TRACE`)."""
+    ch = _StubCH(count=2)
+    assert asyncio.run(ledger_steps.delete_composites_by_namespace("o", namespace, ch=ch)) == 2
+    assert _tables(ch) == ["loom.knowledge_composites"]
+    [(counted, _)] = ch.counts
+    [(sql, params)] = ch.commands
+    assert " DELETE" in sql
+    for statement in (counted, sql):
+        assert f"org = {{org:String}} AND {scope}" in statement
+        assert "state " not in statement and " FINAL" not in statement
+    assert (params["org"], params["ns"]) == ("o", namespace)
+
+
+def test_the_census_leaves_composite_reads_to_their_step() -> None:
+    """The table is the step's alone: the census does not count it, and
+    `NO_MEMORY_CONTENT` does not list it."""
+    assert erasure_census.STEP_ONLY_TABLES["knowledge_composites.delete"] == (
+        "loom.knowledge_composites",
+    )
+    assert "loom.knowledge_composites" not in erasure_census.NO_MEMORY_CONTENT
 
 
 @pytest.mark.parametrize(
@@ -133,7 +196,7 @@ def test_copy_rules_leave_with_their_destination_and_with_their_source(
             ["loom.learnings_supporters", "loom.learnings_queue"],
         ),
         (ledger_steps.delete_namespace_guides_by_namespace, ["loom.namespace_guides"]),
-        (ledger_steps.delete_skills_by_namespace, ["loom.skills"]),
+        (ledger_steps.delete_skills_by_namespace, ["loom.skill_reviews", "loom.skills"]),
         (
             ledger_steps.delete_knowledge_suites_by_namespace,
             [
@@ -358,12 +421,12 @@ def test_a_users_read_receipts_are_the_reads_they_made_under_any_spelling() -> N
     spellings = ["alice", "alice@example.com"]
     n = asyncio.run(ledger_steps.delete_read_receipts_by_user("o", spellings, ch=ch))
     assert n == 4
-    assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
+    assert _tables(ch) == list(RECEIPT_TABLES)
     for sql, params in ch.commands:
         assert predicates.RECEIPT_READER in sql and "recorded_at" not in sql
         assert all(f"lowerUTF8({c})" in sql for c in ("user_id", "actor", "person"))
         assert (params["org"], params["spellings"]) == ("o", spellings)
-    for table in ledger_steps.RECEIPT_TABLES:
+    for table in RECEIPT_TABLES:
         [row] = [s for s in erasure_census._CENSUS if s.table == table]
         assert row.user_pred == predicates.RECEIPT_READER_UP_TO
         assert (row.ns_step, row.user_step) == ("read_receipts.delete", "read_receipts.delete")
@@ -373,8 +436,8 @@ def test_a_users_read_receipts_are_the_reads_they_made_under_any_spelling() -> N
 def test_the_receipt_tables_are_the_memory_stores() -> None:
     from server.memory.store import read_receipts
 
-    assert ledger_steps.RECEIPT_TABLES == (read_receipts.TABLE, read_receipts.PRIVATE_TABLE)
-    assert set(ledger_steps.RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    assert RECEIPT_TABLES == (read_receipts.TABLE, read_receipts.PRIVATE_TABLE)
+    assert set(RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
 
 
 def test_a_users_bounded_step_deletes_the_receipts_the_census_counts() -> None:
@@ -387,7 +450,7 @@ def test_a_users_bounded_step_deletes_the_receipts_the_census_counts() -> None:
             ledger_steps.delete_read_receipts_by_user("o", spellings, up_to_recorded=True, ch=ch)
         )
     assert n == 4
-    assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
+    assert _tables(ch) == list(RECEIPT_TABLES)
     for sql, params in ch.commands:
         assert predicates.RECEIPT_READER_UP_TO in sql
         # Naive UTC to the second, as the census binds it.
@@ -405,8 +468,8 @@ def test_a_namespaces_bounded_step_leaves_the_receipts_from_the_census_second_on
         ch = _StubCH(count=3)
         run = ledger_steps.delete_read_receipts_by_namespace("o", namespace, ch=ch, **bound)
         assert asyncio.run(run) == 6
-        assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
-        (sql, params), (private_sql, private_params) = ch.commands
+        assert _tables(ch) == list(RECEIPT_TABLES)
+        (sql, params), (private_sql, private_params) = _receipt_deletes(ch)
         tag = erasure_mutations._MUTATION_TAG_PARAM
         assert {k: v for k, v in private_params.items() if k != tag} == {
             k: v for k, v in params.items() if k != tag
@@ -483,7 +546,9 @@ def test_a_users_census_counts_the_receipts_up_to_the_second_the_erasure_was_rec
     def receipts_count() -> tuple[str, dict[str, Any]]:
         ch = _StubCH(count=0)
         asyncio.run(
-            erasure_census.table_residue("o", "user_id", "alice", ch=ch, spellings=["alice"])
+            erasure_census.table_residue(
+                "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+            )
         )
         (sql, params), private = [c for c in ch.counts if "loom.read_receipts" in c[0]]
         assert private[1] == params and "loom.read_receipts_private" in private[0]
@@ -544,7 +609,7 @@ def test_a_users_census_counts_their_code_calls_up_to_the_second_the_erasure_was
     with erasure_mutations.recorded_scope(second.replace(microsecond=890000, tzinfo=UTC)):
         out = asyncio.run(
             erasure_census.table_residue(
-                "o", "user_id", "alice", ch=_Local(count=0), spellings=["alice"]
+                "o", "user_id", "alice", ch=_Local(count=0), contact_keys=[], spellings=["alice"]
             )
         )
     assert {t: out[t] for t in tables} == dict.fromkeys(tables, 2)
@@ -590,12 +655,17 @@ def test_a_users_receipt_counts_run_under_the_ddl_deadline(
             verified_at=datetime(2026, 3, 4, 5, 6, 7),
         )
 
-    tables = set(ledger_steps.RECEIPT_TABLES)
+    tables = set(RECEIPT_TABLES)
 
     def by_user() -> tuple[set[float], set[float], set[float]]:
         step = deadlines(ledger_steps.delete_read_receipts_by_user, "o", ["alice"])
         census = deadlines(
-            erasure_census.table_residue, "o", "user_id", "alice", spellings=["alice"]
+            erasure_census.table_residue,
+            "o",
+            "user_id",
+            "alice",
+            spellings=["alice"],
+            contact_keys=[],
         )
         assert set(step) == tables and tables <= set(census)
         counted = late("user_id", "alice")
@@ -621,13 +691,37 @@ def test_a_namespaces_read_receipts_leave_by_a_lightweight_delete_in_every_mode(
     whole table: the step masks the rows instead, with or without a purge."""
     ch = _StubCH(count=3)
     assert asyncio.run(ledger_steps.delete_read_receipts_by_namespace("o", ["a", "b"], ch=ch)) == 6
-    assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
-    for sql, params in ch.commands:
+    assert _tables(ch) == list(RECEIPT_TABLES)
+    for sql, params in _receipt_deletes(ch):
         assert sql.lstrip().startswith("DELETE FROM loom.read_receipts")
         assert "(org = {org:String} AND namespace IN {ns:Array(String)})" in sql
         assert (params["org"], params["ns"]) == ("o", ["a", "b"])
     assert all(" FINAL" not in count for count, _ in ch.counts)  # a plain MergeTree
-    assert set(ledger_steps.RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    assert set(RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+
+
+def test_a_runs_reads_leave_by_a_lightweight_delete_in_every_scope() -> None:
+    """A namespace's, a user's or a session's run reads sit in every monthly part, so a
+    mutation would rewrite the whole table: each step masks the rows instead."""
+    from server.memory.store import run_reads
+
+    assert ledger_steps.RUN_READS_TABLE == run_reads.TABLE
+    ch = _StubCH(count=2)
+    steps = (
+        ledger_steps.delete_run_reads_by_namespace("o", ["a", "b"], ch=ch),
+        ledger_steps.delete_run_reads_by_user("o", ["Alice", "alice@example.com"], ch=ch),
+        ledger_steps.delete_run_reads_by_session("o", "team", "s1", ch=ch),
+    )
+    assert [asyncio.run(step) for step in steps] == [2, 2, 2]
+    for sql, params in ch.commands:
+        assert " ".join(sql.split()).startswith("DELETE FROM loom.run_reads WHERE"), sql
+        assert params["org"] == "o"
+    namespace, user, session = (sql for sql, _ in ch.commands)
+    assert "namespace IN {ns:Array(String)}" in namespace
+    assert predicates.RUN_READ_READER in user
+    assert ch.commands[1][1]["spellings"] == ["alice", "alice@example.com"]
+    assert "session_id = {sid:String}" in session
+    assert all(" FINAL" not in count for count, _ in ch.counts)  # a plain MergeTree
 
 
 @pytest.mark.parametrize("postgres", [False, True])
@@ -659,3 +753,44 @@ def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it(
             assert (sub.user_step is not None) == (
                 sub.table in erasure_census.census_tables("user_id")
             )
+
+
+@pytest.mark.parametrize("prefix", ["", "pg_"])
+def test_every_run_reads_step_moves_the_orgs_watermark_of_recorded_reads(
+    monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """A process remembers the reads it recorded, so it would skip a read whose row the
+    step deleted: each step moves the org's watermark, even when the delete found no row.
+    A namespace's step does too: a read after its new incarnation stores a row this step
+    deletes, and a mirror or a shadow has no incarnation."""
+    from server.core import grant_cache
+    from server.memory.domain.run_reads import ERASED_KIND
+
+    moved: list[tuple[str, str]] = []
+
+    async def changed(org: str, *, kind: str) -> None:
+        moved.append((org, kind))
+
+    async def none(*_args: Any) -> int:
+        return 0
+
+    async def spellings(_org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    monkeypatch.setattr(grant_cache, "changed", changed)
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    for by in ("user", "session", "namespace"):
+        monkeypatch.setattr(ledger_steps, f"delete_run_reads_by_{by}", none)
+        monkeypatch.setattr(steps_pg, f"delete_pg_run_reads_by_{by}", none)
+    monkeypatch.setattr(steps_pg, "delete_pg_run_read_items_by_namespace", none)
+    step = f"{prefix}run_reads.delete"
+    by_user = dict(saga_steps._LATE_STEPS_USER)[step]
+    by_session = dict(saga_steps.SESSION_STEPS)[step]
+    by_namespace = dict(saga_steps._LATE_STEPS_NS)
+    asyncio.run(by_user("o", "alice"))
+    asyncio.run(by_session("o", "team", "s1"))
+    asyncio.run(by_namespace[step]("o", "team"))
+    assert moved == [("o", ERASED_KIND)] * 3
+    if prefix:
+        asyncio.run(by_namespace["pg_run_read_items.delete"]("o", ["team", "mirror"]))
+        assert moved == [("o", ERASED_KIND)] * 4

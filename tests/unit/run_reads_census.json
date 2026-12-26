@@ -1,15 +1,46 @@
 {
   "noted": {
+    "assistant.ask": "server/assistant/app/ask.py",
+    "code.diagram": "server/code/app/groups.py",
+    "code.draft_doc": "server/code/app/repo_scope.py",
+    "code.draft_targets": "server/code/app/repo_scope.py",
     "code.grep": "server/code/app/grep.py",
+    "code.search": "server/code/app/search_fanout.py",
+    "erasure.export": "server/erasure/app/handlers.py",
     "memory.demonstrate": "server/memory/app/demonstrate.py",
     "memory.search_trace": "server/memory/app/search/trace.py"
   },
   "serves_no_namespace": {
     "code.repo_group.list": "an org's repository groups: their names and members, no item of a namespace",
     "code.repo_group.set": "an org's repository groups: their names and members, no item of a namespace",
-    "instance.bundle.get_part": "a part of an instance transfer, which the receiving instance imports; no run reads it",
+    "instance.bundle.get_part": "a part of an instance transfer: bytes a platform admin moves to another instance, which imports them; no write is labelled from them",
     "org.model_calls": "an org's model-call switch, no item of a namespace",
     "org.set_model_calls": "an org's model-call switch, no item of a namespace",
     "tracker.contract": "a tracker source's contract: its fields and states, no item of a namespace"
-  }
+  },
+  "reads": [
+    "assistant.ask",
+    "assistant.feedback.list",
+    "curator.status",
+    "entity.suggestions",
+    "erasure.export",
+    "erasure.speaker_preview",
+    "instance.bundle.get_part",
+    "knowledge.corrections.get",
+    "knowledge.corrections.list",
+    "knowledge.dedup_list",
+    "knowledge.gaps.list",
+    "knowledge.legal_hold.get",
+    "knowledge.legal_hold.list",
+    "knowledge.source.check",
+    "knowledge.source.worker_resources",
+    "knowledge.suites.get",
+    "knowledge.synthesize",
+    "memory.definitions.list",
+    "namespace.list",
+    "namespace.snapshot",
+    "ops.projection_failures.list",
+    "org.model_calls"
+  ],
+  "item_note": "server/memory/app/read_receipts.py"
 }

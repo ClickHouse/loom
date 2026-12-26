@@ -6,8 +6,9 @@ every statement of a proof is sent after each request that joined its group arri
 
 For each kind of proof, `enabled` or `ensure`, a decided answer is kept for
 `KEPT_SECONDS` from the arrival of the latest request its proof was started for (`_keep`
-says which answer stays). A refusal is never kept (docs/architecture/document-sources.md,
-The session rule).
+says which answer stays). An `ensure` is kept for `enabled` too, so the process that set
+the latch reads it set at once. A refusal is never kept
+(docs/architecture/document-sources.md, The session rule).
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -38,9 +39,8 @@ from typing import Any, Literal, NamedTuple
 
 from server.core import pg
 from server.core.ch import CHClient, CoordinationSessionLost, get_client, query_tag
-from server.core.ch_errors import error_code, is_shared_memory_limit, is_too_many_queries
+from server.core.ch_errors import error_code, retry_may_pass
 from server.core.ch_names import database, qualify
-from server.core.errors import OverloadedError
 from server.core.leases import LOCK_INSERT, LOCK_RELEASE, key_exists
 from server.core.logging_config import request_id_var
 from server.knowledge.store import pg_mirror_latch
@@ -107,28 +107,22 @@ class LatchUnavailable(RuntimeError):
 
 
 class LatchUnreadable(LatchUnavailable):
-    """The proof ran past its deadline, or the store was too busy to run one of its
-    statements (no pool slot; ClickHouse short of shared memory or at its limit of
-    queries). It ended without a decision, and a later proof may reach one."""
+    """The proof ran past its deadline, the store could not answer one of its statements
+    now (`ch_errors.retry_may_pass`: no pool slot, a refused or dropped connection, the
+    client's statement deadline, or a state of ClickHouse's own that clears by itself), or
+    the client's reconnect ended the proof's coordination session. It ended without a
+    decision, and a later proof may reach one."""
 
 
 def _refusal(error: Exception) -> LatchUnavailable:
-    # Out of time, or with a statement the store was too busy to run, the proof says
-    # nothing about the latch. Too busy is the client's `OverloadedError` (no pool slot)
-    # or ClickHouse's own answer: short of shared memory, or at its limit of queries. The
-    # client maps only the first of those to `OverloadedError`, and not inside a
-    # coordination session, so both are also read from the driver's error: a busy store
-    # gets the same answer in or out of a session.
-    if (
-        isinstance(error, TimeoutError | OverloadedError)
-        or is_shared_memory_limit(error)
-        or is_too_many_queries(error)
-    ):
+    # `retry_may_pass` reads the driver's error, which a statement of a coordination
+    # session raises, and the client's own classes, so the store gets the same answer in
+    # or out of a session. A proof loses its session when the client reconnects under it,
+    # and the next proof opens one of its own.
+    if retry_may_pass(error) or isinstance(error, CoordinationSessionLost):
         return LatchUnreadable()
-    # Every other failure refuses as a set latch does. A query's own memory limit is that
-    # statement's refusal. Keeper lost, a read-only table and an insert of unknown status
-    # concern the latch's own store and may need an operator. A connection failure or a
-    # lost coordination session leaves unknown what the store answered.
+    # Every other failure refuses as a set latch does: a proof that distrusts what it
+    # read, a statement's own memory limit, and any statement ClickHouse refuses.
     return LatchUnavailable()
 
 
@@ -488,6 +482,10 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     else:
         outcome = decided
         _keep(ch, proof, group.last_arrival, decided)
+        if proof == "ensure":
+            # The latch this process wrote closes its own reads at once: an absence an
+            # `enabled` proof kept would admit an undeclared call for up to 5 s more.
+            _keep(ch, "enabled", group.last_arrival, decided)
     # Closed before it answers: a group that holds an answer is never joined.
     begun()
     members = group.members

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useKeyboard } from "./hooks";
 
 const OPEN = "[data-row-open]";
@@ -15,6 +15,10 @@ const OUT = "data-rove-out";
 export interface RowNavOptions {
   /** Off while a drawer or dialog over the list owns the keys, or the list is empty. */
   enabled?: boolean;
+  /** In a dialog, listen only while focus is in this list. */
+  local?: boolean;
+  /** A detail panel that takes focus on selection. Its own controls keep their keys. */
+  detail?: RefObject<HTMLElement>;
 }
 
 /**
@@ -34,7 +38,7 @@ export interface RowNavOptions {
  * (a click) makes its row the current one. The checkboxes are never tab stops: `Space`
  * reaches them.
  */
-export function useRowNav({ enabled = true }: RowNavOptions = {}): (el: HTMLElement | null) => void {
+export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {}): (el: HTMLElement | null) => void {
   const [list, setList] = useState<HTMLElement | null>(null);
   const stop = useRef<HTMLElement | null>(null);
 
@@ -101,11 +105,14 @@ export function useRowNav({ enabled = true }: RowNavOptions = {}): (el: HTMLElem
   const bindings = useMemo(() => {
     const here = (): HTMLElement | null => {
       const el = document.activeElement;
+      if (el && el === detail?.current) {
+        return list?.querySelector<HTMLElement>(`${OPEN}[aria-current="true"]`) ?? stop.current;
+      }
       return el && list?.contains(el) ? (el.closest<HTMLElement>(ROW)?.querySelector<HTMLElement>(OPEN) ?? null) : null;
     };
     const onList = () => {
       const el = document.activeElement;
-      return !el || el === document.body || !!(list && list.contains(el));
+      return !el || el === document.body || el === detail?.current || !!(list && list.contains(el));
     };
     // The row scrolls into view, not its open button: the ring goes round the whole row.
     const focus = (el: HTMLElement | undefined): true => {
@@ -127,8 +134,8 @@ export function useRowNav({ enabled = true }: RowNavOptions = {}): (el: HTMLElem
       Home: () => !owned() && !!here() && focus(rows()[0]),
       End: () => !owned() && !!here() && focus(rows().at(-1)),
     };
-  }, [list, rows]);
-  useKeyboard(bindings, enabled && !!list);
+  }, [detail, list, rows]);
+  useKeyboard(bindings, enabled && !!list, local ? list : null);
 
   return setList;
 }

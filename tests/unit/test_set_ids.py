@@ -3,29 +3,27 @@ id whatever the order or repetition of the keys."""
 
 from __future__ import annotations
 
-import hashlib
-
 import pytest
 
 from server.core.set_ids import set_id, set_id_sql
 
 
-def _expected(*keys: str) -> int:
-    text = "\n".join(sorted(set(keys))).encode("utf-8")
-    return int.from_bytes(hashlib.sha256(text).digest()[:8], "big")
-
-
+# Literal ids: a stored label set keeps its id, so a change to the hash, the separator, the
+# byte order or the slice must fail here.
 @pytest.mark.parametrize(
-    "keys",
+    ("keys", "expected"),
     [
-        pytest.param(("r1#0",), id="one entry"),
-        pytest.param(("r1#0", "r2#7", "user:ana@example.com"), id="entries and a person"),
-        pytest.param(("équipe#3", "team#0"), id="non-ascii name"),
+        pytest.param(("r1#0",), 18381034133430244273, id="one entry"),
+        pytest.param(
+            ("r1#0", "r2#7", "user:ana@example.com"),
+            17709971877083667474,
+            id="entries and a person",
+        ),
+        pytest.param(("équipe#3", "team#0"), 5074992384217220332, id="non-ascii name"),
     ],
 )
-def test_the_id_is_the_first_eight_bytes_of_the_sorted_keys_hash(keys: tuple[str, ...]) -> None:
-    assert set_id(keys) == _expected(*keys)
-    assert 0 < set_id(keys) < 2**64
+def test_pinned_ids(keys: tuple[str, ...], expected: int) -> None:
+    assert set_id(keys) == expected
 
 
 def test_order_and_repetition_do_not_change_the_id() -> None:

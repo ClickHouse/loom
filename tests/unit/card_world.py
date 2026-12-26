@@ -20,7 +20,7 @@ from server.auth import machines
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import catalog_admin
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import LINEAR_LIFECYCLE_MIGRATION, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import TABLE_CARDS
 from tests.unit.ch_fake import RecordingCH
@@ -51,8 +51,10 @@ class CardWorld:
         self.cards: dict[tuple[str, str, str], dict[str, Any]] = {}  # (ns, key, source id)
         self.sources: dict[str, KnowledgeSource] = {"team-chat": src()}
         self.fleet_ready = True
+        self.fleet_asked: list[int] = []  # the migrations each fleet gate waited for
         self.admin = True
-        self.leases: list[str] = []
+        self.leases: list[str] = []  # each sources lease taken, in order
+        self.held: list[str] = []  # the sources leases held now
         # The namespaces the acting caller does not reach.
         self.unreached: set[str] = set()
         self.names_read = 0
@@ -93,7 +95,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     monkeypatch.setattr(w.ch, "insert", insert)
 
     async def fleet_at(_ch: Any, migration: int) -> bool:
-        assert migration == catalog_admin.CATALOG_CARDS_MIGRATION
+        assert migration in (catalog_admin.CATALOG_CARDS_MIGRATION, LINEAR_LIFECYCLE_MIGRATION)
+        w.fleet_asked.append(migration)
         return w.fleet_ready
 
     async def row_in_scope(org: str, namespace: str, role: Any) -> bool:
@@ -109,16 +112,28 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     async def row_reach(org: str, namespace: str, role: Any) -> bool:
         return namespace not in w.unreached
 
+    holding = source_ops.leases.holding
+
     @contextlib.asynccontextmanager
-    async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+    async def lease(name: str, **options: Any) -> AsyncIterator[bool]:
+        # Each namespace's sources lease, in the order `sources_leases` takes them.
+        if not name.startswith("knowledge-source:"):
+            async with holding(name, **options) as held:
+                yield held
+            return
+        namespace = name.rsplit(":", 1)[1]
         w.leases.append(namespace)
-        yield
+        w.held.append(namespace)
+        try:
+            yield True
+        finally:
+            w.held.remove(namespace)
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(catalog_admin.authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(catalog_admin.store, "get_source", get_source)
     monkeypatch.setattr(catalog_admin.store, "list_sources", list_sources)
     monkeypatch.setattr(catalog_admin.lifecycle.namespace_lifecycle.authz, "row_reach", row_reach)
-    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops.leases, "holding", lease)
     with acting_as(principal("admin", org=ORG, namespaces=(NS,), subject="sa:admin")):
         yield w

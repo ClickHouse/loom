@@ -37,6 +37,31 @@ its end. Send both to ask what Loom believed at `known_as_of` about the date `as
 `version` cannot be combined with either. `stated_dates_only: true` makes an `as_of` read
 count only versions with a stated `valid_at`.
 
+| The request carries                          | The answer                                                               |
+| -------------------------------------------- | ------------------------------------------------------------------------ |
+| No time field                                | Today's read, with none of the fields on this page.                      |
+| `known_as_of`                                | What a read with no time field returned at that record time.             |
+| `as_of`                                      | What is held now about that world time.                                  |
+| `known_as_of` and `as_of`                    | What was held at that record time about that world time.                 |
+| `as_of` with `as_of_basis: "knowledge_time"` | As `known_as_of` with the same instant (`memory.search`, `memory.ask`).  |
+| `known_as_of` with that basis                | Refused with `AS_OF_AMBIGUOUS`: the request names the record time twice. |
+| `version` on `memory.get`                    | That one revision of the key, whatever was written after it.             |
+
+A record time later than now by more than the 60-second clock margin is refused
+(`KNOWN_AS_OF_IN_FUTURE`). A world time in the future is allowed: it asks what is held
+about that date.
+
+The rule, for one key: the versions stamped at or before the record time count, and a
+retirement counts once it happened. The versions above the key's last delete among them
+are read, and the newest of those is the head at that record time. With no world time
+the head answers, or `ended` when it had expired by then, or its validity had ended and
+the op's read with no time field hides such a head.
+With a world time the versions are walked from the newest: a bounded correction
+answers inside its span, a version that starts after the date is passed over, and the
+first version that had started by the date decides, with `ended` when its `valid_to`
+is at or before the date. The state of the deciding version then sets the verdict
+(below).
+
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/memory.get" \
   -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
@@ -81,10 +106,14 @@ withheld, or whose key was deleted since, still says so.
 ## Corrections of a past period
 
 `memory.amend` records what a key held during a period that is over, without changing
-its current text ([amend or update](./writing.md#amend-or-update)). The corrected text
+its current text ([amend or update](./writing.md#amend-or-update)). It takes the key,
+`valid_from`, `valid_to` and the corrected `value`, with an optional `reason`,
+`source_trace` and `if_match_sha256`. The corrected text
 is a version of the key that answers only for world times inside its span
 `[valid_from, valid_to)`, from the record time of the correction onward. A read as
-recorded before the correction answers what was held then.
+recorded before the correction answers what was held then. A span that is empty, that
+ends after now or that ends after the memory's own `valid_to` is refused with a 422
+`VALIDATION_FAILED`.
 
 A key is set to A, stated as valid from 1 January and recorded on 10 January. On 20
 January the span 5 to 15 January is amended to B:
@@ -107,6 +136,10 @@ end. A second correction inside the first answers for its own
 span, and the first answers around it. A redacted correction answers `redacted`, and an
 erasure that reaches the key removes its corrections with it.
 
+A plain `memory.set` is not a correction. Had B been written over A with `memory.set`,
+stated as valid from 5 to 15 January, a read about 17 January would answer `ended`, not
+A: a version that ended never lets an older one resume after it.
+
 ## Coverage
 
 `coverage` says what the answer rests on. `memory.bulk_get` returns one block for the whole
@@ -114,28 +147,45 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 the shared coverage model of the [read envelope](../../reference/read-envelope.md#coverage)
 with its past-time fields set.
 
-| Field            | Meaning                                                                                |
-| ---------------- | -------------------------------------------------------------------------------------- |
-| `clock`          | `record`, `world`, or `both` when the request named both times.                        |
-| `known_as_of`    | The record time read. `record_defaulted: true` when the request named none.            |
-| `as_of`          | The world time asked about, or null.                                                   |
-| `complete`       | True when `gaps` is empty.                                                             |
-| `gaps`           | What the answer leaves out, each with a `reason`.                                      |
-| `kinds`          | For memory: `level: exact`, and `retained_from` when the server reports it (below).    |
-| `todays`         | What is read as of now whatever the instant asked: `access`, the caller's permissions. |
-| `precision`      | The resolution of the record clock and whether the instants are `settled`.             |
-| `retention_days` | The retention window in force on the namespace's memory, or null.                      |
-| `valid_basis`    | On an `as_of` read, how many answers rest on each basis.                               |
-| `summary`        | One sentence that states the above. The MCP result's text starts with it.              |
+| Field            | Meaning                                                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `clock`          | `record`, `world`, or `both` when the request named both times.                                                                                                                                        |
+| `known_as_of`    | The record time read. `record_defaulted: true` when the request named none.                                                                                                                            |
+| `as_of`          | The world time asked about, or null.                                                                                                                                                                   |
+| `namespace`      | The one namespace read.                                                                                                                                                                                |
+| `complete`       | True exactly when `gaps` is empty.                                                                                                                                                                     |
+| `gaps`           | What the answer leaves out, each with its `kind`, a `reason` and, when counted, a `count`.                                                                                                             |
+| `kinds`          | Each kind with its `level`, a `reason` when the level is not `exact`, and `retained_from` when the server reports it (below).                                                                          |
+| `todays`         | What in the answer is read as of now whatever the instant asked.                                                                                                                                       |
+| `precision`      | `record_clock` (`server_stamp_ns`), `tolerance_s` (the clock margin between servers), `settle_s` (the settle window), `documents_s` (the second a document's retirement is recorded to) and `settled`. |
+| `retention_days` | The retention window in force on the namespace's memory, or null.                                                                                                                                      |
+| `valid_basis`    | On an `as_of` read, how many answers rest on each basis: `stated`, `anchor`, `first_write`.                                                                                                            |
+| `summary`        | One sentence that states the above. The MCP result's text starts with it.                                                                                                                              |
 
-| Gap reason                | When it is listed                                                                                                                |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                            |
-| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                       |
-| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                               |
-| `cut`                     | No version one read counted decides, and the key holds at least as many versions at or below the record time as one read counts. |
-| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                                     |
-| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                            |
+A kind is one of `memory`, `shared`, `documents`, `skills`, `guides`, `receipts`,
+`graph`, `conversations`, `code` and `tracker`, at one of four levels: `exact` (the
+content held then), `identified` (the items held then, with some of today's content),
+`today_only` (today's state) and `none` (the op does not read the kind). A kind the op
+does not read is listed at `none` with a reason and is not a gap.
+
+`todays` names `access` on every answer; `ranking` and `vectors` on a search; `title`,
+`description` and `tags` on a document; `state` on a skill; `graph` on a graph read.
+Naming them does not make an answer incomplete. A provider fallback named in `degraded`
+does: a search whose query could not be embedded lists `cut`.
+
+| Gap reason                | When it is listed                                                                                                                                                                           | What a caller does                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                                                                                       | Ask about a time at or after `retained_from`.                           |
+| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                                                                                  | Nothing: the versions were removed with their keys.                     |
+| `not_recorded`            | History of this kind, or of an item in the answer, was never recorded: a document restored with no recorded delete time, a run's served item with no retained revision.                     | Treat the item as unknown for that time.                                |
+| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                          | Ask again once the [settle window](#consistency) has passed.            |
+| `cut`                     | No version one read counted decides, and the key holds at least as many versions at or below the record time as one read counts. On a search, candidates ran out or one leg answered alone. | Read the key by `version`, page `memory.history`, or narrow the search. |
+| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                                                                                                | Send `stated_dates_only` to leave them out.                             |
+| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                                                                                       | Read the key by its key.                                                |
+| `todays`                  | Today's state stands in for part of the content: a graph read, or a document's passages of an earlier ingestion.                                                                            | Read the answer as today's where `todays` and the kind's level say so.  |
+
+Every coverage sentence ends with the same two sentences: "Content removed on request
+or by a retention window is not returned. Access is checked as of now."
 
 One read counts a key's newest 256 versions at or below the record time. `cut` is listed
 for a key that holds at least that many, on a read by key and on a list alike, and only
@@ -157,10 +207,6 @@ either way. `namespace.history_coverage` always reports it
 the check reads the namespace's versions in key order up to the first key that held one
 by the record time: one granule for a recent time, and up to the namespace's whole
 version range for a time near the start of its history.
-
-The settle window is the read timeout plus the write timeout plus 60 seconds. A record
-time nearer than that answers with the `pending` gap, and a key with no version yet
-answers `pending` instead of `no_recorded_assertion`.
 
 ## What a past-time read never returns
 
@@ -193,7 +239,15 @@ A key that never existed, a key of another namespace or user, and a key dropped 
 of the first two reasons, or as a `high` key past its expiry under no window, answer
 alike, coverage included. `memory.history` applies the same rules: it lists a revision,
 a delete aside, only where a read of that version would serve it or answer with its
-marker.
+marker. A key can hold a row today in the namespace and one in its derived shadow
+([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
+row a read with no time field serves, a served row before a newer one, under either
+memory authority.
+
+`memory.get_by_id` finds the id's namespace as a read with no time field does, so it
+leaves a soft-deleted namespace out: an id only such a namespace holds answers as one
+that never existed, and `memory.get` with the namespace and key reads it
+([snapshots](./history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore)).
 
 ## Lists
 
@@ -427,7 +481,12 @@ The search reads the version history of the addressed namespace and nothing else
    fused candidates the guards did not judge. A row of the block that the guards
    turn down once its text is read (the erasure fence hides it, or its version has left
    the history) takes none of the `top_k` places: the next kept candidates are served
-   in its place, from one further read of at most `top_k` of them.
+   in its place, from one further read of at most `top_k` of them. A hit served that
+   only the words leg returned, whose text has its stored vector (the vector leg ranked
+   it past its limit, or its
+   [codes-first](../../architecture/clickhouse.md#vector-storage) shortlist left it
+   out), is then given that vector's distance from one more read of each kind among the
+   hits served, a statement per form field's worth of them, and keeps its place.
 5. **A key whose history is behind its row** is no candidate, since the legs rank
    versions of the history. One statement reads the rows in the request's scope that the
    history holds no version of, at most 1,000 of them, and the coverage lists `pending`
@@ -436,15 +495,20 @@ The search reads the version history of the addressed namespace and nothing else
 
 Each hit carries, beside the fields of a hit of today's search:
 
-| Field                                                   | Meaning                                                                                              |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `matched_on`                                            | `vector` (the stored vector of a text unchanged since) or `words`. A `words` hit has `similarity` 0. |
-| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                           |
-| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.  |
-| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                        |
-| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.            |
+| Field                                                   | Meaning                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `matched_on`                                            | `vector`: the similarity is that of the stored vector of a text unchanged since, whichever leg returned the hit. `words`: none was measured (the text has no stored vector, a shared copy has none at its version, or the search ranked no vector, as in `lexical` mode), and `similarity` is 0. |
+| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                                                                                                                                                                                                                       |
+| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.                                                                                                                                                                                              |
+| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                                                                                                                                                                                                                    |
+| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.                                                                                                                                                                                                        |
 
-Every field of a hit comes from the version row, never from today's row.
+Every field of a hit comes from the version row, never from today's row, but these: a
+measured `similarity` and `distance` are those of today's stored vector of a text
+unchanged since (`todays` names `vectors`), and `matched_on` says whether one was
+measured; `rank_score` is the fusion's, and under `explain` its `score_components` say
+when the cap seated the key's newest version; `since`, `superseded_at` and `withheld`
+say what happened to the key afterwards.
 
 The answer's `coverage` has the shape described above, and three things are particular
 to a search:
@@ -455,13 +519,15 @@ to a search:
 - `kinds` names `shared` at level `exact`, with `retained_from` where the history of
   the namespace's shared copies starts, and every kind the op returns with no time
   field and does not read at another time at level `none`, with the reason
-  `this search does not read this kind at a past time`: documents, conversations and
-  tracker records on `search.query`. A read of the kind itself may answer at another
-  level. The coverage sentence says that only this namespace was searched.
+  `this search does not read this kind at a past time`: conversations and tracker
+  records on `search.query`, and documents there under `as_of`; at a record time its
+  knowledge section answers for documents, and the block merges its entry. A read of
+  the kind itself may answer at another level. The coverage sentence says that only
+  this namespace was searched.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
-  missing: `memory` for the private rows, `shared` for the shared copies. The two kinds
+  missing: `memory` for the namespace's own rows, `shared` for the shared copies. The two kinds
   are judged apart, so `cut` is also listed for a kind when one of its candidates the
   search did not judge ranks at or above the last hit, and when a leg returned as many
   candidates of the kind as it may and a candidate it ranked after them could score,
@@ -511,11 +577,11 @@ with no text (`withheld: "refused"`), and so is a copy whose record of the rows 
 promoted from names no user Loom can check a refusal for. A copy a redaction scrubbed is
 no hit and takes none of the `top_k` places: the next ranked copy is served.
 `candidates_total` counts the ranked copies, less each one read that the history no
-longer serves. A copy that is not served does not reduce the number of private rows the
-search judges.
+longer serves. A copy that is not served does not reduce the number of the
+namespace's own rows the search judges.
 While an erasure that may reach the namespace is unfinished no shared copy is served,
 whoever it was promoted from, and the answer states the shared copies as for a namespace
-that shares nothing: no gap of theirs and none of them in `candidates_total`. The private
+that shares nothing: no gap of theirs and none of them in `candidates_total`. The other
 hits keep the `rank_score` of the ranking the copies took part in. A request that requires
 a tag, or filters by run, user or session, returns no shared copy: a copy lies under no
 user and carries no tag, so `exclude_tags` leaves every copy in. A read by key
@@ -530,18 +596,28 @@ the graph and summary legs, paging) are not read. An option the search cannot ho
 exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
-`min_body_chars` and `source_span_chars`, and on `search.query` a `sections` list
-without `memory` and the literal filters (`contains`, `match: "all"`, `uri_prefix`).
+`min_body_chars` and `source_span_chars`, and on `search.query` `namespaces`, a
+`sections` list that names no section answering then, the literal filters
+(`contains`, `match: "all"`, `uri_prefix`), `expand` and, beside `as_of`, the document
+filters (`session_ids`, `source_classes`, `formats`, `block_types`).
 `memory.search_trace` refuses a time field: it scores today's
 vectors.
 
 **`memory.ask`** writes its answer from the hits of that search alone: no knowledge
-document, typed record, precedent or cached answer is read, and none is written. With
-no hit, or with the text of every hit withheld, it abstains without calling a model.
-`source` is `synthesized`, `retrieval_only` or `abstained`.
+document, typed record, precedent or cached answer is read, and none is written. A hit
+names whether an attestation binds the text of the version it serves (`verified`), and
+while `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on the model is not given an
+`external` hit no attestation covers, as an answer from today's memory holds one out; the
+hit stays in `results`. A shared copy at another time names `imported`, so it is never held
+there. With no hit, or with the text of every hit withheld, or held out as above, it
+abstains without calling a model. `source` is `synthesized`, `retrieval_only` or
+`abstained`.
 
-**`search.query`** returns the memory section alone; its other sections are empty and
-`coverage`, at the top of the answer, names them. The text of a `loom_search` result
+**`search.query`** returns the memory section and, at a record time, its knowledge
+section: the addressed namespace's passages as `knowledge.search` with the same
+`known_as_of` returns them ([documents](#documents)). Its other sections are listed
+skipped with reason `not_at_record_time`, and `coverage`, at the top of the answer,
+merges the blocks of the sections that read then. The text of a `loom_search` result
 starts with the coverage sentence.
 
 A search at another time counts no recall, credits nothing, parks no page and reads no
@@ -582,8 +658,11 @@ LOOM_PAST_TIME_KEYS=5000 pytest tests/integration/test_past_time_search_scale.py
 
 `memory.changes` lists the keys whose newest version differs between two record times,
 with the kind of each change (`added`, `revised`, `retired`, `deleted` or `restored`),
-the two versions and no text. Its `coverage` block has the shape described above, and
-`counts` holds the changed keys of each kind over the whole window on every page
+the two versions, the writer's `source_trace` and no memory text. Its `coverage` block
+has the shape described above, and `counts` holds the changed keys of each kind over the
+whole window on every page. A page never holds a key that a read by key would not serve,
+and the counts hold one only when its head changes while the read runs, or, with no
+retention window in force, when a `high` key's own expiry passes between two pages
 ([what changed between two times](./history-and-provenance.md#what-changed-between-two-times-memorychanges)).
 `memory.history` takes `since`, `until` and `cursor` to page one key's revisions in a
 period.
@@ -659,6 +738,9 @@ of the ingestion that was live then. Documents have one clock, the record time, 
 neither takes `as_of`. `knowledge.get` also takes `revision`, which answers one
 ingestion by its number and is not combined with a time
 ([reading a document at a past time](../knowledge.md#reading-a-document-at-a-past-time)).
+`knowledge.inspect` with `source_uri` lists the document's ingestions under
+`revisions`, newest first, at most 50. A read at a past time never returns a
+document's original file.
 
 | Operation          | Answers at `known_as_of`                                  | Block              |
 | ------------------ | --------------------------------------------------------- | ------------------ |
@@ -670,6 +752,17 @@ ingestion by its number and is not combined with a time
   then, with today's title, description, tags and metadata, since the full text and the
   row of an earlier ingestion are not stored. A mirrored copy keeps no history: it
   answers `found: false` with the kind at `none`.
+- **Ranges and pages.** On an exact answer `lines` and `chars` serve that span of the
+  text, and a reply budget pages it as it pages a read of today, each `cut.next`
+  carrying the same `known_as_of` or `revision`. An identified answer holds passages, not
+  one text: `lines` or `chars` is refused with `PAST_TIME_UNSUPPORTED`, and a reply budget
+  serves the passages a whole passage at a time, `cut.next` naming the passages served.
+  Each `cut.next` also names what it counts (`reply_unit`: `chars` or `passages`). A
+  document written again between two pages can turn an exact answer identified: a
+  continuation of the whole text is then answered from the first passage with
+  `set_changed: true`, and a `lines` or `chars` continuation is refused, so the read
+  starts again without them. A continuation that names other passages than those
+  recorded now is answered from the first passage the same way.
 - **What is today's.** `todays` names `access` on every answer; `title`, `description`
   and `tags` on a `knowledge.get` of passages of an earlier ingestion of a document live
   now; `title`, `tags`, `ranking` and `vectors` on a search, which ranks with the model,
@@ -724,8 +817,9 @@ ingestion by its number and is not combined with a time
 - **Refusals.** `known_as_of` with `revision` answers `AS_OF_AMBIGUOUS`; either with
   `include_superseded` `VALIDATION_FAILED`; a time after now `KNOWN_AS_OF_IN_FUTURE`;
   `as_of` `PAST_TIME_UNSUPPORTED`. A search at a time reads one namespace in relevance
-  order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor` and
-  `live_sources` answer `PAST_TIME_UNSUPPORTED`.
+  order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`,
+  `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` and `expand` answer
+  `PAST_TIME_UNSUPPORTED`.
 
 A read at a time leaves the receipt today's read leaves and writes nothing else.
 `loom history document` and `loom history search --documents` print these answers with
@@ -881,20 +975,99 @@ sets "As recorded at" to the start of the history.
 | Code                    | When                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PAST_TIME_UNSUPPORTED` | A time field on an op that has none, over HTTP or MCP. `unsupported_args` names it.                                                                                                                                                                                                                                                          |
-| `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version` or `include_recall_breakdown` on `memory.get`, or with a `chunk:` key.                                                                                                                                                                                                                              |
+| `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version`, `include_recall_breakdown`, `include_shared` or `include_embedding_models` on `memory.get`, or with a `chunk:` key.                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | A time field on `memory.list` with `offset`, `sort_by: score`, `quotas`, `count_only`, `known_version`, `include_tombstoned`, `contains`, `instruction_state` or `marker`.                                                                                                                                                                   |
 | `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | `known_as_of` on `skill.get` with `kind: "builtin"`.                                                                                                                                                                                                                                                                                         |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with a non-zero `revision` on `skill.get` or `namespace.guide_get`.                                                                                                                                                                                                                                                            |
-| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor` or `live_sources`.                                                                                                                                                                                                       |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or `expand`.                                                                                                                                          |
+| `PAST_TIME_UNSUPPORTED` | `lines` or `chars` on a `knowledge.get` at a past time that answers the passages of an earlier ingestion (`as_recorded: "identified"`).                                                                                                                                                                                                      |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with `revision` on `knowledge.get`.                                                                                                                                                                                                                                                                                            |
-| `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |
+| `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`; `known_as_of` with `as_of_basis: "knowledge_time"`.                                                                                                                                                                                                                                                 |
 | `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                                                                                                                                                               |
 | `VALIDATION_FAILED`     | `stated_dates_only` with no time field; a `cursor` with no time field, or with a scope, time field or filter other than the ones it was issued for; an `until` at or before `since` on `memory.changes` or `namespace.history_coverage`; on `namespace.history_coverage`, `until` without `since`, or `since` with `known_as_of` or `as_of`. |
 
-A read of the past writes nothing: it counts no recall and refreshes no expiry.
+Every code above is a 422. Three more refusals are not about the request's fields:
+
+| Code                  | Status | When                                                                                                                                                                                      |
+| --------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VALIDATION_FAILED`   | 422    | A read needs more rows, time or memory than the deployment allows one request ([limits](#limits)). The message says how to narrow it.                                                     |
+| `PROJECTION_BEHIND`   | 503    | Under the Postgres memory authority, ClickHouse does not yet hold every revision the namespace committed and the wait at the barrier ran out. Retryable.                                  |
+| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable. |
+
 `memory.bulk_get` with a time field reads each key under the identity the request names,
 without the fallback to the user's other sessions that today's read applies.
+
+## What a past-time read leaves behind
+
+A past-time read writes no memory. It refreshes no expiry, counts no recall, credits no
+usage, parks no page and reads or writes no cached answer. It leaves what a read with no
+time field leaves as the record of a read: an exposure-ledger row of the keys served by
+`memory.get`, `memory.bulk_get`, `memory.list` and a search; a read receipt for each
+item a read by key or a search served with its text, marked with the record time the
+answer was read at; and a `memory.sensitive_read` audit row for each served value of a
+`high` key.
+`memory.changes` serves no memory text and leaves the exposure-ledger row of the keys a
+page lists; `namespace.history_coverage` leaves nothing.
+
+## Consistency
+
+- **The settle window.** A write may still land with a stamp at or below a record time
+  for the read timeout plus the write timeout plus 60 seconds after it. A record time
+  nearer than that is not `settled`: the answer lists `pending`, and a key with no
+  version yet answers `pending` instead of `no_recorded_assertion`.
+- **The Postgres memory authority.** A past-time read first waits at the delivery
+  barrier until ClickHouse holds every revision the namespace committed, or answers 503
+  `PROJECTION_BEHIND`. Content then comes from ClickHouse's version history, and the
+  head check and the refusal check read the authority's own heads
+  ([storage authority](../../architecture/storage-authority.md)).
+- **An older build.** A server that does not read the time fields serves today's state
+  with no past-time `coverage` and names the field in `ignored_args`. Every SDK turns
+  that answer into an error ([a client checks the coverage](#a-client-checks-the-coverage)).
+
+## Limits
+
+A past-time read is a caller-shaped read: each statement runs under the deployment's
+ceilings for one request, and a read that passes one is refused with a 422, never
+answered in part ([configuration](../../reference/configuration.md)).
+
+| Limit                                               | Setting or bound                           | Default       |
+| --------------------------------------------------- | ------------------------------------------ | ------------- |
+| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`   | 500,000,000   |
+| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`    | 30            |
+| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`   | 4,000,000,000 |
+| Versions of one key the rule walks                  | the newest 256 at or below the record time | fixed         |
+| Keys one list page judges without listing them      | 1,000                                      | fixed         |
+| Rows with no version in the history one read counts | 1,000                                      | fixed         |
+
+A setting of 0 leaves that ceiling to the ClickHouse profile of the user the reads run
+as.
+
+## Command line and MCP
+
+`loom history` reads the past from a terminal. An action that reads at a time prints
+the coverage sentence last.
+
+| Action     | Operation                                                            |
+| ---------- | -------------------------------------------------------------------- |
+| `get`      | `memory.get`, `memory.get_by_id`, `skill.get`, `namespace.guide_get` |
+| `list`     | `memory.list`, `memory.record.query`, `memory.definitions.list`      |
+| `search`   | `memory.search`, `memory.ask`, `knowledge.search`                    |
+| `changes`  | `memory.changes`                                                     |
+| `versions` | `memory.history`                                                     |
+| `document` | `knowledge.get`, `knowledge.inspect`                                 |
+| `run`      | `run.reliance`, `run.list`                                           |
+| `coverage` | `namespace.history_coverage`                                         |
+| `amend`    | `memory.amend`                                                       |
+
+`get`, `list` and `search` take `--known-as-of`, `--as-of`, `--stated-only`, `--json`
+and `--fail-incomplete`, which exits 3 when the answer's coverage is not complete or it
+carries none ([CLI reference](../../reference/cli.md)).
+
+Over MCP, `loom_search` and `loom_memory_get` take `known_as_of` and `as_of` where the
+tool listing shows them, and every op on this page takes its time fields through
+`loom_op`. The text of a tool result starts with the coverage sentence. The dashboard's
+controls are in [reading a past time](../dashboard.md#reading-a-past-time).
 
 ## Python
 
@@ -968,15 +1141,17 @@ no `clock`, the field a read of another time always sets:
 `PastTimeNotAnswered` in Python and TypeScript, `Loom::PastTimeNotAnswered` in Ruby,
 `Error::PastTimeNotAnswered` in Rust, and an error with code `PAST_TIME_NOT_ANSWERED` in
 Go, Java and .NET. A block without `clock` covers today: `search.query` answers one on
-every request. A server that does not read the time fields, such as an older build
-during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
-check keeps that row from being read as the answer for the time asked. The error is
-retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no
-`coverage` block, are not checked, and neither is `tracker.duplicate_check`, whose `as_of`
-is a string that is empty for now. The Java and .NET clients take the two time fields on their
-typed `get` and reach every other op through their generic call. The Python client
-applies the same check to `run.reliance` sent with `include_content`, `keys` or
-`request_id`, and to `run.list` sent with `served_key`.
+every request, and `memory.get`, `memory.get_by_id`, `memory.list`, `memory.history`,
+`memory.record.query` and `memory.record.history` on every read of the present. A server
+that does not read the time fields, such as an older build during a rolling upgrade,
+serves today's row and names the field in `ignored_args`; the check keeps that row from
+being read as the answer for the time asked. The error is retryable. `namespace.rollback`
+and `memory.search_trace`, whose answers have no `coverage` block, are not checked, and
+neither is `tracker.duplicate_check`, whose `as_of` is a string that is empty for now. The
+Java and .NET clients take the two time fields on their typed `get` and reach every other
+op through their generic call. The Python client applies the same check to `run.reliance`
+sent with `include_content`, `keys` or `request_id`, and to `run.list` sent with
+`served_key`.
 
 Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of

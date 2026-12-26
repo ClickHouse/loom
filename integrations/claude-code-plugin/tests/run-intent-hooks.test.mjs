@@ -181,6 +181,24 @@ test("with the file lookup off the first edit still sends run.intent, and asks n
   assert.deepEqual([...new Set(loom.calls.map((c) => c.op))], ["run.intent"]);
 });
 
+test("a memory-free subagent reads a file without a lookup, and its edit still warns", async (t) => {
+  const box = sandbox(t);
+  const loom = await fakeLoom(t, { "run.intent": intentReply([overlap("same_path")]) });
+  writeRunFlags(loom.url, { run_intent_hook: true }, { tmp: box.tmp });
+  const hookEnv = env(box, loom.url, { LOOM_NO_RECALL_AGENTS: "verifier" });
+  const ops = () => loom.calls.splice(0).map((c) => c.op);
+  const read = { cwd: box.cwd, tool_name: "Read", tool_input: editOf(box).tool_input };
+  const as = (agent_type, call) => ({ ...call, agent_id: agent_type, agent_type });
+  assert.equal((await run("loom-file-context", "PostToolUse", hookEnv, as("verifier", read))).stdout, "");
+  assert.deepEqual(ops(), []);
+  const edited = await run("loom-file-context", "PreToolUse", hookEnv, as("verifier", editOf(box)));
+  assert.equal(edited.code, 0, edited.stderr);
+  assert.match(context(edited).additionalContext, /^Loom: alice's claude-code run on branch feat\/invoice-rename/);
+  assert.deepEqual(ops(), ["run.intent"]);
+  await run("loom-file-context", "PostToolUse", hookEnv, as("worker", read));
+  assert.ok(ops().includes("memory.for_file"));
+});
+
 // The cap itself is held in process (tests/run-intent.test.mjs): two spawned
 // processes' wall times differ by more than any margin on a loaded machine.
 test("a server that never answers or answers 404 gets one call before the edit, and the hook prints nothing", async (t) => {
@@ -217,6 +235,21 @@ test("with the server's switch off nothing is asked before the edit, and the lau
   await run("loom-record", "PostToolUse", hookEnv, { ...editOf(box), tool_response: { success: true } });
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(loom.intents().length, 1, `ops after: ${loom.calls.slice(count).map((c) => c.op)}`);
+});
+
+test("in the hook, an edit's observation goes out beside run.intent and does not wait for its answer", async (t) => {
+  const box = sandbox(t);
+  const loom = await fakeLoom(t, { "run.intent": () => null });
+  writeRunFlags(loom.url, { run_intent_hook: true }, { tmp: box.tmp });
+  // Codex and the generic wiring report from the capture hook itself, under the request bound.
+  const bound = 4000;
+  const hookEnv = env(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: String(bound) });
+  const started = Date.now();
+  const done = run("loom-capture", "PostToolUse", hookEnv, { ...editOf(box), tool_response: { success: true } });
+  const sent = () => loom.intents().length === 1 && loom.calls.some((c) => c.op === "observe.record");
+  assert.ok(await until(sent, bound / 2), `ops: ${loom.calls.map((c) => c.op)}`);
+  assert.ok(Date.now() - started < bound, "the observation waited for run.intent's answer");
+  assert.equal((await done).code, 0);
 });
 
 /** A `git` call in the sandbox's checkout, as the agent's shell makes it. */

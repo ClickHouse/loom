@@ -3,11 +3,12 @@ columns, keys and index, so `REPLACE PARTITION` moves a checked partition in, an
 build's statements for them run on clickhouse-local against schemas/schema.sql.
 
 A defect these fail on: a column, type, order, sort key, partition key or index of a
-graph table that its staging table lacks; a fleet gate that names another migration
-than the one that creates the staging tables; a staging merge that builds a graph; a
-read of the graphs' mutation that lists another partition's or an older build's, or
-that still lists one that was killed; and a swap that leaves rows out of the graph
-table.
+graph table that its staging table lacks; a fleet gate that names a migration that
+neither creates nor changes its staging table, or one before the index's own; a staging
+merge that builds a graph; a read of the graphs' mutation that lists another partition's
+or an older build's, that still lists one that was killed, or that reads a partition's
+parts as holding their graphs while one lacks its own, or before the mutations; and a
+swap that leaves rows out of the graph table.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from server.core.vectors.index.domain import MATERIALIZE_FAIL_SECONDS, IndexSpec
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as docs_repo
 from server.memory.domain.vector_index import MEMORY_INDEX
-from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, VECTOR, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, ROOT, VECTOR, ddl, run
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 SPECS = (DOCUMENT_INDEX, MEMORY_INDEX)
@@ -62,10 +63,15 @@ def test_each_staging_table_repeats_its_graph_tables_columns_keys_and_index(
 
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.index_name)
-def test_the_fleet_gate_is_the_migration_that_creates_the_staging_table(spec: IndexSpec) -> None:
+def test_the_fleet_gate_is_the_migration_that_creates_or_changes_the_staging_table(
+    spec: IndexSpec,
+) -> None:
+    """No earlier than the index's own gate, which `instances.read_below_both` refuses."""
     (path,) = (ROOT / "schemas" / "migrations").glob(f"{spec.staging_migration}_*.sql")
-    assert f"CREATE TABLE IF NOT EXISTS {spec.staging_table}\n" in path.read_text()
-    assert spec.staging_migration > spec.migration
+    text = path.read_text()
+    created = f"CREATE TABLE IF NOT EXISTS {spec.staging_table}\n" in text
+    assert created or f"ALTER TABLE {spec.staging_table} ADD COLUMN" in text
+    assert spec.staging_migration >= spec.migration
 
 
 class _Local:
@@ -84,6 +90,8 @@ _CHUNKS = (
     f"embedding_dim, embedding, doc_version) SELECT 'o', {{ns:String}}, "
     f"concat('doc://', toString(number)), 0, 'text', 'm', 3072, {VECTOR}, 1 FROM numbers(4)"
 )
+# The fill takes each chunk's vector from its copy row.
+_COPIES = ("chunks", "chunk_supersessions", "chunk_ivf")
 _STAGED_ROWS = "SELECT count() AS n FROM loom.chunk_vectors_staging WHERE namespace = {ns:String}"
 _INDEX_ROWS = "SELECT count() AS n FROM loom.chunk_vectors WHERE namespace = {ns:String}"
 
@@ -97,13 +105,14 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
     graphs, its state reads that partition's mutation only, bounded by a read of
     ClickHouse's clock before it was created and not by a later time, and the swap
     moves that partition's parts into the index table."""
-    tables = ("chunks", "chunk_supersessions", "chunk_vectors", "chunk_vectors_staging")
-    ch = _Local(tmp_path, *tables)
+    ch = _Local(tmp_path, *_COPIES, "chunk_vectors", "chunk_vectors_staging")
     # The fill's own setting: its parts are written without a graph.
     skip = docs_repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"]
     pids: dict[str, str] = {}
     for ns in ("docs", "other"):
         ch.run(_CHUNKS, ns=ns)
+    ch.run(COPIED_CHUNKS)
+    for ns in ("docs", "other"):
         span = {"org": "o", "ns": ns, "model": "m", "dim": 3072}
         for after, upto in (("", "doc://1"), ("doc://1", "doc://9")):
             fill = f"SET materialize_skip_indexes_on_insert = {skip}"
@@ -128,9 +137,9 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
     began["persist"] = MATERIALIZE_FAIL_SECONDS
     (state,) = ch.run(staging.MATERIALIZE_STATE, **began, pid=pids["docs"])
     done = (len(state["ids"]), int(state["done"]), int(state["killed"]), state["failure"])
-    assert done == (1, 1, 0, "")
+    assert done == (1, 1, 0, "") and not int(state["lacking"])
     (other,) = ch.run(staging.MATERIALIZE_STATE, **began, pid=pids["other"])
-    assert other["ids"] == []
+    assert other["ids"] == [] and int(other["lacking"])
     later = {**began, "since": "2100-01-01 00:00:00.000"}
     (older,) = ch.run(staging.MATERIALIZE_STATE, **later, pid=pids["docs"])
     assert older["ids"] == []
@@ -154,8 +163,9 @@ def test_a_killed_graph_mutation_leaves_the_mutations_read(tmp_path: Path) -> No
     the read of a partition's graph mutations no longer lists the one the build sent,
     which is how the build reads the kill. One clickhouse-local run, with the merges
     stopped, keeps the mutation under way until it is killed."""
-    ch = _Local(tmp_path, "chunks", "chunk_supersessions", "chunk_vectors_staging")
+    ch = _Local(tmp_path, *_COPIES, "chunk_vectors_staging")
     ch.run(_CHUNKS, ns="docs")
+    ch.run(COPIED_CHUNKS)
     skip = docs_repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"]
     span = {"org": "o", "ns": "docs", "model": "m", "dim": 3072, "after": "", "upto": "doc://9"}
     fill = f"SET materialize_skip_indexes_on_insert = {skip}"
@@ -176,3 +186,20 @@ def test_a_killed_graph_mutation_leaves_the_mutations_read(tmp_path: Path) -> No
 
     assert (len(running["ids"]), int(running["done"]), int(running["killed"])) == (1, 0, 0)
     assert (killed["ids"], int(killed["killed"]), killed["failure"]) == ([], 0, "")
+    assert int(running["lacking"]) and int(killed["lacking"])
+
+
+@needs_clickhouse
+def test_a_scalar_subquery_is_read_before_the_query_around_it(tmp_path: Path) -> None:
+    """The build reads a partition's graph mutations in a scalar subquery of the read of
+    its parts (`staging.MATERIALIZE_STATE`), so a mutation that ends between the two is
+    seen under way, never done beside a part it had not built yet. ClickHouse runs a
+    scalar subquery before the query around it reads: the subquery's block is stamped a
+    second before the outer one, each read after a one-second sleep."""
+    (row,) = run(
+        [],
+        "WITH (SELECT max(nowInBlock()) FROM system.one WHERE sleep(1) = 0) AS inner_at "
+        "SELECT inner_at < max(nowInBlock()) AS before FROM system.one WHERE sleep(1) = 0",
+        path=tmp_path,
+    )
+    assert int(row["before"])

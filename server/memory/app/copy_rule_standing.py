@@ -3,7 +3,7 @@
 A consent to a schedule outlives the request that gave it, and a run with nobody
 present has no token. What is left of the owner's authority is the owner's grants, the
 revocation list and the directory, so `standing` decides the owner's reach of both
-namespaces from those alone, by the law every request goes through
+namespaces from those alone, by the caller's own check a request takes
 (`authz.claims_reach`). It reads no token and no request state, and keeps no answer.
 """
 

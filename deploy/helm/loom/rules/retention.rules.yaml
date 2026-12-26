@@ -1,7 +1,10 @@
 # The lease holder's retention workers report these per table. A restamp writes a
-# retention change onto the rows written before it, once a day by default; a hold keeps a
-# lengthened namespace's rows until then. A TTL the reconcile pass cannot install is
-# reported in both modes.
+# retention change onto the rows written before it, once a day by default, or once a week
+# where it rewrites the table's parts, as on ClickHouse 26.12 and later; a hold keeps a
+# lengthened namespace's rows until then. The worker reports a table's oldest change once
+# it is older than two of that table's intervals and 0 until then, so the restamp rule
+# fires only for a change that is behind its own table's runs. A TTL the reconcile pass
+# cannot install is reported in both modes.
 groups:
   - name: loom-retention
     rules:
@@ -12,7 +15,7 @@ groups:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "{{ $labels.table }}: a retention change is not on the rows written before it after two days"
+          summary: "{{ $labels.table }}: a retention change is not on the rows written before it after two of the table's restamp intervals"
           description: "The oldest retention change {{ $labels.table }} has not restamped is {{ $value | humanizeDuration }} old, so rows written before it still expire by the old value."
           runbook_url: __RUNBOOK_URL__#loomretentionrestampbehind
       - alert: LoomRetentionHoldUnapplied
@@ -55,3 +58,23 @@ groups:
           summary: "A privacy removal has waited more than 12 hours for its purge"
           description: "Half of the 24-hour purge bound is gone and the vector copies still have to leave. Same causes as LoomDocumentPurgeBehind."
           runbook_url: __RUNBOOK_URL__#loomdocumentpurgestalled
+      - alert: LoomRollingCopiesOverdue
+        expr: max(loom_knowledge_rolling_overdue_sources{job="__JOB__"}) > 0
+        for: 2h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A rolling source holds copies older than their re-derive age"
+          description: "{{ $value }} rolling sources hold copies that were not derived again in time; the governance pass removes each such copy at its window less 24 hours, so its document leaves search until a sync writes it again."
+          runbook_url: __RUNBOOK_URL__#loomrollingcopiesoverdue
+      - alert: LoomRevocationPurgeOverdue
+        expr: max(loom_knowledge_revocation_purge_overdue{job="__JOB__"}) > 0
+        for: 10m
+        labels:
+          severity: critical
+          job: __JOB__
+        annotations:
+          summary: "A revoked rolling source's copies outlived their purge bound"
+          description: "{{ $value }} rolling sources whose credential was revoked still have copies past rolling_revocation_purge_s. Look for unreadable legal holds or source settings, a purge whose residue never reads clean, or an unfinished mutation of a purged table."
+          runbook_url: __RUNBOOK_URL__#loomrevocationpurgeoverdue

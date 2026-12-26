@@ -12,30 +12,38 @@ import asyncio
 import logging
 import time
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from server.core.background import gather_or_cancel
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import PreconditionFailedError, caller_text
+from server.core.errors import PreconditionFailedError, caller_text, status_and_detail
 from server.core.hashing import hash_text
+from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL
+from server.core.shielded import shielded
 from server.embedding.documents import fit_inputs
+from server.identity.domain import ontology_notes
+from server.identity.domain.ontology_notes import SnapshotView
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REFUSED,
     REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
+    _BulkSetResult,
     _RefusedFact,
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
-from server.memory.app import capture_review, link_suggestions, user_corrections
+from server.memory.app import capture_review, link_suggestions, private_echo, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -62,8 +70,11 @@ from server.memory.domain.forget_requests import (
 from server.memory.domain.ownership import ownership_of, user_names_in
 from server.memory.domain.past_time import start_before_end
 from server.memory.domain.premise_facts import premise_facts_from_messages
+from server.memory.domain.protection import MemoryProtectedError
+from server.memory.domain.provenance import pipeline_actor_var
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
-from server.observability import degradations
+from server.memory.domain.trust import subject_of
+from server.observability import audit, degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -190,27 +201,72 @@ async def _step_fetch_namespace_categories(
 
 
 async def _read_ontology(state: WorkflowState) -> None:
-    """Fill the namespace's accepted entity types and verbs (`load_ontology`, cached). A
-    failed read is noted and offers none: the extraction runs without the block."""
-    from server.identity.app.namespace_ontology import load_ontology
+    """Fill the namespace's cached ontology snapshot, which offers each extraction call its
+    entity types and verbs (`_offer_blocks`). A failed read is noted and offers none: the
+    extraction runs without the block."""
+    from server.identity.app.namespace_ontology import load_snapshot
 
     try:
-        entries = await load_ontology(state.org, state.namespace)
+        state.ontology = await load_snapshot(state.org, state.namespace)
     except Exception as e:  # noqa: BLE001 — the ontology only steers the prompt; the ingest stands
         degradations.partial("memory.set_from_messages", "entity_types_unread", e)
         log.warning("set_from_messages: ontology unread (%s); extracting without types", e)
-        return
-    state.namespace_entity_types = [
-        (e.name, e.description) for e in entries if e.kind == "entity_type"
-    ]
-    state.namespace_verbs = [e.name for e in entries if e.kind == "relation_verb"]
 
 
-def _accepted_types(given: Any, accepted: list[tuple[str, str]]) -> dict[str, str]:
-    """Of a fact's `entity_types`, those whose type the namespace accepts, by the
-    registered name (the model's spelling is matched case-insensitively)."""
-    names = {name.lower(): name for name, _ in accepted}
-    return {e: names[t.lower()] for e, t in (given or {}).items() if t.lower() in names}
+async def _offer_blocks(state: WorkflowState, messages: list[dict[str, Any]]) -> tuple[str, str]:
+    """The entity-types block of an extraction call over `messages` (`offer_blocks`): every
+    type and verb while they fit the offer, else those these messages name first, so each
+    segment of a long ingest is offered the types it names (`extraction_offer`)."""
+    from server.identity.app.vocabulary import extraction_offer
+    from server.memory.app.extract.prompts import offer_blocks
+
+    if state.ontology is None:
+        return "", ""
+    text = "\n".join(str(m.get("content", "") or "") for m in messages)
+    return offer_blocks(await extraction_offer(state.ontology, text))
+
+
+async def _write_snapshot(state: WorkflowState, facts: list[dict[str, Any]]) -> SnapshotView | None:
+    """The namespace's ontology snapshot for the facts' notes and types: read only when a
+    fact states a relation or gives a type; None when it cannot be read (noted)."""
+    from server.identity.app.namespace_ontology import snapshot_or_none
+
+    if not any(f.get("relations") or f.get("entity_types") for f in facts):
+        return None
+    return await snapshot_or_none(state.org, state.namespace)
+
+
+def _fact_notes(
+    snap: SnapshotView | None,
+    fact: dict[str, Any],
+    rels: list[tuple[str, str, str]],
+    suggested: ontology_notes.Suggested,
+) -> ontology_notes.WriteNotes:
+    """A fact's ontology notes, and the types of its `entity_types` that name an accepted
+    type by its name or an alias, as canonical entity -> registered name
+    (`ontology_notes.for_write`), so the notes answered and the types stored agree. A type
+    the extractor gave an entity its fact does not name is dropped without a note: the
+    caller sent no `entity_types` to fix. `suggested` is shared by the extraction's facts."""
+    if snap is None:
+        return ontology_notes.WriteNotes([], {})
+    given = {str(e): str(t) for e, t in dict(fact.get("entity_types") or {}).items()}
+    entities = [str(e) for e in fact.get("entities") or []]
+    notes, types = ontology_notes.for_write(
+        snap, relations=rels, given=given, entities=entities, suggested=suggested
+    )
+    return ontology_notes.WriteNotes([n for n in notes if n.reason != "entity_not_named"], types)
+
+
+def _note_stored(
+    state: WorkflowState, entries: list[_BulkSetEntry], results: list[_BulkSetResult]
+) -> None:
+    """The notes of each written entry whose row states its facts, each once, in
+    `state.ontology_notes`: a note says what was stored. The bulk write answered and
+    counted each entry's notes (`write_notes.answered`)."""
+    notes_of = {e.memory_key: e._notes for e in entries}  # an extraction's keys are unique
+    for result in results:
+        if result._states_facts:
+            state.ontology_notes.update(dict.fromkeys(notes_of[result.memory_key] or ()))
 
 
 async def _step_fetch_existing_memories(
@@ -237,6 +293,7 @@ async def _step_fetch_existing_memories(
             state.messages,
             limit=50,
             line=line_isolation.capture_line(state),
+            write_tags=state.extra_tags,
         )
         # Only a coding capture's prompt marks a session or branch row and has a scope
         # field: any other capture extracts everywhere facts, judged against no such row.
@@ -257,6 +314,34 @@ async def _step_fetch_existing_memories(
     return state
 
 
+# What the extract step notes when LOOM_LLM_PROVIDER=none skips its extraction.
+_SKIPPED = "extraction_skipped"
+
+# Each skip the extract step makes under `skips_watched`, apart from the note: degradation
+# notes are capped, and a failed note is dropped.
+_watched: ContextVar[list[str] | None] = ContextVar("extraction_skips", default=None)
+
+
+@contextmanager
+def skips_watched() -> Iterator[list[str]]:
+    """A list that gains an entry each time the extract step under it skips extraction for
+    LOOM_LLM_PROVIDER=none (`note_extraction_skipped`): a session replay acts on it."""
+    skips: list[str] = []
+    token = _watched.set(skips)
+    try:
+        yield skips
+    finally:
+        _watched.reset(token)
+
+
+def note_extraction_skipped() -> None:
+    """The note the extract step leaves when LOOM_LLM_PROVIDER=none skips its extraction,
+    and the skip `skips_watched` records. Record mode leaves both too (`extract.handler`)."""
+    if (skips := _watched.get()) is not None:
+        skips.append(_SKIPPED)
+    degradations.partial("llm", _SKIPPED, "LOOM_LLM_PROVIDER=none")
+
+
 async def _step_llm_extract(
     state: WorkflowState,
     config: dict[str, Any],
@@ -268,7 +353,11 @@ async def _step_llm_extract(
     zero facts would make `memory.set_from_messages` answer HTTP 200 with
     `written=[]` — the caller's transcript silently lost, which is the
     exact outcome the extractor's fail-closed contract exists to prevent
-    (see memory/app/extract/).
+    (see memory/app/extract/). Under LOOM_LLM_PROVIDER=none there is no extractor, and
+    the step returns that state on purpose: no extracted fact beyond a session capture's
+    stated fix record (`_session_capture_unread`) and the `extraction_skipped` note, while
+    the handler still keeps the turns as evidence and the write step's passes that read
+    the turns still run.
 
     Config options:
         judge: bool   — override the judge gate (default False on
@@ -278,8 +367,11 @@ async def _step_llm_extract(
         _use_compact_prompt,
         extract_from_messages,
     )
-    from server.memory.app.extract.prompts import entity_types_block
 
+    if settings.llm_disabled():
+        # No extractor: a session capture is read as with its model calls off.
+        note_extraction_skipped()
+        return await _session_capture_unread(state) if _is_session_capture(state) else state
     if _is_session_capture(state) and not settings.memory_extract_session_captures:
         return await _session_capture_unread(state)
     judge_enabled = bool(config.get("judge", False))
@@ -318,6 +410,7 @@ async def _step_llm_extract(
         await _read_ontology(state)
 
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
+        types_block, types_input = await _offer_blocks(state, seg_messages)
         return await extract_from_messages(
             seg_messages,
             max_tokens=state.max_tokens,
@@ -328,7 +421,8 @@ async def _step_llm_extract(
             operator_policy=state.operator_policy,
             judge=judge_enabled,
             namespace_categories=state.namespace_categories or None,
-            types_block=entity_types_block(state.namespace_entity_types, state.namespace_verbs),
+            types_block=types_block,
+            types_input=types_input,
             coverage_sweep=sweep_override,
             speaker_attribution=not _is_coding_capture(state),
             coverage_sweep_source=(
@@ -468,14 +562,15 @@ def _note_spend(
 
 async def _session_capture_unread(state: WorkflowState) -> WorkflowState:
     """The extract step of a session capture on a deployment that turned its model calls
-    off (`memory_extract_session_captures`): no model reads its turns, so what the user
-    said and what the session worked out are not extracted. Its one extracted fact is
-    the fix record stated from what the client named (`fix_record.written`), when the
-    session's tests passed on a change whose definitions the client named. It is marked
-    as a model's record is (`fix_records.mark`). A record the session already holds does
-    not hold it back, as it does where an extractor is asked (`fix_records.settle`):
-    here that record is a stated one too, and a later capture of the session (a
-    resume) revises it with what the session changed since."""
+    off (`memory_extract_session_captures`), or under LOOM_LLM_PROVIDER=none:
+    no model reads its turns, so what the user said and what the session worked out are
+    not extracted. Its one extracted fact is the fix record stated from what the client
+    named (`fix_record.written`), when the session's tests passed on a change whose
+    definitions the client named. It is marked as a model's record is
+    (`fix_records.mark`). A record the session already holds does not hold it back, as it
+    does where an extractor is asked (`fix_records.settle`): here that record is a stated
+    one too, and a later capture of the session (a resume) revises it with what the
+    session changed since."""
     from server.memory.app import fix_records
     from server.memory.domain import fix_record
 
@@ -525,26 +620,159 @@ async def _fetch_for_forget_requests(
     return out
 
 
+def _forget_actor() -> str:
+    """Who the audit rows of a request to forget name: the principal as the transport
+    names it on a `memory.delete` call's own row, so one exact `actor` filter of
+    `audit.list` finds a principal's calls, the requests in their windows and those in
+    the windows they queued. The token's subject; with no token the principal of the
+    stage the window runs as, which for a queued window is its enqueuer; then, inside a
+    request, where the address the call arrived on is known (`single_user_subject`), the
+    one user of a single-user server. With no principal: the transport's `anonymous`
+    inside a request, and outside one the stage (the queue's worker, for an item with no
+    enqueuer), else `process:loom`, as the store names a write of Loom's own jobs
+    (`pg_publish.audit_row_for`), which is what a worker's own replay of a session
+    (`observe_extract`, no stage) names.
+
+    Two rows name another actor than their principal's own `memory.delete` row. A queued
+    window the one user of a single-user server sent names the queue's worker. An
+    enqueuer whose actor is one of Loom's own pipeline actors, for which `subject_of`
+    answers '', is named as that process."""
+    from server.auth.context import current_auth  # lazy, as in `writer_actor`
+    from server.auth.single_user import single_user_subject
+
+    auth = current_auth()
+    in_request = bool(request_id_var.get())
+    if auth is not None:
+        # A token outranks the stage, as in `writer_actor`.
+        stage, principal = "", auth.subject or ""
+    else:
+        stage = pipeline_actor_var.get()
+        principal = subject_of(stage)
+        if not principal and in_request:
+            principal = single_user_subject()
+    if principal:
+        return principal
+    return "anonymous" if in_request else stage or "process:loom"
+
+
+async def _audit_forgotten(
+    state: WorkflowState, removed: list[MemoryDeleteInput], unconfirmed: list[MemoryDeleteInput]
+) -> None:
+    """The `memory.delete` audit rows of a request to forget: one for each delete that
+    landed (`removed`), and one with `outcome: unconfirmed` for a delete that failed or
+    was cancelled (`unconfirmed`), since its tombstone may be in and the window's retry
+    then finds no live row to audit. A delete the handler refused is in neither list and
+    leaves no row: it wrote no tombstone. A queued window that is retried sends its
+    deletes again, so a delete that fails on each attempt leaves one `unconfirmed` row an
+    attempt. A row holds the subject the transport gives the op's own row, the op that
+    asked as `via`, and `queued` for a window replayed from the queue, whose row has the
+    replay's time and no request id. The tombstone stores the removed version's `actor`,
+    `memory.set_from_messages` is not audited and its bulk write's row names the keys
+    written, so these rows alone say who removed a key.
+
+    One insert for the request, after its deletes: a process that dies before it loses
+    the rows, as it loses the transport's row of a finished call. A failed insert is
+    counted (`audit.emit_many`), and the insert is shielded (`shielded`), since a cancelled
+    one would drop its rows uncounted. Raises only a cancel that arrives during the
+    insert, which then finishes on its own and which the drain waits for."""
+    marks: dict[str, Any] = {"via": "memory.set_from_messages"}
+    if state.queued:
+        marks["queued"] = True
+    subjects = [{**audit.input_subject(sent), **marks} for sent in removed]
+    subjects += [
+        {**audit.input_subject(sent), **marks, "outcome": "unconfirmed"} for sent in unconfirmed
+    ]
+    if not subjects:
+        return
+    await shielded(
+        audit.emit_many(
+            "memory.delete",
+            org=state.org,
+            namespace=state.namespace,
+            actor=_forget_actor(),
+            subjects=subjects,
+            request_id=request_id_var.get() or "",
+        ),
+        name="forget-audit",
+    )
+
+
+def _refused(e: BaseException) -> bool:
+    """Whether `e` is a refusal of the delete it was raised from: a 4xx, such as the 423
+    of a lock. `handle_memory_delete` raises one only before it sends its tombstone, so
+    the key's row is as it was. A 5xx, a cancel and any other error can follow the
+    tombstone."""
+    got = status_and_detail(e)
+    return got is not None and 400 <= got[0] < 500
+
+
+class _ForgetDeletes:
+    """The deletes one request to forget sends and the audit rows they leave. Entered
+    around the request's deletes, it writes their rows on the way out (`_audit_forgotten`),
+    also when a delete raised: the window's retry finds the keys removed before it gone.
+
+    `send` sorts the outcome of each delete:
+
+    - a row was tombstoned: the delete is in `removed`, and audited;
+    - no live row, a row only a person may delete (its key goes to `skipped_protected`)
+      or, for a delete at a version, a head that is another version (409): no row, and
+      the request goes on;
+    - any other refusal (`_refused`): raised, with no row, since nothing was removed;
+    - anything else raised, a cancel included: raised, and the delete is in `unconfirmed`,
+      since it can fail once its tombstone is in."""
+
+    def __init__(self, state: WorkflowState) -> None:
+        self.state = state
+        self.removed: list[MemoryDeleteInput] = []
+        self.unconfirmed: list[MemoryDeleteInput] = []
+
+    async def __aenter__(self) -> _ForgetDeletes:
+        return self
+
+    async def __aexit__(self, *_raised: object) -> None:
+        await _audit_forgotten(self.state, self.removed, self.unconfirmed)
+
+    async def send(self, sent: MemoryDeleteInput, *, expected_version: int | None = None) -> None:
+        """Delete the key of `sent` under its identity, at `expected_version` when the
+        caller read the row it deletes."""
+        from server.memory.app.handlers import handle_memory_delete
+
+        try:
+            out = await handle_memory_delete(sent, expected_version=expected_version)
+        except MemoryProtectedError:
+            self.state.skipped_protected.append(sent.memory_key)
+            return
+        except PreconditionFailedError:
+            if expected_version is None:
+                raise
+            return  # revised since the read: no longer the row the session wrote
+        except BaseException as e:
+            # A cancel too: the delete can raise once its tombstone is in.
+            if not _refused(e):
+                self.unconfirmed.append(sent)
+            raise
+        if out.tombstoned:
+            self.removed.append(sent)
+
+
 async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
     """Tombstone the live row of every key the user asked to forget, under
     this identity's org/namespace and any agent/session (the row may have
-    been written in an earlier session). Refusal policy failures stop extraction."""
-    from server.memory.app.handlers import handle_memory_delete
-
-    n = 0
-    for key in sorted(keys):
-        out = await handle_memory_delete(
-            MemoryDeleteInput(
-                org=state.org,
-                namespace=state.namespace,
-                agent="*",
-                user_id=state.user_id or "-",
-                session_id="-",
-                memory_key=key,
+    been written in an earlier session). Refusal policy failures stop extraction. A row
+    only a person may delete stays, its key in `skipped_protected`."""
+    async with _ForgetDeletes(state) as deletes:
+        for key in sorted(keys):
+            await deletes.send(
+                MemoryDeleteInput(
+                    org=state.org,
+                    namespace=state.namespace,
+                    agent="*",
+                    user_id=state.user_id or "-",
+                    session_id="-",
+                    memory_key=key,
+                )
             )
-        )
-        n += 1 if getattr(out, "tombstoned", False) else 0
-    return n
+    return len(deletes.removed)
 
 
 async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[str]:
@@ -564,7 +792,6 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
         return set()
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.app.handlers import handle_memory_delete
 
     who = {
         "org": state.org,
@@ -573,22 +800,17 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
         "user_id": state.user_id or "-",
         "session_id": state.session_id,
     }
-    retired: set[str] = set()
-    for key in sorted(keys):
-        row = await memory_repo.get_by_key(
-            memory_repo.Identity(**who), key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
-        )
-        if row is None or row.source_class != state.source_class:
-            continue
-        try:
-            out = await handle_memory_delete(
+    async with _ForgetDeletes(state) as deletes:
+        for key in sorted(keys):
+            row = await memory_repo.get_by_key(
+                memory_repo.Identity(**who), key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+            )
+            if row is None or row.source_class != state.source_class:
+                continue
+            await deletes.send(
                 MemoryDeleteInput(**who, memory_key=key), expected_version=row.version
             )
-        except PreconditionFailedError:
-            continue  # revised since the read: no longer the row the session wrote
-        if out.tombstoned:
-            retired.add(key)
-    return retired
+    return {sent.memory_key for sent in deletes.removed}
 
 
 async def _plan_segments(state: WorkflowState) -> list[Any]:
@@ -736,7 +958,9 @@ async def _step_drop_activity_narration(
     """Drop extracted facts that narrate a session's tool activity ("User read
     lines 1-1000 of X", "Claude ran a command on …") with no durable outcome,
     and, in a trajectory replay, name the agent where the model wrote "User".
-    `state.skipped_activity` counts the drops."""
+    Outside a coding session only a sentence about the assistant, or one that
+    names code, files or Loom's tools, is dropped. `state.skipped_activity`
+    counts the drops."""
     del config
     from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
     from server.memory.domain import activity_facts
@@ -744,7 +968,7 @@ async def _step_drop_activity_narration(
     facts = list(state.extracted_facts or [])
     if not facts:
         return state
-    kept, dropped = activity_facts.partition(facts)
+    kept, dropped = activity_facts.partition(facts, coding=_is_coding_capture(state))
     if TRAJECTORY_EXTRACTION_INSTRUCTIONS in (state.extraction_instructions or ""):
         kept = [
             {**f, "value": activity_facts.subject_to_agent(f.get("value"), state.agent)}
@@ -835,15 +1059,15 @@ def _verify_clients(state: WorkflowState) -> list[Any]:
     cache when it is on. A replayed capture is answered from it unless the primary
     model is shown other stored memories than before."""
     names = [m.strip() for m in str(settings.memory_extract_verify_models).split(",")]
-    if settings.llm_provider == "fake":  # a dev/test stack: no model to ask
-        return []
+    if settings.llm_provider == "fake" or settings.llm_disabled():
+        return []  # a dev/test stack, or LOOM_LLM_PROVIDER=none: no model to ask
     from server.llm.client import get_llm_client_for_model, provider_key_missing
     from server.memory.app.extract import extractor_llm_cache_on
 
     clients: list[Any] = []
     for name in (n for n in names if n):
         if provider_key_missing(settings.provider_of(name)):
-            continue  # a fake stand-in's vote would count as a real one
+            continue  # no key: a fake would vote, or the call would be refused
         client: Any = get_llm_client_for_model(name)
         if extractor_llm_cache_on(state.llm_cache):
             from server.llm.cache import CachedLLMClient
@@ -886,8 +1110,8 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     from server.memory.app.extract import _message_stamp
     from server.memory.app.extract.dates import cited_turn_iso
     from server.memory.app.handlers import nearest_existing_rows
-    from server.memory.app.restore import served_now
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
+    from server.memory.store.rows import served_now
 
     if await _conflict_policy(state) in (APPEND_ONLY_POLICY, ""):
         return []
@@ -929,9 +1153,14 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
         log.warning("verify_durable: stored-memory read failed (non-fatal): %s", e)
         return []
-    # A fact is already stored only by a row of its own scope key.
+    # A fact is already stored only by a row of its own scope key that is served in the
+    # capture's repositories.
     return [
-        line_isolation.same_scope(found.get(t, []), line_isolation.write_key(f, state))
+        [
+            r
+            for r in line_isolation.same_scope(found.get(t, []), line_isolation.write_key(f, state))
+            if fact_scope.covers_repositories(r.tags, state.extra_tags)
+        ]
         for f, t in zip(facts, texts, strict=True)
     ]
 
@@ -1234,7 +1463,7 @@ async def _forget_plan(
             state.forgotten, state.forgotten_keys = len(retired), sorted(retired)
         else:
             state.forgotten = await _retire_forgotten(state, forget_keys)
-            state.forgotten_keys = sorted(forget_keys)
+            state.forgotten_keys = sorted(forget_keys - set(state.skipped_protected))
     return facts, forget_keys, keep
 
 
@@ -1282,14 +1511,16 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
     from server.memory.domain import review_policy
     from server.memory.store import review_gate
 
-    if not review_policy.applies(review_gate.writer(), state.user_id, state.session_id):
+    writer = review_gate.writer()
+    if not review_policy.applies(state.user_id, state.session_id):
         return False
     try:
-        rules = await review_gate.rule_of(get_client(), state.org, state.namespace)
+        scope = state.org, state.namespace
+        rules = await review_gate.rule_of(get_client(), *scope)
+        return bool(await review_gate.rule_for(*scope, writer, rules[scope]))
     except Exception as e:  # noqa: BLE001 — an unread rule refuses the adoption, not the capture
         log.warning("adoption: review rule read failed, no adoption: %s", type(e).__name__)
         return True
-    return review_policy.rule_on(rules[(state.org, state.namespace)])
 
 
 async def _adopt_one(
@@ -1442,6 +1673,25 @@ async def _step_bulk_write(
     return state
 
 
+# What of a fact can repeat a note. An entity or a concept is a name the two may share.
+_FACT_TEXTS = ("key", "value", "evidence", "derived")
+
+
+async def _drop_private(state: WorkflowState) -> None:
+    """Drop the facts that repeat a private note of the session's person: the turns were cut
+    before the extractor read them, but it can put a note together again from what they
+    left."""
+    facts = [*state.extracted_facts, *(fact for fact, _ in state.adopting)]
+    texts = [[fact.get(name) for name in _FACT_TEXTS] for fact in facts]
+    told = await private_echo.repeated(state.org, state.namespace, texts)
+    gone = {id(fact) for fact, repeats in zip(facts, told, strict=True) if repeats}
+    if not gone:
+        return
+    state.extracted_facts = [f for f in state.extracted_facts if id(f) not in gone]
+    state.adopting = [pair for pair in state.adopting if id(pair[0]) not in gone]
+    state.dropped_private += len(gone)
+
+
 async def _bulk_write(
     state: WorkflowState,
     config: dict[str, Any],
@@ -1450,6 +1700,7 @@ async def _bulk_write(
     undecided memories the verifier step routed here; a decision not adopted is
     written with the rest, so the fleet gate runs after the adoption."""
     del config
+    await _drop_private(state)
     await _file_agent_rules(state)
     state.extracted_facts += await _adopt(state, state.adopting)
     await line_isolation.hold_scoped_until_fleet(state)
@@ -1496,8 +1747,9 @@ async def _bulk_write(
 
     seen_global: set[str] = set()
     entries: list[_BulkSetEntry] = []
-    entity_types: dict[str, dict[str, str]] = {}
     facts, forget_keys, keep = await _forget_plan(state, facts)
+    snap = await _write_snapshot(state, facts)
+    suggested: ontology_notes.Suggested = {}
     batch_user_names = user_names_in(facts, state.existing_memories)
     for fact in facts:
         mem_type, merged = _fact_row(state, fact)
@@ -1585,35 +1837,34 @@ async def _bulk_write(
             if "foresight" not in merged:
                 merged = [*merged, "foresight"]
             state.foresight += 1
-        types = _accepted_types(fact.get("entity_types"), state.namespace_entity_types)
-        if types:
-            entity_types[key] = types
-        entries.append(
-            _BulkSetEntry(
-                memory_key=key,
-                value=str(fact.get("value", "")),
-                memory_type=mem_type,
-                confidence=fact_confidence,
-                source_trace=trace,
-                source_class=state.source_class,
-                tags=merged,
-                entities=list(fact.get("entities") or []),
-                relations=rels,
-                derived=derived,
-                temporal_anchor=fact.get("temporal_anchor"),
-                temporal_confidence=float(fact.get("temporal_confidence") or 0.0),
-                valid_at=fact_valid_at,
-                valid_to=fact_valid_to,
-                files=[str(p) for p in (fact.get("files") or []) if str(p).strip()],
-                concepts=[str(c) for c in (fact.get("concepts") or []) if str(c).strip()],
-                topics=[str(t) for t in (fact.get("topics") or []) if str(t).strip()][:3],
-                question_topic=str(fact.get("question_topic") or ""),
-                evidence=str(fact.get("evidence") or "")[:400],
-                grounding=str(fact.get("grounding") or ""),
-            )
+        noted = _fact_notes(snap, fact, rels, suggested)
+        entry = _BulkSetEntry(
+            memory_key=key,
+            value=str(fact.get("value", "")),
+            memory_type=mem_type,
+            confidence=fact_confidence,
+            source_trace=trace,
+            source_class=state.source_class,
+            tags=merged,
+            entities=list(fact.get("entities") or []),
+            relations=rels,
+            derived=derived,
+            temporal_anchor=fact.get("temporal_anchor"),
+            temporal_confidence=float(fact.get("temporal_confidence") or 0.0),
+            valid_at=fact_valid_at,
+            valid_to=fact_valid_to,
+            files=[str(p) for p in (fact.get("files") or []) if str(p).strip()],
+            concepts=[str(c) for c in (fact.get("concepts") or []) if str(c).strip()],
+            topics=[str(t) for t in (fact.get("topics") or []) if str(t).strip()][:3],
+            question_topic=str(fact.get("question_topic") or ""),
+            evidence=str(fact.get("evidence") or "")[:400],
+            grounding=str(fact.get("grounding") or ""),
         )
+        entry._notes = tuple(noted.notes)
+        entry._types = noted.types or None
+        entries.append(entry)
 
-    await _write_entries(state, entries, entity_types)
+    await _write_entries(state, entries)
     return state
 
 
@@ -1632,14 +1883,10 @@ async def drop_deleted_values(
     return kept, [_RefusedFact(memory_key=e.memory_key, verdict=FORGOTTEN) for e in gone]
 
 
-async def _write_entries(
-    state: WorkflowState,
-    entries: list[_BulkSetEntry],
-    entity_types: dict[str, dict[str, str]],
-) -> None:
+async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
     """Write the batch through memory.bulk_set, less the facts whose value its writer
-    deleted; `state.refused` lists those first, then the entries bulk_set refused.
-    `entity_types`: memory key -> {entity: an accepted type}."""
+    deleted; `state.refused` lists those first, then the entries bulk_set refused. Each
+    entry carries the types its fact gave its entities (`_BulkSetEntry._types`)."""
     from server.core.ch import get_client
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
@@ -1660,7 +1907,10 @@ async def _write_entries(
         bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
-        _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
+        bulk_input._states_scope = bulk_input._extracted = True
+        bulk_out = await handle_memory_bulk_set(bulk_input)
+        _record_bulk_out(state, bulk_out)
+        _note_stored(state, entries, bulk_out.written)
         _note_rejected_before(state)
     state.refused = [f.model_dump() for f in forgotten] + state.refused
 
@@ -1683,6 +1933,7 @@ def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:
     state.written = [r.model_dump() for r in bulk_out.written if r.conflict_verdict not in REFUSED]
     state.refused = [f.model_dump() for f in refused_facts(bulk_out.written)]
     state.proposed = list(getattr(bulk_out, "proposed", None) or [])
+    state.skipped_protected += list(getattr(bulk_out, "skipped_protected", None) or [])
     for phase, ms in (getattr(bulk_out, "stage_ms", None) or {}).items():
         state.stage_ms[f"bulk.{phase}"] = float(ms)
 

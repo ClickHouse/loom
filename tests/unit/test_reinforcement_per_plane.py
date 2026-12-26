@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from server.memory.app.reinforcement import apply_folded_reinforcement
+from server.memory.app.reinforcement import Folded, apply_folded_reinforcement
 
 NOW = datetime(2026, 9, 16, tzinfo=UTC)
 W = 0.15
@@ -35,7 +35,7 @@ def _chunk(key: str, parent: str, score: float) -> dict:
 
 
 def _folded(**counts: int) -> dict:
-    return {("a", "-", k): (n, NOW) for k, n in counts.items()}
+    return {("a", "-", k): Folded(n, NOW, "") for k, n in counts.items()}
 
 
 def _apply(rows: list[dict], folded: dict) -> int:
@@ -83,7 +83,7 @@ def test_a_chunk_inherits_its_parent() -> None:
 
 def test_chunk_lookup_takes_the_largest_count_over_agents() -> None:
     rows = [_fact("p", 0.5), _chunk("c1", "p", 0.5)]
-    folded = {("a", "-", "p"): (3, NOW), ("b", "u", "p"): (30, NOW)}
+    folded = {("a", "-", "p"): Folded(3, NOW, ""), ("b", "u", "p"): Folded(30, NOW, "")}
     _apply(rows, folded)
     # fact row ("a","-","p") = 3, chunk via by-key = 30 → chunk holds the max
     assert rows[1]["reinforcement_sql"] > rows[0]["reinforcement_sql"]

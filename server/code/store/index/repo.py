@@ -24,7 +24,10 @@ from server.code.store.index.files import FilesMixin
 from server.code.store.index.gh_items import GhItemsMixin
 from server.code.store.index.graph_stats import GraphStatsMixin
 from server.code.store.index.grep import GrepMixin
+from server.code.store.index.paths_staging import PathsStagingMixin
 from server.code.store.index.pr_history import PrHistoryMixin
+from server.code.store.index.prefix_twin import PrefixTwinMixin
+from server.code.store.index.registrations import RegistrationsMixin
 from server.code.store.index.reviews import ReviewsMixin
 from server.code.store.index.scip_staging import ScipStagingMixin
 from server.code.store.index.search import SearchMixin
@@ -48,8 +51,10 @@ class CodeRepo(
     CardsMixin,
     FacetsMixin,
     ContractsMixin,
+    RegistrationsMixin,
     GraphStatsMixin,
     ScipStagingMixin,
+    PathsStagingMixin,
     StatusMixin,
     AnswersMixin,
     CodeReposMixin,
@@ -58,5 +63,6 @@ class CodeRepo(
     DiagramReadsMixin,
     AgentUseMixin,
     BundleReadsMixin,
+    PrefixTwinMixin,
 ):
     """Every loom.code_* read and write: `CodeRepo(ch).method(...)`."""

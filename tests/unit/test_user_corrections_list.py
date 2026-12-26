@@ -32,6 +32,7 @@ EVENT = {
     "msg_id": "S-1-t1",
     "dismissed": 0,
     "group_key": "0123456789abcdef",
+    "source_class": "derived",
 }
 WEEKS = [
     {"week": "2026-11-09", "turns": 30, "sessions": 3, "corrections": 2},
@@ -118,6 +119,30 @@ async def test_list_visibility_matrix(
     (weekly,) = ch.statements("uniqExactIf")
     since = weekly.params["since"]
     assert since.weekday() == 0 and (since.hour, since.minute) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [("derived", ""), ("imported", "imported"), ("external", "external"), ("", "imported")],
+)
+async def test_an_event_names_the_class_its_capture_declared(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """An event names `imported` or `external` when its capture declared its turns
+    copied, and a class it does not know reads as `imported`, so its claim, instruction
+    and excerpt are fenced; a correction of the capture's own turns names none. The read
+    selects the class with the event."""
+    _caller(monkeypatch)
+    ch = (
+        RecordingCH()
+        .on("uniqExactIf", WEEKS)
+        .on("ORDER BY observed_at DESC", [EVENT | {"source_class": stored}])
+    )
+    ch.on("FROM loom.namespaces", [{"user_corrections": None}]).install(monkeypatch)
+    (event,) = (await _list()).events
+    assert event.source_class == named
+    (stmt,) = ch.statements("ORDER BY observed_at DESC")
+    assert "source_class" in stmt.sql
 
 
 async def test_counting_reflects_switches(monkeypatch: pytest.MonkeyPatch) -> None:

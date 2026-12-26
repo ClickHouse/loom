@@ -19,6 +19,7 @@ import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.naming import shadow_of
 from server.core.principals import personal_name
 from server.identity.api.models import (
     NamespaceDeleteInput,
@@ -345,6 +346,63 @@ async def test_an_admin_restore_reactivates_the_row_it_found(wire) -> None:
     assert row["classification"] == "restricted" and row["password_hash"] == "hash"
 
 
+def _directory_read_before_the_delete(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """This process's unexpired read of the org's namespace directory, taken while the
+    namespace was live: another process served its delete."""
+    from server.identity.app import namespace_kinds
+
+    seen = namespace_kinds.Directory({NS: "memory"})
+    monkeypatch.setitem(namespace_kinds._cache, ORG, (float("inf"), seen))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_restore_that_brings_a_namespace_back_expires_this_processes_directory(
+    wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when this process's read of the org's soft-deleted namespaces outlives a
+    restore that brought one back: an op by memory id served here leaves a namespace it
+    counts deleted out of the holders of its ids. Or when the expired read counts the
+    namespace deleted, which a read that then fails would serve a fan-out."""
+    from server.identity.app import namespace_kinds
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    install(_deleted_row(), "owner@x", Role.ADMIN)
+    seen = _directory_read_before_the_delete(monkeypatch)
+    out = await namespace_snapshot.handle_namespace_restore(_restore_input())
+    assert out.restored is True
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
+
+
+@pytest.mark.asyncio
+async def test_a_register_that_brings_a_namespace_back_expires_this_processes_directory(
+    wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when this process's read of the org's soft-deleted namespaces outlives a
+    register that brought one back, or when the expired read counts the namespace
+    deleted, as for a restore. A register of a live namespace expires nothing, and one
+    that soft-deletes it expires the read again."""
+    from server.identity.app import namespace_kinds
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    ch = install(_deleted_row(), "owner@x", Role.ADMIN)
+    seen = _directory_read_before_the_delete(monkeypatch)
+    back = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email="owner@x", active=True)
+    await h.handle_namespace_register(back)
+    (row,) = ch.rows_for("loom.namespaces")
+    assert row["active"] is True
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
+    ch.namespace_row = row
+    monkeypatch.setitem(namespace_kinds._cache, ORG, (float("inf"), seen))
+    await h.handle_namespace_register(back)
+    assert namespace_kinds._cache[ORG] == (float("inf"), seen)
+    await h.handle_namespace_register(back.model_copy(update={"active": False}))
+    assert ch.rows_for("loom.namespaces")[-1]["active"] is False
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
+
+
 def test_register_keeps_created_at_and_duplicate_threshold() -> None:
     now = datetime(2026, 9, 28, 12, 0, 0)
     inp = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email="owner@x")
@@ -539,9 +597,9 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     )
     order: list[str] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> bool:
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, int]:
         order.append(f"memories:{len(rows)}")
-        return True  # a batch's publication left to the delivery worker
+        return True, 0  # a batch's publication left to the delivery worker
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         order.append(f"audit:{subject['counts']}")
@@ -609,9 +667,9 @@ def _held_restore(wire: Any, monkeypatch: pytest.MonkeyPatch, **memory: Any) -> 
     written: list[int] = []
     audited: list[dict[str, Any]] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> bool:
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, int]:
         written.append(len(rows))
-        return False
+        return False, 0
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         audited.append(subject)
@@ -682,10 +740,10 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
     import server.memory.store as store
 
     ch, inp, written, audited = _held_restore(wire, monkeypatch)
-    read: list[Any] = []
+    read: list[list[Any]] = []
 
     async def _heads(keys: list[Any], **_: Any) -> dict[Any, Any]:
-        read.extend(keys)
+        read.append(list(keys))
         return {
             k: store.MemoryRow(
                 memory_id="44444444-4444-4444-4444-444444444444",
@@ -704,6 +762,7 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
                 expires_at=None,
             )
             for k in keys
+            if k[1] == NS
         }
 
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
@@ -711,8 +770,12 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
     out = await namespace_snapshot.handle_namespace_restore(inp)
 
     assert out.restored is True and written == [1] and len(audited) == 1
-    # Only the head of the row the suites would hold is read.
-    assert read == [(ORG, NS, "a", "-", "-", _HELD_KEY)]
+    # Only the head of the row the suites would hold is read, then once the rows are in the
+    # key's version under the target's derived shadow, which holds none.
+    assert read == [
+        [(ORG, NS, "a", "-", "-", _HELD_KEY)],
+        [(ORG, shadow_of(NS), "a", "-", "-", _HELD_KEY)],
+    ]
     assert [r["active"] for r in ch.rows_for("loom.namespaces")] == [True]
 
 

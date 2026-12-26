@@ -5,7 +5,9 @@ running, a finished check deletes only its ready jobs no run may still send unde
 statements use `jobs_delete_checks_open` under a generic plan, the retention worker
 deletes finished and expired checks whatever the delete_version_check switch says, each
 from its own cursor, the finished checks' backlog counts from when the sweep may delete one,
-and the erasure step reaches the kind's jobs with no residue."""
+and the erasure step reaches the kind's jobs with no residue. A withdrawal's tombstone
+commits no refusal and its job holds the choice, in its payload and in its name: neither
+choice's lookup or close reaches a job of the other."""
 
 from __future__ import annotations
 
@@ -17,12 +19,14 @@ from typing import Any
 import pytest
 
 from server.core import jobs, mode_steps, pg, pg_code_repos
+from server.core.errors import ValidationError
 from server.erasure.store import steps_pg
-from server.memory.store import pg_delete_checks, pg_memory, rows
+from server.memory.store import delete_checks, pg_delete_checks, pg_memory, rows
 from server.memory.workers import pg_retention_sweep
 from server.settings import settings
 from server.workers import pass_context
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
 
 pytestmark = pytest.mark.asyncio
 
@@ -56,6 +60,7 @@ def _check(**over: Any) -> dict[str, Any]:
         "checked": 10,
         "tombstone": 20,
         "checked_state_sha256": "c" * 64,
+        "refuse_value": True,
     }
     return {**check, **over}
 
@@ -102,11 +107,13 @@ def _row(key: str, value: str) -> dict[str, Any]:
 
 async def test_a_commit_inserts_its_job_and_a_refused_commit_leaves_none(dsn: str) -> None:
     kept = _check(memory_key="kept")
+    row = _row("kept", "the deploy window is friday")
     await pg_memory.commit_versions(
-        [_row("kept", "the deploy window is friday")],
+        [row],
         [{}],
         writer="human:test",
-        rules={},
+        rules=rules_off([row]),
+        protection=frozenset(),
         caused=[pg_delete_checks.job(kept)],
     )
     (job,) = await _jobs()
@@ -126,7 +133,8 @@ async def test_a_commit_inserts_its_job_and_a_refused_commit_leaves_none(dsn: st
             [refused],
             [{}],
             writer="human:test",
-            rules={},
+            rules=rules_off([refused]),
+            protection=frozenset(),
             admission=pg_memory.Admission(recheck=moved),
             caused=[pg_delete_checks.job(_check(memory_key="refused"))],
         )
@@ -134,22 +142,146 @@ async def test_a_commit_inserts_its_job_and_a_refused_commit_leaves_none(dsn: st
     assert await pg.fetchval("SELECT count(*) FROM loom.memory_current WHERE org = 'o'") == 1
 
 
+async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_choice(
+    dsn: str,
+) -> None:
+    """The tombstone of a withdrawal commits its check's job and no refusal, so the same
+    text commits again under another key; a delete's tombstone records the refusal and the
+    same text is refused. A retry reads the choice back from the job as a boolean, and a
+    job that holds none, as a build that does not write it enqueues, is a refusing
+    delete's."""
+    texts = {"copy": "the harbour pilot boards at the outer buoy", "plain": "the ferry is late"}
+    live = {key: _row(key, text) for key, text in texts.items()}
+    await pg_memory.commit_versions(
+        list(live.values()),
+        [{}, {}],
+        writer="human:test",
+        rules=rules_off(live.values()),
+        protection=frozenset(),
+    )
+
+    async def remove(key: str, *, refuse: bool) -> dict[str, Any]:
+        gone = {**live[key], "version": rows.next_version(), "tombstoned_at": datetime.now(UTC)}
+        check = _check(
+            memory_key=key,
+            checked=live[key]["version"],
+            tombstone=gone["version"],
+            refuse_value=refuse,
+        )
+        await pg_memory.commit_versions(
+            [gone],
+            [{}],
+            writer="human:test",
+            rules=rules_off([gone]),
+            protection=frozenset(),
+            refuse_values=refuse,
+            caused=[pg_delete_checks.job(check)],
+        )
+        return check
+
+    async def refusals() -> int:
+        return int(await pg.fetchval("SELECT count(*) FROM loom.memory_refusals WHERE org = 'o'"))
+
+    withdrawn = await remove("copy", refuse=False)
+    assert await refusals() == 0
+    again = _row("copy-again", texts["copy"])
+    await pg_memory.commit_versions(
+        [again],
+        [{}],
+        writer="human:test",
+        rules=rules_off([again]),
+        protection=frozenset(),
+    )
+    copy = ("o", "ns", "a", "u1", "-", "copy")
+    found = await pg_delete_checks.find_open(
+        *copy, checked=withdrawn["checked"], refuse_value=False
+    )
+    assert found == {**withdrawn, "done": 0} and found["refuse_value"] is False
+
+    deleted = await remove("plain", refuse=True)
+    assert await refusals() > 0
+    again = _row("plain-again", texts["plain"])
+    with pytest.raises(ValidationError) as refused:
+        await pg_memory.commit_versions(
+            [again],
+            [{}],
+            writer="human:test",
+            rules=rules_off([again]),
+            protection=frozenset(),
+        )
+    assert refused.value.extra["reason"] == "forgotten"
+    plain = ("o", "ns", "a", "u1", "-", "plain")
+    found = await pg_delete_checks.find_open(*plain, checked=deleted["checked"], refuse_value=True)
+    assert found is not None and found["refuse_value"] is True
+
+    # The job a build that does not write the choice enqueues: no choice in its payload,
+    # under the name a refusing delete's job has here.
+    no_choice = {k: v for k, v in deleted.items() if k != "refuse_value"}
+    await pg.execute(
+        "UPDATE loom.jobs SET payload = payload #- '{users,u1,refuse_value}' "
+        "WHERE org = 'o' AND dedup_key = $1",
+        pg_delete_checks.dedup_key(no_choice),
+    )
+    older = await pg_delete_checks.find_open(*plain, checked=deleted["checked"], refuse_value=True)
+    assert older is not None and "refuse_value" not in older and delete_checks.refuses(older)
+    assert await pg_delete_checks.close(older) == 1
+
+
+@pytest.mark.parametrize(
+    "withdrawal_won", [True, False], ids=["a_delete_loses", "a_withdrawal_loses"]
+)
+async def test_a_close_leaves_the_ready_job_of_the_other_choice(
+    dsn: str, withdrawal_won: bool
+) -> None:
+    """Two removals of one version, one of each choice. The tombstone of one committed
+    with its job, ready and not yet run; the other was refused, finds the key removed and
+    closes its own check. Fails when a check's name holds no choice: the close then
+    deletes the job of the removal that won, and nothing runs its check once its own
+    call defers or its process stops. Fails too when a lookup finds the other's job."""
+    ident = ("o", "ns", "a", "u1", "-", "k")
+    won = _check(refuse_value=not withdrawal_won)
+    lost = _check(refuse_value=withdrawal_won, tombstone=21)
+    await _enqueue(won)
+
+    async def find(check: dict[str, Any]) -> Any:
+        return await pg_delete_checks.find_open(
+            *ident, checked=10, refuse_value=check["refuse_value"]
+        )
+
+    assert await find(lost) is None
+    assert await pg_delete_checks.close(lost) == 0
+    (job,) = await _jobs()
+    assert (job["state"], job["dedup_key"]) == ("ready", pg_delete_checks.dedup_key(won))
+    assert await find(won) == {**won, "done": 0}
+    # Each choice's job beside the other's: a close deletes its own alone.
+    await _enqueue(lost)
+    assert len(await _jobs()) == 2
+    assert await find(lost) == {**lost, "done": 0}
+    assert await pg_delete_checks.close(lost) == 1
+    assert await find(lost) is None and await find(won) == {**won, "done": 0}
+    assert await pg_delete_checks.close(won) == 1 and await _jobs() == []
+
+
 async def test_a_retry_finds_its_checks_job_ready_or_running(dsn: str) -> None:
     ident = ("o", "ns", "a", "u1", "-", "k")
-    assert await pg_delete_checks.find_open(*ident, checked=10) is None
+
+    async def find(checked: int) -> Any:
+        return await pg_delete_checks.find_open(*ident, checked=checked, refuse_value=True)
+
+    assert await find(10) is None
     await _enqueue(_check())
     expected = {**_check(), "done": 0}
-    assert await pg_delete_checks.find_open(*ident, checked=10) == expected
-    assert await pg_delete_checks.find_open(*ident, checked=11) is None
+    assert await find(10) == expected
+    assert await find(11) is None
     _, (run,) = await jobs.claim(KIND, limit=1, lease_s=60)
-    assert await pg_delete_checks.find_open(*ident, checked=10) == expected
+    assert await find(10) == expected
     # A newer ready job of the same check, enqueued while the first runs.
     await _enqueue(_check())
     assert [j["state"] for j in await _jobs()] == ["running", "ready"]
-    assert await pg_delete_checks.find_open(*ident, checked=10) == expected
+    assert await find(10) == expected
     await jobs.complete(run)
     assert await pg_delete_checks.close(_check()) == 1
-    assert await pg_delete_checks.find_open(*ident, checked=10) is None
+    assert await find(10) is None
 
 
 async def test_the_close_leaves_a_running_job_and_one_whose_run_may_still_send(dsn: str) -> None:

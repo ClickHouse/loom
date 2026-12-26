@@ -90,8 +90,9 @@ import secrets
 import time
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
-from typing import Any, Final, Literal
+from datetime import UTC, date, datetime, tzinfo
+from typing import Any, Final, Literal, NamedTuple
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
@@ -108,15 +109,21 @@ from server.core.listed_names import quoted_name
 from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
-from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.rolling import may_be_rolling
+from server.knowledge.domain.slack import MiningHold
+from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
-from server.memory.app import decision_lineage
+from server.memory.app import decision_gates, decision_lineage
 from server.memory.app import decisions as svc
 from server.memory.app.check_flag_inputs import entity_names, glossary_terms
+from server.memory.app.decision_people_resolve import from_display_name, from_turn
+from server.memory.domain import decision_attribution as attribution
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.check_flags import check_flags, entity_candidates
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window, windows
+from server.memory.domain.decision_people import People, PersonRef, names_person, read_people
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SOURCE_CHANGED_TAG
 from server.memory.domain.decision_statement import alternatives, collapse_ws, memory_value
@@ -131,6 +138,7 @@ from server.memory.domain.lineage import (
     cut_quote,
     deleted_by_principal,
     item_time_of,
+    item_type_of,
     origin_of,
     quote_sha256,
 )
@@ -162,6 +170,13 @@ EXTRACTED_CONFIDENCE = 0.5
 # The edge states of a row the run reads as its own on this document: a deleted edge names
 # no address and a refused one a decision a person marked wrong.
 _OWN_EDGE_STATES = ("live", "kept", "retired")
+# What lets a Slack copy `extract_document` refused be mined, by why its channel's notice
+# holds it (`slack_sources.copy_mining_hold`).
+_NOTICE_HELD: Final[dict[MiningHold, str]] = {
+    "notice": "post the source's notice that names decision mining in the channel and "
+    "confirm it first",
+    "no_entry": "its source records no notice confirmed for the channel",
+}
 
 
 # What a candidate did to the namespace.
@@ -353,12 +368,6 @@ def _unread_reply(stop_reason: str, cap: int, call: str) -> str:
     return f"{reason} (stop reason: {stop_reason})" if stop_reason else reason
 
 
-_FAKE_ANSWER = (
-    "answered by the fake model; set the fallback model's key, or LOOM_LLM_PROVIDER=fake "
-    "to run on it on purpose"
-)
-
-
 def _fake_chosen() -> bool:
     """LOOM_LLM_PROVIDER names the fake model: the run reads with it on purpose."""
     from server.settings import settings
@@ -371,11 +380,17 @@ def no_model_error() -> str:
     decisions pass grounding by construction and would be recorded as the
     document's. That is so when a keyed provider has no key (the client falls back to the
     fake) or when nothing chose a provider (it resolves to `fake`). A provider set to
-    `fake` explicitly, with LOOM_LLM_PROVIDER, runs."""
+    `fake` explicitly, with LOOM_LLM_PROVIDER, runs. Under LOOM_LLM_PROVIDER=none there
+    is no model to read with."""
     from server.llm.client import provider_key_missing
     from server.settings import settings
 
     provider = settings.llm_provider
+    if settings.llm_disabled():
+        return (
+            "LOOM_LLM_PROVIDER=none: no server-side LLM job runs, so decisions are not "
+            "read from documents or pull requests"
+        )
     if provider_key_missing(provider):
         return (
             f"LOOM_LLM_PROVIDER={provider} has no API key set, so the run would read the "
@@ -494,6 +509,12 @@ class ExtractSource:
     max_candidates: int
     # What quotes are located in (`_located`); a PR's quotes are left unlocated.
     located: Located
+    # The categories a conversation's decisions take: those of the namespace its rows go
+    # to (`decision_categories.of`); () for any other source.
+    categories: tuple[str, ...] = ()
+    # An issue thread's one assignee, its decisions' owner lead (`_people_of`); None for
+    # any other source.
+    assignee: PersonRef | None = None
 
     def cite(self, doc_namespace: str, section: str) -> str:
         """A row's source_resource_id: the PR citation itself, or a document section's
@@ -590,6 +611,7 @@ async def extract_document(
     read_deadline: float | None = None,
     may_write: Callable[[], bool] | None = None,
     writes: TaskSet | None = None,
+    notice_checked: bool = False,
 ) -> ExtractReport:
     """Mine `source_uri`, a document in `namespace`, into decision records; `repo` names
     the repository its code names resolve in and `into` where the rows go (`_target`).
@@ -598,9 +620,15 @@ async def extract_document(
     with nothing written, so its writes and their audit rows are never cut short.
     `may_write` is asked before each candidate's or row's writes (the sync worker: its
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
-    in `writes` (a fresh set when none is given) for `finish_writes`."""
+    in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
+    source (`document_reads.rolling_window`) is refused before any chunk read or model
+    call, a dry run too: a decision would outlive the copy's window, and the model's
+    answer cache would keep text derived from it. So is a Slack copy whose channel's
+    members were not told that a model reads it (`slack_sources.copy_mining_hold`), unless
+    `notice_checked`: the sync worker's leg left such copies out already."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app.document_reads import document_chunks, ordinary_get
+    from server.knowledge.app.document_reads import document_chunks, ordinary_get, rolling_window
+    from server.knowledge.app.slack_sources import copy_mining_hold
 
     report = ExtractReport(source_uri, dry_run)
     if error := no_model_error():
@@ -618,6 +646,23 @@ async def extract_document(
         if not doc.found:
             report.error = f"no live document {source_uri!r} in {org}/{namespace}"
             return report
+        meta = doc.metadata or {}
+        if (window := await rolling_window(org, namespace, meta)) is not None:
+            report.error = (
+                f"{source_uri!r} is a copy of the rolling source "
+                f"{str(meta.get('source_name') or '')!r}: its terms (source_terms: rolling) "
+                f"bound each derived copy to a {window.days}-day window, so it is not mined "
+                "for decisions"
+            )
+            return report
+        if not notice_checked and (
+            hold := await copy_mining_hold(org, namespace, source_uri, meta)
+        ):
+            report.error = (
+                f"{source_uri!r} is a copy of a Slack channel whose members were not told that "
+                f"a model reads it, so it is not mined for decisions: {_NOTICE_HELD[hold]}"
+            )
+            return report
         chunks = await document_chunks(org, namespace, source_uri)
         if not chunks:
             report.error = (
@@ -627,16 +672,29 @@ async def extract_document(
                 "command skips, ingest its original again"
             )
             return report
+        from server.identity.app import decision_categories
         from server.settings import settings
 
+        meta = doc.metadata or {}
+        item_type = _item_type(meta)
+        profile = dx.profile_for(item_type)
+        categories: tuple[str, ...] = ()
+        if profile == "discussion":
+            try:
+                categories = await decision_categories.of(org, t.rows_namespace)
+            except _REPORTED_ERRORS as e:
+                # Before any model call: a conversation's decisions take its categories.
+                report.error = f"could not read the decision categories: {_refusal(e)}"
+                return report
         image_only = dx.image_only_sections(doc.content or "")
         chars = window_chars or settings.memory_decision_extract_window_chars
+        located = await _located(org, namespace, source_uri, doc)
         source = ExtractSource(
             source_uri=source_uri,
             title=doc.title or "",
             windows=source_windows(chunks, set(image_only), chars),
-            profile="design_doc",
-            metadata={**(doc.metadata or {}), "_tags": doc.tags or []},
+            profile=profile,
+            metadata={**meta, "_tags": doc.tags or []},
             tags=(DESIGN_DOC_TAG,),
             # Only an edge write reads it, and a dry run writes none.
             owner="" if dry_run else await _document_owner(org, namespace, source_uri),
@@ -647,7 +705,9 @@ async def extract_document(
             block_claims=(),
             run_statements=(),
             max_candidates=0,
-            located=await _located(org, namespace, source_uri, doc),
+            located=located,
+            categories=categories,
+            assignee=_assignee(item_type, located),
         )
         report = await extract_source(
             org,
@@ -703,8 +763,8 @@ async def extract_source(
     state.reviews = lineage.reviews
     if source.windows and not answered and not report.error:
         report.error = (
-            "no window was read: every model call failed, was answered by the fake model, "
-            "came back unreadable, or answered nothing and failed when read again"
+            "no window was read: every model call failed, came back unreadable, or "
+            "answered nothing and failed when read again"
         )
     if report.error:
         # Held, out of time or nothing read: such a run must not write or retire anything.
@@ -718,6 +778,16 @@ async def extract_source(
     if written is not None:
         await _retire(report, own, state, written, t.row_tag, may_write, units)
     return report
+
+
+def _item_type(meta: Mapping[str, Any]) -> str:
+    """The discussion item a document holds: the writer's stated item type when it is a
+    discussion's (an issue or an email thread included), else `item_type_of`'s."""
+    stated = meta.get(ITEM_TYPE_KEY)
+    # Metadata is free-form: a list or a map there is no item type, and is not hashed.
+    if isinstance(stated, str) and stated in dx.DISCUSSION_ITEM_TYPES:
+        return stated
+    return item_type_of(meta)
 
 
 async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> Located:
@@ -1508,14 +1578,12 @@ async def _call(
     *,
     cap: int,
     stage: str,
-    fake_chosen: bool,
     deadline: float | None,
 ) -> tuple[str, str] | None:
     """(reply text, stop reason) of one model call of the run under `stage`, a read or a
     support check, capped at `cap` output tokens, or None when it is lost: held for the
-    org (`report.held`), past `deadline` (`report.out_of_time`), failed, or answered by
-    the fake model for a real provider; the last two are a dropped line marked
-    `refused` under `section`."""
+    org (`report.held`), past `deadline` (`report.out_of_time`), or failed, a dropped line
+    marked `refused` under `section`."""
     label = "the support check" if stage == "decision_support" else "the model call"
 
     def late() -> bool:
@@ -1542,10 +1610,6 @@ async def _call(
         # A provider error, a timeout or a refused call loses this window only.
         report.dropped.append(Dropped(section, f"{label} failed: {type(e).__name__}", refused=True))
         return None
-    if not fake_chosen and res.provider == "fake":
-        # A fallback with no key answered: its decisions pass grounding by construction.
-        report.dropped.append(Dropped(section, _FAKE_ANSWER, refused=True))
-        return None
     return res.text, res.stop_reason
 
 
@@ -1556,12 +1620,15 @@ async def _read_window(
     section: str,
     report: ExtractReport,
     *,
-    fake_chosen: bool,
     deadline: float | None = None,
+    profile: dx.Profile = "design_doc",
+    categories: Sequence[str] = (),
+    recorded: Sequence[tuple[str, str]] = (),
 ) -> list[dx.Candidate] | None:
     """The model's candidates for one window, sent as `body` (`_Sent`), or None when the
     read is lost (`_call`) or its reply is unreadable, a dropped line marked `refused`
-    under `section`."""
+    under `section`. A conversation's reply is read with its `categories` and the
+    decisions `recorded` from it (`dx.parse_candidates` under `profile`)."""
     from server.llm.json_text import strip_code_fence
 
     # Read once per call: the override is live, and a cut reply names the cap it used.
@@ -1574,13 +1641,14 @@ async def _read_window(
         report,
         cap=cap,
         stage="decision_extract",
-        fake_chosen=fake_chosen,
         deadline=deadline,
     )
     if got is None:
         return None
     text, stop = got
-    cands = dx.parse_candidates(strip_code_fence(text))
+    cands = dx.parse_candidates(
+        strip_code_fence(text), profile=profile, categories=categories, recorded=recorded
+    )
     if cands is None:
         report.dropped.append(
             Dropped(section, _unread_reply(stop, cap, "decision_extract"), refused=True)
@@ -1597,7 +1665,6 @@ async def _read_support(
     report: ExtractReport,
     *,
     profile: dx.Profile,
-    fake_chosen: bool,
     deadline: float | None = None,
 ) -> dx.Verdicts | None:
     """The support check's verdicts on one window's grounded candidates and the stored
@@ -1617,7 +1684,6 @@ async def _read_support(
         report,
         cap=cap,
         stage="decision_support",
-        fake_chosen=fake_chosen,
         deadline=deadline,
     )
     if got is None:
@@ -1674,6 +1740,9 @@ class _Kept:
     located: Located | None = None
     # key -> the located quotes of the candidate written under it, outcome first
     quotes: dict[str, tuple[Quote, ...]] = field(default_factory=dict)
+    # key -> the people a conversation's quotes state of the candidate kept under it
+    # (`_stated_people`)
+    people: dict[str, People] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1805,13 +1874,20 @@ async def _candidates(
     # The model reads up to the known cap of them; every key is held (`_held`).
     shown = deleted[: settings.memory_decision_extract_known_max]
     asked = [(c, sc) for _k, c, sc in known] + [(d.category, d.scenario) for d in shown]
-    system = dx.system_prompt(max_per_section, asked, profile=profile)
+    system = dx.system_prompt(max_per_section, asked, profile=profile, categories=source.categories)
+    # A conversation's reply takes the namespace's categories; a candidate that restates a
+    # decision already recorded from it keeps that decision's category, so a list edited
+    # since leaves its key as it was.
     read = functools.partial(
-        _read_window, llm, system, fake_chosen=_fake_chosen(), deadline=deadline
+        _read_window,
+        llm,
+        system,
+        deadline=deadline,
+        profile=profile,
+        categories=source.categories,
+        recorded=asked,
     )
-    read_support = functools.partial(
-        _read_support, llm, profile=profile, fake_chosen=_fake_chosen(), deadline=deadline
-    )
+    read_support = functools.partial(_read_support, llm, profile=profile, deadline=deadline)
     state = _Kept(max_per_section, deleted={d.key for d in deleted})
     stored = [(key, statements[key]) for key, _c, _s in known]
     # Read only with candidates to compare them to: none of them is the extractor's row.
@@ -1936,6 +2012,8 @@ def _check_window(
         state.keys.add(key)
         state.outcomes[outcome] = key
         state.kept.append((checked, section, texts))
+        if source.profile == "discussion":
+            state.people[key] = _stated_people(checked, source.located)
     # Tested with `is not None`: a set that is still empty is falsy.
     named = {
         dx.BLOCK_ID_PREFIX: state.in_block,
@@ -2089,6 +2167,173 @@ def _said(
     return inp.model_copy(update={"valid_at": said_time(quotes, loc.item_time)})
 
 
+class _Said(NamedTuple):
+    """The turn a quote was said in as the document's own words, the quote's character
+    range in them, the turn and its map: a check reads the quote's verb in the whole
+    sentence around it, so a condition or a question the quote leaves out still counts."""
+
+    text: str
+    span: tuple[int, int]
+    turn: Turn
+    turn_map: TurnMap
+
+
+def _turn_quote(quote: str, loc: Located | None) -> _Said | None:
+    """The turn `quote` was said in, and where in it; None when the quote is not found in
+    the document's text, runs past its turn into the next, or its turn names no speaker
+    or was written by no person (a bot, an app, an integration or an agent)."""
+    if not quote or loc is None or loc.turn_map is None:
+        return None
+    (q,) = locate_quotes([quote], loc.doc_text, loc.turn_map)
+    if q.char_start is None or q.char_end is None or not q.speaker:
+        return None
+    turns = loc.turn_map.overlapping(q.char_start, q.char_end)
+    if len(turns) != 1:
+        # Two speakers' words: an `I` in them names neither for certain.
+        return None
+    turn = turns[0]
+    if loc.turn_map.author_of(turn)[1]:
+        # A deploy bot's "I'll retry it Friday" commits no person.
+        return None
+    span = (q.char_start - turn.char_start, min(q.char_end, turn.char_end) - turn.char_start)
+    return _Said(loc.doc_text[turn.char_start : turn.char_end], span, turn, loc.turn_map)
+
+
+def _agreed(quoted: str, proposed: str, speaker: str) -> str | None:
+    """The name a quote gives the person it names when that is the one the model
+    proposed: the speaker's label as it is, else the quote's name less its leading words
+    the proposal does not name, so a capitalised opener ("Ultimately Dana") is never
+    stored and never decides the match. None unless one of that name and the proposal
+    names the other."""
+    words = quoted.split()
+    if quoted != speaker:
+        while len(words) > 1 and not names_person(proposed, words[0]):
+            del words[0]
+    name = " ".join(words)
+    return name if names_person(name, proposed) or names_person(proposed, name) else None
+
+
+def _deployment_zone() -> tzinfo:
+    """The time zone a quoted relative date is read in: no speaker's or source's is known,
+    so the deployment's."""
+    from server.settings import settings
+
+    name = settings.deployment_time_zone
+    # UTC needs no time zone database.
+    return UTC if name == "UTC" else ZoneInfo(name)
+
+
+def _stated_due(cand: dx.Candidate, loc: Located | None, owned: _Said) -> tuple[date | None, str]:
+    """The due date a candidate's quote states, and the turn's words for it: only where
+    the words are in a located quote said in the turn `owned`, the owner's commitment;
+    the commitment their sentence ties them to plainly commits the proposed owner
+    (`attribution.due_committer`: "Sam will review it and I'll ship it Friday" gives Sam
+    no date, and neither "If the test passes, I'll ship it Friday" nor "I'll update the
+    form. Legal needs it by Friday." gives anyone one); and the whole date wording the
+    turn holds around them (`attribution.due_wording`: "Friday after next", never its
+    "Friday") names a date (`attribution.resolve_due`), read in the deployment's time zone
+    on the day the turn was said, else the day its conversation was held (a meeting page's
+    turns keep no time), never the day the document was last edited. (None, '')
+    otherwise."""
+    said = _turn_quote(cand.due_evidence, loc) if cand.due_text else None
+    if said is None or said.turn.turn_id != owned.turn.turn_id:
+        return None, ""
+    start, end = said.span
+    found = dx.quote_range(cand.due_text, said.text[start:end])
+    if found is None:
+        return None, ""
+    at, to = attribution.due_wording(said.text, (start + found[0], start + found[1]))
+    speaker = said.turn.speaker
+    committer = attribution.due_committer(said.text, at, speaker)
+    if not committer or _agreed(committer, cand.owner, speaker) is None:
+        return None, ""
+    words = said.text[at:to]
+    when = said.turn.said_at or said.turn_map.item_time
+    due = attribution.resolve_due(words, when, _deployment_zone())
+    return (due, words) if due else (None, "")
+
+
+def _named(
+    proposed: str,
+    said: _Said | None,
+    check: Callable[[str, str, tuple[int, int]], tuple[str, ...]],
+) -> PersonRef | None:
+    """The person the model `proposed` when `check` reads them in the turn of the quote
+    `said`, at one of the quote's verbs, `I` reading as its speaker, keyed as the
+    conversation's participant the quote names (`from_turn`); None otherwise."""
+    if said is None:
+        return None
+    speaker = said.turn.speaker
+    agreed = (_agreed(who, proposed, speaker) for who in check(said.text, speaker, said.span))
+    name = next((n for n in agreed if n is not None), None)
+    return None if name is None else from_turn(said.turn_map, said.turn, name)
+
+
+def _stated_people(cand: dx.Candidate, loc: Located | None) -> People:
+    """The people a conversation's candidate states, each `stated`: a decision maker or an
+    owner only where its quote is in the document's text, said in one turn whose speaker
+    is known, and a verb of the quote attributes the decision to
+    (`attribution.explicit_makers`), or commits (`attribution.commitments`), the person the
+    model named; a due date only beside such an owner, said in the owner's turn in the
+    sentence of that owner's commitment (`_stated_due`). The model proposes; the quote
+    decides."""
+    decided = _turn_quote(cand.maker_evidence, loc) if cand.decision_maker else None
+    owned = _turn_quote(cand.owner_evidence, loc) if cand.owner else None
+    maker = _named(cand.decision_maker, decided, attribution.explicit_makers)
+    owner = _named(cand.owner, owned, attribution.commitments)
+    due, due_text = _stated_due(cand, loc, owned) if owner and owned else (None, "")
+    return People(
+        decision_maker=maker,
+        decision_maker_basis="stated" if maker else None,
+        owner=owner,
+        owner_basis="stated" if owner else None,
+        due=due,
+        due_basis="stated" if due else None,
+        due_text=due_text,
+    )
+
+
+def _assignee(item_type: str, loc: Located) -> PersonRef | None:
+    """An issue thread's owner lead: the one assignee its head names, keyed as the
+    thread's participant of that display name (`from_display_name`); None for any other
+    document."""
+    name = attribution.issue_assignee(loc.doc_text) if item_type == "issue_thread" else None
+    return from_display_name(loc.turn_map, name) if name else None
+
+
+def _people_of(source: ExtractSource, state: _Kept, key: str, record: Mapping[str, Any]) -> People:
+    """The people the decision under `key` is recorded with: those this run's quotes
+    state; a stated decision maker, or a stated owner and the due date it committed to,
+    that they leave out, kept from `record`, the extractor's stored record of a decision
+    this run restates ({} for any other), so a reply that omits one drops no one; and
+    with no stated owner, the source's assignee as an owner lead (`field`) a person
+    confirms or corrects, read from the issue as it is now."""
+    stored = read_people(record, writer_agent=EXTRACTOR_AGENT)
+    people = state.people.get(key, People())
+    if people.decision_maker is None and stored.decision_maker_basis == "stated":
+        people = replace(
+            people, decision_maker=stored.decision_maker, decision_maker_basis="stated"
+        )
+    if people.owner is None and stored.owner_basis == "stated":
+        people = replace(people, owner=stored.owner, owner_basis="stated")
+    # The owner by the same name, keyed since or not, keeps the date they committed to.
+    same_owner = bool(people.owner and stored.owner and people.owner.name == stored.owner.name)
+    if people.due is None and same_owner and stored.due_basis == "stated":
+        people = replace(people, due=stored.due, due_basis="stated", due_text=stored.due_text)
+    if people.owner is None and source.assignee is not None:
+        people = replace(people, owner=source.assignee, owner_basis="field")
+    return people
+
+
+async def _people_changed(people: People, record: dict[str, Any]) -> bool:
+    """Whether the run records other people than the extractor's stored `record` keeps:
+    never before every live server keeps them (none is stored until then), nor for a
+    decision whose outcome is recorded, which a re-record would lose."""
+    if svc.has_outcome(record) or people == read_people(record, writer_agent=EXTRACTOR_AGENT):
+        return False
+    return await decision_gates.people_ready()
+
+
 async def _reconcile(
     org: str,
     t: Target,
@@ -2121,13 +2366,17 @@ async def _reconcile(
     rec = RecordReport(
         key, "written", record_body(inp), signals, unresolved, quotes=tuple(cand.quotes())
     )
+    names = cand.named_entities()
     writer = await live_writer_record(org, namespace, key)
     if writer is None:
-        peer = await _frozen_restatement(org, namespace, key, inp)
+        peer = await _frozen_restatement(
+            org, namespace, key, inp, rolling=may_be_rolling(source.metadata)
+        )
         if peer is not None:
             rec.action = "already_recorded"
             rec.note = f"already recorded by {peer.agent} under {peer.memory_key}"
             return rec
+        people = _people_of(source, state, key, {})
     else:
         row = await get_by_key(
             Identity(
@@ -2160,10 +2409,20 @@ async def _reconcile(
         same = ours and still is True
         if same:
             inp = _restated(rec, inp, record, row)
+        # A stated person this run's reply leaves out is kept only while the run restates
+        # the decision as stored: a changed one names only the people its quotes state.
+        restated = same or (ours and still is None and _same_words(record, inp))
+        people = _people_of(source, state, key, record if restated else {})
         # Our own row is revised for its files, source, constraint or repository tag too: a
-        # document extracted before its code was indexed gains its files on a later run.
+        # document extracted before its code was indexed gains its files on a later run, and
+        # a decision mined before every server kept people, or restated in a thread that
+        # has since named its owner, gains them.
         frozen = _frozen_reason(row, record, state) if ours else ""
-        stale_row = ours and not frozen and not _same_row(row, inp)
+        stale_row = (
+            ours
+            and not frozen
+            and (not _same_row(row, inp) or await _people_changed(people, record))
+        )
         left = await _left_by_review(
             rec,
             row,
@@ -2188,31 +2447,47 @@ async def _reconcile(
         if not ours:
             return _not_ours(rec, writer, row)
         if svc.has_outcome(record):
-            # decision.record rebuilds the record from the body, so a re-record would drop
-            # the outcome.
-            rec.note = "its outcome is recorded; re-recording would lose it"
-            rec.action = "outcome_known" if same else await _flag(rec, row, dry_run, t.row_tag)
-            if same:
-                # Only its row fields are stale: the document says what it says again.
-                await _reconcile_tags(rec, row, dry_run, t.row_tag)
-            return rec
+            return await _outcome_known(rec, row, t, dry_run=dry_run, same=same)
         rec.action = "revised"
+        names = names or _kept_names(row, record, inp, cand, state.edges[key])
     if not dry_run:
-        await _record_decision(inp, key)
+        await _record_decision(inp, key, names, people)
     return rec
 
 
-async def _record_decision(inp: DecisionRecordInput, key: str) -> None:
-    """decision.record of `inp` under `key`, then its audit row. A decision whose
-    publication is pending under Postgres is committed with its record, edges and
-    supersedes, so it is audited as written."""
+def _kept_names(
+    row: MemoryRow,
+    record: dict[str, Any],
+    inp: DecisionRecordInput,
+    cand: dx.Candidate,
+    edge: LineageEdge,
+) -> list[str]:
+    """The row's names that a re-record whose read named none keeps (`svc.kept_names`):
+    each one except those the stored edge's quotes or the stored record wrote and the new
+    quotes and record no longer write. memory.set keeps a head's entities over the same
+    text, so a name is dropped here or not at all; with none left it keeps them all."""
+    before = [*(q.text for q in edge.quotes), *svc.label_fields(record)]
+    after = [*cand.naming_quotes(), *svc.label_fields(record_body(inp))]
+    return svc.kept_names(row.entities, before, after)
+
+
+async def _record_decision(
+    inp: DecisionRecordInput, key: str, entities: list[str], people: People
+) -> None:
+    """decision.record of `inp` under `key` with the `entities` its quotes name and the
+    `people` the run checked, then its audit row. A decision whose publication is pending
+    under Postgres is committed with its record, edges and supersedes, so it is audited as
+    written."""
     from server.memory.app.decision import handle_decision_record
 
     # decision.record takes no precondition: a decision.outcome that lands between the run's
     # read and this write is replaced by the new record, outcome and all. The extractor's
-    # decision answers no question, whichever transport runs the pass.
+    # decision answers no question, whichever transport runs the pass, and names only the
+    # people its quotes state: never the extractor as its maker.
     try:
-        await handle_decision_record(inp, provenance=DecisionProvenance())
+        await handle_decision_record(
+            inp, provenance=DecisionProvenance(), entities=entities, people=people
+        )
     except PublicationPending:
         log.warning("decisions extract: %s is written; its publication is pending", key)
     await _audit("decision.record", inp)
@@ -2279,6 +2554,21 @@ def _not_ours(rec: RecordReport, writer: Any, row: MemoryRow) -> RecordReport:
         f"recorded by {writer.agent} from {row.source_resource_id or 'no document'}; "
         "the extractor revises only its own rows on this document"
     )
+    return rec
+
+
+async def _outcome_known(
+    rec: RecordReport, row: MemoryRow, t: Target, *, dry_run: bool, same: bool
+) -> RecordReport:
+    """The extractor's own row on this document whose outcome is recorded: never recorded
+    again, since decision.record rebuilds the record from the body and would drop the
+    outcome. Its tags are reconciled when the document says what it says again (`same`),
+    and it is flagged otherwise."""
+    rec.note = "its outcome is recorded; re-recording would lose it"
+    rec.action = "outcome_known" if same else await _flag(rec, row, dry_run, t.row_tag)
+    if same:
+        # Only its row fields are stale.
+        await _reconcile_tags(rec, row, dry_run, t.row_tag)
     return rec
 
 
@@ -2356,11 +2646,13 @@ async def _flag_frozen(
 
 
 async def _frozen_restatement(
-    org: str, namespace: str, key: str, inp: DecisionRecordInput
+    org: str, namespace: str, key: str, inp: DecisionRecordInput, *, rolling: bool
 ) -> MemoryRow | None:
     """A frozen decision row (pinned or attested) under another key that reads as this
     decision: of the decision hits at or above the namespace's conflict threshold, the
-    most similar one with a frozen row."""
+    most similar one with a frozen row. `rolling`: the decision was mined from a document
+    that may be a rolling source's copy (`rolling.may_be_rolling`), so the search's trace
+    row and query node keep none of its words."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.conflicts import resolve_conflict_floor
     from server.memory.app.search import handle_memory_search
@@ -2379,27 +2671,30 @@ async def _frozen_restatement(
         },
         proposed=inp.stage == "proposed",
     )
+    search = MemorySearchInput(
+        org=org,
+        namespace=namespace,
+        agent="*",
+        query=statement,
+        # a row per writer and session: enough of them for top_k keys
+        top_k=per_key_fetch(top_k),
+        memory_type="decision",
+        namespace_scope="this",
+        auto_touch=False,
+        # Cosine alone, no model call: the similarity is compared to the conflict
+        # threshold, which is a cosine, and the run pays for no rerank or HyDE.
+        search_mode="semantic",
+        rerank="none",
+        hyde=False,
+        retrieval_budget="fast",
+    )
+    # The statement is the decision's text: its trace row stores the decision's class, and
+    # the statement only when the document cannot be a rolling copy.
+    search._query_class = inp.source_class or "derived"
+    search._query_storable = not rolling
     # A frozen row an instruction file carries still counts: this search decides a write.
     with without_request_repo():
-        res = await handle_memory_search(
-            MemorySearchInput(
-                org=org,
-                namespace=namespace,
-                agent="*",
-                query=statement,
-                # a row per writer and session: enough of them for top_k keys
-                top_k=per_key_fetch(top_k),
-                memory_type="decision",
-                namespace_scope="this",
-                auto_touch=False,
-                # Cosine alone, no model call: the similarity is compared to the conflict
-                # threshold, which is a cosine, and the run pays for no rerank or HyDE.
-                search_mode="semantic",
-                rerank="none",
-                hyde=False,
-                retrieval_budget="fast",
-            )
-        )
+        res = await handle_memory_search(search)
     threshold, _ = await resolve_conflict_floor(org, namespace, "decision")
     close = [h for h in res.results if h.memory_key != key and h.similarity >= threshold]
     close.sort(key=lambda h: h.similarity, reverse=True)
@@ -2553,7 +2848,8 @@ async def _set_tags(row: MemoryRow, tags: list[str]) -> str:
     "deleted" or "rewritten" when the row was deleted or rewritten since the run read it (a
     race). The write is a new version by the extractor: the row's actor and age move to
     it. By its memory_id: memory.update reads a `-` user or session as any, so a key two
-    identities hold would be ambiguous there."""
+    identities hold would be ambiguous there. In the row's own namespace: a namespace
+    restored from it holds the id and the same value, which the hash would match."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import handle_memory_update_by_id
     from server.memory.app.write import served_sha256
@@ -2568,7 +2864,8 @@ async def _set_tags(row: MemoryRow, tags: list[str]) -> str:
                 tags=tags,
                 char_limit=row.char_limit,  # None would drop the row's cap
                 if_match_sha256=served_sha256(row),
-            )
+            ),
+            in_namespace=row.namespace,
         )
     except HTTPException as e:
         # A hash mismatch carries the live hash; a busy key's refusal does not.
@@ -2582,7 +2879,8 @@ async def _audit(op_name: str, inp: Any) -> None:
     """The audit row the transport writes after a successful call of an op declaring
     `audit` with no `audit_subject` (decision.record, memory.delete_version), written here
     since an in-process call has no transport: the op's name, the writer actor
-    (`process:cli:decisions`) and the input with its text hashed. Best effort, as there."""
+    (`process:cli:decisions`) and the input as `audit.input_subject` shapes it, its text
+    as lengths. Best effort, as there."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
@@ -2750,7 +3048,8 @@ async def _put_back(report: ExtractReport, row: MemoryRow, edge: LineageEdge) ->
     version keeps the edge dropped: none (a namespace erasure or a purge took the key's
     versions and the edge's quotes), a cascade tombstone, a standing row (rewritten, which
     the next run's backfill gives an edge), or a `memory.delete_version` tombstone, which
-    may be another run's retire of the row and would then read as a person's delete. A
+    may be another run's retire of the row and would then read as a person's delete (a
+    delete's marker only: no run withdraws, so a withdrawal's tombstone is a principal's). A
     principal's own `memory.delete_version` that wins the race, a delete ClickHouse does
     not hold yet (the Postgres authority's publisher lag) and a put-back that fails
     (reported as refused) leave the edge dropped too: nothing writes it again, so that

@@ -5,6 +5,7 @@ salvaging a reply the output budget cut off.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -18,11 +19,18 @@ from server.memory.app.extract.models import (
 from server.memory.app.extract.scope_parse import parse_scope
 from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
+from server.memory.domain.graph_quality import canonical_entity_text, stored_triple
+from server.memory.domain.search_text import canonicalize_verb
+
+# not a setting: the digits of a linked index sent as text: nine name any place in a reply
+_INDEX_DIGITS = 9
 
 
 def reply_payload(text: str) -> dict[str, Any]:
     """The JSON object of a model reply: the first `{` to the last `}`, the most
-    permissive reading. Raises `ExtractionError` when there is none."""
+    permissive reading. Raises `ExtractionError` when there is none, or none `json.loads`
+    reads: besides a JSON error it refuses an integer of more digits than `int` converts
+    (a plain `ValueError`) and nesting past the interpreter's limit (`RecursionError`)."""
     candidate = strip_code_fence(text)
     start = candidate.find("{")
     end = candidate.rfind("}")
@@ -30,9 +38,38 @@ def reply_payload(text: str) -> dict[str, Any]:
         raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
     try:
         payload: dict[str, Any] = json.loads(candidate[start : end + 1])
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
         raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
     return payload
+
+
+def relation_triple(
+    rel: dict[str, Any],
+) -> tuple[tuple[str, str, str], tuple[str, str, str]] | None:
+    """One `{"s", "v", "o"}` relation of a reply as `(stored, written)`, or None where the
+    triple writer drops it, as a point write refuses it. `stored` is the triple as the
+    writer stores it (`stored_triple`), which two spellings of one triple share, so it
+    dedupes; `written` is what the writer is given: the subject and object lower-cased,
+    the verb as written with whitespace normalised, since the writer stems it once, as it
+    does a point write's, and a stem stemmed again can change (found -> find)."""
+    s = str(rel.get("s", "")).strip().lower()
+    v = " ".join(str(rel.get("v", "")).split())
+    o = str(rel.get("o", "")).strip().lower()
+    stored = stored_triple(s, v, o)
+    return (stored, (s, v, o)) if stored else None
+
+
+def _numeric_value(raw: Any) -> float | None:
+    """A derived operand's `numeric_value`; None, as for one that has none, when the
+    model wrote something that is not a finite number (`1e999`, `NaN`, an integer past a
+    float): a sum over it would be no number."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _parse_fact_list(
@@ -86,16 +123,19 @@ def _parse_fact_list(
         raw_linked = raw.get("linked_keys", [])
         # The prompt instructs the LLM to link by integer index; the caller
         # resolves "__idx:N" against existing_memories post-parse. A digit may
-        # arrive JSON-serialized as a string ("3"), so accept that too.
+        # arrive JSON-serialized as a string ("3"), so accept that too: ASCII digits,
+        # at most the nine that name any place in the list (`str.isdigit` passes
+        # digits `int` refuses and sets no length).
         linked_keys: list[str] = []
         if isinstance(raw_linked, list):
             for lk in raw_linked[:3]:
                 if isinstance(lk, bool):
                     continue
+                digits = lk.strip() if isinstance(lk, str) else ""
                 if isinstance(lk, int):
                     linked_keys.append(f"__idx:{lk}")
-                elif isinstance(lk, str) and lk.strip().isdigit():
-                    linked_keys.append(f"__idx:{int(lk.strip())}")
+                elif digits.isascii() and digits.isdigit() and len(digits) <= _INDEX_DIGITS:
+                    linked_keys.append(f"__idx:{int(digits)}")
         raw_sources = raw.get("source_message_indices", [])
         source_message_indices: list[int] = []
         if isinstance(raw_sources, list):
@@ -103,7 +143,7 @@ def _parse_fact_list(
             for idx_raw in raw_sources[:3]:
                 try:
                     idx = int(idx_raw)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 if idx < 0 or idx in seen_source_indices:
                     continue
@@ -149,26 +189,18 @@ def _parse_fact_list(
             question_topic = " ".join(raw_topic.split())[:120]
 
         raw_relations = raw.get("relations", [])
-        relations: list[tuple[str, str, str]] = []
-        relation_phrases: list[str] = []
+        # Each triple as written under the triple the writer stores, so two spellings of
+        # one triple are one relation (`acme's` and `acme`, `founded by` and `founded_by`).
+        relations: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         if isinstance(raw_relations, list):
-            from server.memory.domain.search_text import canonicalize_verb, verb_phrase
-
             for rel in raw_relations[:4]:
-                if not isinstance(rel, dict):
-                    continue
-                s = str(rel.get("s", "")).strip().lower()
-                v = canonicalize_verb(str(rel.get("v", "")))
-                o = str(rel.get("o", "")).strip().lower()
-                if not s or not v or not o:
-                    continue
-                if len(s) < 2 or len(v) < 2 or len(o) < 1:
-                    continue
-                relations.append((s, v, o))
-                relation_phrases.append(verb_phrase(str(rel.get("v", ""))) or v)
+                if isinstance(rel, dict) and (pair := relation_triple(rel)):
+                    stored, written = pair
+                    relations.setdefault(stored, written)
 
-        # Per-occurrence operands for cross-session count/sum/date-diff;
-        # canonical predicate so occurrences group.
+        # Per-occurrence operands for cross-session count/sum/date-diff. The predicate
+        # as written: the derived writer stems it once, as it does a bulk write's, and
+        # occurrences group on that stem.
         raw_derived = raw.get("derived", [])
         derived: list[dict[str, object]] = []
         if isinstance(raw_derived, list):
@@ -176,21 +208,17 @@ def _parse_fact_list(
                 if not isinstance(d, dict):
                     continue
                 obj = str(d.get("object", "")).strip()
-                pred = canonicalize_verb(str(d.get("predicate", "")))
-                if not obj or not pred:
+                pred = " ".join(str(d.get("predicate", "")).split())
+                # Dropped as the writer drops it: a predicate that stems to under two.
+                if not obj or len(canonicalize_verb(pred)) < 2:
                     continue
-                nv = d.get("numeric_value")
-                try:
-                    nv = float(nv) if nv is not None and str(nv).strip() != "" else None
-                except (TypeError, ValueError):
-                    nv = None
                 occ = str(d.get("occurred_at", "")).strip() or (temporal_anchor or "")
                 derived.append(
                     {
                         "predicate": pred,
                         "object": obj[:200],
                         "category": str(d.get("category", "")).strip().lower()[:80],
-                        "numeric_value": nv,
+                        "numeric_value": _numeric_value(d.get("numeric_value")),
                         "unit": str(d.get("unit", "")).strip().lower()[:24],
                         "occurred_at": occ,
                     }
@@ -208,8 +236,7 @@ def _parse_fact_list(
                 entity_types=entity_types,
                 linked_keys=linked_keys,
                 source_message_indices=source_message_indices,
-                relations=relations,
-                relation_phrases=relation_phrases,
+                relations=list(relations.values()),
                 derived=derived,
                 temporal_anchor=temporal_anchor,
                 temporal_confidence=temporal_confidence,
@@ -272,8 +299,6 @@ def _parse_entity_types(raw_types: object, entities: list[str]) -> dict[str, str
     namespace's accepted types."""
     if not isinstance(raw_types, dict):
         return {}
-    from server.memory.domain.graph_quality import canonical_entity_text
-
     named = {canonical_entity_text(e) for e in entities}
     out: dict[str, str] = {}
     for raw_entity, raw_type in raw_types.items():
@@ -346,7 +371,7 @@ def _salvage_fact_objects(text: str) -> list[dict[str, object]] | None:
             break
         try:
             obj, end = decoder.raw_decode(candidate, i)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # as `reply_payload` reads a reply
             break
         if isinstance(obj, dict):
             objs.append(obj)

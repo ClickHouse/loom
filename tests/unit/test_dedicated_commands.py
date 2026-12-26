@@ -48,7 +48,8 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("server", ("knowledge", "vector-search", "set"), "--class"),
     ("server", ("knowledge", "vector-search", "report"), None),
     ("server", ("doctor",), "--check"),
-    ("server", ("bot", "create"), "--require-audience"),
+    # `loom bot create` writes the bot through the stores (`run_connected`) and calls no op
+    # or route, so it has no row: `bots.create` is the admin route's.
     ("sdk", ("sources", "catalog"), None),
     ("sdk", ("sources", "held"), None),
     ("sdk", ("sources", "rules", "add"), "--author"),
@@ -60,6 +61,7 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("live", "source", "list"), None),
     ("sdk", ("live", "source", "rotate"), None),
     ("sdk", ("live", "source", "remove"), None),
+    ("sdk", ("live", "catalogue", "confirm"), None),
     ("sdk", ("live", "query"), None),
     ("sdk", ("compliance", "export"), None),
     ("sdk", ("compliance", "declassify"), None),
@@ -247,8 +249,8 @@ def test_refusal_exit_is_1_outside_docs(row: dict[str, Any]) -> None:
 
 
 def test_a_server_command_runs_against_its_fake(monkeypatch, tmp_path: Path) -> None:
-    """The server package's leg of `run`, on a command no row names yet: an answer exits
-    0, a refusal and a server out of reach exit 1."""
+    """The server package's leg of `run`: an answer exits 0 with the body the command
+    sent, a refusal and a server out of reach exit 1."""
     row = {
         "cli": "server",
         "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "team"],

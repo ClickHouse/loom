@@ -133,7 +133,9 @@ def verify_digit_sum(answer: str, question: str) -> Computed:
     if not m:
         return Computed(answer)
     which, count_word = m.group(1).lower(), m.group(2).lower()
-    count = _WORD_NUM.get(count_word) or (int(count_word) if count_word.isdigit() else 0)
+    # `\w` and `str.isdigit` pass digits `int` refuses.
+    numeral = count_word.isascii() and count_word.isdigit()
+    count = _WORD_NUM.get(count_word) or (int(count_word) if numeral else 0)
     if not count:
         return Computed(answer)
     numbers = []

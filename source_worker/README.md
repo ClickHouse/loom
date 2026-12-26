@@ -38,14 +38,16 @@ socket. Put a TLS proxy in front of that socket and limit it to the authorized
 Loom service. Disable proxy access, header, body and trace logging and response
 caching. Forward only `POST /v1/live`, `POST /v1/check-access`,
 `POST /v1/list`, `POST /v1/capabilities` and `POST /v1/watch`, with enrollment on
-`POST /v1/enroll`, and for a worker whose
+`POST /v1/enroll`, with [live operations](#live-operations) on `POST /v1/live-op`,
+and for a worker whose
 profile has an [authorization block](#a-persons-own-authorization)
 `POST /v1/authorize/start`, `POST /v1/authorize/finish` and
-`POST /v1/authorize/revoke`; the bundled `proxy.conf` forwards all nine, and a
+`POST /v1/authorize/revoke`; the bundled `proxy.conf` forwards all ten, and a
 worker that does not serve one answers `404` itself. No read, listing, capabilities or
 authorization route accepts a query string or request body; the enrollment route accepts no query string and
-only the body `{}` as `application/json`, and the [watch](#watching) route no query
-string and a JSON array of ids as `application/json`. The worker verifies an issuer-pinned,
+only the body `{}` as `application/json`, the [watch](#watching) route no query
+string and a JSON array of ids as `application/json`, and the live operation route no
+query string and a JSON object of parameters as `application/json`. The worker verifies an issuer-pinned,
 short-lived Ed25519 grant in the authorization header, scoped to the worker, operation,
 requester, connection and tenant, and to the selected resource for a read or to
 the query and cursor for a [listing](#listing-and-search). Do not forward this
@@ -56,6 +58,8 @@ Mount these files and directories in the worker:
 - `/etc/loom-source-worker/config.json`: identity, issuer, profiles and limits.
 - `/etc/loom-source-worker/grant-verifier.pem`: public key used to verify
   grants.
+- `/etc/loom-source-worker/live/`: the [live profiles](#live-operations), one
+  `*.json` file each, read only when `live_ops` is `true`.
 - `/etc/loom-source-worker/vault-ca.pem`: credential service CA roots, read
   only when `vault.custom_ca` is `true`; otherwise the bundled public CA set
   applies.
@@ -91,7 +95,8 @@ name), around each MCP operation and after a read that did not time out, so size
 the backend's rate limits by upstream requests per read rather than by reads.
 
 The required configuration fields are `transport` (`tls_proxy_unix`),
-`worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names
+`worker_id`, `issuer`, `vault`, `read_limits` and `profiles`, which may be empty only
+when `live_ops` is `true`. A profile names
 the permitted organizations, optional HTTPS citation origins and the approved
 client configuration. Write `vault.origin` and each `link_origins` entry exactly
 as `https://host[:port]`: a lowercase host, no default `:443`, and no trailing
@@ -775,6 +780,171 @@ lost at a restart, which costs a late hint and nothing else.
   the `Authorization`, `Content-Type` and `Content-Length` headers alone. A proxy
   or a worker build without the route answers `404`.
 
+## Live operations
+
+With `live_ops: true` in `config.json`, the worker serves `POST /v1/live-op` and runs
+the operations of the live profiles under `/etc/loom-source-worker/live/`. Each
+operation is one HTTP request to the profile's origin, or one tool call of the MCP
+server at its `mcp_path`, whose rows Loom shows to a live registration and keeps
+nowhere. Startup refuses a directory that is missing or holds no profile, more than 64
+profiles, two files of one profile and a file it does not admit. A live profile names
+no secret:
+
+```json
+{
+  "organizations": ["tenant"],
+  "origin": "https://status.example.com",
+  "transport": "http",
+  "service_records": { "tenant": "5f0c1c8e-6d8e-4a4e-9a51-3c1d2f7b8a90" },
+  "live_ops": [
+    {
+      "name": "service_status",
+      "description": "The state of one service and its open incidents.",
+      "kind": "get",
+      "call": {
+        "path": ["v1", "services", { "$param": "id" }],
+        "query": { "verbose": { "$param": "verbose" } }
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "maxLength": 64 },
+          "verbose": { "type": "boolean" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "golden": { "id": "api", "verbose": false },
+      "columns": [
+        { "name": "state", "path": "$.state" },
+        { "name": "updated_at", "path": "$.updated_at", "type": "datetime" },
+        { "name": "incidents", "path": "$.incidents", "type": "integer" }
+      ],
+      "deadline_s": 5
+    }
+  ]
+}
+```
+
+- `organizations`: 1 to 256 exact organization names, never `*`.
+- `origin`: `https://host[:port]`, the one origin every request goes to, at a public
+  address, through no proxy and following no redirect.
+- `transport`: `http`, or `mcp` with `mcp_path`, the server's path at the origin.
+- `bearer_audience`: the audience of the `bearer` service records the profile's
+  `service` operations send; omit it for `anonymous` ones.
+- `account_profile`: the digest of a profile in `config.json` whose endpoint is at
+  the same origin; `connected` and `obo` operations read with the person's own
+  account on it, which the grant names.
+- `service_records`: for each organization, the connection id of the record its
+  `service` operations send.
+- `live_ops`: 1 to 32 operations, each written as a read mapping writes a live
+  operation, with these keys besides: `kind` (`query`, the default, `get`, which
+  takes a required string `id` and answers one row, `status` or `search`, which takes a
+  required string `query` and maps `item`), `credential_mode` (`service`, the default,
+  `connected`, `obo` or `none`), `columns` (up to 64 of `name`, a JSON `path` to one
+  value and `type`: `string`, the default, `integer`, `number`, `boolean`,
+  `datetime` or `json`), `item` (the columns that hold a row's `id`, `title`, `url`,
+  `status`, `updated_at` and `placement`), `max_rows` (1 to 1,000, default 100) and
+  `max_result_bytes` (1,024 to 4,000,000, default 1,048,576, and at most
+  `read_limits.content_bytes`). A `POST` needs `read_post`.
+
+A service record is an operator's record owned by `service`, bound to the live
+profile's digest, with its generation equal to the secret's version:
+
+```json
+{
+  "binding": {
+    "worker_id": "83d061b4-2542-4db7-adc0-4b81b3280c08",
+    "org": "tenant",
+    "owner": "service",
+    "connection_id": "5f0c1c8e-6d8e-4a4e-9a51-3c1d2f7b8a90",
+    "generation": 1,
+    "profile_digest": "<the live profile's digest>"
+  },
+  "state": "active",
+  "auth": "anonymous"
+}
+```
+
+A profile's digest is the SHA-256 of its canonical JSON without `service_records`.
+Compute it offline with the installed worker version and the intended files, and put
+it in the routes file for each organization, as a profile entry with
+`"modes": ["live"]` and `"live_ops": true`:
+
+```sh
+python - <<'PYTHON'
+from pathlib import Path
+from loom_source_worker.main import live_profile_digests
+
+print(live_profile_digests(Path("config.json").read_bytes(), Path("/etc/loom-source-worker/live")))
+PYTHON
+```
+
+Loom approves each operation by the SHA-256 of its object as the profile writes it,
+in canonical JSON with no default filled in, so an edited operation answers
+`refused: mapping_changed` until Loom approves it again. When an organization stops
+using a profile, delete its `service_records` entry and revoke its record at the
+credential backend: neither changes the digest the other organizations approved.
+
+**The grant.** It is signed by the issuer key of a read grant, for the same audience
+and at most 30 seconds. Its `grant` holds `version` (1), `request_id`, `operation`
+(`live_op`), `binding` (`worker_id`, `org`, `namespace`, `registration_id`,
+`profile_digest` of the live profile, and `requester`), `op`, `op_sha256`,
+`credential_mode`, `account` (the account binding of a
+[listing](#listing-and-search) grant for a `connected` or `obo` operation, else
+`null`), `actor` (for `obo` alone, else `null`) and `body_sha256`.
+
+**The body.** `{"params": {...}}` as `application/json`, 1 to 524,288 bytes, each key
+written once, read within 5 seconds; `body_sha256` is the SHA-256 of its bytes as sent.
+A body with another digest or of another shape answers `400 invalid` and reads nothing.
+
+**The answer.**
+
+```json
+{
+  "status": "ok",
+  "request_id": "0b9f6a0e-2a3f-4c50-9b0e-6d1f5f0e9a11",
+  "reason": null,
+  "parameter": null,
+  "retry_after_s": null,
+  "columns": [
+    { "name": "state", "type": "string" },
+    { "name": "updated_at", "type": "datetime" },
+    { "name": "incidents", "type": "integer" }
+  ],
+  "rows": [["degraded", "2026-03-01T10:00:00Z", 2]],
+  "truncated": false,
+  "rate": { "x-ratelimit-remaining": "41" }
+}
+```
+
+- `ok`: the rows, `truncated` when some past `max_rows` or `max_result_bytes` were
+  left out. A cell is null where the element holds no value of the column's type. A
+  `json` cell holds its value's compact JSON text, whatever its type, and a `string`
+  cell an object or a list as its compact JSON text; such text past 4,096 characters
+  leaves the cell null and the reply `truncated`. With no `columns`, the one `json`
+  column `value` holds each element's compact JSON text.
+- `cut_off` with `bytes`: the upstream's answer passed `max_result_bytes`, or a tool
+  call's answers, its tool listing included, passed its read slot's share of the
+  16 MiB wire budget (16 MiB divided by `concurrent`).
+- `refused` with `mapping_changed`: the operation is not the one Loom approved, or the
+  server does not advertise its tool once, read-only and as pinned; nothing is called.
+- `refused` with `param_invalid`: a parameter the schema refuses, or a path parameter
+  that is empty or holds a `.` or `..` segment once decoded, named in `parameter`; or
+  a request whose path and query pass 2,048 characters once percent-encoded, with
+  `parameter` null. Nothing is sent. Each path parameter is one percent-encoded
+  segment.
+- `rate_limited`: the upstream asked for a wait, in `retry_after_s` when it named one.
+- `unavailable` with `upstream_error`: the upstream failed or redirected.
+
+`rate` holds the upstream answer's rate-limit headers by the budget's allow-list; a
+tool call's answer carries none. The worker keeps, indexes and logs none of the
+parameters, rows or credential.
+
+- Proxy: the bundled `proxy.conf` has an exact location for the route, as for the
+  watch route: a content length is required and a body of at most 524,288 bytes
+  passes.
+
 ## Enrollment
 
 Enrollment lets Loom link an account to a record the operator wrote, without the
@@ -1102,6 +1272,16 @@ session is left under `watch_sessions` or the session holds 8 other sources,
 for a query string, a body that fails its checks, another content type, a
 content or transfer encoding, or a body not sent within 5 seconds.
 
+The [live operation](#live-operations) handler answers each upstream outcome in a
+`200` body, and its own refusals with the read handler's codes: `403 denied` for a
+grant, profile, organization, operation, mode or record it does not serve, and with
+the `upstream_access` reason for the upstream's 403 to a request or a tool call;
+`409 reconnect` for an upstream 401 or a record to authorize again, `429 overloaded`
+when no read slot is free, `504 timeout`, `503 unavailable`, and `400 invalid` for a
+query string, a body that fails its checks, another content type, a content or
+transfer encoding, or a body not sent within 5 seconds. Without `live_ops` the route
+answers `404`.
+
 The enrollment handler answers the same statuses for a refused grant
 or record, `429 overloaded` when its slots are full, and `400 invalid` for a
 query string, a body other than `{}`, another content type, a content or
@@ -1122,12 +1302,12 @@ limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
 that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
-nine routes, query strings included, `413` for a body over one byte on a read,
+ten routes, query strings included, `413` for a body over one byte on a read,
 listing, capabilities or authorization route, over two on the enrollment route or
-over 524,288 on the watch route,
+over 524,288 on the watch or live operation route,
 `400` for a one-byte body on a read, listing, capabilities or authorization route,
-an enrollment request whose declared length is not two bytes, a watch request
-that declares no length or a length of 0, chunked transfer encoding, a duplicate `Authorization` header, an oversized header or a missing,
+an enrollment request whose declared length is not two bytes, a watch or live
+operation request that declares no length or a length of 0, chunked transfer encoding, a duplicate `Authorization` header, an oversized header or a missing,
 untrusted or expired client certificate (some TLS stacks see a handshake alert
 for the last two instead), `414` for a request line over the header buffer, and
 `502` while the worker is stopped or restarting.
@@ -1166,9 +1346,9 @@ qualify production credential infrastructure or a particular external service.
 sources an administrator assigned to one service account
 (`knowledge.source.worker_assign`) into shared namespaces: it claims a source,
 reads it with the reader its profile names, uploads what changed and commits,
-one turn at a time. It opens no listener, holds no sealed credential, writes no
-file and keeps no state: a turn that stops anywhere is resumed by the next
-claim from the checkpoint Loom holds. The
+up to `turn_concurrency` turns at once. It opens no listener, holds no sealed
+credential, writes no file and keeps no state: a turn that stops anywhere is
+resumed by the next claim from the checkpoint Loom holds. The
 [guide](../docs/guides/document-worker-as-a-service.md) has the deployment from
 profile to status.
 
@@ -1181,19 +1361,56 @@ from the upstream ends the turn and rides its last commit, so every caller of
 the budget waits as the upstream asked
 ([upstream budgets](../docs/architecture/upstream-budgets.md#remote-holders)).
 
+A turn sends its uploads in batches (`knowledge.source.worker.put_batch`) when
+the claim answer lists `put_batch`: up to `batch_entries` documents or 16 MiB a
+batch, each sent before the commit that moves the checkpoint past its documents,
+so no checkpoint passes an upload that was not answered, and the next turn
+stores none of them twice. A batch is also sent with the turn's first upload to
+a document Loom holds no copy of, and with its first past the room the claim
+names for new copies, so a namespace over its budget at the claim and a source
+at its cap, or one that reaches it in the turn, stop those fetches after one; an
+embedding refusal that starts partway through a turn can still cost up to a
+batch of fetches more. A batch is sent too when the turn's uploads, the queued
+ones included, reach `documents_per_turn`, so a mirrored list read again counts
+against none of them, as by put. A turn that sends batches stops listing and
+fetching 180 seconds before a turn of puts would, or halfway through its reading
+time in a turn too short for that, so the batch its deadline cuts lands before
+the 30 seconds kept for the last commit when it is answered at its first try;
+the absence check after a completed listing gets that time back, and a turn that
+binds a revision of the spec, which lists nothing, keeps it. A reader failure
+that ends the turn sends the batch before the last commit, except when the
+reader must be connected again or the upstream revoked its access, whose last
+commit retires every copy. What a batch held when a turn ended without sending
+it, as at a lost claim, is read again by the next turn from the
+checkpoint. A batch carries an `Idempotency-Key` made from the claim and the
+batch's number, and is given 180 seconds to answer. A batch whose answer was
+lost goes out again once under the same key, and while Loom still runs the first
+copy it is asked again at doubling waits for 180 seconds in all. A batch Loom
+refuses whole for its size or its input is halved until the document at fault
+goes alone, which is then counted as too large or failed. An entry answered
+`failed` for its own document is counted and the rest go in the next batch; one
+answered `failed` with a wait goes again after that wait, and a second wait in
+the same flush, or one that would end after the turn stops reading, ends the
+turn as a rate limit does. Against a server that answers the op 404, or a claim
+that does not list the word, the turn sends one `knowledge.source.worker.put` a
+document, none after the turn's deadline.
+
 The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
 stops the process.
 
-| Key                  | Value                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------ |
-| `loom_origin`        | Where Loom is served, written exactly as `https://host[:port]`. Another scheme is refused. |
-| `loom_ca_file`       | Optional. PEM roots that verify Loom, for a deployment with its own CA.                    |
-| `loom_token_file`    | The file that holds the service account's token.                                           |
-| `org`                | The org whose sources the worker claims.                                                   |
-| `profiles_dir`       | The directory of the approved profiles, one a `*.json` file.                               |
-| `poll_seconds`       | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
-| `documents_per_turn` | The uploads one turn sends at most, 1 to 1000. Default 40.                                 |
+| Key                    | Value                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------ |
+| `loom_origin`          | Where Loom is served, written exactly as `https://host[:port]`. Another scheme is refused. |
+| `loom_ca_file`         | Optional. PEM roots that verify Loom, for a deployment with its own CA.                    |
+| `loom_token_file`      | The file that holds the service account's token.                                           |
+| `org`                  | The org whose sources the worker claims.                                                   |
+| `profiles_dir`         | The directory of the approved profiles, one a `*.json` file.                               |
+| `poll_seconds`         | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
+| `documents_per_turn`   | The uploads one turn sends at most, 1 to 10000. Default 500.                               |
+| `batch_entries`        | The uploads one batch carries at most, 1 to 500. Default 500.                              |
+| `turn_concurrency`     | The turns the process runs at once, each claiming its own source, 1 to 16. Default 1.      |
+| `call_timeout_seconds` | How long one upstream call of a mapped reader lasts at most, 1 to 120 seconds. Default 30. |
 
 Every path is absolute. The token file is a regular file owned by root or the
 worker's user with mode `0400` or `0440`. The worker reads it before each
@@ -1217,7 +1434,7 @@ request; an administrator passes that digest as `--profile-digest` when
 assigning a source. A profile with a field profile (`fields`) adds how many
 paths it keeps and redacts: `<digest>  wiki.json  fields keep=3 redact=1`. The
 worker claims only a source whose digest it holds. What a reader reaches comes
-from its profile alone: a claim names no address, root or credential. Two keys
+from its profile alone: a claim names no address, root or credential. Three keys
 are the same for every reader:
 
 - `origin`: the upstream's `https://host[:port]`, or `http://address[:port]` where
@@ -1225,6 +1442,19 @@ are the same for every reader:
 - `credential_file`: an absolute path to a file that holds a bearer credential,
   under the rules of the token file. It needs an `https` `origin`. The worker reads
   it before each request and sends it only to `origin`, following no redirect.
+- `credential`: in place of `credential_file`, the OAuth client credentials the
+  worker mints its bearer token with, a block that names the token endpoint, the
+  client id and the absolute path of its secret or private key, never a secret
+  itself. It needs an `https` `origin`
+  ([client credentials](../docs/guides/document-worker-as-a-service.md#client-credentials)).
+
+A `table` profile that reads a manifest of bucket objects (`body_format: object`) names
+a second file in its `objects` block: the bucket's credential, a JSON object with
+`access_key_id`, `secret_access_key` and an optional `session_token`, under the rules of
+the token file. The worker reads it at each turn and again when the bucket refuses the
+credential it read, signs each `GET` to the profile's endpoint with it and sends it
+nowhere else; Loom never receives it
+([a manifest of bucket objects](../docs/guides/document-worker-as-a-service.md#a-manifest-of-bucket-objects)).
 
 A `profiles_dir` that cannot be listed, a file that is not a profile, more than
 64 profiles or 16 reader names, and a profile its reader does not admit stop the
@@ -1242,6 +1472,11 @@ cannot qualify. `--offline --mapping FILE` qualifies a read mapping's block the
 same way, and exits 0 with the digest of a mapping that loads and holds no block.
 A turn runs the same harness when the server asks it to
 ([qualify a profile](../docs/guides/document-worker-as-a-service.md#qualify-a-profile)).
+`--mcp-conformance DIR --url URL [--credential-file FILE]` runs the read-only
+scenarios of the MCP conformance suite installed in DIR, which needs node 22, against
+an MCP server, through a loopback relay that holds its token; it exits 0 when the
+check passed, 1 when it failed and 2 for a usage error or a suite that could not run
+([the same guide](../docs/guides/document-worker-as-a-service.md#qualify-a-profile)).
 
 `loom-source-sync spec-check [MAPPING] [--profile FILE]` checks a read mapping, a
 profile or both offline, before anything is recorded: the format, the complexity
@@ -1258,15 +1493,39 @@ is found, 1 with a finding and 2 for a usage error or a file it cannot read.
 `qualify` runs the same checks first and exits 2 on a finding
 ([draft and check a spec](../docs/guides/document-worker-as-a-service.md#draft-and-check-a-spec)).
 
+`loom-source-sync table-check --profile FILE [--item ID]` proves that a table
+profile's table and database user meet the table contract before the profile is
+approved: it connects with the profile's user and password file and prints one
+`PASS`, `FAIL` or `INFO` line a check (the profile, the connection, `readonly = 2`,
+the grants, the mapped columns' types and the columns `fields` keep, the access
+columns, the clock, unique ids, a snapshot table's count and a per-document table's
+access freshness). For a profile of objects it checks the object columns' types
+beside the mapped columns', then the bucket hosts and the credential file, and reads
+the objects of the newest current rows (`--rows N`, 20 by default) or of the rows
+`--row ID` names, each whole and checked against its row, up to `--max-bytes` (1 GiB
+by default), with an indented line under that check's line for each row that failed.
+A failed profile, connection, `readonly` or grant check runs no further one. It reads
+no settings file and calls no Loom op, and no line holds a row's value but a failed
+row's id, or a credential. It exits 0 when no check fails, 1
+when one does, and 2 when the profile file cannot be read or `--item` is not one of
+the profile's items
+([check the table](../docs/guides/document-worker-as-a-service.md#check-the-table)).
+
 **The loop.** After a turn that ended, the next claim follows at once. When
 nothing is due, or a rate limit of Loom ended the turn, the worker waits what
 that answer asked, `poll_seconds` at most and up to a tenth longer, so workers
 started together spread out. A server that does not serve the turn ops is asked
 again every `poll_seconds` and logged about once a day. A claim that fails is
 sent again after `poll_seconds` at most and logged as
-`source claim failed: code=<CODE>`, once a day for each code. With no profile
-the worker sends no claim. A document whose upload is over the request cap of
-Loom, or of a proxy in front of it, is counted `too_large` and the turn goes on.
+`source claim failed: code=<CODE>`, once a day for each code. A turn that an
+error from Loom ended is logged as
+`source turn failed: source='<namespace>/<name>' code=<CODE>`, and one whose
+last commit failed as
+`source turn not committed: source='<namespace>/<name>' code=<CODE>`; a turn
+that reads users and groups logs `identity turn failed` and
+`identity turn not committed` the same way. With no profile the worker sends no
+claim. A document whose upload is over the request cap of Loom, or of a proxy in
+front of it, is counted `too_large` and the turn goes on.
 
 **Stopping.** `SIGTERM` stops the process. A request to Loom in flight is
 awaited to its answer and none is sent after it; a wait a rate limit asked for
@@ -1275,11 +1534,19 @@ request to Loom, within the turn's lease. The turn's lease ends by its age and
 the next claim resumes from the committed checkpoint.
 
 The worker logs one line a turn, with the source's namespace and name, the
-outcome and the counts, and never a claim, a title or a document's text. It
-exposes no health endpoint: a source's status is read in Loom.
+outcome and the counts, beside the lines above for a claim or a turn that
+failed, and never a claim, a title or a document's text. It exposes no health
+endpoint: a source's status is read in Loom.
 
-One process runs one turn at a time. For more throughput run more processes
-under more service accounts.
+A process runs `turn_concurrency` lanes, one turn at a time each, and each lane
+claims a source of its own: the turn lease a claim takes holds a source to one
+turn. Each lane waits with its own jitter, and the turns share the namespace's
+rate limits and each upstream's budget. The turns of one mapped profile also
+share its mapping's `pacing`: its rate and its `concurrency` hold across them.
+Each turn holds its own uploads waiting for a batch, up to 16 MiB, and the
+answer its reader is reading, so the memory a process needs grows with its
+lanes. For more throughput beyond that run more processes under more service
+accounts.
 
 In `compose.yaml` the `source-sync` profile starts the sync worker alone. Place
 `config.json`, and the CA roots when `loom_ca_file` names them, under

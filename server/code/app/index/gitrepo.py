@@ -16,17 +16,21 @@ import fnmatch
 import logging
 import os
 import re
+import shlex
 import signal
+import stat
 import struct
 import tempfile
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.code.domain.index.git_history import git_lines, unix_time
+from server.code.domain.index.remote import is_path_repo
 from server.core.errors import EgressRefused
 from server.settings import settings
 
@@ -56,6 +60,22 @@ class PathsTooLong(ArgumentsTooLong):
 class GitTimedOut(GitError):
     """A git call that ran past its time limit; whether that is a limit or a failed read
     is the caller's to say."""
+
+
+# Why no job reads an entry added by path: none mounts a listed directory over its path.
+# A fixed sentence that holds no path (`local_paths.path_entry_skip` answers it too).
+PATH_NOT_MOUNTED = (
+    "repository added by path, no clone or fetch: no repository job reads its path under "
+    "a directory LOOM_CODE_LOCAL_ROOTS lists"
+)
+
+
+class PathNotMounted(GitError):
+    """A job of an entry added by path that does not start, since it would mount the
+    path itself (`remote_access`)."""
+
+    def __init__(self) -> None:
+        super().__init__(PATH_NOT_MOUNTED)
 
 
 class GrepTimedOut(GitTimedOut):
@@ -127,6 +147,30 @@ def job_remote(remote: str) -> str:
     return remote
 
 
+def local_path(remote: str) -> str:
+    """The path the local remote `remote` names: `job_remote` without `file://`. The
+    one spelling for what a job mounts (`remote_access`), what the rule after an add
+    asks about (`local_paths.path_entry_skip`), what a stored text is cleared of
+    (`failed_read`) and what tells two checkouts of one name apart
+    (`repo_admin._require_name_of_one_checkout`), so each decides about one path."""
+    return job_remote(remote).removeprefix("file://")
+
+
+# A mirror or checkout can have its own config. Only the sandbox supplies an
+# SSH command of its own, through GIT_SSH_COMMAND, which takes precedence.
+_REPOSITORY_CONFIG = (
+    ("safe.directory", "*"),  # a mount inside a job can have a foreign owner
+    ("core.hooksPath", os.devnull),
+    ("core.fsmonitor", "false"),
+    ("core.alternateRefsCommand", "true"),  # advertise no alternate tips
+    ("core.sshCommand", "ssh"),
+    ("log.showSignature", "false"),
+    ("gpg.program", "false"),
+    ("gpg.ssh.program", "false"),
+    ("gpg.x509.program", "false"),
+)
+
+
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
     """The environment every repository-job git runs with. It inherits nothing
     from the server but PATH, HOME, LANG and TMPDIR; git's messages are English
@@ -134,7 +178,8 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     is read; only the https and ssh transports are allowed (plus local paths when
     `remote` itself is one), so `ext::`, `file://` and the rest are refused for
     submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a missing credential a
-    failure, not a hang.
+    failure, not a hang. With a local path as `remote`, GIT_NO_LAZY_FETCH=1 asks git
+    to fetch no object the repository there lacks.
 
     `token` rides an `http.<url>.extraheader` keyed to the remote's owner
     (`https://host/owner/`; the whole host for a remote with no owner path), so
@@ -148,14 +193,16 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
-    # The system config this replaces is where the image trusted mounted repos
-    # owned by another uid; inside the sandbox every file has a foreign owner.
-    add_git_config(env, "safe.directory", "*")
+    for key, value in _REPOSITORY_CONFIG:
+        add_git_config(env, key, value)
     add_git_config(env, "protocol.allow", "never")
     add_git_config(env, "protocol.https.allow", "always")
     add_git_config(env, "protocol.ssh.allow", "always")
     if is_local_remote(remote):
         add_git_config(env, "protocol.file.allow", "always")
+        # The repository at the path has a config of its own, which can name a remote
+        # to fetch its missing objects from: a read of a path asks git to fetch none.
+        env["GIT_NO_LAZY_FETCH"] = "1"
     if settings.code_git_ca_file:
         # The system config this replaces is where a host trusts a private authority;
         # the proxy's bundle, appended later, wins (git keeps a key's last value).
@@ -191,13 +238,182 @@ class RemoteAccess(TypedDict, total=False):
     network_git: NetworkGit
 
 
-def remote_access(remote: str, proxy_identity: str = "") -> RemoteAccess:
-    """`sandbox.run_job` arguments for a git job talking to `remote`: a local mirror is
-    mounted read-only, any other remote is reached through the egress proxy, or, with
-    LOOM_CODE_GIT_PROXY_URL, through that proxy as `proxy_identity` (the entry's
-    `git_proxy_identity`; '' is the deployment's default)."""
+def is_path_entry(cfg: Any) -> bool:
+    """Whether `cfg` is an entry added by path: a registry entry with a local remote
+    whose name is one `path_repo_name` gives. The name tells it from the other registry
+    entries with a local remote, which no caller named a path for: a branch added to an
+    operator entry over a path keeps that entry's name. A branch of an entry added by
+    path copies its name and its remote, so it is one too. Every git job asks, most of
+    them for a network remote, of which nothing else is read."""
+    return is_local_remote(cfg.git_remote) and cfg.source == "registry" and is_path_repo(cfg.repo)
+
+
+def shown_remote(cfg: Any) -> str:
+    """The remote of the entry `cfg` as a text names it that is stored for, or returned
+    to, whoever reads its namespace (the state `code.index_status` and `code.repos`
+    show, a tier's health record, a pass's errors): the remote, unless the entry was
+    added by path. That entry's remote is a path on the one user's machine, and once
+    sign-in is on its namespace is read by whoever an admin admits: its name stands
+    for it. The registry row alone holds the path."""
+    return str(cfg.repo if is_path_entry(cfg) else cfg.git_remote)
+
+
+def failed_read(cfg: Any, error: object) -> tuple[str, str]:
+    """(the remote, the error) of a failed clone or fetch of the entry `cfg`, as such a
+    text names them (`shown_remote`): the remote and the error's text, as with no
+    directory listed, unless the entry was added by path. Of a git failure of that
+    entry the text keeps the exit and none of git's words, which name the path and can
+    quote a line of a file there: they go to the server log."""
+    text = str(error)
+    if not is_path_entry(cfg):
+        return cfg.git_remote, text
+    if isinstance(error, GitError) and error.returncode is not None:
+        logger.warning("git read of the entry %s failed: %s", cfg.repo, text)
+        text = f"git exited {error.returncode} (the server log has its words)"
+    return cfg.repo, text.replace(local_path(cfg.git_remote), cfg.repo)
+
+
+def listed_root(path: str) -> str:
+    """The directory LOOM_CODE_LOCAL_ROOTS lists that `path` is or sits under, '' for
+    none: no listed directory is under another (`Settings.code_local_root_dirs`), so at
+    most one holds a path. A comparison of text, after `..` and repeated `/` are
+    folded: nothing is read from the disk, so a caller on the event loop may ask. A
+    link in `path` is not followed: `local_paths.admit` takes a path only where none of
+    its parts below the directory is a link. What a job mounts for the path is this
+    directory where a job mounts it at all (`mounted_root`)."""
+    path = os.path.normpath(path)
+    for root in settings.code_local_root_dirs():
+        if path == root or path.startswith(root.rstrip("/") + "/"):
+            return root
+    return ""
+
+
+# Whether this platform opens and stats a name inside a directory without following a
+# link, which is what the walk does (`descend`). Windows does not: no walk runs there
+# and no job mounts a listed directory (`mount_fault`).
+_WALKS = (
+    {os.open, os.stat} <= os.supports_dir_fd
+    and os.stat in os.supports_follow_symlinks
+    and hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+)
+# How a directory of a walk is opened: by its name alone where the platform can (the
+# server then needs no permission to list it, only to search the one that holds it).
+_DIRECTORY = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY) if _WALKS else 0
+
+
+def descend(root: str, parts: Sequence[str]) -> int:
+    """A descriptor of the directory that `parts` lead to below the directory `root`,
+    for the caller to close. Each part is opened inside the one before it and is never
+    followed as a link, so whatever a part is, or becomes while the walk runs, nothing
+    outside `root` is looked at. OSError where a part is no directory: ELOOP for a link
+    on every platform, ENOENT for a part that is not there or that follows a file,
+    ENOTDIR for a last part of any other kind. ENOTSUP, with nothing opened, on a
+    platform that cannot walk so (`_WALKS`)."""
+    if not _WALKS:
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+    fd = os.open(root, _DIRECTORY)
+    for count, part in enumerate(parts, 1):
+        try:
+            below = os.open(part, _DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError as e:
+            if e.errno not in (errno.ELOOP, errno.ENOTDIR):
+                raise
+            # A link answers ENOTDIR on Linux and ELOOP on macOS: its mode tells it
+            # from a file.
+            link = stat.S_ISLNK(os.stat(part, dir_fd=fd, follow_symlinks=False).st_mode)
+            last = count == len(parts)
+            kind = errno.ELOOP if link else errno.ENOTDIR if last else errno.ENOENT
+            raise OSError(kind, os.strerror(kind)) from None
+        finally:
+            os.close(fd)
+        fd = below
+    return fd
+
+
+def _linked(root: str, places: Sequence[str]) -> str:
+    """The first of `places`, each a path under the directory `root` as text, that is a
+    link or passes through one below `root`, '' for none. The walk follows no link
+    (`descend`), so the answer does not depend on where one leads; a part that is not
+    there, or that the server may not look at, is no link."""
+    for place in places:
+        try:
+            os.close(descend(root, [part for part in place[len(root) :].split("/") if part]))
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return place
+    return ""
+
+
+def mount_fault(path: str, root: str) -> tuple[str, str]:
+    """(why, where) no job mounts the listed directory `root` to read `path` under it,
+    ('', '') when one does. With the directory: `missing` where it is not there or is
+    no directory, `unreadable` where the server cannot look at it or resolve it (a link
+    of it leads back to itself, a directory above it is not searchable) and on a
+    platform where no walk runs (`_WALKS`), `home` or `system` as
+    `sandbox.mount_refusal` answers, `data` where it is inside Loom's data. `link` with
+    a place a job hides under the directory (`sandbox.hidden_places`) that is a link or
+    passes through one: the job hides such a place where the link leads, which no
+    answer here may depend on, so it is asked before Loom's own directories are
+    resolved. `hidden` with the place that `path` is in.
+
+    The directory, the server's home and Loom's own directories are resolved and looked
+    at; under the directory the hidden places are walked, through no link; `path` is
+    compared as text and never read."""
+    from server.code.app.index import sandbox
+
+    if not _WALKS:
+        return "unreadable", root
+    mount = Path(root)
+    try:
+        if not stat.S_ISDIR(os.stat(root).st_mode):
+            return "missing", root
+        if why := sandbox.mount_refusal(mount):
+            return why, root
+        places = sandbox.hidden_places(mount)
+        if linked := _linked(root, places):
+            return "link", linked
+        if sandbox.in_data(mount):
+            return "data", root
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing", root
+    except (OSError, RuntimeError):
+        # some interpreters' pathlib raises RuntimeError for a link that leads back to
+        # itself, among the directories resolved here
+        return "unreadable", root
+    hidden = sandbox.hidden_by(mount, Path(os.path.normpath(path)), places)
+    return ("hidden", hidden) if hidden else ("", "")
+
+
+def mounted_root(path: str) -> str:
+    """The listed directory (`listed_root`) a job mounts to read `path`, '' where none
+    holds it or where a job that mounted the one that does could not read `path`
+    (`mount_fault`)."""
+    root = listed_root(path)
+    return root if root and not mount_fault(path, root)[0] else ""
+
+
+def remote_access(remote: str, proxy_identity: str = "", *, by_path: bool = False) -> RemoteAccess:
+    """`sandbox.run_job` arguments for a git job talking to `remote`. A path on this
+    host is mounted read-only: the listed directory that holds it where a job reads it
+    under that directory (`mounted_root`), so a link that leaves it leads, inside the
+    job, only to what every job mounts. Where no job does (no listed directory holds
+    the path, no job mounts the one that does, or a job hides the path under it), an
+    operator's entry is read with the path itself mounted, as with no directory listed.
+    `by_path` says the job is for an entry added by path, which is never read so, nor
+    outside the sandbox, where no mount confines a job: PathNotMounted, whatever a rule
+    asked earlier answered, since the disk can change between the two. Any other
+    remote is reached through the egress proxy, or, with LOOM_CODE_GIT_PROXY_URL,
+    through that proxy as `proxy_identity` (the entry's `git_proxy_identity`; '' is the
+    deployment's default)."""
+    from server.code.app.index import sandbox
+
     if is_local_remote(remote):
-        return {"readonly": [Path(job_remote(remote).removeprefix("file://"))]}
+        path = local_path(remote)
+        mount = mounted_root(path)
+        if by_path and not (mount and sandbox.sandbox_available()):
+            raise PathNotMounted
+        return {"readonly": [Path(mount or path)]}
     return {
         "network": True,
         "allow_remote_port": remote_port(remote),
@@ -205,11 +421,19 @@ def remote_access(remote: str, proxy_identity: str = "") -> RemoteAccess:
     }
 
 
-# A local fetch, ls-remote or clone starts upload-pack in the source repository with
-# the environment's config cleared, so auth_env's safe.directory does not reach it
-# and a repository another uid owns (one the host operator made) is refused as
-# dubious. It gets the setting on its own command line instead.
-_LOCAL_UPLOAD_PACK = "git -c 'safe.directory=*' upload-pack"
+async def job_access(
+    remote: str, proxy_identity: str = "", *, by_path: bool = False
+) -> RemoteAccess:
+    """`remote_access`, asked off the event loop: for a path under a listed directory
+    it looks at the disk (`mount_fault`), for as long as the filesystem there takes."""
+    return await asyncio.to_thread(remote_access, remote, proxy_identity, by_path=by_path)
+
+
+# A local transport clears the environment's git settings before starting
+# upload-pack in the source repository. Only fixed settings go on its command line.
+_LOCAL_UPLOAD_PACK = shlex.join(
+    ["git", *(arg for k, v in _REPOSITORY_CONFIG for arg in ("-c", f"{k}={v}")), "upload-pack"]
+)
 
 
 def upload_pack_args(remote: str) -> list[str]:
@@ -218,16 +442,23 @@ def upload_pack_args(remote: str) -> list[str]:
 
 
 def remote_port(remote: str) -> int | None:
-    """The port a network remote is reached on: an explicit `:port`, else 443
-    for https and 22 for ssh. None for a local path."""
+    """The port a network remote is reached on: an explicit `:port` of ASCII digits, at
+    most five after its leading zeros, else 443 for https and 22 for ssh. None for a
+    local path. A host written as a number, with no `:` after it, names no port. A port
+    written any other way is one `parse_remote` refuses, so no job starts for its
+    remote."""
     if is_local_remote(remote):
         return None
     if "://" not in remote:
         return 22  # scp-style user@host:path
     scheme, rest = remote.split("://", 1)
     authority = rest.split("/", 1)[0].rsplit("@", 1)[-1]
-    if authority.rsplit(":", 1)[-1].isdigit() and not authority.endswith("]"):
-        return int(authority.rsplit(":", 1)[-1])
+    _host, colon, port = authority.rpartition(":")
+    if colon and port.isascii() and port.isdigit() and not authority.endswith("]"):
+        # A longer run is no port, and `int` refuses one of several thousand digits.
+        number = port.lstrip("0")
+        if len(number) <= 5:
+            return int(number or "0")
     return 22 if scheme == "ssh" else 443
 
 
@@ -280,6 +511,17 @@ def _redact(text: str, token: str) -> str:
     return text
 
 
+def git_args(command: str, *args: str) -> tuple[str, ...]:
+    """Read the stored bytes even when attributes select a named diff driver."""
+    if command == "--literal-pathspecs" and args:
+        return command, *git_args(*args)
+    if command in {"diff", "log", "show"}:
+        return command, "--no-ext-diff", "--no-textconv", *args
+    if command == "blame":
+        return command, "--no-textconv", *args
+    return command, *args
+
+
 async def _git(
     git_dir: str,
     *args: str,
@@ -289,13 +531,15 @@ async def _git(
     stdin: bytes | None = None,
     index_file: str = "",
     proxy_identity: str = "",
+    by_path: bool = False,
 ) -> str:
     """A git command on the bare clone. With `remote` it talks to that remote, so it
     runs as a repository job (sandbox.run_job): the network only through the egress
     proxy, the clone the one writable path, `token` for the remote's owner
-    (`auth_env`), `proxy_identity` for an operator's git proxy (`remote_access`). A
-    local command reads and writes `index_file` as its index when given. `timeout_s`
-    defaults to `code_git_timeout_s`."""
+    (`auth_env`), `proxy_identity` for an operator's git proxy and `by_path` for an
+    entry added by path (`job_access`). A local command reads and writes
+    `index_file` as its index when given. `timeout_s` defaults to
+    `code_git_timeout_s`."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
     if remote:
@@ -306,12 +550,15 @@ async def _git(
         args = tuple(named if a == remote else a for a in args)
         remote = named
     extra = upload_pack_args(remote)
-    argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *args[1:]]
+    # The options of a command end before its remote.
+    sent = [part for a in args[1:] for part in (("--", a) if remote and a == remote else (a,))]
+    command = git_args(args[0], *extra, *sent)
+    argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, *command]
     label = " ".join(args[:2])
     returncode: int | None
     if remote:
         returncode, out, err = await _network_git(
-            argv, label, git_dir, remote, token, stdin, timeout_s, proxy_identity
+            argv, label, git_dir, remote, token, stdin, timeout_s, proxy_identity, by_path
         )
     else:
         env = auth_env()
@@ -344,6 +591,7 @@ async def _network_git(
     stdin: bytes | None,
     timeout_s: float,
     proxy_identity: str,
+    by_path: bool,
 ) -> tuple[int, bytes, bytes]:
     from server.code.app.index.sandbox import run_job
 
@@ -351,6 +599,7 @@ async def _network_git(
     # A fetch of fewer than `fetch.unpackLimit` objects (100 by default) is stored as
     # loose objects, and a checkout shares only the mirror's packs.
     add_git_config(env, "fetch.unpackLimit", "1")
+    access = await job_access(remote, proxy_identity, by_path=by_path)
     try:
         done = await run_job(
             argv,
@@ -359,7 +608,7 @@ async def _network_git(
             writable=[Path(git_dir)],
             stdin=stdin,
             keep_stdout=True,
-            **remote_access(remote, proxy_identity),
+            **access,
         )
     except TimeoutError:
         raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
@@ -367,7 +616,7 @@ async def _network_git(
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
     except EgressRefused as e:
-        raise GitError(e.message) from None  # fixed too: Health names the host
+        raise GitError(e.message) from None  # fixed too: no host, no part of the remote
     return done.returncode, done.stdout, done.stderr
 
 
@@ -393,7 +642,7 @@ async def _read_until(
         *UNQUOTED_PATHS,
         "--git-dir",
         git_dir,
-        *args,
+        *git_args(*args),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=auth_env(),
@@ -548,6 +797,21 @@ async def is_ancestor(
     return None
 
 
+async def first_parent_ancestor(git_dir: str, ancestor: str, head: str) -> bool:
+    """Whether `ancestor` is `head` or one of its first-parent ancestors: a commit the
+    ingest pass could have reached on its way to `head`. False as well for a commit the
+    mirror does not hold. GitError when git fails or either value is no object id."""
+    if _object_id(ancestor) == _object_id(head):
+        return True
+    if await is_ancestor(git_dir, ancestor, head) is not True:
+        return False
+    # Each first-parent commit of `head` that `ancestor` does not reach, with its first
+    # parent: the oldest one's parent is `ancestor` when `ancestor` is on that line.
+    out = await _git(git_dir, "rev-list", "--first-parent", "--parents", head, f"^{ancestor}")
+    oldest = out.strip().splitlines()[-1:]
+    return bool(oldest) and oldest[0].split()[1:2] == [ancestor]
+
+
 async def has_commit(git_dir: str, sha: str) -> bool:
     """Whether the mirror holds `sha` (an old commit is gone after a history rewrite and
     a re-clone). A mirror git cannot read raises GitError: that is not a lost commit."""
@@ -590,11 +854,17 @@ async def branches_containing(git_dir: str, sha: str, *, timeout_s: float = 20.0
         "--format=%(refname:short)",
         timeout_s=timeout_s,
     )
-    return [ln.strip() for ln in out.splitlines() if ln.strip()]
+    return [name for name in git_lines(out) if name]
 
 
 async def fetch(
-    git_dir: str, remote: str, branch: str, *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    branch: str,
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> None:
     """Fetch one branch into the bare clone. `token` (the entry's github_token)
     authenticates a private remote through the environment, never the URL;
@@ -609,11 +879,18 @@ async def fetch(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
 
 
 async def fetch_many(
-    git_dir: str, remote: str, branches: list[str], *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    branches: list[str],
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> None:
     """Fetch several configured branches of one mirror in ONE negotiation, rather than
     each configured entry running its own `fetch` of its own branch every pass. Same
@@ -631,6 +908,7 @@ async def fetch_many(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
 
 
@@ -659,17 +937,18 @@ def match_branches(names: list[str], globs: tuple[str, ...]) -> list[str]:
 
 
 def parse_ls_remote_heads(text: str) -> dict[str, str]:
-    """Short branch name -> tip sha from `git ls-remote --heads` output."""
+    """Short branch name -> tip sha from `git ls-remote --heads` output. A name is the
+    rest of its line as git wrote it, so one that holds a line separator stays one name."""
     tips: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in git_lines(text):
         parts = line.split("\t", 1)
         if len(parts) == 2 and parts[1].startswith("refs/heads/"):
-            tips[parts[1][len("refs/heads/") :].strip()] = parts[0].strip()
+            tips[parts[1][len("refs/heads/") :]] = parts[0].strip()
     return tips
 
 
 async def remote_branches(
-    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = ""
+    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = "", by_path: bool = False
 ) -> dict[str, str]:
     """Every branch the remote advertises with its tip (one `ls-remote
     --heads`; ~1 MB for a repository with 16k heads, 0.3 s)."""
@@ -682,6 +961,7 @@ async def remote_branches(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
     return parse_ls_remote_heads(out)
 
@@ -692,10 +972,12 @@ async def local_branch_shas(git_dir: str) -> dict[str, str]:
         git_dir, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/"
     )
     tips: dict[str, str] = {}
-    for ln in out.splitlines():
-        parts = ln.split()
-        if len(parts) == 2:
-            tips[parts[0]] = parts[1]
+    for ln in git_lines(out):
+        # The sha follows the line's last space, so a name that holds a separator
+        # `str.split` breaks on stays one name.
+        name, _, sha = ln.rpartition(" ")
+        if name and sha:
+            tips[name] = sha
     return tips
 
 
@@ -710,7 +992,13 @@ def branches_to_fetch(
 
 
 async def fetch_branches(
-    git_dir: str, remote: str, branches: list[str], *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    branches: list[str],
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> int:
     """Fetch `branches` into the bare clone under their own names, in one
     `git fetch --stdin` (thousands of refspecs never touch argv), WITHOUT
@@ -729,6 +1017,7 @@ async def fetch_branches(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
         stdin=refspecs,
     )
     return len(names)
@@ -738,7 +1027,13 @@ MERGE_REF_PREFIX = "refs/loom/merges/"
 
 
 async def fetch_shas(
-    git_dir: str, remote: str, shas: list[str], *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    shas: list[str],
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> int:
     """Fetch commits by sha and pin each under `refs/loom/merges/<sha>`. The backport
     bot's cherry-pick step merges into a staging branch it then rebases, so the merge
@@ -758,6 +1053,7 @@ async def fetch_shas(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
         stdin=refspecs,
     )
     return len(wanted)
@@ -775,7 +1071,10 @@ async def fetch_shas(
 # until `gc`.
 
 PULL_HEAD_PREFIX = "refs/pull/"
-_PULL_HEAD_RE = re.compile(r"^refs/pull/(\d+)/head$")
+# A PR number is one to nine ASCII digits with no leading zero, as a subject's is
+# (`git_history`): `\d` takes any Unicode digit, `int` refuses a run past 4300, and a
+# padded number would name the pull request its digits spell.
+_PULL_HEAD_RE = re.compile(r"^refs/pull/([1-9][0-9]{0,8})/head$")
 
 
 def pull_head_ref(pr_number: int) -> str:
@@ -785,18 +1084,18 @@ def pull_head_ref(pr_number: int) -> str:
 def parse_ls_remote_pull_heads(text: str) -> dict[int, str]:
     """`git ls-remote <remote> 'refs/pull/*/head'` → PR number → tip sha."""
     tips: dict[int, str] = {}
-    for ln in text.splitlines():
+    for ln in git_lines(text):
         parts = ln.split("\t")
         if len(parts) != 2:
             continue
-        m = _PULL_HEAD_RE.match(parts[1].strip())
+        m = _PULL_HEAD_RE.match(parts[1])  # the ref as git wrote it, unstripped
         if m:
             tips[int(m.group(1))] = parts[0].strip()
     return tips
 
 
 async def remote_pull_heads(
-    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = ""
+    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = "", by_path: bool = False
 ) -> dict[int, str]:
     """Every PR head upstream: PR number → tip sha. One `ls-remote` (5.5 MB / 87,904
     refs in ~1 s on ClickHouse/ClickHouse)."""
@@ -809,6 +1108,7 @@ async def remote_pull_heads(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
     return parse_ls_remote_pull_heads(out)
 
@@ -817,12 +1117,11 @@ async def local_pull_heads(git_dir: str) -> dict[int, str]:
     """PR number → tip sha of the clone's `refs/pull/*/head`."""
     out = await _git(git_dir, "for-each-ref", "--format=%(objectname) %(refname)", PULL_HEAD_PREFIX)
     tips: dict[int, str] = {}
-    for ln in out.splitlines():
-        parts = ln.split()
-        if len(parts) == 2:
-            m = _PULL_HEAD_RE.match(parts[1])
-            if m:
-                tips[int(m.group(1))] = parts[0]
+    for ln in git_lines(out):
+        sha, _, ref = ln.partition(" ")  # the ref is the rest of the line, as git wrote it
+        m = _PULL_HEAD_RE.match(ref)
+        if m:
+            tips[int(m.group(1))] = sha
     return tips
 
 
@@ -844,7 +1143,13 @@ def pull_heads_to_fetch(
 
 
 async def fetch_pull_heads(
-    git_dir: str, remote: str, numbers: list[int], *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    numbers: list[int],
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> int:
     """Fetch `refs/pull/N/head` for each PR number into the clone under the
     same ref, one `git fetch --stdin`, no `--prune`. Returns the number of
@@ -862,6 +1167,7 @@ async def fetch_pull_heads(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
         stdin=refspecs,
     )
     return len(wanted)
@@ -872,7 +1178,11 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A
     failed read raises GitError: for-each-ref exits 0 for a missing ref."""
     out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
+    tips: dict[str, str] = {}
+    for ln in git_lines(out):
+        ref, _, sha = ln.rpartition(" ")  # the sha follows the line's last space
+        if ref and sha:
+            tips[ref] = sha
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
@@ -1285,8 +1595,6 @@ async def file_hunk_headers(
         "-U0",
         "--text",
         "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
         "--end-of-options",
         f"{_rev(base_sha)}:{path}",
         f"{_rev(head_sha)}:{head_path}",
@@ -1376,8 +1684,12 @@ async def commit_subject(git_dir: str, sha: str) -> str:
 
 
 async def commit_time(git_dir: str, sha: str) -> int:
-    """Committer time as unix seconds."""
-    return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
+    """Committer time as unix seconds; a GitError for a commit whose time is no Unix
+    time a `DateTime` column holds."""
+    when = unix_time(await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha)))
+    if when is None:
+        raise GitError(f"commit {sha[:12]} has no committer time that is a Unix time")
+    return when
 
 
 @dataclass(frozen=True)
@@ -1388,18 +1700,25 @@ class CommitRef:
     author: str  # %an
     time: int  # %ct, unix seconds
     rank: int = 0  # its position in a range's first-parent log, 0 = newest
+    parent: str = ""  # the first of %P; '' for a root commit
 
 
-_COMMIT_FORMAT = "%H%x1f%an%x1f%ct"
+# The time last: a name may hold the separator. A reader takes only the newline off the
+# line, as `str.strip` takes the separator too, and the name of a line with no time would
+# then be read as its time.
+_COMMIT_FORMAT = "%H%x1f%P%x1f%an%x1f%ct"
 # not a setting: paths one `git log` names, well under any argument limit
 _LOG_PATHS = 500
 
 
-def _commit_ref(line: str, rank: int = 0) -> CommitRef | None:
+def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
-    author, _, when = rest.partition("\x1f")
-    when = when.strip()
-    return CommitRef(sha, author, int(when), rank) if sha and when.isdigit() else None
+    parents, _, rest = rest.partition("\x1f")
+    author, _, when = rest.rpartition("\x1f")
+    seconds = unix_time(when)  # a commit may hold a time that is no Unix time
+    if not sha or seconds is None:
+        return None
+    return CommitRef(sha, author, seconds, parent=parents.partition(" ")[0])
 
 
 async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
@@ -1416,30 +1735,50 @@ async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
         "--",
         path,
     )
-    return _commit_ref(out.strip())
+    return _commit_ref(out.removesuffix("\n"))
 
 
-async def last_commits(
-    git_dir: str, base: str, head: str, paths: Sequence[str]
-) -> dict[str, CommitRef]:
-    """path -> the newest first-parent commit of `base..head` that changed it, its rank
-    the number of first-parent steps back from `head`. A rename counts as its old and its
-    new path (`--no-renames`), so a moved and a deleted file both find their commit."""
+async def path_commits(
+    git_dir: str, base: str, head: str, paths: Sequence[str], *, per_path: int = 33
+) -> dict[str, list[CommitRef]]:
+    """path -> the first-parent commits of `base..head` that changed it, newest first and
+    at most `per_path`, each with its rank: the number of first-parent steps back from
+    `head`. A rename counts as its old and its new path (`--no-renames`), so a moved and a
+    deleted file both find their commits. A path none changed is absent."""
     wanted = sorted(set(paths))
-    out: dict[str, CommitRef] = {}
+    out: dict[str, list[CommitRef]] = {}
     if not wanted:
         return out
-    rng = f"{_object_id(base)}..{_object_id(head)}" if base else _object_id(head)
+    rng = f"{_object_id(base)}..{_object_id(head)}"
     ranks = {
         h: i for i, h in enumerate((await run(git_dir, "rev-list", "--first-parent", rng)).split())
     }
     for part in batched(wanted, _LOG_PATHS):
         text = await _git(git_dir, *_NAMED_LOG, rng, "--", *part)
         for ref, names in _named_commits(text):
-            ranked = CommitRef(ref.sha, ref.author, ref.time, ranks.get(ref.sha, 0))
+            ranked = replace(ref, rank=ranks.get(ref.sha, 0))
             for name in names:
-                out.setdefault(name, ranked)
+                if len(refs := out.setdefault(name, [])) < per_path:
+                    refs.append(ranked)
     return out
+
+
+async def ranked_commit(git_dir: str, sha: str, head: str) -> CommitRef | None:
+    """`sha`, a first-parent commit of `head`'s history, with the rank `path_commits` gives
+    it: the number of first-parent steps back from `head`."""
+    line = await _git(
+        git_dir,
+        "log",
+        "-1",
+        f"--format={_COMMIT_FORMAT}",
+        "--end-of-options",
+        _object_id(sha),
+        "--",
+    )
+    rng = f"{_object_id(sha)}..{_object_id(head)}"
+    rank = int(await run(git_dir, "rev-list", "--first-parent", "--count", rng))
+    ref = _commit_ref(line.removesuffix("\n"))
+    return replace(ref, rank=rank) if ref else None
 
 
 async def first_commits(git_dir: str, head: str, paths: Sequence[str]) -> dict[str, CommitRef]:
@@ -1469,13 +1808,15 @@ async def first_commits(git_dir: str, head: str, paths: Sequence[str]) -> dict[s
 
 # The first-parent log of the commits that changed some named paths, each with the names
 # it changed: a merge counts on its first parent, a rename as its old and its new path.
+# A NUL opens each commit line, so two NULs in a row stand only between two commits: a
+# name is never empty and holds no NUL, whatever else it holds.
 _NAMED_LOG = (
     "--literal-pathspecs",
     "log",
     "--first-parent",
     "--diff-merges=first-parent",
     "--no-renames",
-    f"--format=%x1e{_COMMIT_FORMAT}",
+    f"--format=%x00{_COMMIT_FORMAT}",
     "--name-only",
     "-z",
 )
@@ -1484,16 +1825,18 @@ _NAMED_LOG = (
 def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
     """Each commit of a `_NAMED_LOG` output, newest first, with the names it changed:
     each block is the commit line, a NUL, a newline, then each name NUL-terminated."""
-    for block in text.split("\x1e"):
+    for block in text.removeprefix("\0").split("\0\0"):
         head_line, _, names = block.partition("\0")
-        ref = _commit_ref(head_line.strip())
+        ref = _commit_ref(head_line)
         if ref is not None:
             yield ref, [name for name in names.removeprefix("\n").split("\0") if name]
 
 
 async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
     """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
-    first, at most `limit`."""
+    first, at most `limit`. An ancestor whose time is no Unix time a `DateTime` column
+    holds is left out, as a commit git did not list; a GitError when `sha`'s own is none,
+    since a chain starts at its head."""
     out = await run(
         git_dir,
         "log",
@@ -1503,7 +1846,32 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
         _object_id(sha),
         "--",
     )
-    return [(h, int(t)) for h, t in (line.split() for line in out.splitlines() if line.strip())]
+    chain: list[tuple[str, int]] = []
+    for line in git_lines(out):
+        if not line.strip():
+            continue
+        commit, _, text = line.partition(" ")
+        when = unix_time(text)
+        if when is not None:
+            chain.append((commit, when))
+        elif not chain:
+            # No chain without its head: the history bound falls back to the head's
+            # time and a path snapshot's chain starts at it.
+            raise GitError(f"commit {commit[:12]} has no committer time that is a Unix time")
+    return chain
+
+
+def _commit_meta(log: str) -> dict[str, tuple[str, int]]:
+    """sha → (subject, committer unix seconds) for each `%H%x1f%s%x1f%ct` line of `log`.
+    The time is last, so a subject keeps a field separator it holds."""
+    meta: dict[str, tuple[str, int]] = {}
+    for line in git_lines(log):
+        sha, _, rest = line.partition("\x1f")
+        subject, _, seconds = rest.rpartition("\x1f")
+        when = unix_time(seconds)
+        if sha and when is not None:
+            meta[sha] = (subject, when)
+    return meta
 
 
 async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str, int]]:
@@ -1525,16 +1893,9 @@ async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str
                 one = await _git(git_dir, "log", "-1", "--format=%H%x1f%s%x1f%ct", s)
             except GitError:
                 continue
-            for line in one.splitlines():
-                parts = line.split("\x1f")
-                if len(parts) == 3 and parts[2].strip().isdigit():
-                    out_map[parts[0]] = (parts[1], int(parts[2]))
+            out_map.update(_commit_meta(one))
         return out_map
-    meta: dict[str, tuple[str, int]] = {}
-    for line in out.splitlines():
-        parts = line.split("\x1f")
-        if len(parts) == 3 and parts[2].strip().isdigit():
-            meta[parts[0]] = (parts[1], int(parts[2]))
+    meta = _commit_meta(out)
     # callers hold short or full shas; answer under the spelling they asked with
     for s in wanted:
         if s not in meta:
@@ -1564,14 +1925,85 @@ class BlobTooLarge(Exception):
         self.head = head
 
 
+def _local_blob_env() -> dict[str, str]:
+    return auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
+
+async def _start_cat_file(git_dir: str, env: dict[str, str]) -> asyncio.subprocess.Process:
+    return await asyncio.create_subprocess_exec(
+        "git",
+        *UNQUOTED_PATHS,
+        "--git-dir",
+        git_dir,
+        "cat-file",
+        "--batch",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=env,
+    )
+
+
+class LocalBlobBatch:
+    """Read local commit paths in order. Reuse Git only after a complete reply."""
+
+    def __init__(self, git_dir: str) -> None:
+        self.git_dir = git_dir
+        self.proc: asyncio.subprocess.Process | None = None
+        self._directory: os.stat_result | None = None
+
+    async def start(self) -> None:
+        """Open a local reader without sending any revision or path."""
+        self._directory = await asyncio.to_thread(os.stat, self.git_dir)
+        self.proc = await _start_cat_file(self.git_dir, _local_blob_env())
+
+    async def ready_for(self, git_dir: str) -> bool:
+        """A replaced mirror can have the same path as the one Git opened."""
+        return (
+            git_dir == self.git_dir
+            and self._directory is not None
+            and os.path.samestat(self._directory, await asyncio.to_thread(os.stat, git_dir))
+            # Git can exit while the directory check runs.
+            and self.proc is not None
+            and self.proc.returncode is None
+        )
+
+    async def discard(self) -> None:
+        """An unused reader has no reply to wait for."""
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            await _kill(proc)
+
+    async def read(self, commit: str, path: str, *, max_bytes: int) -> bytes | None:
+        if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
+            return None
+        env = _local_blob_env()
+        return await _capped_blob(
+            self.git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env, batch=self
+        )
+
+    async def aclose(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        assert proc.stdin is not None
+        proc.stdin.close()
+        try:
+            async with asyncio.timeout(settings.code_git_timeout_s):
+                await proc.wait()
+        except TimeoutError:
+            raise GitTimedOut("git cat-file --batch timed out") from None
+        finally:
+            if proc.returncode is None:
+                await _kill(proc)
+
+
 async def show_local_commit_file(
     git_dir: str, commit: str, path: str, max_bytes: int
 ) -> bytes | None:
     """Read a bounded local blob and establish that its revision is a commit."""
-    if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
-        return None
-    env = auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
-    return await _capped_blob(git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env)
+    async with contextlib.aclosing(LocalBlobBatch(git_dir)) as batch:
+        return await batch.read(commit, path, max_bytes=max_bytes)
 
 
 async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
@@ -1624,7 +2056,13 @@ async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None
 
 
 async def _capped_blob(
-    git_dir: str, sha: str, path: str, max_bytes: int, *, env: dict[str, str] | None = None
+    git_dir: str,
+    sha: str,
+    path: str,
+    max_bytes: int,
+    *,
+    env: dict[str, str] | None = None,
+    batch: LocalBlobBatch | None = None,
 ) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
@@ -1637,27 +2075,21 @@ async def _capped_blob(
         if oid is None:
             return None
         spec = oid
-    proc = await asyncio.create_subprocess_exec(
-        "git",
-        *UNQUOTED_PATHS,
-        "--git-dir",
-        git_dir,
-        "cat-file",
-        "--batch",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=env,
-    )
+    if batch is not None and batch.proc is not None:
+        proc, batch.proc = batch.proc, None
+    else:
+        proc = await _start_cat_file(git_dir, env)
     assert proc.stdin is not None and proc.stdout is not None
-    whole = False  # every byte git writes was read: it exits on its own
+    whole = False  # each complete frame ends at a line feed
     try:
         async with asyncio.timeout(settings.code_git_timeout_s):
             proc.stdin.write(os.fsencode(spec) + b"\n")  # a raw byte as git's argv takes it
             await proc.stdin.drain()
-            proc.stdin.close()
+            if batch is None:
+                proc.stdin.close()
             try:
-                parts = (await proc.stdout.readline()).split()
+                line = await proc.stdout.readline()
+                parts = line.split()
             except ValueError:  # a line past the stream limit echoes a long missing spec
                 return None
             if not parts:  # git died before it answered: no answer of absence
@@ -1665,13 +2097,15 @@ async def _capped_blob(
             if len(parts) != 3 or parts[1] != b"blob" or not parts[2].isdigit():
                 # a missing reply is the whole output; a directory's tree, however
                 # large, is left unread with the process killed
-                whole = len(parts) != 3
+                whole = line == os.fsencode(spec) + b" missing\n"
                 return None  # missing (`<spec> missing`, any path), a directory or a submodule
             size = int(parts[2])
             if size > max_bytes:
                 head = await proc.stdout.readexactly(min(size, OVERSIZE_HEAD_BYTES))
                 raise BlobTooLarge(path, size, parts[0].decode(), max_bytes, head)
             data = await proc.stdout.readexactly(size)
+            if await proc.stdout.readexactly(1) != b"\n":
+                raise GitError("git cat-file --batch: missing blob terminator")
             whole = True
             return data
     except TimeoutError:
@@ -1679,15 +2113,13 @@ async def _capped_blob(
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
         raise GitError(f"git cat-file {path} failed: {type(e).__name__}") from None
     finally:
-        # It may still be writing the bytes past the cap. Once it is killed, what the pipe
-        # holds is read out: `wait` waits for the pipe to close, which a paused reader
-        # never sees.
-        if not whole and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
-            await proc.stdout.read()
-        await proc.wait()
+        if whole and batch is not None:
+            batch.proc = proc
+        elif not whole:
+            # Discard an unread tree or oversized blob before the next path.
+            await _kill(proc)
+        else:
+            await proc.wait()
 
 
 async def read_blobs(
@@ -1775,7 +2207,7 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     if data is not None:
         return data
     listed = await _git(git_dir, "ls-tree", _rev(sha), "--", path)
-    if any(line.split(" ", 2)[1:2] == ["blob"] for line in listed.splitlines()):
+    if any(line.split(" ", 2)[1:2] == ["blob"] for line in git_lines(listed)):
         raise GitError(f"git cat-file {path} failed at {sha}")
     return None
 

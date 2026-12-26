@@ -9,7 +9,7 @@ its docstring which defect fails it.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -301,7 +301,7 @@ async def test_skill_usage_stale_codes(store: Skills, monkeypatch: pytest.Monkey
     # One read of the registry a report, over the names of every served revision.
     assert asked == [["loom_op", "memory.gone", "memory.search"]]
     assert as_writer[NAME]["statement"].endswith(
-        "A draft has waited for review for more than 14 days. The published revision "
+        "The latest draft was saved more than 14 days ago. The published revision "
         "names an operation this server does not serve."
     )
     # A draft is its writers' to read: a viewer learns the published text's code alone.
@@ -461,7 +461,7 @@ async def test_the_code_has_its_sentence_in_the_skills_statement(store: Skills) 
 
     assert skill["stale"] == ["draft_waiting", "draft_evidence_gone", "unknown_operation"]
     assert skill["statement"].endswith(
-        f"A draft has waited for review for more than 14 days. {GONE_SENTENCE} The "
+        f"The latest draft was saved more than 14 days ago. {GONE_SENTENCE} The "
         "published revision names an operation this server does not serve."
     )
     assert usage._STALE_SENTENCE[usage.DRAFT_EVIDENCE_GONE] == GONE_SENTENCE
@@ -595,14 +595,16 @@ async def test_skill_usage_statement_shape() -> None:
 
     columns = acts.split(" FROM ", 1)[0].removeprefix("SELECT ").split(", ")
     assert "op_names" in columns and not {"content", "files", "origin", "note"} & set(columns)
-    # The acts are read by the namespace's names, with their label columns: a skill one
-    # act of which the label scope hides is left out whole after the read.
+    # The acts are read by the namespace's names. A scope with nothing to leave out hides no
+    # act, so the read selects no label column to test them on.
     assert "WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} " in acts
-    assert {"reach_removed", "label_set_id"} <= set(columns)
+    assert not {"reach_removed", "label_set_id"} & set(columns)
     assert acts_params == {"org": ORG, "lk_n": [NAMESPACE]} and NAMESPACE not in acts
 
 
-def _event(ts: datetime, sha: str, **fields: Any) -> str:
+def _event(
+    ts: datetime, sha: str, *, resume: Mapping[str, int] | None = None, **fields: Any
+) -> str:
     row: dict[str, Any] = {
         "org": ORG,
         "namespace": NAMESPACE,
@@ -617,7 +619,8 @@ def _event(ts: datetime, sha: str, **fields: Any) -> str:
     row |= fields
     plain = ", ".join(f"'{row[name]}'" for name in sorted(row) if name != "success")
     names = ", ".join(name for name in sorted(row) if name != "success")
-    args = f"map('out_content_sha256', '{sha}', 'out_found', 'true')"
+    position = "".join(f", '{name}', '{value}'" for name, value in (resume or {}).items())
+    args = f"map('out_content_sha256', '{sha}', 'out_found', 'true'{position})"
     return (
         f"INSERT INTO loom.agent_events (ts, {names}, success, agent, user_id, request_id, "
         f"latency_ms, args) VALUES ('{ts:%Y-%m-%d %H:%M:%S}', {plain}, {row['success']}, "
@@ -666,6 +669,38 @@ def test_the_ledger_statement_counts_a_fetch_from_its_publish_on() -> None:
     late = run(setup, skill_fetches.FETCHES, {**params, "since": NOW - timedelta(days=7, hours=1)})
     assert [r["session_id"] for r in late] == ["s3", "s2"]
     assert len(run(setup, skill_fetches.FETCHES, {**params, "limit": 1})) == 1
+
+
+@needs_clickhouse
+def test_a_later_page_of_a_fetch_is_no_fetch_of_its_own() -> None:
+    """Fails when a `skill.get` call that continues a cut reply, recorded with the
+    position its `cut.next` sent, counts as another fetch of the skill, or when a call
+    whose `reply_offset` of 0 alone names no position does not count as one."""
+    first = NOW - timedelta(days=9)
+    setup = [
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        _event(first, A, session_id="s1"),
+        _event(first + timedelta(seconds=5), A, session_id="s1", resume={"reply_offset": 2}),
+        _event(first + timedelta(seconds=7), A, session_id="s1", resume={"reply_offset": 4}),
+        _event(
+            first + timedelta(seconds=9),
+            A,
+            session_id="s1",
+            resume={"reply_offset": 0, "reply_item_offset": 30},
+        ),
+        _event(first + timedelta(seconds=11), A, session_id="s2", resume={"reply_offset": 0}),
+    ]
+    params = {
+        "org": ORG,
+        "ns": NAMESPACE,
+        "since": NOW - timedelta(days=30),
+        "hashes": [A],
+        "published": [NOW - timedelta(days=10)],
+        "limit": 10,
+    }
+    rows = run(setup, skill_fetches.FETCHES, params)
+    assert {r["session_id"]: int(r["fetches"]) for r in rows} == {"s1": 1, "s2": 1}
 
 
 def test_the_dashboard_says_what_a_stale_code_means_in_the_servers_sentence() -> None:

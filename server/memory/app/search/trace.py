@@ -32,7 +32,9 @@ from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
 from server.memory.app.search.shared_definitions import without_withheld_definitions
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_sql import reads_whole_namespace
+from server.memory.domain.search_types import hit_row
 
 
 async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
@@ -63,6 +65,12 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
         # Nor the date check, which dates a row by its head: the copies the leg reads would
         # trace rows memory.search drops, and leave out rows it serves.
         raise ValidationError("since and until are not served by memory.search_trace")
+    if input.entity_type is not None:
+        # Nor the type check, which alone makes a typed search's rows exact.
+        raise ValidationError(
+            "entity_type is not served by memory.search_trace: it scores the vector leg and "
+            "runs no type check"
+        )
     if len(input.entity_filter) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())
@@ -105,7 +113,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     # The check memory.search makes, so a trace serves no withheld definition either.
     served = await without_withheld_definitions(input.org, input.namespace, fresh)
     for h in served:
-        request_work.note_served(str(getattr(h, "namespace", "") or input.namespace))
+        # The namespace the row is in: a labelled row's shadow, whose sets the run takes.
+        request_work.note_served(hit_row(h, input.namespace)[0])
     results: list[_SearchTraceHit] = []
     for i, h in enumerate(served, start=1):
         results.append(
@@ -118,6 +127,7 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
                 entity_boost=h.entity_boost,
                 rank_score=h.rank_score,
                 rank=i,
+                source_class=copied_of(h.source_class),
                 **_plane_fields(h),
             )
         )
@@ -163,14 +173,14 @@ async def reader_actors(org: str, me: str) -> list[str]:
     if not me:
         return []
     from server.auth.aliases import subject_aliases
-    from server.auth.context import current_auth
+    from server.auth.context import current_auth, process_caller
     from server.memory.domain.trust import actor_for
 
     auth = current_auth()
     subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
     if not subject:
         return [me]
-    sa = bool(auth.is_service_account) if auth is not None else False
+    sa = process_caller(auth) if auth is not None else False
     spellings = await subject_aliases(org, subject)
     return list(dict.fromkeys([me, *(actor_for(s, is_service_account=sa) for s in spellings)]))
 
@@ -223,14 +233,19 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     if named(input.run_id):
         where.append("run_id = {rid:String}")
         params["rid"] = input.run_id
+    # `ts` counts whole seconds, and searches often share one, as the legs of one call do.
+    # Rows of one second are ordered by every column served, so a `cut.next` that replays
+    # the call serves them in the order the first page did.
     rows = await get_client().query_all(
         f"""
         SELECT ts, agent, query, returned_keys, returned_scores, top_k,
                result_count, abstain, retrieval_risk, embedding_model,
-               latency_ms, run_id, operation
+               latency_ms, run_id, operation, source_class
         FROM loom.search_trace_log
         WHERE {" AND ".join(where)}
-        ORDER BY ts DESC
+        ORDER BY ts DESC, agent, query, returned_keys, returned_scores, top_k,
+                 result_count, abstain, retrieval_risk, embedding_model,
+                 latency_ms, run_id, operation, source_class
         LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -241,6 +256,8 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
                 ts=r["ts"],
                 agent=str(r.get("agent") or ""),
                 query=str(r.get("query") or ""),
+                # A row logged before searches stored a class names none: read as copied.
+                source_class=copied_of(str(r.get("source_class") or "")),
                 returned_keys=list(r.get("returned_keys") or []),
                 returned_scores=[float(x) for x in (r.get("returned_scores") or [])],
                 top_k=int(r.get("top_k") or 0),

@@ -10,8 +10,36 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
+from server.core.label_scope import LABELLED_BLOCKS_MIGRATION, WRITE_LABELS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
+from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
+from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
+from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
+from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
+from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
+from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
+from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
+from server.knowledge.domain.recording_scope import (
+    RECORDING_AUDIENCE_MIGRATION,
+    RECORDING_CONTENT_MIGRATION,
+    RECORDING_SCOPE_MIGRATION,
+)
+from server.knowledge.store.catalog import INDEX_MIGRATION
+from server.live.domain.cards import CATALOG_LINES_MIGRATION
+from server.memory.app.private_notes import PRIVATE_NOTES_MIGRATION
+from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
+from server.memory.domain.entity_kinds import (
+    ENTITY_PAIRS_MIGRATION,
+    ENTITY_PERSON_MIGRATION,
+    ENTITY_RECORDS_MIGRATION,
+)
+from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION
+from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
+from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -28,6 +56,7 @@ TRANSIENT_TABLES = {
     "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "knowledge_source_stats": "catalogue counts and clocks per refresh generation, rebuilt",
+    "knowledge_source_passes": "per-pass counts, codes and times, no content, kept 90 days",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
@@ -37,6 +66,8 @@ TRANSIENT_TABLES = {
     "code_hook_events": "a code hook's record of the local reads and searches it checked",
     "code_scip_batches": "the ledger of compiler-tier index uploads, applied into the index tables",
     "code_scip_parts": "the staged parts of an upload, applied into the index tables",
+    "code_paths_batches": "the ledger of shipped index uploads, applied into the index tables",
+    "code_paths_parts": "the uploaded parts of a shipped index, applied into the index tables",
     "code_search_memo": "memoised search results, recomputed on a miss",
     "code_commit_cache": "per-commit results kept for reuse, recomputed on a miss",
     "context_blobs": "offloaded context whose writer sets expires_at",
@@ -58,9 +89,21 @@ TRANSIENT_TABLES = {
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
     "run_reads": "a run older than run_reads_retention_days can no longer be cited",
+    "answer_feedback": (
+        "answer labels and notes, kept for the retention an admin sets"
+        " (answer_feedback_retention_days)"
+    ),
+    "decision_strata": (
+        "a measurement task's sample and labels (references, never an item's words), kept"
+        " for the task's fixed lifetime"
+    ),
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
+    ),
+    "live_handles": (
+        "pages of a cut live result, unread past expires_at and dropped by TTL within 90"
+        " minutes of it; the upstream remains the record"
     ),
 }
 
@@ -383,24 +426,197 @@ def test_the_journal_files() -> None:
         "315_ontology_vocabulary.sql",
         "316_ontology_code_refs.sql",
         "317_item_links.sql",
-        "318_bot_flags.sql",
-        "319_bot_flags_gate.sql",
-        "320_delegation_consents.sql",
-        "321_delegation_gate.sql",
-        "324_branch_inheritance.sql",
-        "325_audience_gate.sql",
-        "332_label_state.sql",
-        "358_run_reads.sql",
-        "382_vector_staging_tables.sql",
-        "396_memory_vector_key_leg.sql",
+        "318_live_handles.sql",
+        "319_code_paths_staging.sql",
+        "320_slack_private_channels_gate.sql",
+        "321_bot_flags.sql",
+        "322_egress_implicit_gate.sql",
+        "323_bot_flags_gate.sql",
+        "324_item_link_writers.sql",
+        "325_entity_records.sql",
+        "326_knowledge_source_card_contract.sql",
+        "327_person_erasure_sources_gate.sql",
+        "328_gdrive_rolling_gate.sql",
+        "329_knowledge_source_card_deletion_action.sql",
+        "330_knowledge_catalog_index.sql",
+        "331_provenance_columns.sql",
+        "332_code_repo_indexer.sql",
+        "333_code_repo_name_stem.sql",
+        "334_recording_scope_gate.sql",
+        "335_delegation_consents.sql",
+        "336_delegation_gate.sql",
+        "337_sender_constrained_gate.sql",
+        "338_agent_spend_by_bot.sql",
+        "339_branch_inheritance.sql",
+        "340_receipt_commit_gate.sql",
+        "341_live_catalog_lines_gate.sql",
+        "342_ingestion_failure_class_route_format.sql",
+        "343_upstream_disabled_gate.sql",
+        "344_audit_keys.sql",
+        "345_github_source_gate.sql",
+        "346_linear_issues_gate.sql",
+        "347_audience_gate.sql",
+        "348_linear_app_credential_gate.sql",
+        "349_require_audience_gate.sql",
+        "350_label_state.sql",
+        "351_group_consents.sql",
+        "352_slack_name_rules_gate.sql",
+        "353_read_receipts_reserved_names.sql",
+        "354_repo_audience.sql",
+        "355_audit_chain_receipts.sql",
+        "356_source_recheck_age_gate.sql",
+        "357_consent_audiences.sql",
+        "358_compliance_exports.sql",
+        "359_slack_mining_notice_gate.sql",
+        "360_sql_views_leave_out_shadows.sql",
+        "361_chunk_ivf.sql",
+        "362_security_canaries.sql",
+        "363_vector_centroids.sql",
+        "364_context_plane_columns.sql",
+        "365_source_pause_gate.sql",
+        "366_usage_formula_gate.sql",
+        "367_backup_points.sql",
+        "368_delete_check_refuse_value.sql",
+        "369_code_registrations.sql",
+        "370_copy_backfill_gate.sql",
+        "371_speaker_mirror_versions_gate.sql",
+        "372_memory_protection_gate.sql",
+        "373_run_reads.sql",
+        "374_receipt_coverage_gate.sql",
+        "375_memory_change_requests.sql",
+        "376_github_retention_gate.sql",
+        "377_private_notes_gate.sql",
+        "378_notion_workspace_gate.sql",
+        "379_entity_pairs.sql",
+        "380_speaker_scope_versions_gate.sql",
+        "381_link_target_checks.sql",
+        "382_code_registrations_created_at.sql",
+        "383_knowledge_composites.sql",
+        "384_notion_unshare_gate.sql",
+        "385_namespace_ontology_derived.sql",
+        "386_served_text_derive_gate.sql",
+        "387_linear_lifecycle_gate.sql",
+        "388_github_links_gate.sql",
+        "389_memory_schema_link.sql",
+        "390_namespace_facet_person_grouping.sql",
+        "391_entity_person_erasure.sql",
+        "392_speaker_unnamed_label_gate.sql",
+        "393_grant_field_classes.sql",
+        "394_write_labels_gate.sql",
+        "395_person_identities.sql",
+        "396_skill_reviews.sql",
+        "397_recording_content_gate.sql",
+        "398_ontology_layer_gate.sql",
+        "399_person_erasure_derived_gate.sql",
+        "400_tracker_loom_store.sql",
+        "401_org_identity.sql",
+        "402_recording_audience_gate.sql",
+        "403_speaker_outside_rows.sql",
+        "404_source_media_gate.sql",
+        "405_suggestion_source_class.sql",
+        "406_person_added_rows_gate.sql",
+        "407_search_trace_query_class.sql",
+        "408_working_memory_labels_gate.sql",
+        "409_ontology_types.sql",
+        "410_write_trace.sql",
+        "411_writer_proposals.sql",
+        "412_record_turn_source_class.sql",
+        "413_code_chunks_lexeme_tokens.sql",
+        "414_capture_demote_days.sql",
+        "415_bot_thread_controls.sql",
+        "416_grant_expiry.sql",
+        "417_code_invocation_ranges.sql",
+        "418_knowledge_source_card_owner.sql",
+        "419_document_removal_version.sql",
+        "420_derived_label_columns.sql",
+        "421_source_controls_backfill.sql",
+        "422_memory_webhook_tag.sql",
+        "423_owner_notice_gate.sql",
+        "424_knowledge_source_tier.sql",
+        "425_worker_originals_gate.sql",
+        "426_knowledge_source_passes.sql",
+        "427_label_item_sets.sql",
+        "428_entity_catalog_gate.sql",
+        "429_live_source_tier.sql",
+        "430_person_erasure_per_item_rows.sql",
+        "431_standard_webhooks_gate.sql",
+        "432_unfurl.sql",
+        "433_person_erasure_mirrored_rows.sql",
+        "434_knowledge_source_unread.sql",
+        "435_run_read_items.sql",
+        "436_deployment_moves.sql",
+        "437_person_address_history.sql",
+        "438_github_boards_gate.sql",
+        "439_person_erasure_copies_gate.sql",
+        "440_documents_source_link_index.sql",
+        "441_chunk_vectors_in_copy.sql",
+        "442_answer_feedback.sql",
+        "443_namespace_answer_defaults.sql",
+        "444_vector_staging_tables.sql",
+        "445_person_decision_versions_gate.sql",
+        "446_idempotency_touched_labelled.sql",
+        "447_entity_type_writes.sql",
+        "448_vector_index_retention.sql",
+        "449_decision_revision_gate.sql",
+        "450_memory_vector_key_leg.sql",
+        "451_decision_strata.sql",
+        "452_namespace_decision_categories.sql",
     ]
 
 
-def test_the_vocabulary_constants_name_their_files() -> None:
-    """A write of a vocabulary field waits for the fleet at the constant's migration, so a
+def test_the_gate_constants_name_their_files() -> None:
+    """A write of a vocabulary or provenance field or a derived rule, and the usage fold's
+    one pass over every total, wait for the fleet at the constant's migration, so a
     renumber that misses the constant would wait on another file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
+    assert (MIGRATIONS / f"{CHANGE_REQUESTS_MIGRATION}_memory_change_requests.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_PERSON_MIGRATION}_entity_person_erasure.sql").is_file()
+    assert (MIGRATIONS / f"{LINK_CHECKS_MIGRATION}_link_target_checks.sql").is_file()
+    assert (MIGRATIONS / f"{DERIVED_RULES_MIGRATION}_namespace_ontology_derived.sql").is_file()
+    assert (MIGRATIONS / f"{SERVED_TEXT_MIGRATION}_served_text_derive_gate.sql").is_file()
+    assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
+    assert (MIGRATIONS / f"{HOLD_COLUMNS_MIGRATION}_context_plane_columns.sql").is_file()
+    assert (MIGRATIONS / f"{MEMORY_PROTECTION_MIGRATION}_memory_protection_gate.sql").is_file()
+    assert (MIGRATIONS / f"{PRIVATE_NOTES_MIGRATION}_private_notes_gate.sql").is_file()
+    assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
+    assert (MIGRATIONS / f"{USAGE_FORMULA_MIGRATION}_usage_formula_gate.sql").is_file()
+    assert (MIGRATIONS / f"{WRITE_LABELS_MIGRATION}_write_labels_gate.sql").is_file()
+    assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
+    assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
+    assert (MIGRATIONS / f"{ONTOLOGY_LAYER_MIGRATION}_ontology_layer_gate.sql").is_file()
+    assert (MIGRATIONS / f"{RECORDING_AUDIENCE_MIGRATION}_recording_audience_gate.sql").is_file()
+    assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
+    assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
+    assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
+    assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
+
+
+def test_the_catalogue_index_constant_names_its_file() -> None:
+    """The catalogue index writes no line until the fleet runs the constant's migration, so
+    a renumber that misses the constant would open the gate on another file."""
+    assert (MIGRATIONS / f"{INDEX_MIGRATION}_knowledge_catalog_index.sql").is_file()
+
+
+def test_the_live_catalog_lines_constant_names_its_file() -> None:
+    """No live line reaches the catalogue index until the fleet runs the constant's
+    migration, so a renumber that misses the constant would open the gate on another
+    file."""
+    assert (MIGRATIONS / f"{CATALOG_LINES_MIGRATION}_live_catalog_lines_gate.sql").is_file()
+
+
+def test_no_baseline_replaces_the_audit_chain_migration() -> None:
+    """The receipt stream starts at the audit chain migration's ledger row
+    (`audit_chain.RECEIPTS_FROM_SQL`). A database built from a baseline that replaced the
+    file holds no such row, and every receipt delete would then refuse, so a baseline
+    that covers it must make that lookup read the baseline's row as well."""
+    from server.core.schema.journal import baseline_map
+
+    covers = baseline_map(MIGRATIONS.glob("*.sql"))
+    assert all(n < AUDIT_CHAIN_MIGRATION for n in covers.values()), covers
 
 
 def test_the_baseline_covers_every_file_before_it() -> None:
@@ -470,18 +686,63 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
 # whatever the number of tenants, so a namespace's rows share parts with other tenants'
 # and a mutation walks a fixed number of partitions.
 TENANT_BUCKETED = {"chunk_terms": "cityHash64(org, namespace) % 16"}
+# Tables partitioned by a column whose default places the tenant: a tenant shares one of
+# a fixed number of hashed buckets until it is given a band of its own, which owns a fixed
+# number of partitions. The partitions follow the bands given, never the tenants.
+TENANT_BANDED = {"chunk_ivf": "if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 8))"}
+_BAND_RULE = re.compile(
+    r"if\(band = 0, cityHash64\(org, namespace\) % (\d+), band \+ \(cid % (\d+)\)\)"
+)
+_TENANT = re.compile(r"\b(org|namespace)\b")
+
+
+def _tenant_partitions(ddls: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Of these tables' DDL: those partitioned by an expression that names the tenant, and
+    those partitioned by one column whose default names it, with that default."""
+    by_expression, by_column = {}, {}
+    for name, text in ddls.items():
+        m = re.search(r"^PARTITION BY (.+)$", text, re.M)
+        if m is None:
+            continue
+        if _TENANT.search(m.group(1)):
+            by_expression[name] = m.group(1)
+        elif column := re.fullmatch(r"`?(\w+)`?", m.group(1)):
+            default = re.search(
+                rf"^\s*`{column.group(1)}` .+? (?:DEFAULT|MATERIALIZED|ALIAS) (.+?),?$", text, re.M
+            )
+            if default and _TENANT.search(default.group(1)):
+                by_column[name] = default.group(1)
+    return by_expression, by_column
+
+
+def _bounded_band(rule: str) -> bool:
+    """A band rule of at most 100 shared buckets and 8 partitions a band."""
+    m = _BAND_RULE.fullmatch(rule)
+    return m is not None and int(m.group(1)) <= 100 and int(m.group(2)) <= 8
 
 
 def test_no_table_gains_a_partition_per_tenant() -> None:
-    partitioned = {}
-    for name in tables():
-        m = re.search(r"^PARTITION BY (.+)$", ddl(name), re.M)
-        if m and re.search(r"\b(org|namespace)\b", m.group(1)):
-            partitioned[name] = m.group(1)
-    assert partitioned == TENANT_PARTITIONED | TENANT_BUCKETED
+    by_expression, by_column = _tenant_partitions({name: ddl(name) for name in tables()})
+    assert by_expression == TENANT_PARTITIONED | TENANT_BUCKETED
     for name, by in TENANT_BUCKETED.items():
         buckets = re.fullmatch(r"cityHash64\([\w, ]+\) % (\d+)", by)
         assert buckets and int(buckets.group(1)) <= 100, (name, by)
+    assert by_column == TENANT_BANDED
+    assert all(_bounded_band(rule) for rule in TENANT_BANDED.values())
+
+
+def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
+    """A table partitioned by another column whose default names the tenant is found, and
+    a band of more than 8 partitions is refused."""
+    table = (
+        "CREATE TABLE IF NOT EXISTS loom.t\n(\n    `org` String,\n"
+        "    `p` UInt64 DEFAULT cityHash64(org),\n    `kind` String\n)\n"
+        "ENGINE = MergeTree\nPARTITION BY {by}\nORDER BY org"
+    )
+    assert _tenant_partitions({"t": table.format(by="p")}) == ({}, {"t": "cityHash64(org)"})
+    assert _tenant_partitions({"t": table.format(by="kind")}) == ({}, {})
+    assert not _bounded_band("if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 64))")
+    assert not _bounded_band("cityHash64(org, namespace)")
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:

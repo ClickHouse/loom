@@ -4,17 +4,19 @@
 A defect these fail on: a scope whose method is not `hnsw` whose statement changes, or
 a scan named otherwise than the statement reads it; a graph read for a mode that ranks
 by more than the distance, a widened status or type, a readable shadow, an unbuilt,
-unvouched or failing graph, a statement whose rows pass the candidate ceiling or rows
-past the rescoring bound; filters or label removals that keep a small share of the
-scope read through the graph, removals named as filters, a count that found no row or
-passed its time limit read as a share, a share counted again for a search that sends
-the same filters with another query, the scope's rows counted again for other filters,
-or filters counted outside the statement's `WHERE`; a read that asks for fewer than two
-candidates a
-row, one off the key axis that asks for no more, or one past the ceiling, whether its
+unvouched or failing graph, a statement whose rows pass half the candidate ceiling or
+rows past the rescoring bound; filters or label removals that keep a small share of the
+scope's index rows read through the graph, removals named as filters, a count that
+found no row or failed read as a share, one past its time limit that turns the graph
+off rather than serve it with the filtered candidate count and the scan behind a short
+page, a share counted again for a search that sends the same filters with another
+query, the scope's rows counted again for other filters, a count sent again by searches
+that miss it while it runs, a removals' count that waits for the scope's rows, a count
+or graph read outside its span, or filters counted outside the statement's `WHERE`; a read
+that asks for fewer than four candidates a row, or one past the ceiling, whether its
 page is a standard search's pool or a reranked one, that scans instead of being
-clamped; a graph's keys ranked from the codes, outside the identity `PREWHERE`, by the
-value distance on the key axis, or sent with a statement that does not name them; a
+clamped; a graph's keys ranked from the codes, outside the identity `PREWHERE`, in
+another order than the scan's, or sent with a statement that does not name them; a
 short page of a graph that had more to give served as it is, or noted in `degraded`
 when only the terms every search carries filtered it; the search's other legs held back
 until the plan's reads end; a report that names none of it, or that a supplemental leg
@@ -76,14 +78,16 @@ class _Verified:
         return self.rescored
 
 
-# The text of the scope's head count, and of the count of the rows a request's terms keep.
-HEADS = " AS readable, count() AS n FROM "
-KEPT = "SELECT count() AS kept FROM "
+# The text of the count of the scope's index rows, and of the count of the heads a
+# request's terms keep.
+ROWS = "SELECT count() AS n FROM loom.memory_vectors "
+KEPT = "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL "
 
 
 class _CH:
-    """Answers the head count with `readable` of `n` rows and the kept count with `kept`,
-    or raises `fail` at the counts whose text holds `failing`, and every other read with
+    """Answers the count of the scope's index rows with `n`, the count of the heads the
+    label removals alone keep with `readable` and the one under a filter with `kept`, or
+    raises `fail` at the counts whose text holds `failing`, and every other read with
     `rows`, recording each statement."""
 
     def __init__(
@@ -102,17 +106,17 @@ class _CH:
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {}), dict(kw.get("settings") or {})))
-        if HEADS in sql or KEPT in sql:
+        if ROWS in sql or KEPT in sql:
             if self.fail is not None and self.failing in sql:
                 raise self.fail
-            return [
-                {"readable": self.readable, "n": self.n} if HEADS in sql else {"kept": self.kept}
-            ]
+            if ROWS in sql:
+                return [{"n": self.n}]
+            return [{"n": self.kept if "{user_id:String}" in sql else self.readable}]
         return self.rows.pop(0) if self.rows else []
 
     def counts(self, of: str = "") -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
         """The count statements sent, or those whose text holds `of`."""
-        return [c for c in self.calls if (HEADS in c[0] or KEPT in c[0]) and of in c[0]]
+        return [c for c in self.calls if (ROWS in c[0] or KEPT in c[0]) and of in c[0]]
 
 
 @pytest.fixture
@@ -155,11 +159,15 @@ def world(monkeypatch: pytest.MonkeyPatch):
     leg.reset_caches()
 
 
-async def _plan(
-    q: SearchQuery, ch: _CH | None = None, *, key_axis: bool = True
-) -> leg.MemoryLegPlan:
+async def _plan(q: SearchQuery, ch: _CH | None = None) -> leg.MemoryLegPlan:
     where, params = _build_where(q)
-    return await leg.plan_leg(q, where, params, key_axis=key_axis, ch=ch or _CH())  # type: ignore[arg-type]
+    return await leg.plan_leg(q, where, params, ch=ch or _CH())  # type: ignore[arg-type]
+
+
+def _asked(q: SearchQuery) -> int:
+    """The candidates the read of a graph asks for, with no filter."""
+    count = vi.candidate_count(fact_limit(q), settings.vector_hnsw_rescore_multiplier)
+    return min(2 * count, settings.vector_index_candidate_ceiling)
 
 
 async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, Any]) -> None:
@@ -167,41 +175,41 @@ async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, An
     assert plan.fact_keys == tuple(KEYS) and plan.full is False
     assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == ("hnsw", None, None)
     (read,) = world["reads"]
-    count = vi.candidate_count(fact_limit(_q()))
+    count = _asked(_q())
     assert (read["scope"], read["model"], read["count"]) == ("shared", "m", count)
     assert read["candidate_list"] == max(settings.vector_hnsw_ef_search, count)
-    assert read["seconds"] == settings.vector_index_read_timeout_ms / 1000
+    assert read["seconds"] == vi.SEARCH_READ_SECONDS
 
 
 @pytest.mark.parametrize(
-    ("top_k", "multiplier", "on_axis", "off_axis"),
+    ("top_k", "multiplier", "count"),
     [
-        (10, 8.0, 480, 960),  # a page of ten: a statement of 60 rows
-        (30, 8.0, 960, 1000),  # the pool of a standard search of ten: twice is clamped
-        (60, 8.0, 1000, 1000),  # the pool of a reranked search of ten: clamped on both
-        (250, 8.0, 1000, 1000),  # a statement of as many rows as the ceiling
-        (10, 1.5, 120, 240),  # two candidates a row of the statement at least
+        (10, 8.0, 960),  # a page of ten: a statement of 60 rows
+        (30, 8.0, 1000),  # the pool of a standard search of ten: clamped
+        (60, 8.0, 1000),  # the pool of a reranked search of ten
+        (125, 8.0, 1000),  # a statement of half the ceiling's rows
+        (10, 1.5, 240),  # four candidates a row of the statement at least
     ],
-    ids=["page", "pool", "reranked-pool", "ceiling-rows", "low-multiplier"],
+    ids=["page", "pool", "reranked-pool", "half-ceiling-rows", "low-multiplier"],
 )
-async def test_the_graph_is_asked_for_two_candidates_a_row_and_twice_off_the_key_axis(
+@pytest.mark.parametrize("key_axis", [False, True])
+async def test_the_graph_is_asked_for_twice_the_candidates_on_either_axis(
     world: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     top_k: int,
     multiplier: float,
-    on_axis: int,
-    off_axis: int,
+    count: int,
+    key_axis: bool,
 ) -> None:
-    """A key's value row and key row can both be candidates, so a full read names as
-    many keys as the statement has rows. Off the key axis the statement ranks by the
-    value distance alone and the key rows rank nothing: twice the candidates. The
-    ceiling clamps both, and the graph still serves."""
+    """A key's value row and key row can both be candidates, and the statement orders by
+    the value distance on either axis, where a key row ranks nothing: twice the
+    candidates a read of value rows would ask for. The ceiling clamps the read, and the
+    graph still serves."""
     monkeypatch.setattr(settings, "vector_hnsw_rescore_multiplier", multiplier)
     monkeypatch.setattr(settings, "vector_index_candidate_ceiling", 1000)
-    for key_axis, count in ((True, on_axis), (False, off_axis)):
-        plan = await _plan(_q(top_k=top_k), key_axis=key_axis)
-        assert (plan.leg.method, plan.leg.count) == ("hnsw", count)
-        assert world["reads"][-1]["count"] == count
+    plan = await _plan(_q(top_k=top_k, key_axis=key_axis))
+    assert (plan.leg.method, plan.leg.count) == ("hnsw", count)
+    assert world["reads"][-1]["count"] == count
 
 
 @pytest.mark.parametrize(
@@ -218,9 +226,16 @@ async def test_the_graph_is_asked_for_two_candidates_a_row_and_twice_off_the_key
             "codes_first",
             None,
         ),
+        # The row the key leg's migration writes over a selection row.
+        (
+            {("team", "method"): vi.DEFAULT, ("team", "build"): vi.READY},
+            "codes_first",
+            "codes_first",
+            None,
+        ),
         ({("team", "method"): "hnsw"}, "codes_first", "codes_first", vi.SKIP_BUILDING),
     ],
-    ids=["default", "exact-default", "hnsw-default", "exact-row", "cleared", "building"],
+    ids=["default", "exact-default", "hnsw-default", "exact-row", "cleared", "reset", "building"],
 )
 async def test_a_scope_no_graph_serves_is_scanned_as_the_statement_reads(
     world: dict[str, Any],
@@ -254,8 +269,9 @@ async def test_a_table_with_a_patch_part_is_named_the_exact_scan(world: dict[str
         ({"search_mode": "temporal"}, vi.SKIP_FILTERED),
         ({"include_superseded": True}, vi.SKIP_FILTERED),
         ({"memory_type": "reflection"}, vi.SKIP_FILTERED),
-        # A statement of 1,004 rows: no read of the ceiling's candidates fills it.
-        ({"top_k": 251}, vi.SKIP_PAGE_SIZE),
+        # A statement of 504 rows: a read of the ceiling's candidates, half of them key
+        # rows, names fewer keys.
+        ({"top_k": 126}, vi.SKIP_PAGE_SIZE),
     ],
 )
 async def test_a_request_the_graph_cannot_answer_is_scanned_with_why(
@@ -319,28 +335,30 @@ async def test_filters_that_keep_a_small_share_are_scanned(
     ch = _CH(kept=5, n=100)
     plan = await _plan(_q(user_id="u1"), ch)
     assert (plan.leg.method, plan.leg.skipped) == ("codes_first", vi.SKIP_FILTERED)
-    (heads, held, _), (kept, params, _) = ch.counts()
-    # The scope's rows: no filter, so every set of filters shares the count.
-    assert heads.startswith("SELECT count() AS readable, count() AS n FROM ")
-    assert "user_id" not in heads and "user_id" not in held
-    # The filtered rows: the filter in the WHERE, where the primary key narrows the read
-    # to the user's granules.
-    assert kept.startswith("SELECT count() AS kept FROM ")
+    (rows, held, _), (kept, params, _) = ch.counts()
+    # The base: the scope's value rows in the index, the rows its graph proposes from,
+    # with no filter, so every set of filters shares the count.
+    assert rows.startswith(f"{ROWS}WHERE org = {{org:String}} AND namespace = {{ns:String}}")
+    assert "AND scope = {scope:String} AND leg = 'value' SETTINGS" in rows
+    assert "user_id" not in rows and "user_id" not in held
+    # The heads the filter keeps: the filter in the WHERE, where the primary key narrows
+    # the read to the user's granules.
+    assert kept.startswith(f"{KEPT}PREWHERE e.org = {{org:String}}")
     assert " AND e.user_id = {user_id:String} SETTINGS " in kept
+    assert "optimize_move_to_prewhere_if_final = 0" in kept
     assert params["user_id"] == "u1"
     for sql, bound, _ in ch.counts():
-        assert "FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String}" in sql
         # The count binds what its terms name, and nothing a search ranks by.
         assert not {"q", "top_k", "internal_limit"} & bound.keys()
         # Past its time a count fails: a stopped count holds the users that sort first.
         stop = f"max_execution_time = {vi.FILTER_COUNT_SECONDS}, timeout_overflow_mode = 'throw'"
-        assert stop in sql and "optimize_move_to_prewhere_if_final = 0" in sql
+        assert stop in sql
     # The counts are kept: the same filters send none again, and other filters count
     # their own rows alone.
     await _plan(_q(user_id="u1"), ch)
     assert len(ch.counts()) == 2
     await _plan(_q(user_id="u2"), ch)
-    assert len(ch.counts(HEADS)) == 1 and len(ch.counts(KEPT)) == 2
+    assert len(ch.counts(ROWS)) == 1 and len(ch.counts(KEPT)) == 2
 
 
 _TIMED_OUT = RuntimeError("Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)")
@@ -349,14 +367,12 @@ _TIMED_OUT = RuntimeError("Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_E
 @pytest.mark.parametrize(
     ("over", "ch", "skipped", "sent"),
     [
-        # The scope holds no row: no share, though no removal narrows the read.
+        # The scope holds no index row: no share, though no removal narrows the read. The
+        # removals' count is sent beside the base.
         ({"user_id": "u1"}, _CH(kept=0, n=0), vi.SKIP_FILTERED, 1),
-        ({"label": REMOVALS}, _CH(kept=0, n=0), vi.SKIP_PERMISSION, 1),
-        # The scope is too large to count in time: unknown for the period.
-        ({"user_id": "u1"}, _CH(fail=_TIMED_OUT, failing=HEADS), vi.SKIP_FILTERED, 1),
-        ({"user_id": "u1"}, _CH(n=100, fail=_TIMED_OUT, failing=KEPT), vi.SKIP_FILTERED, 2),
-        # Any other failure is counted again by the next search.
-        ({"user_id": "u1"}, _CH(fail=ConnectionError("reset"), failing=HEADS), vi.SKIP_FILTERED, 2),
+        ({"label": REMOVALS}, _CH(kept=0, n=0), vi.SKIP_PERMISSION, 2),
+        # A failure other than the time limit is counted again by the next search.
+        ({"user_id": "u1"}, _CH(fail=ConnectionError("reset"), failing=ROWS), vi.SKIP_FILTERED, 2),
         (
             {"user_id": "u1"},
             _CH(n=100, fail=ConnectionError("reset"), failing=KEPT),
@@ -364,7 +380,7 @@ _TIMED_OUT = RuntimeError("Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_E
             3,
         ),
     ],
-    ids=["no-row", "no-row-removals", "timed-out", "kept-timed-out", "failed", "kept-failed"],
+    ids=["no-row", "no-row-removals", "failed", "kept-failed"],
 )
 async def test_a_count_that_gives_no_share_is_scanned_with_the_terms_reason(
     world: dict[str, Any], over: dict[str, Any], ch: _CH, skipped: str, sent: int
@@ -375,15 +391,98 @@ async def test_a_count_that_gives_no_share_is_scanned_with_the_terms_reason(
     assert len(ch.counts()) == sent and world["reads"] == []
 
 
+@pytest.mark.parametrize(
+    ("over", "ch", "fallback", "sent"),
+    [
+        ({"user_id": "u1"}, _CH(fail=_TIMED_OUT, failing=ROWS), vi.SKIP_FILTERED, 1),
+        ({"user_id": "u1"}, _CH(n=100, fail=_TIMED_OUT, failing=KEPT), vi.SKIP_FILTERED, 2),
+        ({"label": REMOVALS}, _CH(n=100, fail=_TIMED_OUT, failing=KEPT), vi.SKIP_PERMISSION, 2),
+    ],
+    ids=["rows", "kept", "removals"],
+)
+async def test_a_count_past_its_time_serves_the_graph_with_the_scan_behind_it(
+    world: dict[str, Any], over: dict[str, Any], ch: _CH, fallback: str, sent: int
+) -> None:
+    """A scope too large to count in time is the one a graph serves best: the share is
+    unknown for the period, so the read asks for the filtered candidate count, and a
+    short page falls to the scan under the terms' reason."""
+    for _ in range(2):
+        plan = await _plan(_q(**over), ch)
+        assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == ("hnsw", None, fallback)
+    assert len(ch.counts()) == sent
+    filtered, _ = vi.postfilter_count(
+        _asked(_q()),
+        settings.vector_filter_fetch_multiplier,
+        settings.vector_index_candidate_ceiling,
+    )
+    assert [r["count"] for r in world["reads"]] == [filtered] * 2
+
+
+async def test_searches_that_miss_a_count_while_it_runs_wait_for_it(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
+    gate = asyncio.Event()
+
+    class _Held(_CH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict]:
+            if ROWS in sql or KEPT in sql:
+                await gate.wait()
+            return await super().query_all(sql, params, **kw)
+
+    ch = _Held(kept=50, n=100)
+    plans = [asyncio.create_task(_plan(_q(user_id="u1"), ch)) for _ in range(3)]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    gate.set()
+    assert [p.leg.method for p in await asyncio.gather(*plans)] == ["hnsw"] * 3
+    assert len(ch.counts(ROWS)) == 1 and len(ch.counts(KEPT)) == 1
+
+
+async def test_the_removals_count_is_sent_beside_the_base_count(world: dict[str, Any]) -> None:
+    """The heads the label removals keep do not wait for the scope's rows: both counts
+    hold the fact leg back, so they run together."""
+    gate = asyncio.Event()
+
+    class _Held(_CH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+            if ROWS in sql:
+                await gate.wait()
+            return await super().query_all(sql, params, **kw)
+
+    ch = _Held(readable=50, n=100)
+    plan = asyncio.create_task(_plan(_q(label=REMOVALS), ch))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert len(ch.counts(KEPT)) == 1 and ch.counts(ROWS) == []
+    gate.set()
+    assert (await plan).leg.method == "hnsw"
+    assert len(ch.counts(ROWS)) == 1
+
+
+async def test_the_plans_counts_and_graph_read_each_run_in_a_span(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names: list[str] = []
+
+    async def spanned(name: str, coro: Any) -> Any:
+        names.append(name)
+        return await coro
+
+    monkeypatch.setattr(leg, "_spanned", spanned)
+    await _plan(_q(user_id="u1"), _CH(kept=50, n=100))
+    assert names == ["ch.query.memory_vector_counts", "ch.query.memory_vectors"]
+
+
 async def test_filters_that_keep_enough_ask_for_more_candidates(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
     monkeypatch.setattr(settings, "vector_filter_fetch_multiplier", 2.0)
     plan = await _plan(_q(user_id="u1"), _CH(kept=50, n=100))
-    base = vi.candidate_count(fact_limit(_q()))
     assert (plan.leg.method, plan.leg.fallback) == ("hnsw", vi.SKIP_FILTERED)
-    assert world["reads"][0]["count"] == min(base * 2, settings.vector_index_candidate_ceiling)
+    ceiling = settings.vector_index_candidate_ceiling
+    assert world["reads"][0]["count"] == min(_asked(_q()) * 2, ceiling)
     # The graph serves the filtered read: nothing would keep it from a graph.
     assert plan.leg.would_skip is None
 
@@ -410,9 +509,10 @@ async def test_label_removals_are_counted_apart_and_named_permission(
     fallback: str | None,
 ) -> None:
     """The namespace term of a request that does not hold every removal leaves rows of
-    the namespace out: the scope's count weighs it alone, the filters' count weighs it
-    with them, and a share the removals alone leave too small, or a short page under
-    them alone, is `permission`, with no count of the filters."""
+    the namespace out: one count of the scope's heads weighs it alone, the filters'
+    count weighs it with them, each against the scope's index rows, and a share the
+    removals alone leave too small, or a short page under them alone, is `permission`,
+    with no count of the filters."""
     monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
     ch = _CH(readable=readable, kept=kept, n=100)
     q = _q(label=REMOVALS, **over)
@@ -420,8 +520,9 @@ async def test_label_removals_are_counted_apart_and_named_permission(
     assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == (method, skipped, fallback)
     narrowing = leg._narrowing(q, _build_where(q)[0])
     assert narrowing.removals is not None and narrowing.removals not in narrowing.filters
-    (sql, params, _), *counted = ch.counts()
-    assert sql.startswith(f"SELECT countIf({narrowing.removals}) AS readable, count() AS n ")
+    (rows, _, _), (sql, params, _), *counted = ch.counts()
+    assert rows.startswith(ROWS) and narrowing.removals not in rows
+    assert sql.startswith(KEPT) and f" AND {narrowing.removals} SETTINGS " in sql
     assert params["ls_u0"] == ["restricted"]
     if not narrowing.filters or readable < 10:
         assert counted == []
@@ -457,10 +558,10 @@ def _terms() -> _FactRankTerms:
 async def test_the_keys_are_ranked_exactly_inside_the_identity_prewhere(
     monkeypatch: pytest.MonkeyPatch, key_axis: bool
 ) -> None:
-    """The keyed statement reads no codes and orders by the distance the graph proposed
-    its keys by, the nearer of the two axes on the key axis; the keys are its reader's
-    to bind, and the key's ngram index, which drops none of their granules, is not read.
-    The scan keeps the bare value distance the codes need."""
+    """The keyed statement reads no codes and orders as the scan does, by the bare value
+    distance, so a scope's page moves with its method only where the graph's candidates
+    leave a row out; the keys are its reader's to bind, and the key's ngram index, which
+    drops none of their granules, is not read."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     q = _q()
     where, params = _build_where(q)
@@ -469,7 +570,7 @@ async def test_the_keys_are_ranked_exactly_inside_the_identity_prewhere(
     assert "(e.agent, e.user_id, e.session_id, e.memory_key) IN {fact_keys:" in prewhere
     assert "fact_keys" not in params
     assert "vector_search_use_quantized_codes" not in sql
-    assert "ORDER BY distance ASC" in sql and "LIMIT {internal_limit:UInt32}" in sql
+    assert "ORDER BY value_distance ASC" in sql and "LIMIT {internal_limit:UInt32}" in sql
     assert ("e.memory_key_embedding" in sql) is key_axis
     unread = "ignore_data_skipping_indices = 'memory_key_ngram'"
     assert unread in sql
@@ -516,7 +617,7 @@ async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
 
     got = await leg.fact_rows(_plan_of(full, fallback), read, "scan", keyed_sql, limit=3)
     assert len(sent) == reads and len(got.rows) == (3 if reads == 2 else rows)
-    assert got.keyed is (reads == 1)
+    assert (got.plan.fact_keys is not None) is (reads == 1)
     # The keys go with the keyed statement alone.
     assert sent[0] == ("graph", {"fact_keys": KEYS})
     assert all(own == {} for _, own in sent[1:])
@@ -526,7 +627,7 @@ async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
     assert report.skipped == ({NS: skipped} if skipped else {})
     # A page the filters left short is a read the graph does not serve.
     assert got.plan.leg.would_skip == skipped
-    assert [v.model_dump(exclude_none=True) for v in report.legs()] == [
+    assert [v.model_dump(exclude_none=True) for v in report.vector_legs()] == [
         {"namespace": NS, "method": method, **({"skipped": skipped} if skipped else {})}
     ]
     assert notes == []
@@ -547,7 +648,7 @@ async def test_a_scanned_scope_reads_the_scan_and_builds_no_keyed_statement() ->
     )
     got = await leg.fact_rows(plan, read, "scan", keyed_sql, limit=3)
     assert sent == [("scan", {})]
-    assert got.plan is plan and got.keyed is False
+    assert got.plan is plan
 
 
 async def test_the_other_legs_run_beside_the_plans_graph_read(
@@ -627,4 +728,4 @@ async def test_searches_with_the_same_filters_and_other_queries_count_once(
         with vector_index_read.reporting() as report:
             await vector_search(q, ch=ch)  # type: ignore[arg-type]
         assert report.ranked == {NS: "hnsw"}
-    assert len(ch.counts(HEADS)) == 1 and len(ch.counts(KEPT)) == 1
+    assert len(ch.counts(ROWS)) == 1 and len(ch.counts(KEPT)) == 1

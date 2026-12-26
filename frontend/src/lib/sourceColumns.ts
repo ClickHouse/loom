@@ -9,8 +9,11 @@ import {
   syncBadge,
   workerModeWords,
   type KnowledgeSource,
+  type KnowledgeSourceProgress,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
+import { contractMode } from "./sourceContract";
+import { derivationProgress } from "./sourceDerivation";
 
 export type SourceColumnKey = "name" | "kind" | "state" | "mode" | "progress" | "who_reads" | "last_success" | "rate";
 
@@ -28,9 +31,53 @@ export interface SourceColumn {
 
 const ABSENT = "—";
 
-/** How far a source's import has come, in the server's words; "—" while it sends none. */
-export function progressText(s: Pick<KnowledgeSource, "progress">): string {
-  return s.progress?.summary || ABSENT;
+function counted(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+/** The noun a count of `n` takes: the singular for one. */
+function noun(n: number, singular: string): string {
+  return n === 1 ? singular : `${singular}s`;
+}
+
+function numberOf(value: number | null | undefined): number | null {
+  return typeof value === "number" ? value : null;
+}
+
+/** How far a source's current listing has come, in the words `loom knowledge source list
+ *  --progress` prints: the items it read whole, the documents it read, of the upstream's
+ *  estimate when one was given, and the pages a worker committed, "so far" while the
+ *  listing runs, then the documents its passes wrote in the last hour when the server
+ *  sends that rate. "—" where the server sends nothing to word, as for a source shown
+ *  `admitted`, whose figures the lists leave null. */
+export function progressWords(p: KnowledgeSourceProgress | null | undefined): string {
+  if (!p || p.scope === "admitted") return ABSENT;
+  const done = numberOf(p.documents_done);
+  const parts: string[] = [];
+  const items = numberOf(p.items_done);
+  const total = numberOf(p.items_total);
+  if (items !== null && total !== null) parts.push(`${counted(items)} of ${counted(total)} ${noun(total, "item")}`);
+  const estimate = numberOf(p.documents_total_estimate);
+  if (done !== null) {
+    parts.push(
+      estimate
+        ? `${counted(done)} of ~${counted(estimate)} ${noun(estimate, "document")}`
+        : `${counted(done)} ${noun(done, "document")}`,
+    );
+  }
+  const pages = numberOf(p.pages_listed);
+  if (pages !== null) parts.push(`${counted(pages)} ${noun(pages, "page")}`);
+  if (parts.length === 0) return ABSENT;
+  const rate = numberOf(p.rate_per_hour);
+  const written = rate === null ? "" : ` · ${counted(rate)}/h`;
+  return `${parts.join(", ")}${p.listing_ended_at ? "" : " so far"}${written}`;
+}
+
+/** A source's progress in words (`progressWords`); while the server words none, how far a
+ *  running backfill of its profile has come (`Re-deriving 1,200 / 5,000`), else "—". */
+export function progressText(s: Pick<KnowledgeSource, "progress" | "derivation">): string {
+  const words = progressWords(s.progress);
+  return words === ABSENT ? derivationProgress(s.derivation) || ABSENT : words;
 }
 
 /** A source's list columns, in order. Each reads only what the answer carries, so an older
@@ -53,8 +100,8 @@ export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[]
       label: "State",
       text: stateShown ? syncBadge(s.sync, s.credential_mode, s.max_documents, withheld).text : ABSENT,
     },
-    // How a source worker's registration reads ("read live") until the server sends a mode.
-    { key: "mode", label: "Mode", text: s.mode || workerModeWords(s) || ABSENT },
+    // How a source worker's registration reads ("read live"), else its contract's mode.
+    { key: "mode", label: "Mode", text: workerModeWords(s) || contractMode(s.contract) || ABSENT },
     { key: "progress", label: "Progress", text: progressText(s) },
     { key: "who_reads", label: "Who reads", text: readerPolicyShort(s.access_rule) },
     successText

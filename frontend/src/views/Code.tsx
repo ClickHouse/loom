@@ -11,8 +11,8 @@
  * since a point, oldest first), Access (who can read it, how tokens get
  * the claim), Agent use (how coding agents used the index, a lazy chunk). Any
  * PR opens in the review brief drawer at `?pr=`. A coding-agent session's
- * timeline opens at `?session=`, from the Agent use tab or a run, in the same
- * chunk.
+ * timeline opens at `?session=`, from the Agent use tab, a run or Usage, in the
+ * same chunk.
  */
 import {
   lazy,
@@ -21,6 +21,7 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -41,7 +42,7 @@ import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { repoRoleWord } from "../lib/namespace";
-import { holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -52,6 +53,7 @@ import { parseChTime } from "../lib/chTime";
 import { refreshDetail } from "../lib/refreshDetail";
 import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
+import { CredentialRows } from "../components/CredentialRows";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { SubjectHelp } from "../components/SubjectHelp";
@@ -61,7 +63,7 @@ import { IconButton } from "../components/IconButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { RowSkeleton, Skeleton, SkeletonCard } from "../components/Skeleton";
-import { toast, toastError, type ToastKind, type ToastOpts } from "../components/Toast";
+import { errorToastMs, toast, toastError, type ToastKind, type ToastOpts } from "../components/Toast";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar } from "../components/ui/ListToolbar";
@@ -99,7 +101,7 @@ import {
   type CodeRepoSummary,
   type CodeIndexStatus,
   type CodeUnit,
-  type CodeEdge,
+  type CodeEdgesResult,
   type CodeContextPackRow,
   type GrantEntry,
   type GrantRole,
@@ -115,11 +117,11 @@ import {
   type CodeRepoRemoteBranches,
   type CodeWorkerStatus,
   isAuthDisabled,
+  isSingleUser,
   codeIndexStatus,
 } from "../api";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { invalidateShared, shared, sharedHealth } from "../lib/sharedReads";
-import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
@@ -132,8 +134,15 @@ import {
   leavable,
   maintainsOutOfScope,
   retireAllMessage,
+  accessChangeSummary,
   documentsPlaced,
   DOCUMENTS_PLACED_STEPS,
+  inheritancePreviewMessage,
+  keepsOwnReaders,
+  previewChanged,
+  trunkOf,
+  wideningCutShort,
+  WIDENING_CUT_SHORT,
   retireAllSummary,
   retireAllTargets,
   retiredBy,
@@ -156,6 +165,7 @@ import {
   Alert,
   Chip,
   ExternalLink,
+  described,
   fieldError,
   ListRow,
   ListTime,
@@ -176,9 +186,12 @@ import { oneOf } from "../lib/oneOf";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 
-// The register dialog loads on first open.
+// The register and settings dialogs load on first open.
 const RegisterTrackerSourceDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.RegisterTrackerSourceDialog })),
+);
+const NamespaceSettingsDialog = lazy(() =>
+  import("../flows/NamespaceSettingsDialog").then((m) => ({ default: m.NamespaceSettingsDialog })),
 );
 // The Agent use tab and a session's timeline load with one chunk when either opens.
 const AgentUseTab = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.AgentUseTab })));
@@ -293,12 +306,12 @@ export function CodeView() {
 
   // A session's timeline is the page's object at its address (`?session=`), drawn in place of
   // the list and the repository. An id the timeline would refuse is dropped unread, with the
-  // compare and the window that go with it.
+  // compare, the window and the kind of step that go with it.
   const session = useUrlParam("session");
   const timeline = isSessionId(session);
   useEffect(() => {
     if (session === null || timeline) return;
-    for (const key of ["session", "compare", "hours"]) setViewParam(key, null);
+    for (const key of ["session", "compare", "hours", "show"]) setViewParam(key, null);
   }, [session, timeline]);
   if (timeline) {
     return (
@@ -706,39 +719,83 @@ function RepositoriesHome({
   /** The links a repository holds now, primary first. */
   const linksOf = (g: RepoGroup): string[] => g.primary.bound_trackers ?? [];
 
-  // Every branch the person maintains takes the new access. Opening asks for one typed name,
-  // the primary's, and that confirms opening every branch the person maintains.
+  // One call on the branch: a trunk's access reaches every branch that takes its readers,
+  // and a restriction also a branch set to take them that only a stricter join rule keeps
+  // apart. Opening asks for that branch's own namespace, typed, never filled in from
+  // another's.
   const setAccess = async (
     g: RepoGroup,
+    b: CodeRepoSummary,
     classification: "standard" | "restricted",
     join_policy: "open" | "approval" | "closed",
     opening: boolean,
   ) => {
-    const mine = g.branches.filter((b) => b.my_role === "admin");
+    const trunk = trunkOf(g)?.namespace === b.namespace;
     if (opening) {
+      const apart = trunk ? keepsOwnReaders(g.branches, b.namespace).map((x) => x.branch) : [];
+      const keeps = apart.length
+        ? ` These branches keep their own readers and stay as they are: ${apart.join(", ")}.`
+        : "";
+      const what = trunk ? b.repo : `${b.repo} @ ${b.branch}`;
       const typed =
         window.prompt(
-          `Opening ${g.primary.repo} to every reader of the org. Type the namespace (${g.primary.namespace}) to confirm.`,
+          `Opening ${what} to every reader of the org.${keeps} Type the namespace (${b.namespace}) to confirm.`,
         ) ?? "";
-      if (typed.trim() !== g.primary.namespace) {
+      if (typed.trim() !== b.namespace) {
         toast("Not opened — the namespace did not match", "error");
         return;
       }
     }
-    let done = 0;
-    for (const b of mine) {
+    try {
+      const out = await setCodeRepoAccess(b.org, b.namespace, {
+        classification,
+        join_policy,
+        confirm: opening ? b.namespace : "",
+      });
+      toast(accessChangeSummary(b, out, trunk), "ok");
+    } catch (e) {
+      toastError(`Couldn't change access on ${b.namespace}`, e);
+      if (trunk && wideningCutShort(b, classification, join_policy, e)) toast(WIDENING_CUT_SHORT, "info");
+    }
+    onChanged();
+  };
+  // A restricted branch takes its trunk's readers only after the person sees who would read
+  // it: a dry run, then a confirm of its hash, previewed again when the trunk's grants moved.
+  const takeTrunkReaders = async (b: CodeRepoSummary) => {
+    let changed = false;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const { preview } = await setCodeRepoAccess(b.org, b.namespace, { inherits_trunk_access: true, dry_run: true });
+      if (!preview) return;
+      const ok = await confirmAction({
+        title: `Give ${b.branch} its trunk's readers?`,
+        message: inheritancePreviewMessage(b.branch, preview, changed),
+        confirmLabel: "Inherit trunk access",
+      });
+      if (!ok) return;
       try {
-        await setCodeRepoAccess(b.org, b.namespace, classification, join_policy, opening ? b.namespace : "");
-        done += 1;
+        await setCodeRepoAccess(b.org, b.namespace, {
+          inherits_trunk_access: true,
+          preview_sha256: preview.preview_sha256,
+        });
+        toast(`${b.branch} takes its trunk's readers; every process follows within a minute`, "ok");
+        return;
       } catch (e) {
-        toastError(`Couldn't change access on ${b.namespace}`, e);
+        if (!previewChanged(e)) throw e;
+        changed = true;
       }
     }
-    if (done)
-      toast(
-        `${g.primary.repo}: ${classification}, ${join_policy} — ${done} branch${done === 1 ? "" : "es"}; every process follows within a minute`,
-        "ok",
-      );
+    toast("The trunk's readers keep changing; try again later", "error");
+  };
+  const setInheritance = async (b: CodeRepoSummary, on: boolean) => {
+    try {
+      if (on && b.classification === "restricted") await takeTrunkReaders(b);
+      else {
+        await setCodeRepoAccess(b.org, b.namespace, { inherits_trunk_access: on });
+        toast(on ? `${b.branch} takes its trunk's readers` : `${b.branch} keeps its own readers`, "ok");
+      }
+    } catch (e) {
+      toastError(`Couldn't change the trunk readers of ${b.namespace}`, e);
+    }
     onChanged();
   };
   // The cards call the latest render's handlers through objects that keep their identity
@@ -753,6 +810,7 @@ function RepositoriesHome({
     removeBranch,
     removeRepository,
     setAccess,
+    setInheritance,
     bindSource,
   };
   const handlers = useRef(now);
@@ -774,10 +832,11 @@ function RepositoriesHome({
       onRemove: (b) => void handlers.current.removeBranch(b),
       onRemoveAll: (g) => void handlers.current.removeRepository(g),
       selfService,
-      onSetAccess: (g, classification, join_policy, opening) =>
-        void handlers.current.setAccess(g, classification, join_policy, opening),
+      onSetAccess: (g, b, classification, join_policy, opening) =>
+        void handlers.current.setAccess(g, b, classification, join_policy, opening),
+      onSetInheritance: (b, on) => void handlers.current.setInheritance(b, on),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
-      onDocumentsChanged: () => handlers.current.onChanged(),
+      onReread: () => handlers.current.onChanged(),
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
@@ -963,7 +1022,9 @@ function RepositoriesHome({
           loading={tracker.status.kind === "loading"}
           onAdd={() => setRegistering({ group: null })}
           onChanged={() => {
-            void tracker.refresh();
+            // a change in the panel writes the registry, which the server that answers
+            // the list may not have read yet
+            void tracker.refresh({ fresh: true });
             onChanged();
           }}
         />
@@ -1314,11 +1375,22 @@ const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
   { value: "jvm", label: "Java / Kotlin / Scala (scip-java)" },
 ];
 
+/** A name for an index's namespace as the server takes it: the form sends no other. */
+const INDEX_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const INDEX_NAME_MAX = 56;
+/** Text that typing can still make such a name: one, or one with the hyphen before its next part. */
+const INDEX_NAME_SO_FAR = /^[a-z0-9]+(-[a-z0-9]+)*-?$/;
+const INDEX_NAME_RULE = `Lowercase letters, digits and single hyphens between them, at most ${INDEX_NAME_MAX} characters.`;
+
 /** Two questions a person keeps apart: whether the Git host lets the indexer fetch the source
  *  (public: no token; private: a fine-grained token with read access to Contents), and
  *  who may READ the index in Loom (open / restricted). The token is asked for only after
  *  the remote refuses — the server probes it before writing anything
  *  (`REMOTE_REFUSED`) — or when the person says up front that the repository is private.
+ *  The one user of a single-user server may name a checkout on the server's disk
+ *  instead (`isPath`): it takes no token, and a refusal is shown in the server's words.
+ *  Under Advanced, a name stands in each index's namespace in place of the repository's
+ *  own, which is how a repository whose namespace is taken is added.
  *  Exported for its test. */
 export function AddRepositoryDialog({
   open,
@@ -1337,14 +1409,62 @@ export function AddRepositoryDialog({
   const [repo, setRepo] = useState("");
   const [branch, setBranch] = useState("");
   const [rule, setRule] = useState<"open" | "restricted">("open");
-  const [tokenNeeded, setTokenNeeded] = useState<"no" | "asked" | "refused">("no");
+  // The two things that put the token field on screen, neither ended by an edit of the
+  // Repository field. The person wants it: they pressed the offer, or typed in the field.
+  // Or a remote would not show a value without a token, kept as that value.
+  const [tokenWanted, setTokenWanted] = useState(false);
+  const [refusedRepo, setRefusedRepo] = useState<string | null>(null);
   const [token, setToken] = useState("");
+  // The token field takes the focus from the events that take it from where it was, counted
+  // here: the press of the offer, which removes it; a lookup's refusal while the offer or the
+  // Add button holds the focus, since the step removes the one and disables the other; and
+  // an add refused for a token, which disables the Add button that was pressed. It takes
+  // none from its mount, so a field that returns when a path becomes a remote leaves the
+  // focus in the Repository field. The focus moves with the commit that takes the control
+  // away, before it can fall to the dialog.
+  const formRef = useRef<HTMLFormElement>(null);
+  const repoField = useRef<HTMLInputElement>(null);
+  const branchField = useRef<HTMLInputElement>(null);
+  const branchList = useRef<HTMLUListElement>(null);
+  const offer = useRef<HTMLButtonElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
+  const tokenField = useRef<HTMLInputElement>(null);
+  const [tokenFocus, setTokenFocus] = useState(0);
+  useLayoutEffect(() => {
+    if (tokenFocus) tokenField.current?.focus();
+  }, [tokenFocus]);
+  // In the same way the search field takes the focus from "Search the remote", which its own
+  // answer removes.
+  const searchRemote = useRef<HTMLButtonElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const [searchFocus, setSearchFocus] = useState(0);
+  useLayoutEffect(() => {
+    if (searchFocus && !searchRemote.current) searchField.current?.focus();
+  }, [searchFocus]);
+  // When an arriving branch list selects nothing and disables a focused Add button, hand
+  // focus to an enabled control inside the dialog.
+  const pendingCap = useRef(0);
+  const [branchListFocus, setBranchListFocus] = useState(0);
+  useLayoutEffect(() => {
+    if (!branchListFocus) return;
+    const selectable =
+      pendingCap.current > 0
+        ? branchList.current?.querySelector<HTMLButtonElement>('button:not([disabled]):not([aria-disabled="true"])')
+        : null;
+    (selectable ?? searchField.current ?? repoField.current)?.focus();
+  }, [branchListFocus]);
   // Branches are chosen from what the remote shows, not typed.
   const [remote, setRemote] = useState<CodeRepoRemoteBranches | null>(null);
-  const [looking, setLooking] = useState(false);
+  // The branch lookups in flight, each with the value it asks. The end of one takes only
+  // itself off the list, and Cancel forgets them all.
+  const [looking, setLooking] = useState<readonly { repo: string }[]>([]);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [advanced, setAdvanced] = useState(false);
+  const [name, setName] = useState("");
+  // The text of Index name stands as it is: since its last change the field lost the focus
+  // or took Enter.
+  const [nameDone, setNameDone] = useState(false);
   const [prefixes, setPrefixes] = useState("");
   const [exclude, setExclude] = useState("");
   // Indexing knobs: skip generated files, and the compiler-tier producer
@@ -1352,29 +1472,69 @@ export function AddRepositoryDialog({
   const [producer, setProducer] = useState<Producer>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const activeAdd = useRef<object | null>(null);
+  const pendingRemote = useRef<CodeRepoRemoteBranches | null>(null);
+  const remoteRef = useRef(remote);
+  remoteRef.current = remote;
+  const branchRef = useRef(branch);
+  branchRef.current = branch;
+  const heldToken = useRef(token);
+  heldToken.current = token;
+  const pickedRef = useRef(picked);
+  pickedRef.current = picked;
   const reset = () => {
+    activeAdd.current = null;
+    pendingRemote.current = null;
+    remoteRef.current = null;
+    branchRef.current = "";
     setRepo("");
     setBranch("");
     setRule("open");
-    setTokenNeeded("no");
+    setTokenWanted(false);
+    setRefusedRepo(null);
     setToken("");
     setRemote(null);
-    setLooking(false);
+    setLooking([]);
     setPicked(new Set());
     setSearch("");
     setAdvanced(false);
+    setName("");
+    setNameDone(false);
     setPrefixes("");
     setExclude("");
     setSkipGenerated(true);
     setProducer("");
+    setBusy(false);
     setError(null);
   };
   const cleanRepo = repo.trim();
+  // The value the field holds now, for an answer that arrives later.
+  const held = useRef(cleanRepo);
+  held.current = cleanRepo;
+  // The buttons that ask for branches are busy for the value on screen alone.
+  const lookingHere = looking.some((call) => call.repo === cleanRepo);
+  // A checkout on the server's disk, written as an absolute path or a file:/// URL and
+  // sent as typed. The server takes one from the one user of a single-user server alone,
+  // so the form offers it to nobody else.
+  const isPath = isSingleUser() && (cleanRepo.startsWith("/") || /^file:\/\/\//i.test(cleanRepo));
   const repoValid =
+    isPath ||
     /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo) ||
     /^(https|ssh):\/\/[^\s/]+\/.+/.test(cleanRepo) ||
     /^[A-Za-z0-9_.-]+@[^\s:]+:.+/.test(cleanRepo);
-  const showToken = tokenNeeded !== "no";
+  // The remote would not show this value without a token: the words that say so are on
+  // screen and the add waits for a token. It is never a path, which no remote refuses.
+  const refused = refusedRepo === cleanRepo;
+  // Wanted, the token field is on screen for every remote, and for one that was not refused
+  // it is a plain field, sent if filled. A path takes no token, and the server refuses one
+  // sent with it: the field is off screen while the value is a path, and is back with its
+  // text for a remote. A token is sent only while its field is on screen.
+  const showToken = !isPath && (tokenWanted || refused);
+  const sentToken = showToken ? token.trim() : "";
+  /** Whether a refusal is the remote asking for a token, which opens the token step. A
+   *  path has no remote that could ask: its refusal is shown in the server's words. */
+  const wantsToken = (err: unknown) =>
+    !isPath && err instanceof ApiError && err.code === "REMOTE_REFUSED" && !token.trim();
   const indexedSet = new Set((remote?.indexed ?? []).map((x) => x.branch));
   const chosen = remote ? [...picked].filter((b) => !indexedSet.has(b)) : [];
   const primary = remote
@@ -1383,27 +1543,91 @@ export function AddRepositoryDialog({
       : (chosen[0] ?? "")
     : branch.trim();
   const overCap = remote !== null && chosen.length > Math.max(0, remote.cap);
-  const valid = repoValid && (!showToken || token.trim().length > 0) && (remote ? chosen.length > 0 && !overCap : true);
+  const cleanName = name.trim();
+  // A name the server would refuse is never sent. The rule is said under the field for text
+  // that no further typing makes a name, so not while a hyphen waits for a next part there
+  // is room for; and for any refused text that stands, when nothing else on screen would say
+  // what holds the Add button.
+  const nameRefused = cleanName !== "" && (cleanName.length > INDEX_NAME_MAX || !INDEX_NAME.test(cleanName));
+  const nameRuleShown =
+    nameRefused && (nameDone || !(INDEX_NAME_SO_FAR.test(cleanName) && cleanName.length < INDEX_NAME_MAX));
+  const valid =
+    repoValid &&
+    !nameRefused &&
+    (!refused || token.trim().length > 0) &&
+    (remote ? chosen.length > 0 && !overCap : true);
   /** Ask the remote which branches exist (the first 60 matching `q`; default and
    *  indexed always ride); a refusal becomes the token step. A search the shown page
-   *  cannot answer asks the server again with the query. */
+   *  cannot answer asks the server again with the query. The answer belongs to the value the
+   *  call was made with: the list and the refusal are dropped while the field holds another
+   *  as they arrive, and kept for a value typed away and back. A value that is being asked
+   *  is not asked again, and another value does not wait for it. */
+  const applyRemote = (r: CodeRepoRemoteBranches, q: string) => {
+    // The list can remove "Search the remote": where it holds the focus, the search field takes it.
+    if (searchRemote.current && searchRemote.current === document.activeElement) setSearchFocus((n) => n + 1);
+    const taken = new Set(r.indexed.map((x) => x.branch));
+    let nextPicked: Set<string> | null = null;
+    if (!q) {
+      const typed = !remoteRef.current ? branchRef.current.trim() : "";
+      if (typed) {
+        nextPicked = new Set(!taken.has(typed) ? [typed] : []);
+      } else {
+        nextPicked = new Set(r.default_branch && !taken.has(r.default_branch) ? [r.default_branch] : []);
+      }
+      setPicked(nextPicked);
+    }
+    // Branch unmounts once remote branches arrive; clear it so Refresh or another repo
+    // cannot resurrect hidden text.
+    remoteRef.current = r;
+    branchRef.current = "";
+    setBranch("");
+    setRemote(r);
+    const effectivePicked = nextPicked ?? pickedRef.current;
+    const nextChosen = [...effectivePicked].filter((b) => !taken.has(b));
+    const nextValid = nextChosen.length > 0 && nextChosen.length <= Math.max(0, r.cap);
+    if (!nextValid && add.current !== null && document.activeElement === add.current) {
+      pendingCap.current = r.cap;
+      setBranchListFocus((n) => n + 1);
+    }
+  };
   const lookup = async (q = "") => {
-    if (!repoValid || looking) return;
-    setLooking(true);
+    if (!repoValid || lookingHere) return;
+    const asked = cleanRepo;
+    const call = { repo: asked };
+    pendingRemote.current = null;
+    setLooking((calls) => [...calls, call]);
     setError(null);
     try {
-      const r = await remoteBranches(org, cleanRepo, token.trim(), q);
-      setRemote(r);
-      if (!q) {
-        const taken = new Set(r.indexed.map((x) => x.branch));
-        setPicked(new Set(r.default_branch && !taken.has(r.default_branch) ? [r.default_branch] : []));
+      const r = await remoteBranches(org, asked, sentToken, q);
+      if (held.current !== asked) return;
+      if (!q && branchField.current !== null && document.activeElement === branchField.current) {
+        pendingRemote.current = r;
+        return;
       }
+      applyRemote(r, q);
     } catch (err) {
-      if (err instanceof ApiError && err.code === "REMOTE_REFUSED" && !token.trim()) setTokenNeeded("refused");
-      else setError(humanizeError(err));
+      // What a refusal says of the server holds whatever the field holds by then.
       if (sandboxRefused(err)) onSandboxRefused?.();
+      if (held.current !== asked) return;
+      if (wantsToken(err)) {
+        // The step removes the offer and disables Add when no token is typed: move focus to the
+        // token field only when the refusal leaves the active control removed, disabled, or on
+        // the dialog/page itself.
+        const at = document.activeElement;
+        const dialog = formRef.current?.closest('[role="dialog"]') ?? null;
+        const onDialogOrPage =
+          at === null || at === document.body || at === document.documentElement || (dialog !== null && at === dialog);
+        const addDisabledByRefusal = !heldToken.current.trim();
+        if (
+          (at !== null && at === offer.current) ||
+          (addDisabledByRefusal && ((at !== null && at === add.current) || onDialogOrPage))
+        ) {
+          setTokenFocus((n) => n + 1);
+        }
+        setRefusedRepo(asked);
+      } else setError(humanizeError(err, { read: true }));
     } finally {
-      setLooking(false);
+      setLooking((calls) => calls.filter((c) => c !== call));
     }
   };
   // The chips shown: what the server returned (bounded), filtered by the
@@ -1438,17 +1662,20 @@ export function AddRepositoryDialog({
     });
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!valid) return;
+    if (!valid || busy) return;
+    const asked = cleanRepo;
+    const attempt = {};
+    activeAdd.current = attempt;
     setBusy(true);
     setError(null);
     try {
       const others = remote ? chosen.filter((b) => b !== primary) : [];
       const out = await addCodeRepo(org, {
-        repo: cleanRepo,
+        repo: asked,
         branch: primary,
         join_policy: rule === "open" ? "open" : "approval",
         classification: rule === "restricted" ? "restricted" : "standard",
-        access_token: token.trim(),
+        access_token: sentToken,
         path_prefixes: prefixes
           .split(",")
           .map((x) => x.trim())
@@ -1460,6 +1687,8 @@ export function AddRepositoryDialog({
         exclude_generated: skipGenerated,
         scip_producer: producer,
         branches: others,
+        // Sent only when filled: an add with no name is taken by every server.
+        ...(cleanName ? { name: cleanName } : {}),
       });
       const n = 1 + (out.also?.length ?? 0);
       const skipped = out.skipped?.length
@@ -1472,24 +1701,41 @@ export function AddRepositoryDialog({
           : out.classification === "restricted" && rule !== "restricted"
             ? "; restricted, as its namespace was"
             : "";
-      toast(
-        `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${kept}${skipped}`,
-        "ok",
-      );
-      onOpenChange(false);
-      reset();
+      // With a name, the namespace the index got is said: it is what the name was given for.
+      const line = `Added ${out.repo}${cleanName ? ` as ${out.namespace}` : ""} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${kept}${skipped}`;
+      // A server one release behind reads no name and adds the index under the repository's own.
+      if (cleanName && (out.ignored_args ?? []).includes("name")) {
+        const unnamed = `${line}. This server did not take the name ${cleanName}: it is one release behind.`;
+        toast(unnamed, "info", { durationMs: errorToastMs(unnamed) });
+      } else toast(line, "ok");
+      // The index exists whatever the field holds by now: the add is applied.
+      if (activeAdd.current === attempt) {
+        onOpenChange(false);
+        reset();
+      }
       onAdded();
     } catch (err) {
+      if (sandboxRefused(err)) onSandboxRefused?.();
+      // A failure belongs to the value the add was made with, and the error line names no
+      // value. Once the field holds another, or Cancel ended this attempt, a toast that names
+      // the value says what the pressed Add came to.
+      if (activeAdd.current !== attempt || held.current !== asked) {
+        toastError(`Couldn't add ${asked}`, err);
+        return;
+      }
       // The remote would not show the repository to an anonymous fetch: ask for
       // the token now, in place, instead of an error a person must decode.
-      if (err instanceof ApiError && err.code === "REMOTE_REFUSED" && !token.trim()) {
-        setTokenNeeded("refused");
+      if (wantsToken(err)) {
+        setRefusedRepo(asked);
+        if (!heldToken.current.trim()) setTokenFocus((n) => n + 1);
       } else {
         setError(humanizeError(err));
       }
-      if (sandboxRefused(err)) onSandboxRefused?.();
     } finally {
-      setBusy(false);
+      if (activeAdd.current === attempt) {
+        activeAdd.current = null;
+        setBusy(false);
+      }
     }
   };
   const close = (v: boolean) => {
@@ -1501,26 +1747,43 @@ export function AddRepositoryDialog({
       open={open}
       onOpenChange={close}
       title="Add a repository"
-      description={`One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether the Git host lets Loom fetch the source, and who may read the index.`}
+      // The one user reads of both sources before typing: a text that changed with the
+      // value would move the field under the cursor.
+      description={
+        isSingleUser()
+          ? `One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether Loom can get the source, from a Git host that lets it fetch or from a checkout on this machine, and who may read the index.`
+          : `One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether the Git host lets Loom fetch the source, and who may read the index.`
+      }
       className="max-w-[540px] w-full"
     >
-      <form onSubmit={submit}>
+      <form ref={formRef} onSubmit={submit}>
         <div className="space-y-5">
           <fieldset className="space-y-3">
-            <legend className={LABEL}>Fetching from Git</legend>
-            <div className="grid grid-cols-[1fr_auto] gap-3 items-end">
+            <legend className={LABEL}>{isPath ? "Reading from this machine" : "Fetching from Git"}</legend>
+            {/* The hint spans both columns, so the button stays level with the field however
+                many lines the hint takes. */}
+            <div className="grid grid-cols-[1fr_auto] gap-x-3 items-end">
               <div>
                 <TextField
+                  ref={repoField}
                   id="add-repo"
                   label="Repository"
                   value={repo}
                   onChange={(v) => {
                     setRepo(v);
+                    // The list, the picks, the search text and the error are of the value that was asked.
+                    pendingRemote.current = null;
+                    remoteRef.current = null;
                     setRemote(null);
                     setPicked(new Set());
+                    setSearch("");
+                    setError(null);
                   }}
                   onBlur={() => {
-                    if (repoValid && !remote) void lookup();
+                    // A token is sent only by a press: Find branches, Enter, the branch search
+                    // or Add. Nobody pressed for this lookup, so with a token on screen or a value
+                    // that already stands refused it is not made.
+                    if (repoValid && !remote && !sentToken && !refused) void lookup();
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -1529,21 +1792,30 @@ export function AddRepositoryDialog({
                     }
                   }}
                   placeholder="Acme/widgets"
+                  aria-describedby="add-repo-hint"
                   autoFocus
                 />
-                <div className="text-xs text-text-muted mt-1">owner/name, or paste an HTTPS/SSH Git URL</div>
               </div>
-              <Button
+              <BusyButton
                 type="secondary"
                 htmlType="button"
                 iconLeft="git-merge"
-                loading={looking}
+                busy={lookingHere}
                 disabled={!repoValid}
                 onClick={() => void lookup()}
-                className="mb-5"
               >
                 {remote ? "Refresh branches" : "Find branches"}
-              </Button>
+              </BusyButton>
+              <div id="add-repo-hint" className="col-span-2 text-xs text-text-muted mt-1">
+                {isSingleUser() ? (
+                  <>
+                    owner/name, an HTTPS/SSH Git URL, or the absolute path of a checkout on this machine. For a path,
+                    first list a directory that holds it in <Mono>LOOM_CODE_LOCAL_ROOTS</Mono> and restart the server.
+                  </>
+                ) : (
+                  "owner/name, or paste an HTTPS/SSH Git URL"
+                )}
+              </div>
             </div>
             {remote ? (
               <fieldset>
@@ -1572,6 +1844,7 @@ export function AddRepositoryDialog({
                   <div className="flex flex-wrap items-center gap-2 mb-2">
                     <div className="basis-full sm:basis-auto sm:flex-1">
                       <SearchField
+                        ref={searchField}
                         aria-label="Search branches"
                         value={search}
                         onChange={(v) => setSearch(v)}
@@ -1588,18 +1861,23 @@ export function AddRepositoryDialog({
                       showing {shownBranches.length} of {fmtInt(remote.total)}
                     </span>
                     {askRemote && (
-                      <Button
+                      <BusyButton
+                        ref={searchRemote}
                         type="secondary"
                         htmlType="button"
-                        loading={looking}
+                        busy={lookingHere}
                         onClick={() => void lookup(search.trim())}
                       >
-                        Search the remote
-                      </Button>
+                        {isPath ? "Search all branches" : "Search the remote"}
+                      </BusyButton>
                     )}
                   </div>
                 )}
-                <ul className="flex flex-wrap gap-2 list-none p-1 m-0 max-h-56 overflow-y-auto" aria-label="Branches">
+                <ul
+                  ref={branchList}
+                  className="flex flex-wrap gap-2 list-none p-1 m-0 max-h-56 overflow-y-auto"
+                  aria-label="Branches"
+                >
                   {shownBranches.map((b) => {
                     const taken = indexedSet.has(b.name);
                     const on = taken || picked.has(b.name);
@@ -1658,37 +1936,70 @@ export function AddRepositoryDialog({
               </fieldset>
             ) : (
               <div className="w-48">
-                <TextField id="add-branch" label="Branch" value={branch} onChange={(v) => setBranch(v)} />
-                <div className="text-xs text-text-muted mt-1">
-                  Or use Find branches to choose from what the remote shows.
+                <TextField
+                  ref={branchField}
+                  id="add-branch"
+                  label="Branch"
+                  value={branch}
+                  onChange={(v) => setBranch(v)}
+                  onBlur={() => {
+                    const arrived = pendingRemote.current;
+                    if (!arrived) return;
+                    pendingRemote.current = null;
+                    if (held.current === cleanRepo) applyRemote(arrived, "");
+                  }}
+                  aria-describedby="add-branch-hint"
+                />
+                <div id="add-branch-hint" className="text-xs text-text-muted mt-1">
+                  {isPath
+                    ? "Empty means the branch the checkout is on. Or use Find branches to choose one."
+                    : "Or use Find branches to choose from what the remote shows."}
                 </div>
               </div>
             )}
             {showToken ? (
-              <div role={tokenNeeded === "refused" ? "alert" : undefined}>
-                {tokenNeeded === "refused" && (
+              <div role={refused ? "alert" : undefined}>
+                {refused && (
                   <div className="text-xs text-text mb-1.5">
                     The remote will not show <Mono>{cleanRepo}</Mono> without a token.
                   </div>
                 )}
                 <PasswordField
+                  ref={tokenField}
                   id="add-token"
                   label="Access token"
                   value={token}
-                  onChange={(v) => setToken(v)}
+                  onChange={(v) => {
+                    setToken(v);
+                    // Typed in, the field is the person's: it stays for every remote.
+                    setTokenWanted(true);
+                  }}
                   placeholder="host access token"
                   autoComplete="off"
-                  autoFocus={tokenNeeded === "refused"}
+                  aria-describedby="add-token-hint"
                 />
-                <div className="text-xs text-text-muted mt-1">
+                <div id="add-token-hint" className="text-xs text-text-muted mt-1">
                   A fine-grained token with read access to Contents on this repository is enough. Stored encrypted, used
                   only to fetch, never shown again.
                 </div>
               </div>
+            ) : isPath ? (
+              <div className="text-xs text-text-muted">
+                Loom reads what the branch has committed, from this disk and with no token. Uncommitted changes and
+                untracked files are not indexed.
+              </div>
             ) : (
               <div className="text-xs text-text-muted">
                 A public repository needs no token; Loom asks the remote first and only asks you for one if it refuses.{" "}
-                <Button type="empty" htmlType="button" onClick={() => setTokenNeeded("asked")}>
+                <Button
+                  ref={offer}
+                  type="empty"
+                  htmlType="button"
+                  onClick={() => {
+                    setTokenWanted(true);
+                    setTokenFocus((n) => n + 1);
+                  }}
+                >
                   It is private — add a token now
                 </Button>
               </div>
@@ -1700,11 +2011,21 @@ export function AddRepositoryDialog({
             value={rule}
             onChange={setRule}
             options={[
-              { value: "open", label: "Open", hint: "Anyone in the org joins as a reader at once." },
+              // The server registers a path with approval whatever the form sends, so at the add
+              // the two choices differ only in the restriction.
+              {
+                value: "open",
+                label: "Open",
+                hint: isPath
+                  ? "A checkout on this machine starts with approval: a maintainer approves each reader, and nobody joins at once."
+                  : "Anyone in the org joins as a reader at once.",
+              },
               {
                 value: "restricted",
                 label: "Restricted",
-                hint: "You approve each reader. Access is per person; the source's own visibility does not change this.",
+                hint: isPath
+                  ? "A maintainer approves each reader here too. Restricted adds that a reader's token must name the index, and that it is never open to the whole org."
+                  : "You approve each reader. Access is per person; the source's own visibility does not change this.",
               },
             ]}
           />
@@ -1714,12 +2035,37 @@ export function AddRepositoryDialog({
             htmlType="button"
             iconLeft={advanced ? "chevron-down" : "chevron-right"}
             aria-expanded={advanced}
-            onClick={() => setAdvanced((v) => !v)}
+            // A name the server would refuse keeps its field on screen: with the section
+            // closed, nothing would show what holds the Add button.
+            onClick={() => setAdvanced((v) => !v || nameRefused)}
           >
             Advanced
           </Button>
           {advanced && (
             <div className="grid sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <TextField
+                  id="add-name"
+                  label="Index name"
+                  value={name}
+                  onChange={(v) => {
+                    setName(v);
+                    setNameDone(false);
+                  }}
+                  onBlur={() => setNameDone(true)}
+                  // Add is unavailable for a refused name, so Enter sends nothing: the rule answers it.
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setNameDone(true);
+                  }}
+                  placeholder="team-widgets"
+                  {...described("add-name-hint", fieldError("add-name-error", nameRuleShown ? INDEX_NAME_RULE : null))}
+                />
+                <div id="add-name-hint" className="text-xs text-text-muted mt-1">
+                  Each branch's index gets the namespace <Mono>code-&lt;name&gt;</Mono>, or{" "}
+                  <Mono>code-&lt;name&gt;-&lt;branch&gt;</Mono> for a branch other than main or master, cut at 63
+                  characters. Empty means {isPath ? "the name of the checkout's folder" : "the repository's own name"}.
+                </div>
+              </div>
               <div>
                 <TextField
                   id="add-prefixes"
@@ -1727,8 +2073,11 @@ export function AddRepositoryDialog({
                   value={prefixes}
                   onChange={(v) => setPrefixes(v)}
                   placeholder="src/, include/"
+                  aria-describedby="add-prefixes-hint"
                 />
-                <div className="text-xs text-text-muted mt-1">Comma-separated prefixes. Empty = the whole tree.</div>
+                <div id="add-prefixes-hint" className="text-xs text-text-muted mt-1">
+                  Comma-separated prefixes. Empty = the whole tree.
+                </div>
               </div>
               <div>
                 <TextField
@@ -1737,8 +2086,9 @@ export function AddRepositoryDialog({
                   value={exclude}
                   onChange={(v) => setExclude(v)}
                   placeholder="**/generated/**, third_party/**"
+                  aria-describedby="add-exclude-hint"
                 />
-                <div className="text-xs text-text-muted mt-1">
+                <div id="add-exclude-hint" className="text-xs text-text-muted mt-1">
                   Globs, comma-separated. Vendored and generated code usually.
                 </div>
               </div>
@@ -1748,8 +2098,9 @@ export function AddRepositoryDialog({
                   label="Skip generated files"
                   checked={skipGenerated}
                   onCheckedChange={(x) => setSkipGenerated(x === true)}
+                  aria-describedby="add-skip-generated-hint"
                 />
-                <div className="mt-1 text-xs text-text-muted">
+                <div id="add-skip-generated-hint" className="mt-1 text-xs text-text-muted">
                   Files that say so in their header (<span className="font-mono">Code generated … DO NOT EDIT</span>,{" "}
                   <span className="font-mono">@generated</span>) and the repository's own{" "}
                   <span className="font-mono">.gitattributes</span> rules. Their sources stay indexed.
@@ -1767,6 +2118,7 @@ export function AddRepositoryDialog({
                     );
                     if (v !== null) setProducer(v);
                   }}
+                  triggerProps={{ "aria-describedby": "add-producer-hint" }}
                 >
                   {PRODUCERS.map((o) => (
                     <Select.Item key={o.value || DETECT} value={o.value || DETECT}>
@@ -1774,7 +2126,7 @@ export function AddRepositoryDialog({
                     </Select.Item>
                   ))}
                 </Select>
-                <div className="text-xs text-text-muted mt-1">
+                <div id="add-producer-hint" className="text-xs text-text-muted mt-1">
                   A parser indexes the repository's files; a compiler tier adds exact cross-file calls on top. Left to
                   the tree, the tier is detected from go.mod, tsconfig, CMakeLists, pyproject, pom.xml, a Gradle build
                   file or build.sbt.
@@ -1788,13 +2140,15 @@ export function AddRepositoryDialog({
 
         <ModalFooter>
           <span className="mr-auto text-xs text-text-muted">
-            The remote is asked first; nothing is written if it refuses.
+            {isPath
+              ? "The repository is read first; nothing is written if that fails."
+              : "The remote is asked first; nothing is written if it refuses."}
           </span>
           <Button type="secondary" htmlType="button" onClick={() => close(false)}>
             Cancel
           </Button>
-          <Button type="primary" htmlType="submit" iconLeft="plus" loading={busy} disabled={!valid}>
-            {tokenNeeded === "refused"
+          <Button ref={add} type="primary" htmlType="submit" iconLeft="plus" loading={busy} disabled={!valid}>
+            {refused
               ? "Add with token"
               : remote && chosen.length > 1
                 ? `Add ${chosen.length} branches`
@@ -1806,7 +2160,29 @@ export function AddRepositoryDialog({
   );
 }
 
-function AddBranchDialog({
+/** The `repo` the server gives an entry added by path. No remote is named so, and such an
+ *  entry stores no token. */
+const PATH_REPO = /^local\/[0-9a-f]{10}\/[a-z0-9._-]+$/;
+
+/** What a branch added from the entry `src` takes from it, as the server reads the entry at
+ *  the add: closed to joins where the entry is, open where it is open and not restricted,
+ *  approval otherwise; the entry's restriction; its path rules; and the access token it
+ *  stores. The listing does not say whether an entry stores one, so the text names the
+ *  token on that condition, and not at all for an entry added by path, which has none. */
+function branchTakes(src: CodeRepoSummary): string {
+  const restricted = src.classification === "restricted";
+  const rule =
+    src.join_policy === "closed" ? "closed" : src.join_policy === "open" && !restricted ? "open" : "approval";
+  const held = restricted ? "It is restricted, as this entry is, and takes its" : "It takes this entry's";
+  const more =
+    src.source === "registry" && PATH_REPO.test(src.repo)
+      ? " and its path rules, and is read from the same checkout with no token"
+      : ", its path rules and its access token, if it stores one";
+  return `Same repository, another branch, its own index. ${held} join rule (${rule})${more}; you maintain it.`;
+}
+
+/** Exported for its test. */
+export function AddBranchDialog({
   group,
   onOpenChange,
   onAdded,
@@ -1851,7 +2227,7 @@ function AddBranchDialog({
       open={group !== null}
       onOpenChange={onOpenChange}
       title={`Add a branch of ${group?.repo ?? ""}`}
-      description={`Same repository, another branch, its own index. It inherits the join rule (${group?.restricted ? "restricted" : "open"}), the paths and the token; you maintain it.`}
+      description={src ? branchTakes(src) : undefined}
       className="max-w-[440px] w-full"
     >
       {group && src && (
@@ -2871,17 +3247,28 @@ function UnitCard({ u, onOpen, covering }: { u: CodeUnit; onOpen: (symbol: strin
   );
 }
 
+/** `answer` is null when its read failed. */
 function EdgeList({
   title,
-  edges,
+  answer,
   side,
   onOpen,
 }: {
   title: string;
-  edges: CodeEdge[];
+  answer: CodeEdgesResult | null;
   side: "from" | "to";
   onOpen: (s: string) => void;
 }) {
+  const indirectId = useId();
+  if (!answer) {
+    return (
+      <div>
+        <div className="section-label mb-1.5">{title}</div>
+        <div className="text-xs text-text-muted">could not be read</div>
+      </div>
+    );
+  }
+  const { edges, note, registrations = [], registrations_more: more = 0 } = answer;
   const names = Array.from(new Set(edges.map((e) => (side === "from" ? e.from_symbol : e.to_symbol)).filter(Boolean)));
   return (
     <div>
@@ -2889,7 +3276,9 @@ function EdgeList({
         {title} <span className="tabular">({names.length})</span>
       </div>
       {names.length === 0 ? (
-        <div className="text-xs text-text-muted">none in the graph</div>
+        <div className="text-xs text-text-muted">
+          {registrations.length > 0 ? "no direct call in the graph" : note || "none in the graph"}
+        </div>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {names.slice(0, 60).map((n) => (
@@ -2904,6 +3293,19 @@ function EdgeList({
           ))}
           {names.length > 60 && <span className="text-xs text-text-muted">+{names.length - 60} more</span>}
         </div>
+      )}
+      {registrations.length > 0 && (
+        <>
+          <div id={indirectId} className="section-label mt-3 mb-1.5">
+            Can be called indirectly
+          </div>
+          <ul aria-labelledby={indirectId} className="space-y-1 text-xs break-words">
+            {registrations.map((r) => (
+              <li key={`${r.path}:${r.line} ${r.text}`}>{r.text}</li>
+            ))}
+          </ul>
+          {more > 0 && <div className="mt-1 text-xs text-text-muted">and {more} more</div>}
+        </>
       )}
     </div>
   );
@@ -2924,8 +3326,8 @@ export function ExploreTab({ id }: { id: CodeId }) {
   const [sym, setSym] = useState<{
     name: string;
     defs: CodeUnit[];
-    callers: CodeEdge[];
-    callees: CodeEdge[];
+    callers: CodeEdgesResult | null;
+    callees: CodeEdgesResult | null;
     ambiguous: boolean;
   } | null>(null);
   const [symBusy, setSymBusy] = useState(false);
@@ -2949,10 +3351,10 @@ export function ExploreTab({ id }: { id: CodeId }) {
     try {
       const [s, callers, callees] = await Promise.all([
         codeSymbol(id, name),
-        codeCallers(id, name).catch(() => ({ edges: [] as CodeEdge[], seed_symbols: [], truncated: false })),
-        codeCallees(id, name).catch(() => ({ edges: [] as CodeEdge[], seed_symbols: [], truncated: false })),
+        codeCallers(id, name).catch(() => null),
+        codeCallees(id, name).catch(() => null),
       ]);
-      setSym({ name, defs: s.definitions, callers: callers.edges, callees: callees.edges, ambiguous: s.ambiguous });
+      setSym({ name, defs: s.definitions, callers, callees, ambiguous: s.ambiguous });
     } catch (e) {
       toastError("Symbol lookup failed", e, { read: true });
     } finally {
@@ -3041,8 +3443,8 @@ export function ExploreTab({ id }: { id: CodeId }) {
             />
           </section>
           <div className="grid md:grid-cols-2 gap-4">
-            <EdgeList title="Callers" edges={sym.callers} side="from" onOpen={openSymbol} />
-            <EdgeList title="Callees" edges={sym.callees} side="to" onOpen={openSymbol} />
+            <EdgeList title="Callers" answer={sym.callers} side="from" onOpen={openSymbol} />
+            <EdgeList title="Callees" answer={sym.callees} side="to" onOpen={openSymbol} />
           </div>
         </div>
       )}
@@ -3523,8 +3925,10 @@ export function AccessTab({
   const gateReason = restricted
     ? restrictedReason(grantRows, whoami, id, { name: repoName, adminWord: "maintainer", what: "its access" })
     : null;
-  // A scoped or delegated token's own role here, which the grant list does not carry.
-  const held = useNamespaceRoleRead(id.namespace).role;
+  // The role the token holds here by its claim, which the grant list does not carry: a scoped
+  // or delegated token's own, or a flat admin claim's where no grant row caps it.
+  const roleRead = useNamespaceRoleRead(id.namespace);
+  const held = roleRead.role;
   const canManage = holdsAdminGrant(whoami, myGrant, held) && gateReason === null;
   // A maintainer's controls stay in view for anyone else once the readers are read, with what
   // they need, named by the repository's label; grants.list is a viewer read.
@@ -3537,7 +3941,10 @@ export function AccessTab({
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
-    return manageLine(whoami, !!myGrant, true, repoName, held);
+    return (
+      claimGap(whoami, myGrant, roleRead, id.namespace, repoName, "a maintainer") ??
+      manageLine(whoami, !!myGrant, true, repoName, held)
+    );
   };
   const manageReason = manageNeeds();
   const active = (grants || []).filter((g) => g.status === "active");
@@ -4053,6 +4460,15 @@ export function AccessTab({
         </section>
       )}
 
+      {/* The repository's stored token, as Users → Credentials lists it, for its maintainers. */}
+      {canManage && repoRow && (
+        <CredentialRows
+          org={id.org}
+          holders={[{ kind: "repository", namespace: id.namespace, name: repoRow.repo }]}
+          label="Stored credential"
+        />
+      )}
+
       {/* 4. Retire — the one irreversible verb, last, red, and
              behind a confirmation that spells out what goes. An operator-configured
              entry also says its configuration still lists it, or, where the page
@@ -4175,16 +4591,20 @@ export function AccessTab({
         </section>
       )}
 
-      <NamespaceSettingsDialog
-        open={settingsOpen}
-        onOpenChange={(o) => {
-          setSettingsOpen(o);
-          if (!o) load();
-        }}
-        org={id.org}
-        namespace={id.namespace}
-        label={repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : undefined}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <NamespaceSettingsDialog
+            open
+            onOpenChange={(o) => {
+              setSettingsOpen(o);
+              if (!o) load();
+            }}
+            org={id.org}
+            namespace={id.namespace}
+            label={repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : undefined}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

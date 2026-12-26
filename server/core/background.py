@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from typing import Any, Literal, overload
@@ -61,7 +62,7 @@ def create_deferred_task[T](
     coro: Coroutine[Any, Any, T], *, name: str | None = None
 ) -> asyncio.Task[T]:
     """A finite child of a request/pass, visible after its parent returns."""
-    return register_deferred_task(asyncio.create_task(coro, name=name, context=_outside_lane()))
+    return register_deferred_task(asyncio.create_task(coro, name=name, context=outside_request()))
 
 
 def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
@@ -74,7 +75,9 @@ def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task
     return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.Context())
 
 
-def _outside_lane() -> contextvars.Context:
+def outside_request() -> contextvars.Context:
+    """The context a deferred task starts in (module docstring). It keeps the request's
+    cut, which `cut_deadline.leave_cuts` removes."""
     # Imported here: ch loads the driver, and lease_writes imports leases, which imports
     # this module.
     from server.core import lease_writes, pg
@@ -96,6 +99,11 @@ async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+class _NotStarted(Exception):
+    """An awaitable `bounded_gather` did not start, since another of its awaitables had
+    failed."""
+
+
 @overload
 async def bounded_gather[T](
     limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[False] = False
@@ -109,17 +117,41 @@ async def bounded_gather[T](
 ) -> list[T] | list[T | BaseException]:
     """The results of `aws` in order, with at most `limit` of them awaited at once. With
     `return_exceptions`, each failure is its awaitable's result; without, the first
-    failure cancels the others and escapes once they have stopped (`gather_or_cancel`)."""
+    failure, a BaseException such as a stopped pass's included, cancels the others and
+    escapes once they have stopped (`gather_or_cancel`). No awaitable starts after that
+    failure: neither one waiting for a slot nor one whose task had not yet run its first
+    step, even with a slot free. Every coroutine of `aws` that never started (one of
+    those, one cancelled while it waits for a slot, or one whose task was cancelled
+    before its first step) is closed once the gather ends, so it does not warn that it
+    was never awaited."""
     gate = asyncio.Semaphore(limit)
+    failed = False
 
     async def one(aw: Awaitable[T]) -> T:
+        nonlocal failed
         async with gate:
-            return await aw
+            if failed:
+                raise _NotStarted
+            try:
+                return await aw
+            except BaseException:
+                # Set before the slot is released, so the waiter it wakes sees it; that
+                # waiter's error comes after the failure's, which is the one raised.
+                if not return_exceptions:
+                    failed = True
+                raise
 
-    runs = [one(aw) for aw in aws]
-    if return_exceptions:
-        return await asyncio.gather(*runs, return_exceptions=True)
-    return await gather_or_cancel(*runs)
+    awaitables = list(aws)
+    try:
+        runs = [one(aw) for aw in awaitables]
+        if return_exceptions:
+            return await asyncio.gather(*runs, return_exceptions=True)
+        return await gather_or_cancel(*runs)
+    finally:
+        # Only never-started ones: a started coroutine belongs to the task awaiting it.
+        for aw in awaitables:
+            if inspect.iscoroutine(aw) and inspect.getcoroutinestate(aw) == inspect.CORO_CREATED:
+                aw.close()
 
 
 def retrieve_task(task: asyncio.Task[Any]) -> None:
@@ -144,7 +176,7 @@ class TaskSet:
         if detached:
             t = detached_task(coro, name=name)
         else:
-            t = asyncio.get_running_loop().create_task(coro, name=name, context=_outside_lane())
+            t = asyncio.get_running_loop().create_task(coro, name=name, context=outside_request())
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
         # Keep the task visible even if its short-lived TaskSet owner is collected.

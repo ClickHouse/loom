@@ -1,6 +1,7 @@
 """The statements that keep 'high' rows home, run on clickhouse-local against the real
-tables: high_keys finds a key with any high version, overwritten since or under an id since
-re-created (loom.memory_versions keeps every version; loom.memory merges them); a `contains`
+tables: evidence_marks finds a key with any high version, overwritten since or under an id
+since re-created (loom.memory_versions keeps every version; loom.memory merges them), and a
+key every version of which holds Loom's own class; a `contains`
 search skips a high row's value; and the usage overlay reads the epoch non-recall events
 write as no recall."""
 
@@ -11,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.store.reads import CONTAINS_PREDICATE
@@ -37,16 +39,18 @@ class _LocalCH:
         return rows[0] if rows else None
 
 
-def _version(mid: str, key: str, version: int, sensitivity: str) -> str:
+def _version(
+    mid: str, key: str, version: int, sensitivity: str, source_class: str = "asserted"
+) -> str:
     return (
         "INSERT INTO loom.memory_versions (org, namespace, agent, memory_id, memory_key, "
-        f"version, sensitivity) VALUES ('o', 'n', 'a', '{mid}', '{key}', {version}, "
-        f"'{sensitivity}')"
+        f"version, sensitivity, source_class) VALUES ('o', 'n', 'a', '{mid}', '{key}', "
+        f"{version}, '{sensitivity}', '{source_class}')"
     )
 
 
 @pytest.mark.asyncio
-async def test_high_keys_finds_any_high_version_of_a_key() -> None:
+async def test_evidence_marks_find_any_high_version_and_keys_only_ever_loom_s_own() -> None:
     ch = _LocalCH(
         ddl("memory_versions"),
         # overwritten: one id, high then low
@@ -56,13 +60,18 @@ async def test_high_keys_finds_any_high_version_of_a_key() -> None:
         _version(_B, "recreated", 1, "high"),
         _version(_C, "recreated", 2, ""),
         _version(_D, "plain", 1, ""),
+        # copied once, then written as a person's own: the evidence may hold either
+        _version(_E, "copied_once", 1, "", "imported"),
+        _version(_E, "copied_once", 2, "", "asserted"),
+        # stored with no class
+        _version(_F, "unclassed", 1, "", ""),
         # a merge keeps every version: `version` is in the sort key
         "OPTIMIZE TABLE loom.memory_versions FINAL",
     )
-    got = await memory_repo.high_keys(
-        "o", "n", ["overwritten", "recreated", "plain", "absent"], ch=ch
-    )
-    assert got == {"overwritten", "recreated"}
+    keys = ["overwritten", "recreated", "plain", "copied_once", "unclassed", "absent"]
+    got = await memory_repo.evidence_marks("o", "n", keys, ch=ch)
+    assert got.high == {"overwritten", "recreated"}
+    assert got.own == {"overwritten", "recreated", "plain"}
 
 
 @pytest.mark.asyncio
@@ -129,6 +138,16 @@ async def test_aggregate_never_groups_or_filters_by_a_high_value(monkeypatch) ->
         MemoryAggregateInput(org="o", namespace="n", agent="a", filter={"pw": "hunter2"})
     )
     assert [r.metric for r in guessed.rows] == [0.0]
+
+
+def _validate_check(name: str, params: dict[str, Any]) -> str:
+    """A namespace.validate check's statement as `_validate` runs it on namespace `n`: its
+    label places filled with the scope of a reader no label hides a row from, each value
+    bound in `params`."""
+    from server.identity.app import namespace_validate as nv
+
+    _severity, _hint, sql = nv._CHECKS[name]
+    return label_scope.fill(sql, LabelScope(targets=("n",)), params)
 
 
 def _memory(*rows: str) -> _LocalCH:
@@ -279,10 +298,8 @@ async def test_namespace_validate_never_quotes_a_high_row() -> None:
         _row(_A, "trip", '"we flew there last week"'),
         _row(_B, "door", '"the code changed last week: 4412"', sensitivity="high"),
     )
-    _severity, _hint, sql = nv._CHECKS["unanchored_time_cue"]
-    rows = await ch.query_all(
-        sql, {"org": "o", "ns": "n", "keys": [], "cue": nv._TIME_CUE_RE, "lim": 10}
-    )
+    params = {"org": "o", "ns": "n", "keys": [], "cue": nv._TIME_CUE_RE, "lim": 10}
+    rows = await ch.query_all(_validate_check("unanchored_time_cue", params), params)
     assert [r["memory_key"] for r in rows] == ["trip"]
 
 
@@ -313,8 +330,6 @@ async def test_a_revision_proposal_for_a_high_or_unseen_target_is_not_found(monk
 
 @pytest.mark.asyncio
 async def test_namespace_validate_still_resolves_links_to_a_high_row() -> None:
-    from server.identity.app import namespace_validate as nv
-
     ch = _LocalCH(
         ddl("memory"),
         "SET enable_quantized_codec = 1",  # the embeddings table's codec
@@ -323,14 +338,17 @@ async def test_namespace_validate_still_resolves_links_to_a_high_row() -> None:
         "memory_key, memory_type, value, status, sensitivity, version, superseded_by, created_at) "
         f"VALUES ('o', 'n', 'a', '-', '-', '{_A}', 'old', 'semantic', 'v1', 'superseded', '', 1, "
         f"'{_B}', now() - 3600), ('o', 'n', 'a', '-', '-', '{_B}', 'new', 'semantic', 'v2', "
-        "'active', 'high', 1, '', now() - 3600)",
+        "'active', 'high', 1, '', now() - 3600), ('o', 'n', 'a', '-', '-', "
+        f"'{_C}', 'orphan', 'semantic', 'v3', 'superseded', '', 1, '{_D}', now() - 3600)",
     )
     params = {"org": "o", "ns": "n", "keys": [], "lim": 10, "grace": 60}
-    _s, _h, dangling = nv._CHECKS["superseded_dangling"]
-    _s, _h, unembedded = nv._CHECKS["unembedded"]
-    assert await ch.query_all(dangling, params) == []  # its high successor is live
+    dangling = _validate_check("superseded_dangling", params)
+    unembedded = _validate_check("unembedded", params)
+    # `old`'s high successor is live; `orphan`'s names no row
+    assert [r["memory_key"] for r in await ch.query_all(dangling, params)] == ["orphan"]
     # a high row is never embedded, so it is not reported as missing its vector
-    assert "new" not in [r["memory_key"] for r in await ch.query_all(unembedded, params)]
+    keys = [r["memory_key"] for r in await ch.query_all(unembedded, params)]
+    assert sorted(keys) == ["old", "orphan"]
 
 
 @pytest.mark.asyncio
@@ -378,8 +396,6 @@ async def test_the_entity_extractor_never_reads_a_high_row() -> None:
 
 @pytest.mark.asyncio
 async def test_namespace_validate_never_quotes_a_high_rows_evidence() -> None:
-    from server.identity.app import namespace_validate as nv
-
     ch = _LocalCH(
         ddl("memory"),
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
@@ -388,8 +404,8 @@ async def test_namespace_validate_never_quotes_a_high_rows_evidence() -> None:
         f"'unresolved', 'we flew'), ('o', 'n', 'a', '-', '-', '{_B}', 'door', 'semantic', 'v', "
         "'active', 'high', 1, 'unresolved', 'the code is 4412')",
     )
-    _s, _h, sql = nv._CHECKS["unresolved_evidence"]
-    rows = await ch.query_all(sql, {"org": "o", "ns": "n", "keys": [], "lim": 10})
+    params = {"org": "o", "ns": "n", "keys": [], "lim": 10}
+    rows = await ch.query_all(_validate_check("unresolved_evidence", params), params)
     assert [r["memory_key"] for r in rows] == ["trip"]
 
 
@@ -406,7 +422,6 @@ async def test_the_graph_walk_never_seeds_from_a_high_rows_entities() -> None:
     )
     sql, params = recent_seeds.build_query(
         org="o",
-        namespace="n",
         agent=None,
         user_id=None,
         session_id=None,
@@ -432,7 +447,7 @@ async def test_related_never_serves_a_high_sources_entities() -> None:
         "'', 1, ['acme-prod'])",
     )
     ident = Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
-    ents, rows = await find_related_by_entities(ident, "door", scope=WHOLE_NAMESPACE, ch=ch)
+    ents, rows, _ = await find_related_by_entities(ident, "door", scope=WHOLE_NAMESPACE, ch=ch)
     assert ents == [] and rows == []
 
 

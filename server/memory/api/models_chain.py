@@ -16,10 +16,11 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_kinds import KindAssessment, KindStateOptional
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
-class MemoryChainInput(ReplyChars, AudienceInput):
+class MemoryChainInput(ReplyChars, PerItemInput, AudienceInput):
     """The rows a memory rests on and the evidence about it, or the rows resting on it.
 
     A key the caller cannot read, or that holds no live row, is counted in `not_shown`,
@@ -45,8 +46,12 @@ class ChainRow(KindStateOptional):
     memory_type: str
     # The served label: refuted, set aside or undecided; '' for none.
     label: str = ""
-    # The first 200 characters of its text; '' when the row reads high.
+    # The first 200 characters of its text; '' when the row reads high. Over MCP it is
+    # fenced as data on a row copied from outside Loom.
     excerpt: str = ""
+    # `imported` or `external` for a row copied from outside Loom, `imported` too for one
+    # that stores no class Loom knows; '' for any other.
+    source_class: str = ""
     # Who wrote its current claim, and when; '' and null when its history is not read yet,
     # or is too long to read back to the claim's first version.
     written_by: str = ""
@@ -78,7 +83,9 @@ class ChainEdge(BaseModel):
     author: str = ""
     # When the edge was declared, else when it was written.
     at: datetime
-    # The edge as one sentence, each end with its kind and status.
+    # The edge as one sentence, each end with its kind and status (a row of no kind by
+    # its type, or as `memory` when it was copied from outside Loom), and the start of the
+    # from end's text unless that row reads high or was copied (its row's excerpt).
     sentence: Annotated[str, CONTENT]
 
 

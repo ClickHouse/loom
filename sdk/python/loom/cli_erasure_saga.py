@@ -1,10 +1,9 @@
-"""`loom erasure request` and `loom erasure export`: erase or export what is filed under a
-user id, or one or more namespaces; `loom erasure speaker erase`, `loom erasure status` and
-`loom erasure list`: erase what a saved speaker preview answered, and follow the erasures.
+"""`loom erasure request`: erase what is filed under a user id, or one or more namespaces;
+`loom erasure speaker erase`, `loom erasure status` and `loom erasure list`: erase what a
+saved speaker preview answered, and follow the erasures.
 
   loom erasure request --user-id u-42 --reference PRIV-4411 --confirm erase
   loom erasure request --namespace team-x --namespace team-y
-  loom erasure export --user-id u-42 --out u-42.json
   loom erasure speaker erase --preview-file ana.json --reference PRIV-4411 --confirm erase
   loom erasure speaker erase --preview-file ana.json --report REPORT_ID --confirm erase
   loom erasure status ERASURE_ID
@@ -13,15 +12,15 @@ user id, or one or more namespaces; `loom erasure speaker erase`, `loom erasure 
 `request` prints what the scope erases, in which org on which server, and asks for the
 word before it sends anything; it prints what the erasure did and left, as `status` does,
 and exits 1 when it failed. Under --json it prints the server's answer alone on stdout.
-`export` writes the server's answer to a new file only you can read and prints its counts.
 
 `erase` reads a file `loom erasure speaker preview --save` wrote and sends the request
 built from it (`loom.erasure.speaker_request_from_preview`). Before it asks, it prints the
-namespaces the preview did not check, the mirrored sources it does not change, and the
+namespaces the preview did not check, the mirrors whose copies it erases too
+(`--leave-mirror CODE` leaves one), the change-history rows that lose their text, and the
 selected documents that match by name only. The file is deleted once the erasure started
 (`--keep-preview` keeps it). `--report` names the removal request the erasure answers: the
 erasure takes it, and resolves it when it finishes. Exit 0 on an answer, 1 when the server
-refuses, 2 on a usage error.
+refuses (a changed preview prints the command that previews it again), 2 on a usage error.
 """
 
 from __future__ import annotations
@@ -32,10 +31,10 @@ import contextlib
 import json
 import os
 import sys
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from typing import Any, Final, TextIO
 
-from loom import cli_output, cli_text
+from loom import cli_erasure_export, cli_output, cli_text
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped, text_out
@@ -44,21 +43,14 @@ from loom.errors import LoomError, NotAppliedError
 CONFIRM_WORD: Final = "erase"
 NAME_ONLY_LINES: Final = 50
 LIST_DEFAULT: Final = 20
-SECTION_LIMIT: Final = 10_000
-# The sections of an export, as its answer names them.
-_SECTIONS: Final = (
-    "memory",
-    "knowledge",
-    "conversations",
-    "conversation_threads",
-    "agent_events",
-    "audit_log",
-)
 _SEP: Final = "  "
+# Beside the count of added rows a receipt does not list: the dashboard's words.
+_ADDED_UNLISTED: Final = "not listed: a receipt lists 500 at most, only rows you read"
 _DOT: Final = " · "
 _STALE: Final = (
-    "This person's words in a selected document changed since the preview, or Loom no "
-    "longer holds the preview (it is more than 89 days old)."
+    "This preview can no longer be confirmed: a selected document or an added row changed, "
+    "the preview holds an added row you may not read, or the preview expired or was made "
+    "before an upgrade."
 )
 
 
@@ -81,6 +73,13 @@ def add_erase_parser(speaker_cmds: Any) -> None:
         default=[],
         metavar="NS/ADDRESS",
         help="keep this title that names the person, as a title line ends (repeatable)",
+    )
+    erase.add_argument(
+        "--leave-mirror",
+        action="append",
+        default=[],
+        metavar="CODE",
+        help="leave the copies in this mirror, as a mirror line names it (repeatable)",
     )
     erase.add_argument(
         "--no-retitle-later",
@@ -131,20 +130,7 @@ def add_saga_parsers(cmds: Any) -> None:
     )
     request.add_argument("--json", action="store_true", help="print the server's answer")
     _session_options(request)
-    export = cmds.add_parser(
-        "export", help="what Loom holds for a user id or namespaces, as one JSON file"
-    )
-    _scope_options(export)
-    export.add_argument(
-        "--out", metavar="FILE", required=True, help="a new file to write, readable by you only"
-    )
-    export.add_argument(
-        "--section-limit",
-        type=int,
-        default=SECTION_LIMIT,
-        help=f"rows a section, 1 to 100000 (default {SECTION_LIMIT})",
-    )
-    _session_options(export)
+    cli_erasure_export.add_export_parser(cmds, _scope_options)
     status = cmds.add_parser("status", help="one erasure: what it did and what is left")
     status.add_argument("erasure_id", metavar="ERASURE_ID")
     status.add_argument("--json", action="store_true", help="print the server's answer")
@@ -249,6 +235,15 @@ def _written_left_lines(s: Mapping[str, Any]) -> list[str]:
     ]
 
 
+# The copies of a person's words a speaker erasure's receipt names as held outside Loom.
+_HELD_OUTSIDE: Final = {
+    "owner_raw_copy": "a table source owner's raw copy",
+    "chat_app_answers": "answers the chat app posted",
+    "ask_ai_browser_conversations": "Ask AI conversations a browser keeps",
+    "caller_kept_results": "results callers kept",
+}
+
+
 def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     def n(key: str) -> int:
         return int(s.get(key) or 0)
@@ -261,6 +256,11 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
                 f"titles rewritten {n('titles_rewritten'):,}",
                 f"titles kept {n('titles_kept'):,}",
                 f"decisions deleted {n('decisions_purged'):,}",
+                *(
+                    [f"decisions kept with this person removed {removed:,}"]
+                    if (removed := n("decisions_person_removed"))
+                    else []
+                ),
             ]
         ),
         f"Found after the preview: {n('found_after_preview'):,}{_DOT}not erased (name only, "
@@ -268,11 +268,158 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     ]
     if n("deleted_documents_purged"):
         lines.append(f"Deleted documents purged for good: {n('deleted_documents_purged'):,}")
+    gone = [
+        f"versions purged where the current text no longer held them {n('copies_purged'):,}",
+        f"already removed everywhere {n('already_removed'):,}",
+        f"left out {n('left_out'):,}",
+    ]
+    if n("copies_purged") or n("already_removed") or n("left_out"):
+        lines.append("Listed documents: " + _DOT.join(gone))
+    if n("code_rows_stripped"):
+        lines.append(f"Change-history rows without their text: {n('code_rows_stripped'):,}")
+    if ids := s.get("matched_ids"):
+        kinds = sorted({_line(i.get("kind")) for i in ids})
+        lines.append(f"Accounts matched: {len(ids):,} ({', '.join(kinds)})")
+    for m in s.get("mirror_lines") or []:
+        count = "" if m.get("count") is None else f" ({int(m['count']):,} documents)"
+        verb = "included" if m.get("choice") == "include" else "left"
+        lines.append(f"Mirror {_escaped(m.get('code'))}: {verb}{count}")
     if n("decisions_outside_scope"):
         lines.append(
             "Decisions in namespaces this erasure could not reach: "
-            f"{n('decisions_outside_scope'):,} (an org admin's erasure deletes them)"
+            f"{n('decisions_outside_scope'):,} ({_left_how(s, 'deletes')})"
         )
+    if holders := s.get("upstream_holders"):
+        lines.append(
+            f"The upstream system keeps its original: {', '.join(_line(k) for k in holders)}"
+        )
+    if outside := s.get("held_outside"):
+        words = [_HELD_OUTSIDE.get(str(k), _line(k)) for k in outside]
+        lines.append(f"Not reached, as Loom holds no record of them: {', '.join(words)}")
+    for key in ("unattributed", "scope_sentence"):
+        if s.get(key):
+            lines.append(_line(s.get(key)))
+    if reached := s.get("reached_namespaces") or []:
+        lines.append(f"Namespaces reached: {', '.join(_line(ns) for ns in reached)}")
+    return lines + _derived_lines(s) + _added_lines(s) + _outside_lines(s)
+
+
+def _added_lines(s: Mapping[str, Any]) -> list[str]:
+    """The rows added from the identifier search: how many the erasure kept, those erased
+    by kind, each one you read with its outcome's words (the dashboard's) and the source
+    that holds a synced one upstream, a repository document's follow-up, how many the
+    receipt does not list, and the namespaces reached only for them under their label.
+    Nothing from a server a release behind."""
+    total = int(s.get("added_rows_total") or 0)
+    if not total:
+        return []
+    erased = _by_kind(s.get("added_erased"))
+    lines = [f"Rows added from the identifier search: {total:,}{_DOT}erased {erased}"]
+    rows = s.get("added_rows") or []
+    for r in rows:
+        token = _escaped(f"{r.get('namespace')}/{r.get('key')}")
+        upstream = f"{_DOT}held upstream by {_line(src)}" if (src := r.get("source")) else ""
+        lines.append(f"  {_line(r.get('words'))}{_DOT}{token}{upstream}")
+        if follow := r.get("follow_up"):
+            lines.append(f"    {follow}")
+    if (unlisted := total - len(rows)) > 0:
+        lines.append(f"  {unlisted:,} more {_ADDED_UNLISTED}")
+    if namespaces := s.get("added_namespaces") or []:
+        label = _line(s.get("added_namespaces_label") or "")
+        names = ", ".join(_line(n) for n in namespaces)
+        lines.append(f"Namespaces reached for added rows: {names} ({label})")
+    return lines
+
+
+def _left_how(s: Mapping[str, Any], verb: str) -> str:
+    """What becomes of the copies the erasure counted outside its reach: left, on a
+    receipt that says how many of them it recorded for a later preview (`_outside_lines`),
+    else left for an org admin's erasure (a receipt whose steps ran on a build that
+    records no copies, or from a server a release behind)."""
+    if s.get("outside_left") is not None:
+        return "left"
+    return f"an org admin's erasure {verb} them"
+
+
+def _outside_lines(s: Mapping[str, Any]) -> list[str]:
+    """How many of the copies the erasure left outside its reach it recorded for a later
+    preview, which may be fewer than it counted (a decision found by its key alone is
+    counted, not recorded), and who erases those: the receipt's line, when it recorded
+    any. Nothing from a receipt that records no copies (`outside_left` None)."""
+    if s.get("outside_left") is None:
+        return []
+    recorded = int(s["outside_left"])
+    counted = int(s.get("decisions_outside_scope") or 0) + int(s.get("derived_outside_scope") or 0)
+    lines = [f"Copies recorded for a later preview: {recorded:,}"] if recorded or counted else []
+    if recorded and (line := s.get("outside_line")):
+        lines.append(_line(line))
+    return lines
+
+
+# A derived row's kind -> its noun, one and many, in the order the CLI lists the kinds.
+DERIVED_NOUNS: Final = {
+    "document": ("document", "documents"),
+    "memory": ("memory", "memories"),
+    "shadow": ("shadow row", "shadow rows"),
+}
+
+
+def _by_kind(counts: object) -> str:
+    """'2 documents · 1 memory' of a derived count by kind; 'none' when every kind is 0."""
+    by = counts if isinstance(counts, Mapping) else {}
+    parts = [
+        _plural(int(by.get(kind) or 0), *nouns)
+        for kind, nouns in DERIVED_NOUNS.items()
+        if int(by.get(kind) or 0)
+    ]
+    return _DOT.join(parts) or "none"
+
+
+def _derived_lines(s: Mapping[str, Any]) -> list[str]:
+    """A speaker erasure's derived rows: erased and scrubbed by kind, those out of its
+    reach, the held documents still waiting where the caller administers, those behind
+    each mirror (a platform admin's receipt alone carries them), and the receipt's fixed
+    lines. Nothing from a server a release behind."""
+    if s.get("derived_erased") is None and not s.get("derived_line"):
+        return []
+    lines = [
+        f"Derived records erased with every version: {_by_kind(s.get('derived_erased'))}",
+        f"Derived records kept, earlier versions scrubbed: {_by_kind(s.get('derived_scrubbed'))}",
+    ]
+    if outside := int(s.get("derived_outside_scope") or 0):
+        lines.append(
+            f"Derived records in namespaces this erasure could not reach: {outside:,} "
+            f"({_left_how(s, 'reaches')})"
+        )
+    if held := s.get("held_derived") or []:
+        where = ", ".join(
+            f"{_line(h.get('namespace'))}/{_escaped(h.get('source_uri'))}" for h in held
+        )
+        lines.append(f"Derived documents waiting on legal holds: {where}")
+    if behind := [m for m in s.get("mirror_lines") or [] if m.get("derived")]:
+        counted = ", ".join(f"{_escaped(m.get('code'))} {int(m['derived']):,}" for m in behind)
+        lines.append(f"Derived rows behind mirrors: {counted}")
+    lines += [_line(s[k]) for k in ("held_sentence", "derived_line") if s.get(k)]
+    return lines
+
+
+def _owner_lines(s: Mapping[str, Any]) -> list[str]:
+    """One line for each table or push source whose owner the erasure told: the source,
+    its copies reached, the channel and how far the notice got. The owner keeps the raw
+    records the source copied. Then one for the sources past the notices an erasure sends,
+    whose owners were not told."""
+    lines = []
+    for n in s.get("owner_notices") or []:
+        copies = n.get("documents")
+        reached = "" if copies is None else f", {_plural(int(copies), 'copy', 'copies')}"
+        why = f" ({_line(n.get('reason'))})" if n.get("reason") else ""
+        lines.append(
+            f"Owner of {_line(n.get('namespace'))}/{_line(n.get('source'))}{reached}: "
+            f"{_line(n.get('channel'))}, {_line(n.get('state'))}{why}; raw records owner managed"
+        )
+    if cut := int(s.get("owner_notices_cut") or 0):
+        sources = _plural(cut, "source", "sources")
+        lines.append(f"Owners not told: {sources} past the notices one erasure sends")
     return lines
 
 
@@ -292,13 +439,69 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
         lines.append(f"Failure: {_line(s.get('failure_reason'))}")
     if s.get("scope_type") == "speaker":
         lines += _speaker_lines(s)
-    if residue := s.get("residue") or {}:
-        found = ", ".join(f"{_line(t)} {int(c):,}" for t, c in sorted(residue.items()))
-        lines.append(f"Residue found: {found}")
+    copies = s.get("copies_reached")
+    if copies:
+        left = [(_store(c), int(c["residue"])) for c in copies if (c.get("residue") or 0) > 0]
+    else:
+        left = sorted((str(t), int(c)) for t, c in (s.get("residue") or {}).items())
+    if left:
+        lines.append("Residue found: " + ", ".join(f"{_line(t)} {c:,}" for t, c in left))
     if waits := _waits(s):
         lines.append(waits)
+    lines += _owner_lines(s)
     lines += _written_left_lines(s)
+    if copies:
+        lines.append("Stores reached:")
+        lines += _reach_lines(copies)
+    # A person receipt, the one that carries it, ends with what a user erasure erases,
+    # which this erasure did not.
+    if s.get("user_erasure_sentence"):
+        lines.append(str(s["user_erasure_sentence"]))
     return lines
+
+
+# A store's note in words: why it is counted as it is.
+_REACH_NOTES: Final = {
+    "no_noncurrent_expiry": "no noncurrent expiry",
+    "not_versioned": "not versioned: a delete is final",
+    "lifecycle_unreadable": "bucket rules unreadable",
+    "keys_not_listed": "keys not listed",
+    "ttl": "expire by time",
+    "codes_only": "mirrors: codes only",
+}
+
+
+def _store(copy: Mapping[str, Any]) -> str:
+    return str(copy.get("label") or copy.get("store") or "")
+
+
+def _reach_lines(copies: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One indented line per store that left something, expires by itself or says why it
+    is counted as it is; the stores with nothing left are counted on one line after
+    them, as the dashboard folds them (`--json` lists each)."""
+    lines = [f"  {_reach_line(c)}" for c in copies if not _nothing_left(c)]
+    if folded := len(copies) - len(lines):
+        lines.append(f"  {_plural(folded, 'more store', 'more stores')} with nothing left")
+    return lines
+
+
+def _nothing_left(copy: Mapping[str, Any]) -> bool:
+    return copy.get("residue") == 0 and not copy.get("gone_by") and not copy.get("note")
+
+
+def _reach_line(copy: Mapping[str, Any]) -> str:
+    """One store an erasure reached: its label, what it left, when a copy that expires
+    by itself is gone, and why it is counted as it is."""
+    residue = copy.get("residue")
+    parts = [f"{_line(_store(copy))} {'not counted' if residue is None else f'{int(residue):,}'}"]
+    if copy.get("gone_by"):
+        parts.append(f"gone by {_when(copy['gone_by'])}")
+    note = str(copy.get("note") or "")
+    if note.startswith("noncurrent_days:"):
+        parts.append(f"expire after {_plural(int(note.partition(':')[2]), 'day', 'days')}")
+    elif words := _REACH_NOTES.get(note):
+        parts.append(words)
+    return _DOT.join(parts)
 
 
 def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -327,6 +530,17 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
                         _plural(int(r.get("documents_rewritten") or 0), "document", "documents"),
                         _plural(int(r.get("turns_removed") or 0), "turn", "turns"),
                         _plural(int(r.get("decisions_purged") or 0), "decision", "decisions"),
+                        *(
+                            [
+                                _plural(
+                                    removed,
+                                    "decision kept with this person removed",
+                                    "decisions kept with this person removed",
+                                )
+                            ]
+                            if (removed := int(r.get("decisions_person_removed") or 0))
+                            else []
+                        ),
                     ]
                 )
             )
@@ -335,9 +549,16 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return out or ["No erasures."]
 
 
-def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]) -> list[str]:
-    """What an erasure of this saved preview leaves, printed before it is confirmed.
-    `session` is the run's session options, which a printed command carries."""
+def warning_lines(
+    saved: Mapping[str, Any],
+    path: str,
+    *,
+    session: Sequence[str],
+    leave_mirrors: Collection[str] = (),
+) -> list[str]:
+    """What an erasure of this saved preview leaves, and what it reaches past the listed
+    documents, printed before it is confirmed. `session` is the run's session options,
+    which a printed command carries; `leave_mirrors` the mirrors `--leave-mirror` names."""
     from loom.cli_erasure import _doc_line, mirror_sources, ordered_documents
 
     answer = saved.get("answer") or {}
@@ -351,11 +572,18 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
     for b in answer.get("namespaces") or []:
         for m in b.get("mirrors") or []:
             kept, retiring = mirror_sources(m)
-            if kept:
+            code = _escaped(m.get("code"))
+            if kept and m.get("code") in leave_mirrors:
                 out.append(
                     f"{', '.join(kept)} ({_line(b.get('namespace'))}) keeps per-item copies in "
-                    "a mirror: this erasure does not change them. Removing the source or "
-                    "erasing the namespace removes them."
+                    f"mirror {code}: left by --leave-mirror. Removing the source or erasing the "
+                    "namespace removes them."
+                )
+            elif kept:
+                out.append(
+                    f"{', '.join(kept)} ({_line(b.get('namespace'))}) keeps per-item copies in "
+                    f"mirror {code}: this erasure erases the person's words there too; "
+                    f"--leave-mirror {code} leaves them."
                 )
             if retiring:
                 one = len(retiring) == 1
@@ -367,8 +595,8 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
         if rows := len(b.get("code_rows") or []) + int(b.get("code_rows_more") or 0):
             out.append(
                 f"{_plural(rows, 'change-history row', 'change-history rows')} by the "
-                f"person's login ({_line(b.get('namespace'))}) are listed for review: this "
-                "erasure does not change them."
+                f"person's login ({_line(b.get('namespace'))}) lose their text: each keeps "
+                "its number, files and merge commit."
             )
     by_name = [
         f"  {_doc_line(ns, d)}"
@@ -448,6 +676,7 @@ async def _erase(
             retitle_later=not args.no_retitle_later,
             reference=args.reference,
             report_id=args.report,
+            leave_mirrors=list(args.leave_mirror),
         )
 
 
@@ -461,14 +690,19 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
         saved = _read_saved(path)
         requester = _requester(args, base_url)
         # Built once before the prompt, so a usage error refuses before anything is asked.
-        speaker_request_from_preview(saved, requester=requester, keep_titles=args.keep_title)
+        speaker_request_from_preview(
+            saved,
+            requester=requester,
+            keep_titles=args.keep_title,
+            leave_mirrors=args.leave_mirror,
+        )
     except (OSError, ValueError) as e:
         print(f"loom erasure: {_line(e)}", file=sys.stderr)
         return 2
     except LoomError as e:
         return _refused(e)
     session = cli_output.session_words(args)
-    if warnings := warning_lines(saved, path, session=session):
+    if warnings := warning_lines(saved, path, session=session, leave_mirrors=args.leave_mirror):
         print("\n".join(warnings))
     confirmed = _confirmed(args, sys.stdout)
     if confirmed is None:
@@ -485,6 +719,9 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
             again = cli_output.printed_command([*preview, "--save", path], session)
             print(f"{_STALE} Preview again: {again}", file=sys.stderr)
             return 1
+        if e.detail.get("reason") == "rollout_incomplete":
+            cli_output.report("erasure speaker erase", e, args)
+            return 1
         return _refused(e)
     line = f"Erasure {_line(answer.get('erasure_id'))}"
     if args.reference:
@@ -496,12 +733,27 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
         with contextlib.suppress(FileNotFoundError):
             os.remove(path)
         line += f" Deleted {_escaped(path)}."
+        if _keeps_a_head(saved):
+            line += (
+                " It kept a repository document's current text: follow up from this "
+                "erasure's Preview again on the dashboard within 89 days of its request."
+            )
     status = cli_output.printed_command(
         ["loom", "erasure", "status", str(answer.get("erasure_id") or "")], session
     )
     print(f"{line} Follow it with: {status}")
     cli_output.print_notes(answer)
     return 0
+
+
+def _keeps_a_head(saved: Mapping[str, Any]) -> bool:
+    """Whether the saved preview keeps a repository document's current text: an added
+    row labelled head_kept that the request does not leave out."""
+    left = set((saved.get("request") or {}).get("added_left_out") or [])
+    return any(
+        r.get("label") == "head_kept" and f"{r.get('namespace')}/{r.get('key')}" not in left
+        for r in (saved.get("answer") or {}).get("added_rows") or []
+    )
 
 
 def scope_of(args: argparse.Namespace) -> tuple[str, str]:
@@ -595,65 +847,6 @@ def run_request(args: argparse.Namespace, base_url: str | None) -> int:
     return 1 if answer.get("status") == "failed" else 0
 
 
-async def _export(
-    args: argparse.Namespace, base_url: str | None, scope: tuple[str, str], requester: str
-) -> Any:
-    from loom.erasure import ErasureClient
-
-    async with _agent(args, base_url) as agent:
-        return await ErasureClient(agent).export(
-            scope_type=scope[0],
-            scope_value=scope[1],
-            requester=requester,
-            section_limit=args.section_limit,
-        )
-
-
-def export_lines(path: str, answer: Mapping[str, Any]) -> list[str]:
-    """The counts of an export written to `path`, and the sections cut at the limit."""
-    counts = answer.get("counts") or {}
-    found = ", ".join(f"{key.replace('_', ' ')} {int(counts.get(key) or 0):,}" for key in _SECTIONS)
-    lines = [f"Exported to {_escaped(path)}: {found}"]
-    cut = [key.replace("_", " ") for key in _SECTIONS if (answer.get(key) or {}).get("truncated")]
-    if cut:
-        lines.append(
-            f"Stopped at the limit in {', '.join(cut)}: raise --section-limit for the rest"
-        )
-    return lines
-
-
-def _write_new(path: str, data: Any) -> None:
-    """Write `data` as JSON to a new file only its owner can read: an existing file or a
-    link at `path` is refused, never followed or overwritten."""
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, default=str)
-
-
-def run_export(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom erasure export`."""
-    if not 1 <= args.section_limit <= 100_000:
-        print("loom erasure: --section-limit takes 1 to 100000", file=sys.stderr)
-        return 2
-    if os.path.lexists(args.out):
-        print(f"loom erasure: {_escaped(args.out)} exists: name a new file", file=sys.stderr)
-        return 2
-    scope = scope_of(args)
-    try:
-        requester = _requester(args, base_url)
-        answer = asyncio.run(_export(args, base_url, scope, requester))
-    except LoomError as e:
-        return _refused(e)
-    try:
-        _write_new(args.out, answer)
-    except OSError as e:
-        print(f"loom erasure: {_line(e)}", file=sys.stderr)
-        return 1
-    print("\n".join(export_lines(args.out, answer)))
-    cli_output.print_notes(answer)
-    return 0
-
-
 BY_EMAIL_NOT_READY: Final = (
     "Not every Loom replica can find erasures by email yet; retry in a minute."
 )
@@ -716,14 +909,13 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 __all__ = [
+    "DERIVED_NOUNS",
     "add_erase_parser",
     "add_saga_parsers",
     "erase_words",
-    "export_lines",
     "list_lines",
     "person_text",
     "run_erase",
-    "run_export",
     "run_list",
     "run_request",
     "run_status",

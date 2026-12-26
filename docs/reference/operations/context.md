@@ -16,7 +16,7 @@ Read back a parked result by key: a character slice (offset/limit) or only the l
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -29,6 +29,7 @@ Read back a parked result by key: a character slice (offset/limit) or only the l
 | `limit` | `int` | `4000` | At most this many characters of content per call (1-64000). |
 | `pattern` | `str` | `''` | Regex (RE2 syntax, case-insensitive; no backreferences or lookaround). |
 | `context_lines` | `int` | `0` | With `pattern`, lines of context shown around each match (0-10); context lines are numbered `lineno-` and matches `lineno:`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -53,7 +54,7 @@ Park a large tool result (log, page, diff, query output) outside the model conte
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -65,6 +66,7 @@ Park a large tool result (log, page, diff, query output) outside the model conte
 | `content_type` | `str` | `'text/plain'` | Media type stored with the content and returned by `context.fetch`. |
 | `summary` | `str` | `''` | Caller-provided one-liner (the tool name and what it returned). |
 | `ttl_seconds` | `int` | `604800` | How long the blob stays fetchable, in seconds (1 minute to 90 days). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -85,7 +87,7 @@ Retrieve task context by passing the task as `query`.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -96,12 +98,13 @@ Retrieve task context by passing the task as `query`.
 | `query` | `str` | `''` | Optional task/question used to select relevant memories and docs. |
 | `situation` | `str` | `''` | Optional situation description used to match procedures. |
 | `procedure_explore_rate` | `float \| None` | `None` | Exploration rate for the procedures section; None = 0 (never). |
-| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, the `other_namespaces` section, which adds at most 400, plus a 500-token allowance its guides share, and… |
+| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, the `other_namespaces` section, which adds at most 400, plus a 500-token allowance its guides share, the… |
 | `top_k` | `int` | `5` | How many hits each search-backed section asks for (procedures and the stack's knowledge layer cap it at 5). |
 | `exclude_keys` | `list[str]` | *(computed)* | Memory keys the caller already holds, for a pack with a `query`: the search behind the memories and decisions sections drops them before it cuts its `top_k` hits, so the next hits take their places. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope; binds to this op's user_id / session_id. |
 | `namespace_scope` | `Literal['taken_up'] \| None` | `None` | 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller took up; at most 300 tokens on top of token_budget. |
 | `mode` | `Literal['startup', 'task', 'debug', 'handoff']` | `'task'` | Section budgets and search recipe, with no LLM call in any mode: `startup` (fast recall; with no query it serves pins and recent memories), `task` and `handoff` (balanced), `debug` (quality). |
+| `startup_pins_only` | `bool` | `False` | In a startup pack without a query, load only pins in memories and private notes. |
 | `include_knowledge` | `bool` | `False` | Add a `knowledge` section of matching document chunks; needs a `query`. |
 | `include_conversations` | `bool` | `False` | Add a `conversations` section of past-session turns that match the query's rare words (two in one turn, one with `history_cue`); needs a `query`. |
 | `history_cue` | `bool` | `False` | The query asks about past sessions ("why did we", "last time"): the `conversations` section drops the cue's own words and needs one rare word in a turn, not two. |
@@ -111,19 +114,24 @@ Retrieve task context by passing the task as `query`.
 | `section_token_budgets` | `dict[str, int]` | *(computed)* | Per-section token budgets that override the mode's defaults, keyed by section name; a section never gets fewer than 80 tokens. |
 | `block_order` | `list[str]` | *(computed)* | Optional caller-specified block ordering. |
 | `session_block` | `str` | `''` | The caller's own session bookmark (`session:<project>`, the plugin's Stop-hook note). |
-| `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor', 'other_namespaces', 'skills']]` | *(computed)* | Restrict the pack to these sections. |
-| `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
+| `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor', 'other_namespaces', 'skills', 'vocabulary', 'private_notes']]` | *(computed)* | Restrict the pack to these sections. |
+| `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged &lt;decisions> section carrying the structured record (scenario, outcome, realized outcome). |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
 | `scoped_ended_since` | `datetime \| None` | `None` | A startup pack also counts the caller's memories kept for one session or branch of this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the plugin sends when it last printed that count or was answered none. |
 | `attention_slot` | `bool` | `False` | Set only by a session-start hook that prints the "Loom: needs attention" section. |
+| `include_vocabulary` | `bool \| None` | `None` | The "Team vocabulary" section: None serves it in every mode unless only_sections leaves it out; true adds it even when only_sections leaves it out, and always answers section_meta.vocabulary (`none` when nothing is delivered here… |
+| `vocabulary_seen` | `list[str]` | *(computed)* | Vocabulary entries ('&lt;kind>/&lt;name>') the session already holds: not served again, and still counted as held when a governed definition of the same term is weighed. |
+| `vocabulary_query` | `str \| None` | `None` | The text the vocabulary is matched against when it is not `query`: a coding-agent plugin sends the prompt here when its recall searches other words. |
+| `vocabulary_manifest` | `bool` | `False` | Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to match prompts and files itself. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories` sections (at most 200, 400 plus 500 its guides share, and 300 tokens). |
-| `sections` | `dict[str, str]` | Each section's body by name, in block order; sections that rendered nothing are absent. |
-| `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body, token estimate, citations, source count, and `priority` (its position in block order). |
+| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and `vocabulary` sections (at most 200, 400 plus 500 its… |
+| `sections` | `dict[str, str]` | Each section's body by name, in block order, unfenced; sections that rendered nothing are absent. |
+| `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body (unfenced), token estimate, citations, source count, and `priority` (its position in block order). |
 | `use_guidance` | `list[ContextUseGuidance]` | Guidance for the cited items retained in the rendered pack. |
 | `discussion` | `list[ContextDiscussion]` | Who said each retained item cited from a meeting or chat, and when. |
 | `section_meta` | `dict[str, dict[str, Any]]` | Per-section details by name: source count, citations, whether it was cut, its size, its token budget and fill ratio (above 1.0 means it was cut). |
@@ -132,7 +140,7 @@ Retrieve task context by passing the task as `query`.
 | `token_budget` | `int` | Echo of the input `token_budget`. |
 | `mode` | `str` | Echo of the input `mode`. |
 | `tokens_estimate` | `int` | Budget pressure. |
-| `fill_ratio` | `float` | The pack's tokens without the `skills`, `other_namespaces` and `taken_up_memories` sections (the third at most 300 tokens) over `token_budget`, to three places: the same figure with and without them. |
+| `fill_ratio` | `float` | The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and `vocabulary` sections over `token_budget`, to three places: the same figure with and without them. |
 | `stable_sections` | `list[str]` | The leading run of `rendered` that does not depend on `query` or `situation` — the same bytes for every question this identity asks until its working memory, profile or pins change. |
 | `stable_prefix_chars` | `int` | Length in characters of that prefix of `rendered`; 0 when the first section depends on the query. |
 | `stable_hash` | `str` | SHA-256 of the stable prefix; empty when `stable_prefix_chars` is 0. |
@@ -142,6 +150,8 @@ Retrieve task context by passing the task as `query`.
 | `partial_reason` | `str` | The deadline and the sections it left out (`deadline 3000 ms: procedures not finished`); empty when `partial` is false. |
 | `scoped_ended` | `ScopedEnded \| None` | The caller's session and branch memories that ended since `scoped_ended_since`; None when the request sent no such time, is not a startup pack, or the count was not read in time. |
 | `out_of_date` | `OutOfDateSlot \| None` | Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise. |
-| `coverage` | `Coverage \| None` | What the pack covers, in the summary view: one leg per section the request asked for, in pack order (`searched`, `cut_off` by the deadline, `unavailable` with the error code, or skipped by the request), the sources of the namespaces its… |
+| `coverage` | `Coverage \| None` | What the pack covers, in the summary view: one leg per section the request asked for, in pack order (`searched`, `cut_off` by the deadline or as advice not ready yet, `unavailable` with the error code, or skipped by the request), the… |
+| `vocabulary_manifest` | `VocabularyManifest \| None` | Startup with vocabulary_manifest: the compiled team vocabulary for local matching; null when the namespace delivers no entry or delivery is off. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked: the `include_per_item` entry, with how many mirrored documents the caller may read that the knowledge section and the memory stack left out. |
 
 <!-- prettier-ignore-end -->

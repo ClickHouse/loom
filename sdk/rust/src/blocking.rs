@@ -534,6 +534,7 @@ impl ClientBuilder {
         self
     }
     setting!(declare_session_protection, bool);
+    setting!(require_write_labels, bool);
     setting!(user_id, impl Into<String>);
     setting!(session_id, impl Into<String>);
     setting!(run_id, impl Into<String>);

@@ -49,3 +49,12 @@ def test_build_entity_summary_row_rejects_unknown_column() -> None:
 
     with pytest.raises(ValueError):
         build_entity_summary_row(org="o", embeddings=[1, 2, 3])  # note the typo
+
+
+def test_an_entity_summary_row_carries_its_sources_removals() -> None:
+    plain = build_entity_summary_row(org="o", namespace="n", entity="e")
+    assert (plain["label_set_id"], plain["reach_removed"]) == (0, [])
+    carried = build_entity_summary_row(
+        org="o", namespace="n", entity="e", reach_removed=["r#5:public"]
+    )
+    assert carried["reach_removed"] == ["r#5:public"]

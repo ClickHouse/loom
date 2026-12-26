@@ -2,28 +2,39 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import dataclasses
 import hashlib
 import json
 import time
+from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
 import httpx
 import jwt
 import pytest
 
-from server.auth import revocation, scim
+from server.auth import keyring, revocation, scim
 from server.auth import source_registration as registration
 from server.auth.gateway import effective_auth
-from server.auth.jwt import verify_token
+from server.auth.jwt import RevocationUnavailable, verify_token
+from server.cli import knowledge as cli
 from server.clients import gdrive
 from server.clients import google_workspace as google
 from server.clients._vendor import CredentialRefused, VendorError
+from server.core import retirement
 from server.core.errors import OrgSuspendedError, ValidationError
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import crawl_authority, crawl_expansion
+from server.knowledge.app import (
+    crawl_authority,
+    crawl_expansion,
+    mcp_worker_runtime,
+    source_sync,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.source_crawl import Person
 from server.knowledge.domain.sources import KnowledgeSource
@@ -32,12 +43,22 @@ from server.settings import settings
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 from tests.unit.test_crawl_registration import _token
+from tests.unit.test_crawl_signing_authority import _SECOND
 from tests.unit.test_crawl_signing_authority import key_view as key_view
 from tests.unit.test_google_workspace import account as account
+from tests.unit.test_signing_keyring import _row as _keyring_row
+from tests.unit.test_workers_child import _KeyringStore, _stop, _unread_keyring
+from tests.unit.test_workers_child import child_stubs as child_stubs
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap, pytest.mark.usefixtures("draw_scope")]
 _BOUNDS = crawl_expansion.Limits(16384, 10, 10)
 _NATIVE_SCIM_READ = scim.any_deactivated
+# The keyring's own answers. `key_view` stands all three in, and answers its two secrets
+# for any kid: a case that judges a registration on the keys a read holds binds these back.
+_NATIVE_KEYRING_LOADED, _NATIVE_KEYRING_STALE = keyring.loaded, keyring.stale
+_NATIVE_KEYRING_KEYS = keyring.verification_keys
+# The revocation list's own answers, which `key_view` stands in too.
+_NATIVE_LIST_LOADED, _NATIVE_LIST_AGE = revocation.loaded, revocation.snapshot_age_seconds
 # An org admin's own token administers every standard namespace of its org whatever its
 # grant there (`authz.org_reach`); a third-party client's sign-in session is held to it.
 _HELD_TO_GRANT = {"sid": "client-session"}
@@ -308,6 +329,23 @@ async def test_non_provider_wait_is_checked_before_result_delivery(crawl_world: 
     assert entered and not crawl_world.native_requests
 
 
+async def test_an_indexed_read_stops_while_mirrored_sources_are_off(
+    crawl_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch is part of the crawl's shape, which every read of its copies checks
+    (`validate_indexed`) and every turn: turned off once the source exists, its copies
+    answer no read, and turned on again they do, with no provider call."""
+    source = crawl_world.source
+    assert source is not None
+    await crawl_authority.validate_indexed(source)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    with pytest.raises(CredentialRefused, match="^crawl source unavailable$"):
+        await crawl_authority.validate_indexed(source)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    await crawl_authority.validate_indexed(source)
+    assert crawl_world.provider_calls == []
+
+
 async def test_an_org_the_registry_refuses_makes_zero_provider_calls(
     crawl_world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -324,6 +362,176 @@ async def test_an_org_the_registry_refuses_makes_zero_provider_calls(
             crawl_world.source, deadline=time.monotonic() + 10, bounds=_BOUNDS
         )
     assert not crawl_world.native_requests
+
+
+@pytest.mark.usefixtures("child_stubs")
+async def test_a_crawl_authority_resolves_on_the_keyring_the_workers_child_read_and_refuses_on_a_stale_one(
+    crawl_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the workers child starts without reading the signing keyring, when the
+    keyring it read holds no key that verified the registrant's token, or when a
+    registration validates on a keyring or a revocation list this process read too long
+    ago or never read."""
+    from server import worker_main
+
+    source = crawl_world.source
+    assert source is not None
+    monkeypatch.setattr(keyring, "loaded", _NATIVE_KEYRING_LOADED)
+    monkeypatch.setattr(keyring, "stale", _NATIVE_KEYRING_STALE)
+    monkeypatch.setattr(keyring, "verification_keys", _NATIVE_KEYRING_KEYS)
+    # The registrant's token is signed with this secret as kid `signer`.
+    signer = _keyring_row("signer", secret=_SECOND, at=keyring._now() - timedelta(days=1))
+    _unread_keyring(monkeypatch, _KeyringStore(rows=[signer]))
+
+    async def resolve() -> crawl_authority.Authority:
+        return await crawl_authority.resolve(source, deadline=time.monotonic() + 10, bounds=_BOUNDS)
+
+    tasks = await worker_main._start_services(object())
+    try:
+        authority = await resolve()
+        await authority.validate()
+        past_the_bound = float(settings.jwt_revocation_max_stale_seconds) + 1
+        monkeypatch.setattr(revocation, "loaded", lambda: False)
+        with pytest.raises(RevocationUnavailable):
+            await resolve()
+        monkeypatch.setattr(revocation, "loaded", lambda: True)
+        monkeypatch.setattr(revocation, "snapshot_age_seconds", lambda: past_the_bound)
+        with pytest.raises(RevocationUnavailable):
+            await resolve()
+        monkeypatch.setattr(revocation, "snapshot_age_seconds", lambda: 0)
+        monkeypatch.setattr(
+            keyring,
+            "_view",
+            dataclasses.replace(keyring._view, read_at=time.monotonic() - past_the_bound),
+        )
+        with pytest.raises(registration.Refused):
+            await authority.validate()
+        with pytest.raises(registration.Refused):
+            await resolve()
+        monkeypatch.setattr(keyring, "_view", keyring._View())
+        with pytest.raises(registration.Refused):
+            await resolve()
+    finally:
+        await _stop(tasks)
+
+
+class _ListStore:
+    """The store a revocation list read reaches: it holds no row, or it cannot answer.
+    `reads` counts the reads it was sent."""
+
+    def __init__(self, *, fails: bool = False) -> None:
+        self.fails = fails
+        self.reads = 0
+
+    async def rows(self) -> list[dict[str, Any]]:
+        self.reads += 1
+        if self.fails:
+            raise ConnectionError("the store did not answer")
+        return []
+
+
+def _unread_list(monkeypatch: pytest.MonkeyPatch, store: _ListStore) -> None:
+    """A process that has read no revocation list yet, whose reads go to `store`."""
+    monkeypatch.setattr(revocation, "loaded", _NATIVE_LIST_LOADED)
+    monkeypatch.setattr(revocation, "snapshot_age_seconds", _NATIVE_LIST_AGE)
+    for name, unread in (
+        ("_revoked_jtis", frozenset()),
+        ("_revoked_folded", frozenset()),
+        ("_revoked_before", {}),
+        ("_cut_off", {}),
+        ("_in_orgs", {}),
+        ("_loaded", False),
+    ):
+        monkeypatch.setattr(revocation, name, unread)
+    monkeypatch.setattr(revocation, "_read_snapshot", store.rows)
+
+
+@pytest.mark.parametrize(
+    ("unread", "code", "outcome"),
+    [("", 0, "resolved"), ("keyring", 1, "Refused"), ("list", 1, "RevocationUnavailable")],
+    ids=["both-reads-land", "the-keyring-read-fails", "the-list-read-fails"],
+)
+async def test_the_sync_command_judges_a_crawl_registration_on_the_token_state_it_read_and_refuses_on_an_unread_one(
+    crawl_world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    unread: str,
+    code: int,
+    outcome: str,
+) -> None:
+    """Fails when `loom knowledge sync` starts its pass without reading the revocation
+    list and the signing keyring, when it does not keep both current with loops its
+    shutdown stops, when a read that failed stops the command or counts as a read, or
+    when a crawl registration validates on a snapshot the command could not read."""
+    source = crawl_world.source
+    assert source is not None
+    monkeypatch.setattr(keyring, "loaded", _NATIVE_KEYRING_LOADED)
+    monkeypatch.setattr(keyring, "stale", _NATIVE_KEYRING_STALE)
+    monkeypatch.setattr(keyring, "verification_keys", _NATIVE_KEYRING_KEYS)
+    # The registrant's token is signed with this secret as kid `signer`.
+    signer = _keyring_row("signer", secret=_SECOND, at=keyring._now() - timedelta(days=1))
+    keys = _KeyringStore(fails=unread == "keyring", rows=[signer])
+    _unread_keyring(monkeypatch, keys)
+    listing = _ListStore(fails=unread == "list")
+    _unread_list(monkeypatch, listing)
+    announced: list[bool] = []
+    seen: list[str] = []
+    at_pass: dict[str, Any] = {}
+
+    async def announce() -> None:  # the reader row's insert: no client is reached
+        announced.append(keyring.loaded())
+
+    @asynccontextmanager
+    async def runtime(_path: str):
+        yield
+
+    async def crawl_pass(**_kw: Any) -> source_sync.PassResult:
+        """A crawl turn's first statement and the check it repeats after each wait, ended
+        as a mirrored turn that raised ends."""
+        result = source_sync.PassResult()
+        at_pass["reads"] = (keys.reads, listing.reads)
+        at_pass["read"] = (keyring.loaded(), revocation.loaded())
+        try:
+            authority = await crawl_authority.resolve(
+                source, deadline=time.monotonic() + 10, bounds=_BOUNDS
+            )
+            await authority.validate()
+        except (registration.Refused, RevocationUnavailable) as e:
+            seen.append(type(e).__name__)
+            source_sync._mirror_failure(source, result)
+        else:
+            seen.append("resolved")
+        at_pass["loops"] = {t.get_name(): t.done() for t in retirement.get_gate().producers}
+        return result
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(keyring, "_announce_refresh", announce)
+    monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
+    monkeypatch.setattr(source_sync, "run_sync", crawl_pass)
+    monkeypatch.setattr(cli, "_record", AsyncMock())
+    # `_run` and the loops it starts live on this loop, where the world's client lives.
+    monkeypatch.setattr(
+        cli,
+        "run_connected",
+        lambda run, **_kw: asyncio.run_coroutine_threadsafe(run(None), loop).result(),
+    )
+    args = argparse.Namespace(org=source.org, namespace=source.namespace, source="", full=False)
+    try:
+        assert await asyncio.to_thread(cli._cmd_sync, args) == code
+        assert seen == [outcome]
+        # One read of each store before the pass; a read that failed leaves its snapshot
+        # unread.
+        assert at_pass["reads"] == (1, 1)
+        assert at_pass["read"] == (unread != "keyring", unread != "list")
+        # Both loops run through the pass, as producers the command's shutdown cancels.
+        assert at_pass["loops"] == {"loom-revocation-refresh": False, "loom-keyring-refresh": False}
+        errors = capsys.readouterr().err.splitlines()
+        assert ("error: team/shared-space/documents: SYNC_FAILED" in errors) is bool(code)
+        if not unread:
+            # The keyring loop records this process's interval once its read landed.
+            assert announced == [True]
+    finally:
+        await _stop(list(retirement.get_gate().producers))
 
 
 async def test_modified_selection_without_new_approval_makes_zero_provider_calls(

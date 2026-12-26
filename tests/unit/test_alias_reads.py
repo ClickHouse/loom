@@ -1,6 +1,6 @@
 """A person's verified aliases in the reads that name the person by them
 (`aliases.verified_tie`, `aliases.canonical_subject`, `reader_identity.resolve_reader`), in
-each store, and in none of the reads a grant is matched under; a pending alias proves
+each store, and in none of the tie reads cached per process; a pending alias proves
 nothing, and an alias whose person is deactivated, or whose address another account holds,
 ties nobody. The claim check's two statements and the copy's rows under Postgres."""
 
@@ -109,9 +109,10 @@ async def test_a_verified_alias_names_its_person_in_the_accounts_statement() -> 
 
 
 @pytest.mark.asyncio
-async def test_a_grant_is_matched_under_the_accounts_spellings_alone() -> None:
-    """The reads a grant is matched under tie the accounts, as the gate's grant map does: a
-    grant stored under an alias's address is the person's in none of them."""
+async def test_the_cached_tie_reads_hold_the_accounts_spellings_alone() -> None:
+    """The tie reads this module caches per process tie the accounts alone: an alias's
+    address is in none of them. Only the gate's grant map, which every alias write's
+    watermark move drops in every process, holds an alias (`test_gate_alias_grants.py`)."""
     for read in (
         lambda ch: aliases.read_aliases("acme", "lee", ch),
         lambda ch: aliases.subject_aliases("acme", "lee", ch=ch),

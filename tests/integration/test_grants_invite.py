@@ -14,9 +14,12 @@ import httpx
 from tests.integration._resources import unique_org
 
 
-def _post(base: str, token: str, op: str, payload: dict) -> httpx.Response:
+def _post(base: str, token: str, op: str, payload: dict, key: str = "") -> httpx.Response:
+    headers = {"Authorization": f"Bearer {token}"}
+    if key:
+        headers["Idempotency-Key"] = key
     with httpx.Client(base_url=base, timeout=30.0) as c:
-        return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
+        return c.post(f"/v1/{op}", json=payload, headers=headers)
 
 
 def _register(base: str, token: str, org: str, namespace: str, owner: str) -> None:
@@ -196,6 +199,43 @@ def test_a_cancelled_link_is_unlisted_and_admits_nobody(
     )
     accept = {"org": org, "namespace": ns, "secret": secret}
     assert _post(control_plane_url, person, "grants.accept_invite", accept).status_code == 404
+
+
+def test_a_keyed_accept_is_answered_by_its_handler_each_time(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """An accept sent with an idempotency key stores no answer: its repeat under the key
+    is answered the role the accepter holds, with no replay marker, and 404 once that
+    grant is revoked."""
+    org = unique_org("invite")
+    ns = f"ns-{uuid.uuid4().hex[:8]}"
+    admin = mint_test_token(
+        is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
+    )
+    _register(control_plane_url, admin, org, ns, "ann-admin")
+    _, secret = _invite(control_plane_url, admin, org, ns, "robin@example.com")
+    person = mint_test_token(
+        is_service_account=False,
+        org=org,
+        subject="robin",
+        namespaces=[f"home-{ns}"],
+        roles=["viewer"],
+    )
+    accept = {"org": org, "namespace": ns, "secret": secret}
+    key = f"accept-{uuid.uuid4().hex}"
+    for _send in range(2):
+        r = _post(control_plane_url, person, "grants.accept_invite", accept, key)
+        assert (r.status_code, r.json()) == (
+            200,
+            {"namespace": ns, "role": "writer", "kind": "memory"},
+        ), r.text
+        assert r.headers.get("X-Idempotent-Replay") != "true"
+
+    revoke = {"org": org, "namespace": ns, "subject": "robin"}
+    r = _post(control_plane_url, admin, "grants.revoke", revoke)
+    assert r.status_code == 200 and r.json()["revoked"] is True, r.text
+    r = _post(control_plane_url, person, "grants.accept_invite", accept, key)
+    assert r.status_code == 404, r.text
 
 
 def test_a_link_stops_when_its_maker_loses_admin(

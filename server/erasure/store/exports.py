@@ -1,15 +1,29 @@
-"""The reads behind `erasure.export`: a subject's rows per section."""
+"""The reads behind `erasure.export`: a subject's rows per section, a page at a time.
+
+Each section reads in the order of its `Key` from the position after the last row of the
+page before, `Shown` applied before the bound, so a hidden row never takes a visible
+row's place. A ClickHouse read asks one row past the page `WITH TIES`: `page_cut` serves
+whole tie groups and the extra row says another page follows.
+
+Each key is its table's sort key after `org`, `request_id` closing the ledger's and the
+audit log's, so a page starts at its position in the primary index and reads in that
+order up to its LIMIT: a walk reads each row about once. A `user_id` scope is a key range
+of no table: its pages filter the org's rows in key order, each from its position.
+"""
 
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import groupby
 from typing import Any, cast
 
 from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
+from server.core.key_range import after_key_params, after_key_sql, key_from_json
 from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
@@ -23,7 +37,7 @@ from server.erasure.store.rows import (
     MemoryExportRow,
 )
 from server.knowledge.domain import turn_liveness, turn_saves
-from server.memory.domain.content_keys import key_sql, open_row
+from server.memory.domain.sealed_memory import key_sql, open_row
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -71,6 +85,97 @@ class Shown:
 _EVERY = Shown()
 
 
+@dataclass(frozen=True, slots=True)
+class Key:
+    """A section's sort key: its columns, each with the type it binds as, in read order."""
+
+    columns: tuple[tuple[str, str], ...]
+
+    @property
+    def types(self) -> list[str]:
+        return [kind for _column, kind in self.columns]
+
+    def order(self) -> str:
+        return ", ".join(column for column, _ in self.columns)
+
+    def after(self, values: Sequence[Any] | None) -> tuple[str, dict[str, Any]]:
+        """The rows past `values` in this order, column by column (`after_key_sql`), so
+        the primary index starts the read at the position; ('', {}) from the first row."""
+        if values is None:
+            return "", {}
+        sql = after_key_sql([column for column, _ in self.columns], self.types)
+        return f" AND {sql}", after_key_params(values)
+
+    def of(self, row: Mapping[str, Any]) -> tuple[Any, ...]:
+        return tuple(row[column] for column, _ in self.columns)
+
+    def load(self, raw: Sequence[Any]) -> tuple[Any, ...]:
+        """A position a cursor carried as JSON (`key_json`), typed as the columns bind."""
+        return key_from_json(raw, self.types)
+
+
+def page_cut(rows: Sequence[Any], limit: int, key: Key) -> tuple[list[Any], tuple[Any, ...] | None]:
+    """A page of a read that asked `limit + 1` rows `WITH TIES` in `key`'s order: its rows
+    and the key of the last one when another page follows (None on the last page). The
+    rows that tie with the one past the page are left to the next page, unless every row
+    ties with it, a group longer than a page, which the read returned whole."""
+    if len(rows) <= limit:
+        return list(rows), None
+    edge = key.of(rows[limit])
+    n = limit
+    while n > 0 and key.of(rows[n - 1]) == edge:
+        n -= 1
+    if n == 0:
+        return list(rows), edge
+    return list(rows[:n]), key.of(rows[n - 1])
+
+
+MEMORY_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("agent", "String"),
+        ("user_id", "String"),
+        ("session_id", "String"),
+        ("memory_key", "String"),
+    )
+)
+KNOWLEDGE_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("embedding_model", "String"),
+        ("source_uri", "String"),
+        ("chunk_idx", "UInt32"),
+    )
+)
+CONVERSATION_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("thread_id", "String"),
+        ("ts", "DateTime64(3, 'UTC')"),
+        ("msg_id", "String"),
+    )
+)
+THREAD_KEY = Key((("namespace", "String"), ("thread_id", "String")))
+# The ledger's and the audit log's sort keys after `org`, then `request_id`: the rows one
+# request wrote at one instant tie, and a page serves them together.
+LEDGER_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("agent", "String"),
+        ("ts", "DateTime64(3)"),
+        ("request_id", "String"),
+    )
+)
+AUDIT_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("event_type", "String"),
+        ("ts", "DateTime64(3)"),
+        ("request_id", "String"),
+    )
+)
+
+
 def _scope_clause(scope_type: str, scope_value: str) -> tuple[str, dict[str, Any]]:
     """The scope's WHERE term and its parameters: a user's rows by `user_id`, a namespace
     scope's by each name it holds."""
@@ -97,27 +202,30 @@ async def export_memory(
     include_tombstoned: bool,
     limit: int,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
     ch: _CHClient | None = None,
 ) -> list[MemoryExportRow]:
     """Read loom.memory rows for one scope: a user's, a namespace's or a namespace
-    list's. Returns +1 row beyond the requested limit so the caller can detect
-    truncation."""
+    list's, in `MEMORY_KEY` order past `after`, with the label columns the audit row of a
+    high row names, which the export serves none of. The caller asks one row past its
+    page, as `page_cut` reads it."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
     tomb_clause = "" if include_tombstoned else " AND tombstoned_at IS NULL"
+    after_sql, after_params = MEMORY_KEY.after(after)
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_id,
                memory_key, memory_type,
                value, confidence, source_trace, version, tombstoned_at, created_at,
-               expires_at, sensitivity
+               expires_at, sensitivity, input_namespaces, label_set_id, reach_removed
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {scope_clause}{tomb_clause}{shown_sql}
-        ORDER BY namespace, agent, memory_key
-        LIMIT {{lim:UInt64}}
+        WHERE org = {{org:String}} AND {scope_clause}{tomb_clause}{shown_sql}{after_sql}
+        ORDER BY {MEMORY_KEY.order()}
+        LIMIT {{lim:UInt64}} WITH TIES
         """,
-        params={"org": org, "lim": int(limit), **scope_params, **shown_params},
+        params={"org": org, "lim": int(limit), **scope_params, **shown_params, **after_params},
     )
     # memory_id is a UUID column; the export carries it as a string.
     return cast("list[MemoryExportRow]", [{**r, "memory_id": str(r["memory_id"])} for r in rows])
@@ -142,10 +250,12 @@ async def export_memory_heads(
     include_tombstoned: bool,
     limit: int,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
 ) -> list[MemoryExportRow]:
     """`export_memory` under the Postgres authority: the heads it holds, so a committed
     write ClickHouse has not received yet is in, and a delete it has not received is
-    out. Returns +1 row beyond the requested limit, as `export_memory` does."""
+    out. A head's key is unique, so the read asks `limit` rows with no ties, in
+    `MEMORY_KEY` order past `after`."""
     scope = _pg_scope(scope_type, scope_value)
     if scope is None or pg.unstorable(org):
         return []  # no head holds what Postgres cannot store
@@ -154,14 +264,22 @@ async def export_memory_heads(
     where = f"org = $1 AND {scope_sql}{shown_sql}"
     if not include_tombstoned:
         where += " AND row->>'tombstoned_at' IS NULL"
+    columns = [column for column, _ in MEMORY_KEY.columns]
+    after_args: list[Any] = []
+    if after is not None:
+        first = 4 + len(shown_args)
+        marks = ", ".join(f"${first + i}" for i in range(len(columns)))
+        where += f" AND ({', '.join(columns)}) > ({marks})"
+        after_args = list(after)
     rows = await pg.fetch(
         "SELECT org, namespace, agent, user_id, session_id, memory_id::text AS memory_id, "
         f"memory_key, version, row, {key_sql('c')} AS content_key FROM loom.memory_current c "
-        f"WHERE {where} ORDER BY namespace, agent, memory_key LIMIT $3",
+        f"WHERE {where} ORDER BY {', '.join(columns)} LIMIT $3",
         org,
         scope_arg,
         int(limit),
         *shown_args,
+        *after_args,
     )
     out: list[MemoryExportRow] = []
     for r in rows:
@@ -187,6 +305,9 @@ async def export_memory_heads(
             "created_at": times["created_at"],
             "expires_at": times["expires_at"],
             "sensitivity": head.get("sensitivity", _SPARSE["sensitivity"]),
+            "input_namespaces": list(head.get("input_namespaces") or []),
+            "label_set_id": int(head.get("label_set_id") or 0),
+            "reach_removed": list(head.get("reach_removed") or []),
         }
         out.append(cast("MemoryExportRow", row))
     return out
@@ -199,23 +320,27 @@ async def export_knowledge(
     *,
     limit: int,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
     ch: _CHClient | None = None,
 ) -> list[ChunkExportRow]:
-    """Read loom.chunks rows in a namespace scope, or the ones one user wrote."""
+    """Read loom.chunks rows in a namespace scope, or the ones one user wrote, in
+    `KNOWLEDGE_KEY` order past `after`: a chunk's rows of every version under one model
+    tie, so a page serves them whole."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
+    after_sql, after_params = KNOWLEDGE_KEY.after(after)
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, source_uri, chunk_idx, content, context, tags, doc_metadata,
                chunk_metadata, ingested_at, doc_superseded_at, embedding_model,
                embedding_dim
         FROM loom.chunks
-        WHERE org = {{org:String}} AND {scope_clause}{shown_sql}
-        ORDER BY namespace, source_uri, chunk_idx
-        LIMIT {{lim:UInt64}}
+        WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{after_sql}
+        ORDER BY {KNOWLEDGE_KEY.order()}
+        LIMIT {{lim:UInt64}} WITH TIES
         """,
-        params={"org": org, "lim": int(limit), **scope_params, **shown_params},
+        params={"org": org, "lim": int(limit), **scope_params, **shown_params, **after_params},
     )
     return cast("list[ChunkExportRow]", rows)
 
@@ -267,21 +392,27 @@ async def export_conversations(
     max_bytes: int,
     as_of: datetime,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[list[ConversationExportRow], bool]:
     """Read loom.conversations rows (transcript turns and saved messages) in a
-    namespace scope, or the ones one user owns, oldest first per thread: at most `limit`
-    of them, and whether rows past `limit` or past `max_bytes` of text were left
-    out. Only turns stamped no later than `as_of` (the export's start) are read.
+    namespace scope, or the ones one user owns, oldest first per thread from past
+    `after` (`CONVERSATION_KEY`): at most `limit` of them, and whether rows past `limit`
+    or past `max_bytes` of text were left out. Only turns stamped no later than `as_of`
+    (the export's first page) are read.
 
-    A turn has no size cap, so the rows stop once the text before a row reaches
-    `max_bytes`. The first statement finds where they stop from the text lengths
-    alone, and also returns the first row past the budget, which says more rows
-    exist. The second reads the text of the rows up to that point. Neither reads a
-    turn appended after `as_of`; one written meanwhile with an earlier stamp of its
-    own can still be read, and is dropped, as the first statement never measured it.
-    A measured turn missing from the read (pushed out by such a write, or deleted
-    meanwhile) marks the section truncated, so the page can then even be empty."""
+    The copies of one turn tie on the key (a tombstone beside the row it deletes), so a
+    page holds a turn's copies together: the next page reads past the key. A turn has no
+    size cap, so the rows stop at the turn whose copies start once the text before them
+    reaches `max_bytes`, and at the last whole turn within `limit` rows; a turn with more
+    copies than `limit` is served whole. The first statement finds where they stop from
+    the text lengths alone, `limit + 1` rows `WITH TIES`, and counts what it read, which
+    says more rows exist. The second reads the text of the rows up to that point. Neither
+    reads a turn appended after `as_of`; one written meanwhile with an earlier stamp of
+    its own can still be read, and is dropped, as the first statement never measured it.
+    A measured copy missing from the read (pushed out by such a write, or deleted
+    meanwhile) ends the page before its turn and marks the section truncated, so the next
+    page reads that turn whole; the page can then even be empty."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
@@ -302,9 +433,10 @@ async def export_conversations(
         live = turn_liveness.joined_live_sql()
         columns = ", ".join(map(_from_states, _CONVERSATION_COLUMNS))
     tomb_clause = "" if include_tombstoned else f" AND {live}"
+    after_sql, after_params = CONVERSATION_KEY.after(after)
     where = (
         f"org = {{org:String}} AND {scope_clause}"
-        f" AND ts <= {{as_of:DateTime64(3)}}{tomb_clause}{shown_sql}"
+        f" AND ts <= {{as_of:DateTime64(3)}}{tomb_clause}{shown_sql}{after_sql}"
     )
     read_settings = turn_liveness.GONE_JOIN_SETTINGS if pg.enabled() else None
     params: dict[str, Any] = {
@@ -312,36 +444,45 @@ async def export_conversations(
         "as_of": as_of,
         **scope_params,
         **shown_params,
+        **after_params,
     }
-    # A row's sums depend only on the rows before it, so the windows need only the
-    # rows the page can hold, plus one.
+    # A turn's sums depend only on the rows before it, so the windows need only the rows
+    # the page can hold, plus the turn past them. The default frame of an ordered window
+    # runs to the last row tying with the current one, so `group_before` is the text
+    # before the turn's first copy.
     sizes = await ch.query_all(
         f"""
-        SELECT namespace, thread_id, ts, msg_id, row_bytes, bytes_before
+        SELECT namespace, thread_id, ts, msg_id, row_bytes, rows_read
         FROM (
             SELECT namespace, thread_id, ts, msg_id, row_bytes,
-                   sum(row_bytes) OVER (ORDER BY {_CONVERSATION_ORDER}
-                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS bytes_before,
-                   sum(row_bytes) OVER (ORDER BY {_CONVERSATION_ORDER}
-                       ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS bytes_before_previous
+                   sum(row_bytes) OVER (ORDER BY {_CONVERSATION_ORDER})
+                     - sum(row_bytes) OVER (PARTITION BY {_CONVERSATION_ORDER}) AS group_before,
+                   count() OVER () AS rows_read
             FROM (
                 SELECT namespace, thread_id, ts, msg_id, {_CONVERSATION_BYTES} AS row_bytes
                 FROM {source}
                 WHERE {where}
                 ORDER BY {_CONVERSATION_ORDER}
-                LIMIT {{lim:UInt64}}
+                LIMIT {{lim:UInt64}} WITH TIES
             )
         )
-        WHERE bytes_before_previous < {{max_bytes:UInt64}}
+        WHERE group_before < {{max_bytes:UInt64}}
         ORDER BY {_CONVERSATION_ORDER}
         """,
-        # One row past `limit` says more exist; its text is never read.
         params={**params, "lim": int(limit) + 1, "max_bytes": int(max_bytes)},
         settings=read_settings,
     )
-    kept = [s for s in sizes if int(s["bytes_before"]) < max_bytes][:limit]
+    kept: list[dict[str, Any]] = []
+    for _turn, copies in groupby(sizes, key=CONVERSATION_KEY.of):
+        turn = list(copies)
+        if kept and len(kept) + len(turn) > limit:
+            break
+        kept += turn
     if not kept:
         return [], False
+    # A turn with more copies than a page leaves no row past it in the read: another page
+    # may follow.
+    more = len(kept) < int(sizes[0]["rows_read"]) or len(kept) > limit
     last = kept[-1]
     rows = await ch.query_all(
         f"""
@@ -373,8 +514,13 @@ async def export_conversations(
         if measured[key] > 0:
             measured[key] -= 1
             served.append(r)
-    left_out = len(kept) < len(sizes) or measured.total() > 0
-    return cast("list[ConversationExportRow]", served), left_out
+    # The next page reads past the last turn served, so the page ends before the first
+    # turn the read did not return whole: the next page reads that turn's copies again.
+    short = [key[:4] for key, n in measured.items() if n > 0]
+    if short:
+        first = min(short)
+        served = [r for r in served if CONVERSATION_KEY.of(r) < first]
+    return cast("list[ConversationExportRow]", served), more or bool(short)
 
 
 def _turn_key(row: dict[str, Any]) -> tuple[Any, ...]:
@@ -389,24 +535,26 @@ async def export_conversation_threads(
     include_tombstoned: bool,
     limit: int,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
     ch: _CHClient | None = None,
 ) -> list[ConversationThreadExportRow]:
     """Read loom.conversation_threads rows (titles and metadata) in a
-    namespace scope, or the ones one user owns."""
+    namespace scope, or the ones one user owns, in `THREAD_KEY` order past `after`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
     tomb_clause = "" if include_tombstoned else " AND tombstoned_at IS NULL"
+    after_sql, after_params = THREAD_KEY.after(after)
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, thread_id, title, metadata, run_id,
                created_at, updated_at, tombstoned_at
         FROM loom.conversation_threads FINAL
-        WHERE org = {{org:String}} AND {scope_clause}{tomb_clause}{shown_sql}
-        ORDER BY namespace, thread_id
-        LIMIT {{lim:UInt64}}
+        WHERE org = {{org:String}} AND {scope_clause}{tomb_clause}{shown_sql}{after_sql}
+        ORDER BY {THREAD_KEY.order()}
+        LIMIT {{lim:UInt64}} WITH TIES
         """,
-        params={"org": org, "lim": int(limit), **scope_params, **shown_params},
+        params={"org": org, "lim": int(limit), **scope_params, **shown_params, **after_params},
     )
     return cast("list[ConversationThreadExportRow]", rows)
 
@@ -425,17 +573,23 @@ async def export_conversation_thread_heads(
     include_tombstoned: bool,
     limit: int,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
     ch: _CHClient | None = None,
 ) -> list[ConversationThreadExportRow]:
     """`export_conversation_threads` under the Postgres authority: the thread heads it
     holds, so a write ClickHouse has not received yet is in and an erased head is out.
     With `include_tombstoned`, also the rows an older build stamped deleted, which only
-    ClickHouse holds. Returns +1 row beyond the requested limit, as that read does."""
+    ClickHouse holds. Each in `THREAD_KEY` order past `after`, `limit` rows at most."""
     out: list[dict[str, Any]] = []
     scope = _pg_scope(scope_type, scope_value)
     if scope is not None and not pg.unstorable(org):
         scope_sql, scope_arg = scope
         shown_sql, shown_args = shown.pg_clause(4)
+        after_args: list[Any] = []
+        if after is not None:
+            first = 4 + len(shown_args)
+            shown_sql += f" AND (namespace, thread_id) > (${first}, ${first + 1})"
+            after_args = list(after)
         rows = await pg.fetch(
             f"SELECT {_THREAD_COLUMNS} FROM loom.conversation_threads "
             f"WHERE org = $1 AND {scope_sql}{shown_sql} ORDER BY namespace, thread_id LIMIT $3",
@@ -443,6 +597,7 @@ async def export_conversation_thread_heads(
             scope_arg,
             int(limit),
             *shown_args,
+            *after_args,
         )
         out = [
             {
@@ -457,19 +612,37 @@ async def export_conversation_thread_heads(
         ch = ch or _default_client()
         shown_ch, shown_params = shown.clause()
         scope_clause, scope_params = _scope_clause(scope_type, scope_value)
+        after_sql, after_params = THREAD_KEY.after(after)
         out += await ch.query_all(
             f"""
             SELECT {_THREAD_COLUMNS}, tombstoned_at
             FROM loom.conversation_threads FINAL
             WHERE org = {{org:String}} AND {scope_clause}
-              AND tombstoned_at IS NOT NULL{shown_ch}
-            ORDER BY namespace, thread_id
+              AND tombstoned_at IS NOT NULL{shown_ch}{after_sql}
+            ORDER BY {THREAD_KEY.order()}
             LIMIT {{lim:UInt64}}
             """,
-            params={"org": org, "lim": int(limit), **scope_params, **shown_params},
+            params={
+                "org": org,
+                "lim": int(limit),
+                **scope_params,
+                **shown_params,
+                **after_params,
+            },
         )
         out.sort(key=lambda r: (r["namespace"], r["thread_id"]))
     return cast("list[ConversationThreadExportRow]", out[:limit])
+
+
+def _event_bounds(
+    key: Key, after: Sequence[Any] | None, as_of: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    """The ledger's or the audit log's position and as-of terms."""
+    sql, params = key.after(after)
+    if as_of is not None:
+        sql += " AND ts <= {as_of:DateTime64(3)}"
+        params["as_of"] = as_of
+    return sql, params
 
 
 async def export_agent_events(
@@ -479,12 +652,16 @@ async def export_agent_events(
     *,
     limit: int,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
+    as_of: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> list[AgentEventExportRow]:
-    """Read masked event rows in one scope, newest-first."""
+    """Read masked event rows in one scope in `LEDGER_KEY` order past `after`, none
+    stamped after `as_of`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
+    bound_sql, bound_params = _event_bounds(LEDGER_KEY, after, as_of)
     rows = await ch.query_all(
         f"""
         SELECT ts, org, namespace, agent, user_id, session_id, operation, request_id,
@@ -492,11 +669,11 @@ async def export_agent_events(
                output_tokens, embedding_tokens, upstream_cost_usd, bytes_written,
                success, error_code, kind, args
         FROM {MASKED_EVENTS}
-        WHERE org = {{org:String}} AND {scope_clause}{shown_sql}
-        ORDER BY ts DESC
-        LIMIT {{lim:UInt64}}
+        WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{bound_sql}
+        ORDER BY {LEDGER_KEY.order()}
+        LIMIT {{lim:UInt64}} WITH TIES
         """,
-        params={"org": org, "lim": int(limit), **scope_params, **shown_params},
+        params={"org": org, "lim": int(limit), **scope_params, **shown_params, **bound_params},
     )
     return cast("list[AgentEventExportRow]", rows)
 
@@ -507,21 +684,25 @@ async def export_audit_namespaces(
     *,
     limit: int,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
+    as_of: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> list[AuditExportRow]:
     """Audit rows tagged with one of these namespaces: under `-`, the org's own and those
-    of the erasures that span namespaces, which `erasure_rows_shown` decides."""
+    of the erasures that span namespaces, which `erasure_rows_shown` decides. In
+    `AUDIT_KEY` order past `after`, none stamped after `as_of`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
     scope_clause, scope_params = one_of("namespace", namespaces, "scope_names")
+    bound_sql, bound_params = _event_bounds(AUDIT_KEY, after, as_of)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
         FROM loom.audit_log
-        WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{erasures}
-        ORDER BY ts DESC
-        LIMIT {{lim:UInt64}}
+        WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{erasures}{bound_sql}
+        ORDER BY {AUDIT_KEY.order()}
+        LIMIT {{lim:UInt64}} WITH TIES
         """,
         params={
             "org": org,
@@ -529,6 +710,7 @@ async def export_audit_namespaces(
             **scope_params,
             **shown_params,
             **erasure_params,
+            **bound_params,
         },
     )
     return cast("list[AuditExportRow]", rows)
@@ -540,25 +722,40 @@ async def export_audit_by_subject_substring(
     *,
     limit: int,
     shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
+    as_of: datetime | None = None,
+    earlier: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> list[AuditExportRow]:
     """audit_log has no native user_id column; subject is a JSON blob.
     Substring-scan for user_id scope — coarse but adequate against the
     audit-log shape (the row is rewritten + re-hashed during erasure
     anyway, so a slightly-imprecise scan is fine). An erasure's rows under `-` are shown as
-    `erasure_rows_shown` decides."""
+    `erasure_rows_shown` decides. A row that also names one of `earlier`, the needles an
+    export read before this one, was served under it and is left out. In `AUDIT_KEY`
+    order past `after`, none stamped after `as_of`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
+    bound_sql, bound_params = _event_bounds(AUDIT_KEY, after, as_of)
+    served_sql = " AND NOT multiSearchAny(subject, {earlier:Array(String)})" if earlier else ""
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
         FROM loom.audit_log
         WHERE org = {{org:String}}
-          AND position(subject, {{needle:String}}) > 0{shown_sql}{erasures}
-        ORDER BY ts DESC
-        LIMIT {{lim:UInt64}}
+          AND position(subject, {{needle:String}}) > 0{served_sql}{shown_sql}{erasures}{bound_sql}
+        ORDER BY {AUDIT_KEY.order()}
+        LIMIT {{lim:UInt64}} WITH TIES
         """,
-        params={"org": org, "needle": needle, "lim": int(limit), **shown_params, **erasure_params},
+        params={
+            "org": org,
+            "needle": needle,
+            "lim": int(limit),
+            **({"earlier": list(earlier)} if earlier else {}),
+            **shown_params,
+            **erasure_params,
+            **bound_params,
+        },
     )
     return cast("list[AuditExportRow]", rows)

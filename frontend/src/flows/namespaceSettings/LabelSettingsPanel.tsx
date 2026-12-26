@@ -6,9 +6,8 @@ import type { LabelSettings } from "../../api";
 import { toast } from "../../components/Toast";
 import { Alert } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { fmtInt } from "../../lib/format";
+import { commaEntries, fmtInt } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
-import { preferredEntries } from "../../lib/sourceArchive";
 import { useStore } from "../../lib/state";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
 import type { FieldControlProps } from "./FieldControl";
@@ -24,12 +23,16 @@ const DEFAULTS: LabelSettings = {
   declassify_review: false,
 };
 const GROUP = "group:";
+// The note `namespace.get` answers when it could not read the label settings: its null
+// `label_settings` then says nothing of what is stored.
+const LABELS_UNREAD = "namespace.get: label_settings_unread";
 
 const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1 ? one : many}`;
 
-/** A label dry run's answer as lines: who loses reach, the rows a namespace taken out
- *  withholds, the admins who lose the subject's administration, and whether the caller
- *  keeps reach (a warning when not). */
+/** A label dry run's answer as lines: who loses reach (of the people judged one by one,
+ *  when not all were), the rows a namespace taken out withholds, the admins who lose the
+ *  subject's administration, what the bots named in "Working for" read in their runs for
+ *  people, and whether the caller keeps reach (a warning when not). */
 export function labelPreviewLines(
   answer: Readonly<Record<string, unknown>>,
   subject: SettingsSubject,
@@ -37,15 +40,23 @@ export function labelPreviewLines(
   const n = (key: string) => (typeof answer[key] === "number" ? (answer[key] as number) : 0);
   const persons = n("persons_losing");
   const groups = n("groups_losing");
+  const partial = n("persons_judged") < n("grant_holders");
   const lines = [
     {
       text:
         persons || groups
           ? `${plural(persons, "person", "people")} and ${plural(groups, "group", "groups")} lose reach`
-          : "Nobody loses reach",
+          : partial
+            ? "Nobody checked loses reach"
+            : "Nobody loses reach",
       warning: false,
     },
   ];
+  if (partial)
+    lines.push({
+      text: `Checked ${fmtInt(n("persons_judged"))} of ${fmtInt(n("grant_holders"))} people one by one, admins first: more may lose reach.`,
+      warning: false,
+    });
   if (n("rows_withheld"))
     lines.push({ text: `${plural(n("rows_withheld"), "row is", "rows are")} withheld`, warning: false });
   const admins = Array.isArray(answer["admins_losing"]) ? answer["admins_losing"].map(String) : [];
@@ -55,6 +66,17 @@ export function labelPreviewLines(
       text: `Admins who lose this ${subject.kind}'s administration: ${admins.join(", ")}${more > 0 ? ` (and ${fmtInt(more)} more)` : ""}`,
       warning: false,
     });
+  }
+  if (typeof answer["working_for_rows"] === "number") {
+    const capped = answer["working_for_delegators_capped"] === true ? "+" : "";
+    lines.push(
+      { text: `Rows in this ${subject.kind}: ${fmtInt(n("working_for_rows"))}`, warning: false },
+      { text: `Rows not written by these bots: ${fmtInt(n("working_for_rows_not_by_named_bots"))}`, warning: false },
+      {
+        text: `Delegators of these bots with no grant here: ${fmtInt(n("working_for_delegators_without_grant"))}${capped}`,
+        warning: false,
+      },
+    );
   }
   lines.push(
     answer["caller_keeps"] === false
@@ -70,20 +92,26 @@ type Step = { values: SettingValues; preview: Preview };
  * The label settings. The default label (the namespaces a reader must also read to be
  * served the subject's rows) and the bots the subject works for are an org admin's, each
  * change a dry run first that says who loses reach, confirmed by its hash; they show only
- * to an org admin. Who declassifies (on a collection, a group it grants) and the two
- * switches are the subject's admins', saved at once. A default label naming namespaces the
- * caller cannot read is locked: a save would drop them.
+ * to an org admin. Who declassifies (on a collection, a group it grants) and whether its
+ * labelled rows are listed for review are the subject's admins', saved at once. A default
+ * label naming namespaces the caller cannot read is locked: a save would drop them.
+ * Settings the server could not read lock the whole panel: a change could not be told
+ * from the stored value. The bots need a label, so emptying it clears them too.
+ *
+ * Names are typed, the lists comma-separated, as the dialog's other namespace list is: the
+ * dashboard holds no list of every namespace an org admin reads nor of the org's bots, and
+ * the server refuses a name it does not take before it stores anything.
  */
 export function LabelSettingsPanel({ field, subject, info, admin, disabled, reread, hold }: FieldControlProps) {
   const id = useId();
   const orgAdmin = orgAdminFieldsShown(useStore((s) => s.whoami));
   const stored = info.label_settings ?? DEFAULTS;
-  const locked = disabled || !admin;
+  const unreadable = (info.degraded ?? []).some((note) => note.startsWith(LABELS_UNREAD));
+  const locked = disabled || !admin || unreadable;
   const [label, setLabel] = useState(stored.default_label.join(", "));
   const [workingFor, setWorkingFor] = useState(stored.working_for.join(", "));
   const storedGroup = stored.declassify_role.startsWith(GROUP) ? stored.declassify_role.slice(GROUP.length) : "";
   const [group, setGroup] = useState(storedGroup);
-  const [personWrites, setPersonWrites] = useState(stored.label_person_writes);
   const [review, setReview] = useState(stored.declassify_review);
   const [step, setStep] = useState<Step | null>(null);
   const [busy, setBusy] = useState(false);
@@ -93,8 +121,11 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
   // The server stores a list de-duplicated and sorted, so order and repeats change nothing.
   const asStored = (names: readonly string[]) => [...new Set(names)].sort().join("\n");
   const same = (a: readonly string[], b: readonly string[]) => asStored(a) === asStored(b);
-  const labelNames = preferredEntries(label);
-  const botNames = preferredEntries(workingFor);
+  const labelNames = commaEntries(label);
+  // The bots need a label: names the caller sees, or ones it cannot read, which a change of
+  // the bots alone keeps.
+  const labelled = labelNames.length > 0 || stored.default_label_hidden > 0;
+  const botNames = labelled ? commaEntries(workingFor) : [];
   const previewed: SettingValues = {
     ...(!same(labelNames, stored.default_label) && { default_label: labelNames }),
     ...(!same(botNames, stored.working_for) && { working_for: botNames }),
@@ -102,10 +133,10 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
   const role = group.trim() ? `${GROUP}${group.trim()}` : "admin";
   const direct: SettingValues = {
     ...(subject.kind === "collection" && role !== stored.declassify_role && { declassify_role: role }),
-    ...(personWrites !== stored.label_person_writes && { label_person_writes: personWrites }),
     ...(review !== stored.declassify_review && { declassify_review: review }),
   };
-  const labelLocked = locked || step !== null || stored.default_label_hidden > 0;
+  const stepLocked = locked || step !== null;
+  const labelLocked = stepLocked || stored.default_label_hidden > 0;
   const idle = !locked && !busy && step === null;
 
   const reread_ = async () => {
@@ -127,7 +158,10 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
   // the read): nothing is left to confirm.
   const dryRun = async (values: SettingValues) => {
     const preview = await saveFields(subject, values, { dryRun: true });
-    if (preview) return setStep({ values, preview });
+    if (preview) {
+      setStep({ values, preview });
+      return;
+    }
     setStep(null);
     await reread_();
     toast("Nothing to change: the labels already hold these values", "ok");
@@ -149,6 +183,13 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
   return (
     <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
       <legend className="mb-1 p-0 text-sm font-medium">{field.label}</legend>
+      {unreadable && (
+        <Alert
+          role="status"
+          state="warning"
+          text="Loom couldn't read the label settings, so they can't be changed now. Open the settings again in a minute."
+        />
+      )}
       {orgAdmin && (
         <div className="space-y-2">
           <div>
@@ -162,7 +203,7 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
             />
             <p id={`${id}-label-hint`} className="m-0 mt-1 text-xs text-text-muted">
               {stored.default_label_hidden > 0
-                ? `It also names ${plural(stored.default_label_hidden, "namespace", "namespaces")} you cannot read, so only an admin who reads them changes it.`
+                ? `It also names ${plural(stored.default_label_hidden, "namespace", "namespaces")} you cannot read, so only an org admin who reads them changes it.`
                 : `Comma-separated namespaces. Its rows are served only to readers of every one of them; an emptied list clears it.`}
             </p>
           </div>
@@ -170,19 +211,20 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
             <TextField
               id={`${id}-bots`}
               label="Working for"
-              value={workingFor}
-              disabled={labelLocked || labelNames.length === 0}
+              value={labelled ? workingFor : ""}
+              disabled={stepLocked || !labelled}
               aria-describedby={`${id}-bots-hint`}
               onChange={setWorkingFor}
             />
             <p id={`${id}-bots-hint`} className="m-0 mt-1 text-xs text-text-muted">
-              Comma-separated bots whose writes from what they read here carry the default label. Needs a default label.
+              Comma-separated bots whose writes from what they read here carry the default label. Needs a default label:
+              emptying the label clears them.
             </p>
           </div>
           <Button
             type="secondary"
             htmlType="button"
-            disabled={!idle || labelLocked || Object.keys(previewed).length === 0}
+            disabled={!idle || Object.keys(previewed).length === 0}
             onClick={() => void start()}
           >
             Dry run…
@@ -226,12 +268,6 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
         ) : (
           <p className="m-0 text-xs text-text-muted">Admins of the namespace declassify its labelled rows.</p>
         )}
-        <Checkbox
-          label="Label people's writes from what their runs read"
-          checked={personWrites}
-          disabled={locked}
-          onCheckedChange={(on) => setPersonWrites(on === true)}
-        />
         <Checkbox
           label="List labelled rows for review"
           checked={review}

@@ -3,10 +3,11 @@ rebuild it.
 
     LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python built_from_page.py
 
-Registers a throwaway namespace (`py-example-*`), adds two source documents, asks
-`knowledge.synthesize` for a summary of both and stores it with `derived_from`: each
-source and the revision the summary read, taken from `cited_chunks` (a chunk that
-predates revisions reads 0, so the source's revision comes from `knowledge.get`).
+Registers a throwaway namespace (`py-example-*`) unless `LOOM_NAMESPACE` names one,
+adds two source documents, asks `knowledge.synthesize` for a summary of both and stores
+it with `derived_from`: each source and the revision the summary read, taken from
+`cited_chunks` (a chunk that predates revisions reads 0, so the source's revision comes
+from `knowledge.get`).
 `expected_revision: 0` stores the page only when nothing is live at its address. It then
 revises one source, reads the page's `stale_sections` and `derived_from`, and rebuilds
 the page over the revision it read, naming the new source revision, which clears the
@@ -24,7 +25,7 @@ import secrets
 import sys
 from typing import Any
 
-from loom import Agent, LoomError
+from loom import Agent
 
 SOURCES = {
     "kb/refunds.md": (
@@ -106,16 +107,14 @@ async def run(bot: Agent) -> list[str]:
 
 async def main() -> int:
     org = os.environ.get("LOOM_ORG", "dev")
-    namespace = os.environ.get("LOOM_NAMESPACE") or f"py-example-{secrets.token_hex(3)}"
+    named = os.environ.get("LOOM_NAMESPACE")
+    namespace = named or f"py-example-{secrets.token_hex(3)}"
     async with Agent(org, namespace, "docs-assistant") as bot:
-        # A throwaway namespace. Registering one that already exists takes its admin,
-        # so a refusal here means it is there already.
-        try:
-            await bot.call(
-                "namespace.register", {"owner_email": "example@loom.test", "kind": "bench"}
-            )
-        except LoomError:
-            pass
+        # Register the example's new namespace. A namespace LOOM_NAMESPACE names
+        # exists already: registering it would write "" over its owner. "" registers no
+        # owner, which a server that requires a token accepts.
+        if not named:
+            await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
         try:
             failures = await run(bot)
         finally:

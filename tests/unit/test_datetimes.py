@@ -8,9 +8,12 @@ depend on it. Pure function — no env / CH / API key needed.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import sys
+import time
+from datetime import UTC, datetime, timedelta, timezone
 
-from server.core.datetimes import parse_iso_aware, parse_iso_dt
+from server.core import datetimes
+from server.core.datetimes import as_aware_utc, iso_seconds, parse_iso_aware, parse_iso_dt
 
 
 def test_date_only_becomes_midnight() -> None:
@@ -84,3 +87,28 @@ def test_an_aware_parse_converts_the_offset_and_refuses_a_naive_time() -> None:
     )
     assert parse_iso_aware("2024-03-01T12:30:45") is None
     assert parse_iso_aware(None) is None and parse_iso_aware("soon") is None
+
+
+def test_as_aware_utc_takes_a_naive_time_as_utc_and_converts_an_aware_one() -> None:
+    naive = datetime(2024, 3, 1, 12, 30)
+    assert as_aware_utc(naive) == naive.replace(tzinfo=UTC)
+    offset = datetime(2024, 3, 1, 17, 30, tzinfo=timezone(timedelta(hours=5)))
+    converted = as_aware_utc(offset)
+    assert converted == offset and converted.tzinfo is UTC
+    assert converted.hour == 12
+    assert as_aware_utc("2024-03-01") is None
+
+
+def test_elapsed_time_is_read_from_a_clock_that_counts_a_suspend() -> None:
+    """Linux's CLOCK_BOOTTIME and macOS's CLOCK_MONOTONIC count the time the host was
+    suspended, which `time.monotonic` counts on neither."""
+    if sys.platform.startswith("linux"):
+        assert datetimes._ELAPSED_CLOCK == time.CLOCK_BOOTTIME
+    elif sys.platform == "darwin":
+        assert datetimes._ELAPSED_CLOCK == time.CLOCK_MONOTONIC
+
+
+def test_iso_seconds_reads_a_naive_time_as_utc_and_anything_else_as_empty() -> None:
+    assert iso_seconds(datetime(2026, 3, 1, 9, 30, 15, 999)) == "2026-03-01T09:30:15+00:00"
+    assert iso_seconds(datetime(2026, 3, 1, 9, 30, tzinfo=UTC)) == "2026-03-01T09:30:00+00:00"
+    assert iso_seconds(None) == iso_seconds("2026-03-01") == ""

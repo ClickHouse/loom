@@ -10,6 +10,7 @@ read ClickHouse's copy of memory (the backfill, the extractor's read of rows wit
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 import uuid
@@ -102,13 +103,16 @@ async def add_meeting(
     start: datetime = MEETING_START,
     title: str = MEETING_TITLE,
     said: Sequence[tuple[str, str]] = (),
+    meeting: str = "",
 ) -> str:
     """Write the meeting's transcript as a recording source's sync pass writes it, with
     its turn map, recording link, `topic` and the `participants` its store listed, held
     at `start` under `title`; its address. `said`: (speaker, words) of each turn from
-    12:34 on, four seconds each; Ben's outcome and Ana's reply when empty. The source is
-    registered with its `recording_links` switch on, which a pass that stores the link
-    needs, and which reads need to serve it (`discussion_hits.links_allowed`)."""
+    12:34 on, four seconds each; Ben's outcome and Ana's reply when empty. `meeting`: the
+    id of a meeting written before, whose recording a later pass, at a later `start`,
+    writes again as a new revision; a new meeting when empty. The source is registered
+    with its `recording_links` switch on, which a pass that stores the link needs, and
+    which reads need to serve it (`discussion_hits.links_allowed`)."""
     from server.knowledge.app import discussion_writes
     from server.knowledge.app.source_sync_recording import listing_meta
     from server.knowledge.domain.discussion import DiscussionItem
@@ -118,11 +122,12 @@ async def add_meeting(
     from server.knowledge.store import source_controls, sources
     from server.memory.domain.provenance import pipeline_actor
 
-    meeting = uuid.uuid4().hex[:10]
+    meeting = meeting or uuid.uuid4().hex[:10]
     f = {
         "id": f"rec-{meeting}",
         "name": title,
         "modifiedTime": start.isoformat().replace("+00:00", "Z"),
+        "start": start.isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting}/recordings",
         "meeting_id": meeting,
     }
@@ -374,6 +379,58 @@ async def rows(org: str, namespace: str) -> dict[str, dict[str, Any]]:
     return {str(r["memory_key"]): dict(r) for r in got}
 
 
+# The tables a decision's names reach, each with its name column: the alias map (either
+# side of a row), its blocking keys and the degree rows.
+ALIAS_TABLES = {
+    "loom.entity_canonical_map": ("mention_text", "canonical_text"),
+    "loom.entity_name_keys": ("name",),
+    "loom.entity_degree": ("entity",),
+}
+
+
+async def alias_names(org: str, namespace: str) -> dict[str, set[str]]:
+    """table -> every name each table of ALIAS_TABLES holds in the namespace, every
+    version."""
+    from server.core.ch import get_client
+
+    out: dict[str, set[str]] = {}
+    for table, columns in ALIAS_TABLES.items():
+        found: set[str] = set()
+        for column in columns:
+            got = await get_client().query_all(
+                f"SELECT DISTINCT toString({column}) AS name FROM {table}"
+                " WHERE org = {org:String} AND namespace = {ns:String}"
+                " SETTINGS select_sequential_consistency = 1",
+                {"org": org, "ns": namespace},
+            )
+            found |= {str(r["name"]) for r in got}
+        out[table] = found
+    return out
+
+
+async def reached(org: str, namespace: str, name: str) -> None:
+    """Return once every table of ALIAS_TABLES holds `name`: a write's projection lands
+    after its row."""
+    deadline = time.monotonic() + 60
+    while True:
+        held = await alias_names(org, namespace)
+        if all(name in names for names in held.values()):
+            return
+        assert time.monotonic() < deadline, f"{name} never reached {held}"
+        await asyncio.sleep(0.5)
+
+
+async def projected_names(org: str, namespace: str, key: str, name: str) -> set[str]:
+    """The names the extractor's rows of `key` hold (`decision_purge.names_held`), once
+    every table of ALIAS_TABLES holds `name`, one of them."""
+    from server.memory.store import decision_purge
+
+    memory_id = str((await rows(org, namespace))[key]["memory_id"])
+    await reached(org, namespace, name)
+    found = await decision_purge.names_held(org, namespace, [key], {key: {memory_id}})
+    return set(found)
+
+
 async def edges(org: str, **where: str) -> list[dict[str, Any]]:
     """Every edge head of the org whose columns equal `where`, in key order."""
     from server.core.ch import get_client
@@ -429,9 +486,11 @@ async def older_build_write(org: str, namespace: str, uri: str, *, deleted: bool
     await documents.insert_one(row, admission=admitting(row), over=doc.version)
 
 
-async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = False) -> None:
-    """A retention pass removes the document for privacy; `held`: a legal hold covers it,
-    so its record is `deferred` and the document stays."""
+async def privacy_remove(
+    org: str, namespace: str, uri: str, *, held: bool = False, cause: str = "retention"
+) -> None:
+    """A retention pass removes the document for privacy, for `cause`; `held`: a legal
+    hold covers it, so its record is `deferred` and the document stays."""
     from server.knowledge.app import document_removals
     from server.knowledge.domain.removals import Decided, NoHolds
 
@@ -443,7 +502,7 @@ async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = Fal
         org,
         namespace,
         [uri],
-        cause="retention",
+        cause=cause,
         source=None,
         pass_id=f"p_{uuid.uuid4().hex[:8]}",
         actor="worker:knowledge-retention",

@@ -4,13 +4,14 @@ The check that admits a call for an org draws it (`server.auth.tenancy.acted_for
 which the op gate, the tenancy middleware and the routes outside the op registry run): this
 process's monotonic clock plus `DEADLINE_S`. It lives in a context variable, so every task
 the handler spawns carries it. Each attempt of a ClickHouse insert, a Postgres statement
-that adds rows, a Postgres commit and the post-handler rows check it before they start;
-past it they raise 504 REQUEST_DEADLINE, and a write that started in time lands within the
-insert bound. Nothing else is cut: the handler and its reads, a stream's included, run as
-long as they like. An erasure a call runs stops before the deadline and is left to the
-recovery worker (`server.erasure.app.saga.run_saga`). So once an org is stopped, the last
-write of a call admitted before, but for the few writes `lifted` lets through, lands within
-the stale bound, the deadline and the insert bound
+that adds rows, a Postgres commit and the post-handler rows check it before they start; past
+it they raise 504 REQUEST_DEADLINE, and a write that started in time lands within the insert
+bound. A knowledge take-back's wait for its namespace's lock ends at it too, as its commit
+would be refused (`pg_documents.drop_version`). Nothing else is cut: the handler and its
+reads, a stream's included, run as long as they like. An erasure a call runs stops before
+the deadline and is left to the recovery worker (`server.erasure.app.saga.run_saga`). So
+once an org is stopped, the last write of a call admitted before, but for the few writes
+`lifted` lets through, lands within the stale bound, the deadline and the insert bound
 (docs/architecture/failure-and-recovery.md).
 
 A worker pass, the boot and a CLI command draw no deadline: their own bounds apply. A
@@ -51,8 +52,8 @@ def clear() -> None:
 @contextmanager
 def lifted() -> Iterator[None]:
     """No deadline inside the block, for the few writes that must not be refused: the
-    registration of a purge its call has committed to, a marked call's ledger row and
-    this process's carry acknowledgement."""
+    registration of a purge its call has committed to, a marked call's ledger row, this
+    process's carry acknowledgement and a completed answer's turn-key marker."""
     token = _deadline.set(None)
     try:
         yield

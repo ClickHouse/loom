@@ -31,7 +31,9 @@ import base64
 import contextlib
 import csv
 import dataclasses
+import functools
 import hashlib
+import importlib
 import json
 import logging
 import math
@@ -49,7 +51,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 import httpx
 
@@ -58,10 +60,13 @@ from bench._gate import (
     DEFAULT_FAILURE_LIMIT,
     FEW_CLUSTERS,
     GateResult,
+    GoldProvenance,
     JudgeCalibration,
+    JudgeContext,
     WithheldResult,
     _small_sample_line,
     band_from_null,
+    circular_arms,
     flip_rate,
     majority_label,
     mean_labels,
@@ -523,18 +528,78 @@ def plan_hashes(adapter: Adapter, arms: Sequence[str]) -> dict[str, Any]:
     }
 
 
+def _apportion(total: int, weights: Sequence[int]) -> list[int]:
+    """Split integer `total` across `weights` with largest-remainder rounding."""
+    count = len(weights)
+    if count == 0:
+        return []
+    weight_sum = sum(weights)
+    if weight_sum <= 0:
+        base, extra = divmod(total, count)
+        return [base + (1 if i < extra else 0) for i in range(count)]
+    exact = [(total * w, i) for i, w in enumerate(weights)]
+    shares = [num // weight_sum for num, _ in exact]
+    remainder = total - sum(shares)
+    order = sorted(range(count), key=lambda i: (-(exact[i][0] % weight_sum), i))
+    for i in order[:remainder]:
+        shares[i] += 1
+    return shares
+
+
+def _extraction_body_chars(item: DatasetItem) -> list[int]:
+    """Per-body character counts when sessions map uniquely to threads, else even split."""
+    n = len(item.write_bodies)
+    if n == 0:
+        return []
+    by_thread = {th.thread_id: sum(len(t.content) for t in th.turns) for th in item.threads}
+    session_ids = [str(b.get("session_id") or "") for b in item.write_bodies]
+    if (
+        len(set(session_ids)) == n
+        and all(sid in by_thread for sid in session_ids)
+        and sum(by_thread[sid] for sid in session_ids) == item.chars
+    ):
+        return [by_thread[sid] for sid in session_ids]
+    return _apportion(item.chars, [1] * n)
+
+
+def _extraction_calls_cost_usd(model: str, usage: Sequence[Sequence[int]]) -> float:
+    """Price each extraction call on its own so long-context tiers apply per call."""
+    return sum(
+        extraction_cost_usd(model, int(tin), int(tout), int(cached)) for tin, tout, cached in usage
+    )
+
+
+def _mean_extraction_usd(arm_summary: Mapping[str, Any], model: str) -> float:
+    """Mean per-item extraction USD using per-body usage when recorded."""
+    usage_by_item = arm_summary.get("extraction_usage")
+    if usage_by_item:
+        return mean(_extraction_calls_cost_usd(model, u) for u in usage_by_item) or 0.0
+    tin, tout, cached = (int(x) for x in arm_summary["extraction_tokens"])
+    return extraction_cost_usd(model, tin, tout, cached)
+
+
 def extraction_estimate(item: DatasetItem, model: str) -> tuple[float, float]:
-    """Low and high USD of the server's extraction of one item: the prompt every write
-    body's model calls read plus the body's characters in, output per character out, with
-    the low end's larger cached share and smaller output."""
+    """Low and high USD of the server's extraction of one item: each write body's model
+    calls are priced on their own so a long-context tier applies only to a body whose
+    input passes the threshold."""
+    body_chars = _extraction_body_chars(item)
+    if not body_chars:
+        return 0.0, 0.0
     chars = item.chars
-    tokens_in = len(item.write_bodies) * EXTRACTION_PROMPT_TOKENS
-    tokens_in += int(chars * EXTRACTION_IN_PER_CHAR)
+    text_in_shares = _apportion(int(chars * EXTRACTION_IN_PER_CHAR), body_chars)
+    body_ins = [EXTRACTION_PROMPT_TOKENS + s for s in text_in_shares]
+    total_in = sum(body_ins)
     out_low, out_high = EXTRACTION_OUT_PER_CHAR
     cached_low, cached_high = EXTRACTION_CACHED_SHARE
-    low = extraction_cost_usd(model, tokens_in, int(chars * out_low), int(tokens_in * cached_low))
-    high = extraction_cost_usd(
-        model, tokens_in, int(chars * out_high), int(tokens_in * cached_high)
+    out_low_shares = _apportion(int(chars * out_low), body_chars)
+    out_high_shares = _apportion(int(chars * out_high), body_chars)
+    cached_low_shares = _apportion(int(total_in * cached_low), body_ins)
+    cached_high_shares = _apportion(int(total_in * cached_high), body_ins)
+    low = _extraction_calls_cost_usd(
+        model, list(zip(body_ins, out_low_shares, cached_low_shares, strict=True))
+    )
+    high = _extraction_calls_cost_usd(
+        model, list(zip(body_ins, out_high_shares, cached_high_shares, strict=True))
     )
     return low, high
 
@@ -1683,6 +1748,7 @@ async def ingest(run: Run, item: DatasetItem, ns: str, state: ItemState) -> dict
         "tokens_in": 0,
         "tokens_out": 0,
         "cached_tokens_in": 0,
+        "extraction_usage": [],
         "threads": len(item.threads),
         "turns_sent": 0,
         "turns_stored": 0,
@@ -1764,9 +1830,13 @@ async def _extract(
                 extraction.done += 1
         receipt["extraction_calls"] += 1
         receipt["segments"] += int(reply.get("segments") or 1)
-        receipt["tokens_in"] += int(reply.get("tokens_in") or 0)
-        receipt["tokens_out"] += int(reply.get("tokens_out") or 0)
-        receipt["cached_tokens_in"] += int(reply.get("cached_tokens_in") or 0)
+        tin = int(reply.get("tokens_in") or 0)
+        tout = int(reply.get("tokens_out") or 0)
+        cached = int(reply.get("cached_tokens_in") or 0)
+        receipt["tokens_in"] += tin
+        receipt["tokens_out"] += tout
+        receipt["cached_tokens_in"] += cached
+        receipt["extraction_usage"].append([tin, tout, cached])
         written = reply.get("written") or []
         receipt["written"] += len(written)
         sid = str(body.get("session_id") or "")
@@ -2036,12 +2106,15 @@ async def run_item(run: Run, item: DatasetItem) -> dict[str, Any] | None:
     construction = await charge(run, ns)
     server_usd = construction["total_usd"]
     if not construction["complete"]:
-        server_usd = max(
-            server_usd,
-            extraction_cost_usd(
+        per_body = receipt.get("extraction_usage")
+        fallback_usd = (
+            _extraction_calls_cost_usd(run.model, per_body)
+            if per_body
+            else extraction_cost_usd(
                 run.model, receipt["tokens_in"], receipt["tokens_out"], receipt["cached_tokens_in"]
-            ),
+            )
         )
+        server_usd = max(server_usd, fallback_usd)
     actual = server_usd + sum(r["observed_usd"] + r["judge_usd"] for r in rows)
     run.ledger.settle(item.item_id, round(actual, 6))  # the settle line, then the rows
     # Erased before the item counts as done: a kill in between reruns the item, never
@@ -2796,6 +2869,35 @@ def _judged(value: Any) -> bool:
     return value is not None and value != ""
 
 
+# The harnesses whose adapters run this study, each with the GOLD its dataset declares.
+JUDGED_HARNESSES: Final = ("longmemeval", "beam")
+
+
+@functools.cache
+def _harness_judge(harness: str, model: str) -> tuple[str, GoldProvenance]:
+    """The fingerprint of a harness's judge with `model`, and the gold provenance its
+    dataset declares. Both are read here: the adapters' modules import this one."""
+    if harness not in JUDGED_HARNESSES:
+        raise ValueError(f"no judged harness {harness!r}: one of {', '.join(JUDGED_HARNESSES)}")
+    from bench.judge_configs import fingerprint_of
+
+    gold = importlib.import_module(f"bench.{harness}").GOLD
+    return fingerprint_of(harness, models=(model,)), gold
+
+
+def pair_judge(harness: str, model: str, a: str, b: str) -> JudgeContext:
+    """The judge of a comparison of arms `a` and `b`. The one `--model` answers in every
+    arm and judges, so the judge is circular and every verdict it gives reads advisory."""
+    fingerprint, gold = _harness_judge(harness, model)
+    return JudgeContext(
+        fingerprint=fingerprint,
+        judge_models=(model,),
+        snapshot=None,
+        gold=gold,
+        circular=circular_arms((model,), {a: (model,), b: (model,)}),
+    )
+
+
 def analyse(
     plan: Mapping[str, Any],
     items: Sequence[Mapping[str, Any]],
@@ -2811,6 +2913,7 @@ def analyse(
     resamples with its item, and a broken item breaks every question it holds."""
     arms = arms_of(plan)
     kind = plan["gate"]["kind"]
+    harness, model = str(plan["harness"]), str(plan["model"])
     expected = plan_questions(plan, plan["items"])
     # A descriptive plan has no margin: its interval is read against 0, with no verdict.
     margin = float(plan["gate"]["margin_pp"] or 0.0)
@@ -2845,6 +2948,7 @@ def analyse(
         return compare(
             {q: v for q, v in values[a].items() if q in wanted},
             {q: v for q, v in values[b].items() if q in wanted},
+            judge=pair_judge(harness, model, a, b),
             expected=keys,
             clusters=item_of,
             broken_a=broken_here,
@@ -2879,6 +2983,7 @@ def analyse(
             mean_gate = paired_score_gate(
                 means[GATE_A],
                 means[GATE_B],
+                judge=pair_judge(harness, model, GATE_A, GATE_B),
                 expected=expected,
                 broken_a=broken,
                 broken_b=broken,
@@ -2921,7 +3026,12 @@ def analyse(
         "shipped_minus_both": _as_dict(shipped_both) if "shipped" in arms else None,
         "listing": _listing_comparison(plan, rows, listed, measured) if listing_ids else None,
         "aa": _as_dict(aa) if aa is not None else None,
-        "full_context": _full_context_comparison(values.get(GATE_B, {}), fc_rows, broken),
+        "full_context": _full_context_comparison(
+            values.get(GATE_B, {}),
+            fc_rows,
+            broken,
+            judge=pair_judge(harness, model, GATE_B, "full_context"),
+        ),
         "arms": stats,
         "per_type": per_type(rows, plan),
         # Two fractional scores of one question almost always differ: no flip rate.
@@ -2971,7 +3081,11 @@ def _as_dict(g: GateResult | WithheldResult | str) -> dict[str, Any]:
 
 
 def _full_context_comparison(
-    raw: Mapping[str, list[str]], fc_rows: Sequence[Mapping[str, Any]], broken: Mapping[str, str]
+    raw: Mapping[str, list[str]],
+    fc_rows: Sequence[Mapping[str, Any]],
+    broken: Mapping[str, str],
+    *,
+    judge: JudgeContext,
 ) -> dict[str, Any] | None:
     """full_context − raw_sessions on the items both hold (descriptive)."""
     fc = {r["question_id"]: [r.get("judge_label") or "ERROR"] for r in fc_rows}
@@ -2982,6 +3096,7 @@ def _full_context_comparison(
     return paired_gate(
         {i: raw[i] for i in common},
         {i: fc[i] for i in common},
+        judge=judge,
         expected=common,
         broken_a=broken,
         broken_b=broken,
@@ -3011,7 +3126,15 @@ def arm_summary(
     )
     answered = {r["item"] for r in arm_rows}
     complete = [i for i in answered if item_by_id[i]["construction"]["complete"]]
-    build_tok, build_usd, query_tok, query_usd, extraction, on_reads = [], [], [], [], [], 0
+    build_tok, build_usd, query_tok, query_usd, extraction, extraction_usage, on_reads = (
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        0,
+    )
     for item_id in complete:
         c = item_by_id[item_id]["construction"]
         build_tok.append(sum(c[s]["tokens"] + c[s]["embed_tokens"] for s in sides))
@@ -3022,6 +3145,12 @@ def arm_summary(
         on_reads += bool(set(item_by_id[item_id]["server_models_on_reads"]) & ops)
         ing = item_by_id[item_id]["ingest"]
         extraction.append((ing["tokens_in"], ing["tokens_out"], ing["cached_tokens_in"]))
+        per_body = ing.get("extraction_usage")
+        extraction_usage.append(
+            [list(call) for call in per_body]
+            if per_body
+            else [[ing["tokens_in"], ing["tokens_out"], ing["cached_tokens_in"]]]
+        )
     loop_tok = mean(r["in_tok"] + r["out_tok"] for r in arm_rows) or 0.0
     modelled = mean(r["modelled_usd"] for r in arm_rows) or 0.0
     observed = mean(r["observed_usd"] for r in arm_rows) or 0.0
@@ -3069,6 +3198,7 @@ def arm_summary(
         "extraction_tokens": [mean(x) or 0.0 for x in zip(*extraction, strict=True)]
         if extraction
         else [0.0, 0.0, 0.0],
+        "extraction_usage": extraction_usage,
         **(shipped_summary(arm_rows) if arm in SHIPPED_ARMS else {}),
     }
 
@@ -3225,11 +3355,10 @@ def break_even(arms: Mapping[str, Mapping[str, Any]], model: str) -> dict[str, s
     )
     price_only = ""
     if is_priced(PRICE_ONLY_MODEL):
-        tin, tout, cached = (int(x) for x in e["extraction_tokens"])  # one item's extraction
         repriced = (
             e["build_usd_ns"]
-            - extraction_cost_usd(model, tin, tout, cached)
-            + extraction_cost_usd(PRICE_ONLY_MODEL, tin, tout, cached)
+            - _mean_extraction_usd(e, model)
+            + _mean_extraction_usd(e, PRICE_ONLY_MODEL)
         )
         price_only = _break_even(
             max(0.0, repriced), e["query_usd_modelled"], r["build_usd_ns"], r["query_usd_modelled"]
@@ -3411,9 +3540,12 @@ def _gate_lines(record: Mapping[str, Any]) -> list[str]:
         calibrated = f" calibrated (J {cal['youden']:.2f})" if cal else " uncalibrated"
         if plan["gate"]["kind"] == "score":
             calibrated = ""  # a score has no label rates to correct
+        verdict = g["verdict"]
+        if verdict == "advisory":  # the judge is not trusted (bench/_gate.py)
+            verdict += f" (statistically {g['statistical_verdict']}; {g['trust']})"
         lines = [
             f"gate {GATE_B} − {GATE_A}: {_gate_text(g)}{calibrated} | margin {pp(margin_pp)} pp | "
-            f"{band} | flip {pct(a['loop_flip_rate'])} | verdict {g['verdict']}"
+            f"{band} | flip {pct(a['loop_flip_rate'])} | verdict {verdict}"
         ]
         if a["mean_gate"] is not None:
             lines.append(f"mean over repeats: {_gate_text(a['mean_gate'])}")
@@ -3666,7 +3798,9 @@ def stage_health(record: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "plan_sha256": record["plan_sha256"],
         "gate_withheld": a["gate"].get("reason", "") if a["gate"]["verdict"] == "withheld" else "",
-        "gate_verdict": a["gate"]["verdict"],
+        # The BEAM skip saves runs the same judge would grade, so it reads an advisory
+        # gate's statistical verdict.
+        "gate_verdict": a["gate"].get("statistical_verdict") or a["gate"]["verdict"],
         "both_clearly_best": a["both_clearly_best"],
         "proofs_failed": {arm: p["detail"] for arm, p in a["proofs"].items() if not p["passed"]},
         "broken_share": sum(broken.values()) / max(1, planned),
@@ -3728,12 +3862,18 @@ def stage_check(record: Mapping[str, Any], folder: Path) -> tuple[int, list[str]
         )
     sha = h["plan_sha256"][:8]
     if stage == "lme" and h["gate_verdict"] == "fail" and not h["both_clearly_best"]:
-        ub = record["analysis"]["gate"]
-        _, _, upper = interval(ub)
+        g = record["analysis"]["gate"]
+        _, _, upper = interval(g)
+        # A statistical reading, not a verdict: the same judge would grade BEAM.
+        advisory = (
+            f" by the statistics of an advisory gate ({g['trust']})"
+            if g["verdict"] == "advisory"
+            else ""
+        )
         return 4, [
-            f"stage-check: healthy; BEAM skipped: raw clearly worse on {record['title']} (ub "
-            f"{pp(upper)} < {pp(record['plan']['gate']['margin_pp'])} pp) and both is not "
-            f"clearly best{note}"
+            f"stage-check: healthy; BEAM skipped: {record['title']} ub {pp(upper)} < "
+            f"{pp(record['plan']['gate']['margin_pp'])} pp{advisory}, and both is not clearly "
+            f"best{note}"
         ]
     return 0, [f"stage-check: healthy (stage {stage}, plan {sha}){note}"]
 
@@ -3832,16 +3972,28 @@ def _need(record: StageRecord | None, flag: str) -> StageRecord:
     return record
 
 
-def _comparison(record: StageRecord, key: str = "gate") -> dict[str, Any]:
-    """One comparison of the record's analysis. One withheld or never run is undecidable."""
+def _comparison(
+    record: StageRecord, key: str = "gate", *, statistical: bool = False
+) -> dict[str, Any]:
+    """One comparison of the record's analysis. One withheld, never run, or advisory
+    (its judge is not trusted, `bench/_gate.py`) is undecidable; `statistical` reads an
+    advisory one by its statistical verdict instead."""
     g = record.analysis.get(key)
     what = "gate" if key == "gate" else key.replace("_minus_", " − ")
     if not g:
         raise Undecidable(f"the {record.title} record has no {what} comparison")
-    if g["verdict"] == "withheld":
-        raise Undecidable(f"the {record.title} record's {what} was withheld: {g['reason']}")
+    if statistical and g["verdict"] == "advisory":
+        return {**g, "verdict": g["statistical_verdict"]}
+    _decidable(record, what, g)
     comparison: dict[str, Any] = g
     return comparison
+
+
+def _decidable(record: StageRecord, what: str, g: Mapping[str, Any]) -> None:
+    if g["verdict"] == "withheld":
+        raise Undecidable(f"the {record.title} record's {what} was withheld: {g['reason']}")
+    if g["verdict"] == "advisory":
+        raise Undecidable(f"the {record.title} record's {what} is advisory: {g['trust']}")
 
 
 def _arm(record: StageRecord, arm: str) -> dict[str, Any]:
@@ -3873,6 +4025,8 @@ def _lme_passes(ev: Evidence) -> tuple[bool, str]:
 
 
 def _beam_passes(ev: Evidence) -> tuple[bool, str]:
+    if _beam_skipped(ev):  # only after an advisory lme gate; a failing one ends the row first
+        raise Undecidable("BEAM skipped")
     return _gate_passes(_need(ev.beam_500k, "--beam-500k"))
 
 
@@ -3949,10 +4103,10 @@ def _routing_candidates(ev: Evidence) -> tuple[bool, str]:
 
 def _beam_skipped(ev: Evidence) -> bool:
     """No BEAM record, and the lme record is one stage-check skips BEAM on: raw clearly
-    worse and both not clearly best."""
+    worse by the statistics, an advisory gate's included, and both not clearly best."""
     return (
         ev.beam_500k is None
-        and _comparison(ev.lme)["verdict"] == "fail"
+        and _comparison(ev.lme, statistical=True)["verdict"] == "fail"
         and not ev.lme.analysis["both_clearly_best"]
     )
 
@@ -3987,8 +4141,7 @@ def _listing_beats_band(ev: Evidence) -> tuple[bool, str]:
     if not listing:
         raise Undecidable(f"the {ev.lme.title} record has no listing comparison (--listing-ab)")
     g = listing["gate"]
-    if g["verdict"] == "withheld":
-        raise Undecidable(f"the listing comparison was withheld: {g['reason']}")
+    _decidable(ev.lme, "listing comparison", g)
     _, lb, _ = interval(g)
     band = float(listing["band_pp"])
     wins = lb > band
@@ -4171,6 +4324,7 @@ def gate_deltas(record: StageRecord) -> list[PairedQuestion]:
     g = compare(
         a,
         b,
+        judge=pair_judge(str(record.data["harness"]), str(plan["model"]), GATE_A, GATE_B),
         expected=list(item_of),
         clusters=item_of,
         broken_a=broken,
@@ -4261,8 +4415,8 @@ def read_rule(rule: DecisionRule, ev: Evidence) -> Reading:
         if not ok:
             return Reading(False, text)
         held.append(text)
-    if missing:
-        return Reading(None, "; ".join(missing))
+    if missing:  # two conditions held up by one record name it once
+        return Reading(None, "; ".join(dict.fromkeys(missing)))
     return Reading(True, " | ".join(held))
 
 

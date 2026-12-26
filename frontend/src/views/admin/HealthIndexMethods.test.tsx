@@ -37,15 +37,6 @@ const ENTRY: VectorSearchReportEntry = {
   evaluated_at: "2026-01-01T00:00:00Z",
 };
 
-// A whole namespace's documents: the scope the Vector search settings set.
-const DOCUMENTS: VectorSearchReportEntry = {
-  ...ENTRY,
-  namespace: "handbook",
-  vector_class: "documents",
-  scope: "",
-  scope_kind: "namespace",
-};
-
 function page(over: Partial<VectorSearchReport> = {}): VectorSearchReport {
   return {
     entries: [ENTRY],
@@ -81,15 +72,11 @@ describe("HealthIndexMethods", () => {
     };
     vi.mocked(api.vectorSearchReport).mockResolvedValue(page({ entries: [ENTRY, mirror] }));
     render(<HealthIndexMethods />);
-    expect(await screen.findAllByText("92% of the compressed scan row threshold")).toHaveLength(2);
+    expect(await screen.findAllByText("92% of the codes_first row threshold")).toHaveLength(2);
     expect(api.vectorSearchReport).toHaveBeenCalledWith({ org: "acme", page_size: 50 }, expect.anything());
     expect(screen.getByText("Mirrored sources")).toBeInTheDocument();
     expect(screen.getByText(NO_RECOMMENDATION.mirror)).toBeInTheDocument();
     expect(screen.getByText("1.2 GiB, 40 min")).toBeInTheDocument();
-    // The methods and the class carry the dashboard's names.
-    expect(screen.getAllByText("Memory")).toHaveLength(2);
-    expect(screen.getAllByText("Compressed scan")).toHaveLength(2);
-    expect(screen.getByText("Graph index (HNSW)")).toBeInTheDocument();
     // An org admin sees no organization toggle.
     expect(screen.queryByRole("button", { name: "Every organization" })).toBeNull();
   });
@@ -150,74 +137,6 @@ describe("HealthIndexMethods", () => {
     vi.mocked(api.vectorSearchReport).mockRejectedValue(refusal);
     render(<HealthIndexMethods />);
     expect(await screen.findByText(/an org admin of org acme required/)).toBeInTheDocument();
-  });
-});
-
-describe("HealthIndexMethods links", () => {
-  beforeEach(() => {
-    useStore.setState({
-      identity: { org: "acme", namespace: "team", agent: "me" },
-      whoami: { authenticated: true, subject: "p@example.com", org: "acme", roles: ["PLATFORM_ADMIN"] },
-    });
-  });
-  afterEach(() => {
-    cleanup();
-    vi.mocked(api.vectorSearchReport).mockReset();
-    useStore.setState({ identity: null, whoami: null });
-  });
-
-  const hrefOf = (name: string) => screen.getByRole("link", { name }).getAttribute("href");
-
-  // Fails when a row links to no settings, names a scope, or links another org's namespace
-  // from this one.
-  it("links each whole namespace's documents of this org to its settings, and names another org's", async () => {
-    const collection = { ...DOCUMENTS, namespace: "col-c" };
-    const elsewhere = { ...DOCUMENTS, org: "globex", namespace: "ops" };
-    vi.mocked(api.vectorSearchReport).mockResolvedValue(page({ entries: [DOCUMENTS, collection, elsewhere] }));
-    render(<HealthIndexMethods />);
-    await screen.findByRole("table", { name: "Index methods" });
-    expect(hrefOf("Open the Vector search settings of handbook")).toBe(
-      "/spaces?namespace=handbook&settings=open&settings_tab=vector_search",
-    );
-    expect(hrefOf("Open the Vector search settings of col-c")).toBe(
-      "/library?namespace=team&collection=col-c&settings_tab=vector_search",
-    );
-    expect(screen.getByText("Switch to globex to change it")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Open the Vector search settings of ops" })).toBeNull();
-  });
-
-  // Fails when a row links to settings that do not show its scope, so the method it
-  // recommends cannot be chosen there.
-  it("says a scope the settings do not set is not set from the dashboard", async () => {
-    const mirror = { ...DOCUMENTS, namespace: "wiki", scope: "mirror", scope_kind: "mirror" as const };
-    const repository = { ...ENTRY, namespace: "code-1", label: "repo@main", vector_class: "code" as const, scope: "" };
-    const elsewhere = { ...ENTRY, org: "globex", namespace: "ops" };
-    vi.mocked(api.vectorSearchReport).mockResolvedValue(page({ entries: [ENTRY, mirror, repository, elsewhere] }));
-    render(<HealthIndexMethods />);
-    await screen.findByRole("table", { name: "Index methods" });
-    expect(screen.queryAllByRole("link")).toEqual([]);
-    expect(screen.getAllByText("Not set from the dashboard")).toHaveLength(4);
-    expect(screen.getByText("repo@main")).toBeInTheDocument();
-  });
-
-  // Fails when a page read after the first loses its links.
-  it("links the rows of a later page too", async () => {
-    vi.mocked(api.vectorSearchReport)
-      .mockResolvedValueOnce(page({ entries: [DOCUMENTS], next_cursor: "c1" }))
-      .mockResolvedValueOnce(page({ entries: [{ ...DOCUMENTS, namespace: "billing" }] }));
-    render(<HealthIndexMethods />);
-    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
-    await screen.findByText("billing");
-    expect(hrefOf("Open the Vector search settings of billing")).toBe(
-      "/spaces?namespace=billing&settings=open&settings_tab=vector_search",
-    );
-  });
-
-  // Fails when the scope serving another method than the one set hides it.
-  it("says which method serves a scope while it differs from the one set", async () => {
-    vi.mocked(api.vectorSearchReport).mockResolvedValue(page({ entries: [{ ...ENTRY, configured: "hnsw" }] }));
-    render(<HealthIndexMethods />);
-    expect(await screen.findByText("Serving compressed scan")).toBeInTheDocument();
   });
 });
 

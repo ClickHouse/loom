@@ -5,8 +5,9 @@ header or a token's `aud_principal` claim), and the server serves only what both
 caller and that audience may read, echoes the audience, records it on the ledger and
 the read receipts, and answers a namespace the audience does not read as one the caller
 cannot read. The org is `_audience_world`'s: the caller `ana` reads the collections K,
-S, P and J; the group `g` reads K, everyone reads P, the group `h` reads J, and no one
-but ana reads S.
+S, P and J and the memory namespaces M and N; the group `g` reads K, everyone reads P,
+the group `h` reads J, `bob` reads K, J and M by grants of his own, and no one but ana
+reads S and N.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import httpx
 import pytest
 
 from tests.integration._audience_world import (
+    OTHER,
     PHRASE,
     READER,
     World,
@@ -27,15 +29,15 @@ from tests.integration._audience_world import (
     without_request_id,
 )
 from tests.integration._eventually import wait_until
+from tests.integration._resources import auth_on_sync
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _server_requires_a_bearer(control_plane_url: str) -> None:
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
+    """A server that admits a call without a bearer answers every caller alike, so the
+    file skips there (the numbered integration parts run with auth off)."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
 @pytest.fixture
@@ -63,9 +65,10 @@ def _served(world: World, answer: httpx.Response) -> set[str]:
 def test_a_group_audience_is_served_what_both_the_caller_and_the_group_read(
     world: World,
 ) -> None:
-    """The group reads K, and P through everyone; S it does not read, and J only `h`
-    reads, though every member of `g` is in `h`. The search's leg reads partly searched
-    for the audience, the answer is not complete, and its coverage names no collection
+    """The group reads K, and P through everyone; S it does not read, and of the two
+    groups only `h` holds a grant on J, though every member of `g` is in `h`. The search's
+    leg stays searched and counts the documents of S and J it withheld, so the answer is
+    not complete; its summary states no such count, and its coverage names no collection
     the audience does not read."""
     alone = _search(world)
     assert _served(world, alone) == {world.k, world.s, world.p, world.j}, "the control"
@@ -77,11 +80,82 @@ def test_a_group_audience_is_served_what_both_the_caller_and_the_group_read(
     assert out["audience"] == f"group:{world.group}"
     coverage = out["coverage"]
     assert coverage["complete"] is False
-    assert any(
-        leg["state"] == "partial" and leg.get("reason") == "audience" for leg in coverage["legs"]
-    ), coverage["legs"]
+    assert coverage["withheld"].get("audience") == 2, coverage
+    assert not any(leg.get("reason") == "audience" for leg in coverage["legs"]), coverage["legs"]
+    assert "not readable by the audience" not in coverage["summary"]
     named = json.dumps(coverage)
     assert world.s not in named and world.j not in named
+
+
+def test_a_caller_counts_nothing_it_cannot_read(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """bob reads K, P and J and not S. For `group:g` his search counts J's document
+    alone, in this org and in the same org without S, so the count tells him nothing of
+    S; ana's counts S's document too."""
+    counted: dict[tuple[str, bool], int] = {}
+    for with_s in (True, False):
+        world = audience_world(control_plane_url, mint_test_token, ch_client, with_s=with_s)
+        bob = person_token(mint_test_token, world.org, subject=OTHER)
+        assert _served(world, _search(world, token=bob)) == {world.k, world.p, world.j}
+        for caller, token in ((READER, None), (OTHER, bob)):
+            answer = _search(world, audience=f"group:{world.group}", token=token)
+            assert _served(world, answer) == {world.k, world.p}
+            withheld = answer.json()["coverage"].get("withheld", {})
+            counted[caller, with_s] = withheld.get("audience", 0)
+    assert counted[OTHER, True] == counted[OTHER, False] == 1, counted
+    assert (counted[READER, True], counted[READER, False]) == (2, 1), "the control"
+
+
+def test_a_memory_search_for_an_audience_serves_a_full_page_and_counts_what_it_cut(
+    world: World,
+) -> None:
+    """ana searches her memory namespaces for `user:bob`, who reads M and not N. The page
+    is M's three memories, and the count holds N's memory, the nearest of all, which the
+    answer neither serves nor names."""
+    body = {
+        "namespace": world.m,
+        "namespace_scope": "all_mine",
+        "agent": "a",
+        "query": PHRASE,
+        "top_k": len(world.m_words),
+        "coverage": "full",
+    }
+    answer = world.post("memory.search", body, audience=f"user:{OTHER}")
+    assert answer.status_code == 200, answer.text[:400]
+    out = answer.json()
+    assert out["audience"] == f"user:{OTHER}"
+    assert len(out["results"]) == len(world.m_words), out["results"]
+    assert all(word in answer.text for word in world.m_words), answer.text[:400]
+    assert world.n_key not in answer.text
+    coverage = out["coverage"]
+    assert coverage["withheld"].get("audience") == 1, coverage
+    assert coverage["complete"] is False
+    memory = [leg for leg in coverage["legs"] if leg["leg"] == "memory"]
+    assert [(leg["state"], leg.get("reason")) for leg in memory] == [("searched", None)], memory
+    assert world.n not in json.dumps(coverage)
+
+
+def test_a_memory_of_one_user_keeps_the_memory_leg_partial_for_an_audience(
+    world: World,
+) -> None:
+    """K holds a memory of one user, which a read for an audience never serves and no
+    count covers: ana's search of K and her memory namespaces for `user:bob`, who reads
+    K, serves none of it, and its memory leg reads partly searched for the audience."""
+    body = {
+        "namespace": world.k,
+        "namespace_scope": "all_mine",
+        "agent": "a",
+        "query": PHRASE,
+        "coverage": "full",
+    }
+    answer = world.post("memory.search", body, audience=f"user:{OTHER}")
+    assert answer.status_code == 200, answer.text[:400]
+    assert world.user_word not in answer.text
+    coverage = answer.json()["coverage"]
+    memory = [leg for leg in coverage["legs"] if leg["leg"] == "memory"]
+    assert [(leg["state"], leg.get("reason")) for leg in memory] == [("partial", "audience")]
+    assert coverage["complete"] is False
 
 
 def test_the_reading_person_as_the_audience_narrows_nothing(world: World) -> None:
@@ -197,22 +271,24 @@ def test_the_answer_the_ledger_and_the_receipts_record_the_audience(
     wait_until(receipted, description=f"the receipts of {op} name its audience")
 
 
-def test_the_assistant_refuses_an_audience(world: World) -> None:
+def test_the_assistant_reads_only_what_its_audience_reads(world: World) -> None:
     answer = world.post(
         "assistant.ask",
-        {"namespace": world.k, "question": PHRASE},
+        {"namespace": world.k, "question": PHRASE, "namespaces": [world.s]},
         audience=f"group:{world.group}",
     )
     detail = answer.json().get("detail") or {}
     if detail.get("reason") == "not_configured":
         pytest.skip("the assistant is off on this server")
-    assert answer.status_code == 403, answer.text[:300]
-    assert detail["code"] == "AUTH_INSUFFICIENT"
-    assert detail["reason"] == "assistant_audience_unsupported"
-    assert detail.get("retryable") is not True
+    assert answer.status_code == 200, answer.text[:300]
+    body = answer.json()
+    # ana reads S and the group does not: S is left out and counted, never named.
+    assert body["namespaces_read"] == [world.k]
+    assert body["namespaces_unread_count"] == 1
+    assert body["audience"] == f"group:{world.group}"
 
 
 def test_the_capabilities_report_the_audience(world: World) -> None:
     caps = world.ok("ops.capabilities", {})
     assert caps["audience"] == "enforced"
-    assert caps["assistant_audience"] == "unsupported"
+    assert caps["assistant_audience"] == "enforced"

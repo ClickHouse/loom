@@ -6,7 +6,7 @@ Verifies:
   - namespace scope returns the namespace's memory + knowledge chunks +
     agent_events + audit_log; other namespaces excluded.
   - namespace_list scope returns the rows of each namespace it names.
-  - empty subject → empty sections, every count 0.
+  - empty subject → empty sections, the read receipts too, every count 0.
   - tombstoned rows included by default; excluded when include_tombstoned=False.
   - The export itself emits an erasure.exported audit row.
   - section_limit truncation flag.
@@ -100,11 +100,13 @@ async def test_export_user_id_empty_subject_returns_empty_sections(admin_agent) 
         "conversation_threads",
         "agent_events",
         "audit_log",
+        "read_receipts",
     )
     assert archive["counts"] == dict.fromkeys(sections, 0)
     for section in sections:
         assert archive[section]["rows"] == []
         assert archive[section]["truncated"] is False
+        assert archive[section]["next"] is None
 
 
 @pytest.mark.asyncio

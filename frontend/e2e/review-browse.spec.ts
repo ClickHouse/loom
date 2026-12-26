@@ -1,0 +1,248 @@
+import { expect, test } from "@playwright/test";
+import { violations } from "./axe";
+import { installApi, memoryDetail, NAMESPACE, posted } from "./fixtures";
+
+for (const timing of ["immediate", "delayed"]) {
+  test(`retirement links distinguish sessions and keep focus after deletion (${timing} refresh)`, async ({ page }) => {
+    await installApi(page);
+    const key = "preferred-format";
+    const shared = { namespace: NAMESPACE, agent: "planner", user_id: "reviewer", memory_key: key };
+    const old = {
+      ...shared,
+      session_id: "s1",
+      memory_id: "older",
+      status: "superseded",
+      superseded_by: "newer",
+      value: "Use a table.",
+    };
+    const current = { ...shared, session_id: "s2", memory_id: "newer", status: "active", value: "Use a list." };
+    await page.route("**/v1/memory.auto_retirements", (route) =>
+      route.fulfill({
+        json: {
+          rows: [
+            {
+              ...old,
+              value: undefined,
+              superseded_by_key: key,
+              reason: "kept_in_review",
+              ts: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ],
+          next_cursor: null,
+        },
+      }),
+    );
+    let deleted = false;
+    let release = () => {};
+    const drawerClosed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/v1/memory.delete", (route) => {
+      deleted = true;
+      return route.fulfill({ json: { tombstoned: true } });
+    });
+    await page.route("**/v1/memory.statuses", async (route) => {
+      if (deleted && timing === "delayed") await drawerClosed;
+      return route.fulfill({
+        json: {
+          rows: [
+            { memory_id: old.memory_id, status: old.status, superseded_by: current.memory_id },
+            { memory_id: current.memory_id, status: deleted ? "deleted" : current.status },
+          ],
+        },
+      });
+    });
+    await page.route("**/v1/memory.get_by_id", (route) =>
+      route.fulfill({ json: memoryDetail(key, posted(route).memory_id === old.memory_id ? old : current) }),
+    );
+    await page.route("**/v1/memory.get", (route) => {
+      const body = posted(route);
+      const match = [old, current].find(
+        (row) =>
+          row.session_id === body.session_id &&
+          row.agent === body.agent &&
+          row.user_id === body.user_id &&
+          row.memory_key === body.memory_key &&
+          row.namespace === body.namespace,
+      );
+      return route.fulfill({ json: match ? memoryDetail(key, match) : { found: false } });
+    });
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=auto`);
+    for (const [side, value] of [
+      ["retired", old.value],
+      ["replacement", current.value],
+    ]) {
+      await page.getByRole("button", { name: `Open ${side} memory ${key}` }).click();
+      const drawer = page.getByRole("dialog");
+      await expect(drawer.getByText(value, { exact: true })).toBeVisible();
+      if (side === "retired") {
+        await page.keyboard.press("Escape");
+      } else {
+        await drawer.getByRole("button", { name: "Delete", exact: true }).click();
+        await page.getByRole("button", { name: "Delete", exact: true }).last().click();
+      }
+      await expect(drawer).toBeHidden();
+    }
+    if (timing === "delayed")
+      await expect(page.getByRole("button", { name: `Open replacement memory ${key}` })).toBeFocused();
+    release();
+    await expect(page.getByRole("table", { name: "Auto-resolved memories" }).getByText("Deleted")).toBeVisible();
+    await expect(page.getByRole("button", { name: `Open retired memory ${key}` })).toBeFocused();
+  });
+}
+
+for (const width of [1400, 375]) {
+  test(`browse tabs explain empty lists and lead to live findings at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    const current = {
+      memory_id: "newer",
+      memory_key: "hint:current",
+      agent: "support",
+      user_id: "-",
+      session_id: "-",
+    };
+    const entries = {
+      "memory.auto_retirements": {
+        rows: [
+          {
+            ...current,
+            memory_id: "older",
+            memory_key: "hint:earlier",
+            superseded_by: current.memory_id,
+            superseded_by_key: current.memory_key,
+            reason: "conflict_resolver",
+            ts: new Date(Date.now() - 60_000).toISOString(),
+          },
+        ],
+        next_cursor: null,
+      },
+      "memory.statuses": { rows: [{ memory_id: "older", status: "superseded", superseded_by: "newer" }] },
+      "conflicts.allowlist_list": { rows: [] },
+      "stewardship.list": { items: [], counts: { total: 0 }, fallback_steward: "lead" },
+      "knowledge.schema_checks.list": { items: [], counts: { total: 0, by_state: {} } },
+      "curator.status": {
+        state: "off",
+        flagged: {
+          items: [
+            {
+              ...current,
+              memory_id: "flagged",
+              memory_key: "hint:flagged",
+              title: "Needs review",
+              code: "graded_fails",
+            },
+          ],
+        },
+        stale: { items: [{ ...current, title: "Linked code changed", code: "stale_link" }] },
+      },
+      "memory.definitions.disputes": { disputes: [], compared: 0, skipped: 0, unread_names: [] },
+      "memory.definitions.list": { definitions: [], count: 0, ceiling: 500 },
+      "knowledge.reports.list": { reports: [], truncated: false },
+      "knowledge.corrections.list": { items: [], next_cursor: "" },
+    };
+    for (const [op, json] of Object.entries(entries)) {
+      await page.route(`**/v1/${op}`, (route) => route.fulfill({ json }));
+    }
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const visit = async (tab: string) => {
+      await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=${tab}`);
+      await expect(page.getByRole("tab", { selected: true })).toBeVisible();
+    };
+    const check = async () => {
+      expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    };
+    await visit("auto");
+    await expect(button("Open retired memory hint:earlier")).toBeVisible();
+    await expect(button("Open replacement memory hint:current")).toBeVisible();
+    await check();
+    const finder = page.getByText("Find a queue by task");
+    await finder.press("Enter");
+    const tasks = page.getByRole("navigation", { name: "Review tasks" });
+    await expect(tasks.getByText("Owners & review dates")).toBeVisible();
+    await expect(tasks.getByText("Proposals")).toBeVisible();
+    await check();
+    await tasks.getByRole("button", { name: /Check the tables and columns/ }).press("Enter");
+    await expect(page).toHaveURL(/tab=schema_checks/);
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+    await expect(tasks).toHaveCount(0);
+    await finder.click();
+    await tasks.getByRole("button", { name: /Revisit a pair/ }).click();
+    await expect(page).toHaveURL(/tab=exceptions/);
+    await expect(page.getByRole("tab", { name: /Conflicts/, selected: true })).toBeVisible();
+    await visit("conflicts");
+    await button("Exceptions").press("Enter");
+    await expect(page.getByRole("tab", { name: /Conflicts/, selected: true })).toBeVisible();
+    await expect(page).toHaveURL(/tab=exceptions/);
+    await button("Open Definitions").press("Enter");
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+    await expect(page.getByText("No definitions were compared.")).toBeVisible();
+    await expect(button("Open Memories")).toBeVisible();
+    await expect(page).toHaveURL(/tab=definitions/);
+    await page.getByText("How agents use definitions", { exact: true }).click();
+    await expect(page.getByText(/save each meaning/)).toBeVisible();
+    await check();
+    await visit("stewardship");
+    await expect(page.getByText("No items assigned for review")).toBeVisible();
+    await expect(button("Open Documents")).toBeVisible();
+    await page.getByText("Who can review an item?", { exact: true }).click();
+    await expect(page.getByText(/Choose a person with direct writer/)).toBeVisible();
+    await check();
+    await visit("schema_checks");
+    await expect(page.getByText(/Catch outdated database instructions/)).toBeVisible();
+    await expect(button("Open Documents")).toBeVisible();
+    await page.getByText("How to check a saved query", { exact: true }).click();
+    await expect(page.getByText(/Name the database/)).toBeVisible();
+    await check();
+    await visit("curator");
+    await expect(page.getByText("Schedule off")).toBeVisible();
+    const copy = button("Copy team review command");
+    await expect(copy).toBeVisible();
+    // The copy button can wrap below the command. It must stay in the same row container.
+    const command = page.locator("code").filter({ hasText: "loom curator run" });
+    const row = await command.locator("..").boundingBox();
+    const box = await copy.boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(row!.y);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(row!.y + row!.height);
+    await expect(button("hint:current")).toHaveCount(0);
+    await check();
+    await button("Out of date (1)").press("Enter");
+    await expect(button("hint:current")).toBeFocused();
+    await expect(button("hint:flagged")).toHaveCount(0);
+    await button("Full report").click();
+    await button("hint:current").focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(button("hint:flagged")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(button("hint:current")).toBeFocused();
+    await check();
+    await visit("reports");
+    let sent: unknown;
+    await page.route("**/v1/knowledge.reports.submit", (route) => {
+      sent = posted(route);
+      return route.fulfill({ json: { report_id: "r-missing", state: "open", version: 1 } });
+    });
+    await button("Report missing knowledge…").click();
+    const form = page.getByRole("dialog", { name: "Report missing knowledge" });
+    const problem = "No answer about annual refunds.";
+    await form.getByRole("textbox", { name: "What is missing (required)" }).fill(problem);
+    await form.getByRole("button", { name: "File report" }).click();
+    await expect(form.getByText("Problem report filed")).toBeVisible();
+    expect(sent).toMatchObject({ kind: "missing", problem, namespace: NAMESPACE });
+    expect(sent).not.toHaveProperty("search");
+    await page.keyboard.press("Escape");
+    await expect(form).toHaveCount(0);
+    await page.getByRole("button", { name: /^Corrections/ }).click();
+    await expect(page.getByRole("tab", { name: /Reports/, selected: true })).toBeVisible();
+    await expect(page).toHaveURL(/tab=corrections/);
+    await button("Open Reports").click();
+    await expect(page).toHaveURL(/tab=reports/);
+    await button("Show all reports").press("Enter");
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+    await expect(page.getByRole("heading", { name: "No reports" })).toBeVisible();
+    await check();
+    await button("Open Memories").click();
+    await expect(page).toHaveURL(`/memories?namespace=${NAMESPACE}`);
+  });
+}

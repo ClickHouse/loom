@@ -11,7 +11,9 @@ goes to Loom:
   extracts the facts and resolves duplicates and conflicts;
 - before a task, ``recall`` runs ``memory.search``;
 - the memory tools' explicit save of one item (``remember``) writes one
-  ``memory.set``; a save of several goes through ``remember_many``.
+  ``memory.set``, sent once more with ``labels=[]`` when refused because the
+  agent's run read nothing in Loom and it declares nothing; a save of several
+  goes through ``remember_many``.
 
 It needs no CrewAI LLM, embedder or local store: Loom embeds and extracts on
 the server::
@@ -42,6 +44,7 @@ except ImportError as e:  # the framework is an optional extra
         "loom.integrations.crewai needs crewai: pip install 'clickhouse-loom[crewai]'"
     ) from e
 
+from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -118,7 +121,14 @@ class LoomCrewMemory(Memory):
         tags = self._tags(categories)
         scope_for = self._protection.automatic if automatic_roots() else self._protection.observing
         with scope_for(bound):
-            self.agent.memory.set(key, text, tags=tags or None, user_id=self.user_id)
+            write_from_outside(
+                self.agent.memory.set,
+                key,
+                text,
+                tags=tags or None,
+                user_id=self.user_id,
+                wait_for_verdict=True,  # a recall right after the save finds the memory
+            )
         return MemoryRecord(id=key, content=text, scope="/", categories=tags)
 
     def remember_many(
@@ -176,8 +186,8 @@ class LoomCrewMemory(Memory):
             result = self.agent.memory.search(
                 query,
                 top_k=min(max(limit * 5, 50) if wanted else limit, 500),
-                # Unpinned, a large top_k serves excerpts (above 15 by default)
-                # and drops each hit's explanation.
+                # Pinned: the stored clip with no ranking terms, whatever the namespace's
+                # search defaults, and from a server a release behind too.
                 bodies="full",
                 explain=False,
                 # CrewAI's read-only memory does not refresh access times on recall.

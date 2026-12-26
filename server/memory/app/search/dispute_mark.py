@@ -1,25 +1,32 @@
-"""Whether a definition memory.search served is disputed, and the other claims of its name.
+"""Whether a definition a read served is disputed, and the other claims of its name.
 
 A served definition is compared with the other live namespace-wide definitions of the
-namespace the search addresses, by the read `memory.definitions.disputes` makes
+namespace the read addresses, by the read `memory.definitions.disputes` makes
 (`disputes_holding`), for the keys this response served. Nothing is stored: the mark is
-derived at each response, a later page's when that page is served.
+derived at each response, a later page's when that page is served. A search marks its
+hits (`read_marks`, `apply_marks`); a read that lists rows marks the rows it serves
+(`row_marks`, `marked`).
 
-A hit reads `none` only on proof: the revision it served is the claim that was compared
-and the namespace's definitions were all located. Every other outcome is `unknown`.
+A definition reads `none` only on proof: the revision served is the claim that was
+compared and the namespace's definitions were all located. Every other outcome is
+`unknown`.
 
 A search that keeps reviewed rows only serves another claim's body only when a person
 other than its writer attested the claim's current content; any other claim is listed
-without its body and the object reads `incomplete`.
+without its body and the object reads `incomplete`. A stack whose recent section
+withholds `medium` rows lists no other claim labelled `medium`, as its recent entries
+list no such row, and the object reads `incomplete` (`without_medium_claims`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
+from server.core import cut_deadline
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 
@@ -35,7 +42,7 @@ from server.memory.domain.definition_disputes import (
     State,
 )
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
-from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.memory_types import DEFINITION, is_namespace_definition
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.use_guidance import (
     DISPUTE_NAMES,
@@ -45,6 +52,7 @@ from server.memory.domain.use_guidance import (
     DefinitionDisputeDetail,
     Dispute,
     OtherClaim,
+    UseGuidance,
     with_dispute,
 )
 from server.memory.store.rows import MemoryRow
@@ -57,19 +65,29 @@ log = logging.getLogger(__name__)
 
 _NAMESPACE_WIDE = ("-", "-", "-")
 # The deadline of a response's guidance reads, the mark among them. A mark that misses
-# it reads `unknown`.
-# not a setting: a share of one search's time, kept well under the search's own deadline
+# it reads `unknown`. A listing under its caller's cut gives the mark less (`row_marks`).
+# not a setting: a share of one read's time, kept well under a search's own deadline
 MARK_TIMEOUT_S = 0.2
 
 
 @dataclass(frozen=True)
 class Mark:
-    """What one hit's guidance says about its definition's dispute."""
+    """What one served definition's guidance says about its dispute."""
 
     dispute: Dispute
     detail: DefinitionDisputeDetail | None = None
     # The heads of the other claims `detail` lists: rows this read served.
     heads: tuple[MemoryRow, ...] = ()
+
+
+@dataclass(frozen=True)
+class _Served:
+    """One definition a response served: its key, the search hit that served it (None
+    for a row a listing read) and the version of the head whose body it served."""
+
+    key: str
+    hit: _MemorySearchHit | None
+    version: int | None
 
 
 def _copy(hit: _MemorySearchHit) -> bool:
@@ -107,28 +125,88 @@ async def read_marks(
     the marks then carry no body of a claim whose review is not confirmed, as under
     `input.reviewed_only`."""
     wanted = {
-        i: hit.memory_key
+        i: _Served(hit.memory_key, hit, served_versions.get(i))
         for i, hit in enumerate(hits)
         if _definition_hit(input, hit) and (_copy(hit) or i in served_versions)
     }
+    return await _marks_of(
+        input.org,
+        input.namespace,
+        wanted,
+        timeout_s=timeout_s,
+        reviewed_only=input.reviewed_only or reviewed_only,
+    )
+
+
+def _definition_row(namespace: str, row: Mapping[str, Any]) -> bool:
+    """Whether `row`, a row a listing read, is a definition `namespace` compares: saved
+    for the whole of that namespace under a definition key, at a version the read holds."""
+    return (
+        is_namespace_definition(row)
+        and str(row.get("memory_key") or "").startswith(DEFINITION_KEY_PREFIX)
+        and row.get("namespace") == namespace
+        and row.get("version") is not None
+    )
+
+
+async def row_marks(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+) -> list[Mark | None]:
+    """The mark of each row a listing read, aligned with `rows`; None for a row that
+    reads `unknown`. `namespace` is the one the read addresses, '' for a read that
+    addresses none: a row is compared when it is a definition saved for the whole of
+    that namespace, and it is its claim at the version the listing read. A row of
+    another namespace, a definition saved for one agent, user or session and every row
+    of a read that addresses no namespace have no mark. As `read_marks`: never raises,
+    and no statement runs for a listing with no such row or for a narrowed token. Under
+    a caller's cut (`cut_deadline`: a code answer's lessons read, a section of a pack
+    with a deadline) the comparison takes at most half of what is left, since past the
+    cut the listing answers nothing at all; with none left it reads nothing. The bodies
+    one comparison may carry are counted over `rows`: an answer made of several
+    comparisons (a pack's two, a code answer's one for each file read) carries as many
+    for each."""
+    wanted = {
+        # a UInt64 can reach a row as text
+        i: _Served(str(row["memory_key"]), None, int(row["version"]))
+        for i, row in enumerate(rows)
+        if namespace and _definition_row(namespace, row)
+    }
+    timeout_s = min(MARK_TIMEOUT_S, cut_deadline.left_s() / 2)
+    marks = await _marks_of(org, namespace, wanted, timeout_s=timeout_s, reviewed_only=False)
+    return [marks.get(i) for i in range(len(rows))]
+
+
+async def _marks_of(
+    org: str,
+    namespace: str,
+    wanted: dict[int, _Served],
+    *,
+    timeout_s: float,
+    reviewed_only: bool,
+) -> dict[int, Mark]:
+    """The mark of each definition of `namespace` in `wanted`, by its index there. Never
+    raises: a failed or late read marks nothing and notes it. No statement runs when
+    nothing is wanted, nor for a token narrowed to one user or session, which is shown
+    no other claim."""
     if not wanted or request_scope().narrowed:
         return {}
     try:
         found = await asyncio.wait_for(
             definition_disputes.disputes_holding(
-                input.org, input.namespace, set(wanted.values()), timeout_s=timeout_s
+                org, namespace, {served.key for served in wanted.values()}, timeout_s=timeout_s
             ),
             timeout_s,
         )
-    except Exception as exc:  # noqa: BLE001 — an unread mark leaves its hits at unknown
+    except Exception as exc:  # noqa: BLE001 — an unread mark leaves its definitions at unknown
         degradations.partial("use_guidance", "dispute_mark_unread", exc)
-        log.debug("Search dispute mark unavailable: %s", type(exc).__name__)
+        log.debug("Dispute mark unavailable: %s", type(exc).__name__)
         return {}
     marks: dict[int, Mark] = {}
     bodies = RESPONSE_BODIES
-    reviewed = input.reviewed_only or reviewed_only
-    for i, key in wanted.items():
-        mark = _mark(hits[i], key, served_versions.get(i), found, bodies, reviewed)
+    for i, served in wanted.items():
+        mark = _mark(served.hit, served.key, served.version, found, bodies, reviewed_only)
         if mark is not None:
             marks[i] = mark
             if mark.detail is not None:
@@ -136,40 +214,73 @@ async def read_marks(
     return marks
 
 
+def marked(guidance: UseGuidance, mark: Mark | None) -> UseGuidance:
+    """`guidance` decided again with `mark`, the other claims it now carries noted as
+    rows this read served, each a revision the answer names by its version: a listed row
+    of the same key keeps the revision its listing read. `guidance` as it is for a
+    definition with no mark."""
+    if mark is None:
+        return guidance
+    for head in mark.heads:
+        read_receipts.note_row(head, by_version=True)
+    return with_dispute(guidance, mark.dispute, mark.detail)
+
+
+def without_medium_claims(mark: Mark | None) -> Mark | None:
+    """`mark` as a listing that withholds `medium` rows serves it: another claim whose
+    head is labelled `medium` is left out whole, as a recent entry of that label is (the
+    label is read over the whole value, so its term and its note are withheld with its
+    body), and the object then reads `incomplete`. The claim was counted before it was
+    left out: it holds one of the places and one of the bodies of its comparison, so the
+    object may list fewer claims than it has places for. `mark` as it is when it lists no
+    such claim."""
+    if mark is None or mark.detail is None:
+        return mark
+    listed = [
+        (other, head)
+        for other, head in zip(mark.detail.others, mark.heads, strict=True)
+        if head.sensitivity != "medium"
+    ]
+    if len(listed) == len(mark.heads):
+        return mark
+    detail = mark.detail.model_copy(
+        update={"others": [other for other, _ in listed], "incomplete": True}
+    )
+    return replace(mark, detail=detail, heads=tuple(head for _, head in listed))
+
+
 def apply_marks(hits: list[_MemorySearchHit], marks: dict[int, Mark]) -> None:
-    """Decide each marked hit's guidance again with its mark, and note the other claims
-    it now carries as rows this read served."""
+    """Decide each marked hit's guidance again with its mark (`marked`)."""
     for i, mark in marks.items():
         guidance = hits[i].use_guidance
-        if guidance is None:
-            continue
-        hits[i].use_guidance = with_dispute(guidance, mark.dispute, mark.detail)
-        for head in mark.heads:
-            read_receipts.note_row(head)
+        if guidance is not None:
+            hits[i].use_guidance = marked(guidance, mark)
 
 
-def _served_claim(hit: _MemorySearchHit, served_version: int | None, claim: Claim) -> bool:
-    """Whether the revision `hit` served is `claim`: a copy by the hash of its value, a
-    row saved for the namespace by the version of the head that holds its body."""
-    if hit.governed:
+def _served_claim(hit: _MemorySearchHit | None, served_version: int | None, claim: Claim) -> bool:
+    """Whether the revision served is `claim`: a copy `hit` served by the hash of its
+    value, a row saved for the namespace (a search hit, or with no `hit` a row a listing
+    read) by the version of the head that holds its body."""
+    if hit is not None and hit.governed:
         return bool(hit._claim_sha256) and hit._claim_sha256 == claim.content_sha256
-    if is_shared_row(hit):
+    if hit is not None and is_shared_row(hit):
         digest = hit._guidance_content_sha256
         return bool(digest) and digest == claim.content_sha256
     return served_version is not None and served_version == claim.version
 
 
 def _mark(
-    hit: _MemorySearchHit,
+    hit: _MemorySearchHit | None,
     key: str,
     served_version: int | None,
     found: KeyDisputes,
     bodies: int,
     reviewed_only: bool,
 ) -> Mark | None:
-    """The mark of one definition hit, or None for `unknown`. `bodies` is how many more
-    claim bodies the response may carry. Under `reviewed_only` a claim keeps its body
-    only when another person attested its head's current content."""
+    """The mark of one served definition, a search hit or a row a listing read, or None
+    for `unknown`. `bodies` is how many more claim bodies the comparison may carry.
+    Under `reviewed_only` a claim keeps its body only when another person attested its
+    head's current content."""
     entry = found.claims.get(key)
     if key in found.unread or entry is None or not _served_claim(hit, served_version, entry[0]):
         return None
@@ -200,6 +311,7 @@ def _mark(
                 term=claim.term,
                 applies_to=dict(claim.applies_to),
                 body=body,
+                source_class=claim.source_class,
             )
         )
     state = _state([state for _, state in mine])

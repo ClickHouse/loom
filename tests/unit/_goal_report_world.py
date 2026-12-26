@@ -19,8 +19,17 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from bench.goal_records import RUN_FILES, LedgerRow, Proof, Row, write_jsonl, write_proofs
+from bench.goal_records import (
+    PLAN_VERSION,
+    RUN_FILES,
+    LedgerRow,
+    Proof,
+    Row,
+    write_jsonl,
+    write_proofs,
+)
 from bench.trace_decompose import COMPONENTS, QuestionRecord
+from server.observability.judge_trust import SNAPSHOT_VERSION, TrustThresholds
 
 FIXTURE = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "goal_report"
 STEP_AT = "2026-03-20T00:00:00Z"
@@ -30,6 +39,41 @@ TRIALS = 3
 
 def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+JUDGE_FINGERPRINT = "jf1:" + sha("judge-model")[:32]
+
+
+def trust_snapshot(**changes: Any) -> dict[str, Any]:
+    """A passing trust snapshot of the plan's judge, with rates other than calibration.json's
+    and the same J."""
+    return {
+        "version": SNAPSHOT_VERSION,
+        "fingerprint": JUDGE_FINGERPRINT,
+        "labels": 140,
+        "labels_by_cohort": [["cohort-a", 80], ["cohort-b", 60]],
+        "agreement": 0.93,
+        "agreement_lower": 0.8734,
+        "wrong_recall": 0.9,
+        "wrong_recall_lower": 0.7699,
+        "undecided_rate": 0.0,
+        "self_agreement": 0.95,
+        "youden_j": 0.9,
+        "tpr": 0.93,
+        "fpr": 0.03,
+        "n_pos": 90,
+        "n_neg": 50,
+        "cost_ratio": 0.42,
+        "judge_usd_per_item": 0.0031,
+        "alpha": None,
+        "coverage": 1.0,
+        "coverage_by_tier": [],
+        "grounding_agreement": None,
+        "grounding_human_agreement": None,
+        "broken": 2,
+        "created_at": "2026-03-14T00:00:00Z",
+        **changes,
+    }
 
 
 LISTING = sha("listing: context")
@@ -77,6 +121,7 @@ class World:
     aa_rows: list[Row]
     proofs: list[Proof]
     calibration: dict[str, Any] | None
+    trust_snapshot: dict[str, Any] | None
     ledger: list[LedgerRow]
     components: dict[str, Any]
     held_back: dict[str, Any]  # cohort -> {"arms": {arm: question cohort}} or {"cannot_split"}
@@ -247,20 +292,44 @@ def cohort_plan(units: int, *, guarded: bool = True, can_split: bool = False) ->
             "reduce": {"tool_type": "code_execution_20260101"},
         },
         "arm_system_sha256": {arm: sha(f"system: {arm}") for arm in ("a0", "a5", "b")},
+        "fanout_off": {
+            "listing_sha256": sha("fan-out listing"),
+            "tools_sha256": sha("fan-out tools"),
+        },
     }
 
 
 def plan(cohorts: dict[str, dict[str, Any]], arms: Sequence[str]) -> dict[str, Any]:
     return {
         "bench": "read_surface",
+        "plan_version": PLAN_VERSION,
         "model": "model-a",
         "system_prompt_sha256": sha("system"),
         "arms": list(arms),
         "arm_tags": {},
+        "goal_cohorts": [],
         "trials": TRIALS,
         "hold_out_share": 0.2,
-        "gate": {"margin_pp": 7.0, "judge_j": 0.9, "repeats": TRIALS, "time_sd_log_ratio": 0.1},
-        "judge": {"harness": "longmemeval", "model": "judge-model"},
+        "gate": {
+            "margin_pp": 7.0,
+            "judge_j": 0.9,
+            "repeats": TRIALS,
+            "time_sd_log_ratio": 0.1,
+            "trust_thresholds": {**dataclasses.asdict(TrustThresholds()), "cohorts": []},
+        },
+        "judge": {
+            "harness": "longmemeval",
+            "model": "judge-model",
+            "fingerprint": JUDGE_FINGERPRINT,
+            "gold": "person_written",
+        },
+        "limits": {
+            "tool_calls": 10,
+            "tool_search_calls": 3,
+            "model_turns": 12,
+            "result_chars": 12_000,
+            "max_tokens": 4096,
+        },
         "cohorts": cohorts,
     }
 
@@ -419,6 +488,7 @@ def world() -> World:
             "n_pos": 200,
             "n_neg": 200,
         },
+        trust_snapshot=trust_snapshot(),
         ledger=[
             LedgerRow(
                 ts="2026-03-18T10:00:00.000Z",
@@ -576,6 +646,7 @@ def write(w: World, root: Path) -> Path:
         },
     }
     for key, relative, value in (
+        ("trust_snapshot", "trust_snapshot.json", w.trust_snapshot),
         ("baseline_report", "baseline/report.json", w.baseline),
         ("replay_classes", "replay_classes.json", w.replay_classes),
         ("rollup", "rollup.json", w.rollup),

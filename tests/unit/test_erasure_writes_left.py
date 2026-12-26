@@ -129,13 +129,16 @@ def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> No
 def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> None:
     """Under the Postgres authority the person's tokens are read first, each creator on the
     column the server lowers and each lineage lowered in Python, as lowerUTF8 lowers them,
-    then the heads are counted by the writer in their stored row, with the same visibility;
-    a user id Postgres cannot store sends nothing."""
+    then the heads are counted by the writer in their stored row, with the same visibility:
+    a writer folded under "C", and one longer in bytes than in characters, which that fold
+    may leave a capital in, grouped by its writer and lowered in Python, so a writer is
+    matched as lowerUTF8 matches it whatever the database's locale; a user id Postgres
+    cannot store sends nothing."""
     seen: list[tuple[str, tuple[object, ...]]] = []
     tokens = [
         {"sa_subject": "sa:mine", "created_by_folded": "bén@adm.test", "lineage": ["BÉN@adm.test"]},
         {
-            "sa_subject": "sa:below",
+            "sa_subject": "sa:Bén-Bot",
             "created_by_folded": "sa:mine",
             "lineage": ["BÉN@adm.test", "sa:mine"],
         },
@@ -151,7 +154,14 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
         seen.append((sql, args))
         if "FROM loom.service_accounts" in sql:
             return tokens
-        return [{"namespace": "team-x", "n": 2}]
+        return [
+            # Folded under "C" to a spelling or a token.
+            {"namespace": "team-x", "wide": None, "n": 2},
+            # Wide: the person under a capital beyond ASCII, a token of theirs, another person.
+            {"namespace": "team-x", "wide": "human:BÉN@adm.test", "n": 1},
+            {"namespace": "team-w", "wide": "process:SA:BÉN-BOT", "n": 4},
+            {"namespace": "team-v", "wide": "human:ÁNN@adm.test", "n": 5},
+        ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", _fetch)
@@ -161,24 +171,26 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
             ORG, USER, [*spellings, "bad\x00"], shown=Shown(hidden=("vault",))
         )
     )
-    assert counts == [("team-x", 2)]
+    assert counts == [("team-w", 4), ("team-x", 3)]
     [(made, made_args), (sql, args)] = seen
     # Every token made by a spelling or below one, revoked or expired too.
     assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, spellings)
     assert "revoked_at" not in made and "expires_at" not in made
     assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
     assert "tombstoned_at" not in sql  # a deleted head keeps its text: it counts
-    assert "regexp_replace(row->>'actor', '^(human:(user:)?|process:)', '')) = ANY($3)" in sql
-    assert (
-        "lower(row->>'actor') IN (SELECT lower('process:' || s) FROM unnest($5::text[]) AS s)"
-        in sql
-    )
-    assert args[:6] == (
+    actor = "row->>'actor'"
+    subject = f"regexp_replace({actor}, '^(human:(user:)?|process:)', '')"
+    assert f'lower({subject} COLLATE "C") = ANY($3::text[])' in sql
+    assert f'lower({actor} COLLATE "C") = ANY($4::text[])' in sql
+    wide = f"octet_length({actor}) > length({actor})"
+    assert f"CASE WHEN {wide} THEN {actor} END AS wide" in sql and f" OR {wide})" in sql
+    assert sql.endswith(" GROUP BY namespace, wide") and "LIMIT" not in sql
+    assert sql.count("lower(") == sql.count('COLLATE "C")') == 2  # no fold under the locale
+    assert args[:5] == (
         ORG,
         USER,
         spellings,
-        writes_left.NAMESPACES_MAX + 1,
-        ["sa:mine", "sa:below"],
+        ["process:sa:mine", "process:sa:bén-bot"],
         ["vault"],
     )
     assert asyncio.run(writes_left.memories_written_left(ORG, "u\x00", ["u"], shown=Shown())) == (
@@ -186,6 +198,28 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
         False,
     )
     assert len(seen) == 2
+
+
+def test_under_postgres_a_wide_writer_counts_before_the_namespaces_are_cut(monkeypatch) -> None:
+    """The writers Python matches join the counts before the list is cut at its bound: a
+    namespace that holds only such a memory is listed in its place."""
+
+    async def _fetch(sql, *args):
+        if "FROM loom.service_accounts" in sql:
+            return []
+        ascii_rows = [
+            {"namespace": f"n{i:03d}", "wide": None, "n": 1}
+            for i in range(writes_left.NAMESPACES_MAX)
+        ]
+        return [*ascii_rows, {"namespace": "a-first", "wide": "human:BÉN@adm.test", "n": 1}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    counts, truncated = asyncio.run(
+        writes_left.memories_written_left(ORG, USER, ["bén@adm.test"], shown=Shown())
+    )
+    assert counts[0] == ("a-first", 1) and len(counts) == writes_left.NAMESPACES_MAX
+    assert truncated
 
 
 # ============================================================
@@ -272,9 +306,13 @@ async def _status(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> Erasu
     async def no_holds(*_: Any, **__: Any) -> dict:
         return {}
 
+    async def no_ledger_row(*_: Any) -> None:
+        return None
+
     monkeypatch.setattr(handlers.erasure_ledger, "fetch_request_status", fetch)
     monkeypatch.setattr(handlers, "_authorize_status_read", authorize)
     monkeypatch.setattr(handlers, "_hold_fields", no_holds)
+    monkeypatch.setattr(handlers.erasure_pg_ledger, "keys_retired", no_ledger_row)
     return await handlers.handle_erasure_status(ErasureStatusInput(erasure_id=_ID))
 
 
@@ -326,7 +364,7 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
     """`erasure.request` of a user answers the counts beside the saga's outcome; another
     scope's answer holds none."""
 
-    async def begin(input: ErasureRequestInput):
+    async def begin(input: ErasureRequestInput, **_: Any):
         return input, {}, _ID, _AT
 
     async def saga(**_: Any) -> ErasureRequestOutput:
@@ -345,6 +383,12 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
     monkeypatch.setattr(handlers.hold_waits, "require_holds_rollout", nothing)
     monkeypatch.setattr(handlers, "_admin_of_scope_namespace", nothing)
     monkeypatch.setattr(handlers.authz, "org_wide_admin", lambda *_a: True)
+
+    async def no_plan(org: str, names: Any) -> str:
+        return ""
+
+    # No label namespace's rows to reach: the request reads no label state.
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", no_plan)
     out = await handlers.handle_erasure_request(
         ErasureRequestInput(org=ORG, scope_type="user_id", scope_value=USER, requester="a")
     )

@@ -15,9 +15,12 @@ from server.code.domain.anchor import Definition
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.core import ch_params
 from server.core.errors import ValidationError
+from server.core.field_classes import MASKED, Declaration
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_covering import KnowledgeCoveringInput
 from server.knowledge.app import covering, hit_documents
 from server.knowledge.domain.covering_rank import CANDIDATES_MAX, DEFINITIONS_READ_MAX
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS
@@ -33,6 +36,7 @@ from tests.unit._covering_world import (
     page_document,
 )
 from tests.unit._covering_world import world as world
+from tests.unit._field_class_world import classed_world
 from tests.unit._served_marks import mark
 from tests.unit.withheld_copies import withhold
 
@@ -89,6 +93,28 @@ async def test_one_row_per_section_counted_before_the_limit(world: World) -> Non
     (asked,) = world.asked("candidates")
     assert asked["paths"] == ["src/billing/invoice.py"]
     assert ("src/billing/", "#subtree:") in asked["points"]
+
+
+async def test_each_row_is_masked_under_the_item_it_serves(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row reaches the answer with a value of a field class the caller does
+    not read, or is masked by another document's values than its own."""
+    classed = classed_world(
+        monkeypatch, [Declaration(SESSION, "customer", "customer_id", "facet:tickets/customer")]
+    )
+    classed.value("doc://a.md", "ACME-7", ns=SESSION)
+    world.anchors = [anchor_row("doc://a.md"), anchor_row("doc://b.md")]
+    world.documents = [
+        page_document("doc://a.md", title="Billing for ACME-7"),
+        page_document("doc://b.md", title="Billing for ACME-7"),
+    ]
+    out = await _rows(path="src/billing/invoice.py")
+    assert [(r.source_uri, r.title, r.location) for r in out.rows] == [
+        ("doc://a.md", f"Billing for {MASKED}", f"[doc://a.md] Billing for {MASKED} › Billing"),
+        ("doc://b.md", "Billing for ACME-7", "[doc://b.md] Billing for ACME-7 › Billing"),
+    ]
+    assert classed.counted == [("customer_id", "covering", 2)]
 
 
 async def test_only_the_rows_kept_are_built(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,6 +213,39 @@ async def test_a_marked_section_comes_first_with_its_mark_and_location(world: Wo
     assert marked.section == "Beta > Total"
     assert plain.mark is None and plain.location == "[doc://a.md] Alpha doc › Alpha"
     assert (plain.in_hook, plain.not_in_hook) == (True, "")
+
+
+async def test_a_copied_document_s_row_names_its_class_and_no_title_over_mcp(
+    world: World,
+) -> None:
+    """Fails when a row of a document copied from outside Loom does not name its class,
+    so the MCP fence cannot reach its title and path, or, over MCP, its location repeats
+    the title the reply serves fenced; over HTTP the location names it."""
+    world.anchors = [anchor_row("doc://a.md", section_key="k1", section_path=["Alpha"])]
+    world.documents = [page_document("doc://a.md", title="Alpha doc", source_class="imported")]
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        (row,) = (await _rows(path="src/billing/invoice.py")).rows
+    assert (row.source_class, row.location) == ("imported", "[doc://a.md] › Alpha")
+    fenced, _ = fence_untrusted(row.model_dump(), "0a1b2c3d")
+    assert fenced["title"] == "<<data title 0a1b2c3d>>\nAlpha doc\n<</data 0a1b2c3d>>"
+    (row,) = (await _rows(path="src/billing/invoice.py")).rows
+    assert row.location == "[doc://a.md] Alpha doc › Alpha"
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_row_of_a_document_that_names_no_class_is_read_as_copied(
+    world: World, stored: str
+) -> None:
+    """A row of a document that stores no class, or one Loom does not know, names
+    `imported` (`provenance.fenced_class`), so over MCP its location leaves the title to
+    the fence and its guidance reads the same class. Fails when the row names the stored
+    class as it is."""
+    world.anchors = [anchor_row("doc://a.md", section_key="k1", section_path=["Alpha"])]
+    world.documents = [page_document("doc://a.md", title="Alpha doc", source_class=stored)]
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        (row,) = (await _rows(path="src/billing/invoice.py")).rows
+    assert (row.source_class, row.location) == ("imported", "[doc://a.md] › Alpha")
+    assert row.use_guidance is not None and row.use_guidance.source_class == "imported"
 
 
 async def test_a_row_reads_the_marks_of_its_own_section_key(world: World) -> None:

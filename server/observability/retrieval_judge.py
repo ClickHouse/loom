@@ -35,7 +35,7 @@ import logging
 import time
 from typing import Any
 
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call
 from server.llm import customer
 from server.observability import capture_consent
 from server.observability.worker_queue import LoopBoundQueue
@@ -59,6 +59,7 @@ _MAX_QUEUE = 200
 _judged = 0
 _dropped = 0
 _dropped_shutdown = 0
+_dropped_llm_disabled = 0
 
 _JUDGE_SYSTEM = """\
 You grade a memory-retrieval system. You are given a user's QUERY and the \
@@ -191,41 +192,44 @@ def _sampled(trace_id: str) -> bool:
     return high < int(rate * (1 << 64))
 
 
+def excerpt_text(hit: Any) -> str:
+    """A hit's text as a judge reads it, uncut; "" for a hit without text. Newer field
+    names are tolerated, and a code unit leads with its location."""
+    get = hit.get if isinstance(hit, dict) else lambda k, d=None: getattr(hit, k, d)
+    text = ""
+    # Memory hits: value/content/excerpt. Code units (code.search): body,
+    # else description/signature when the body was elided under budget.
+    # Without these the judge would see every code.search as "no results".
+    for field in (
+        "value",
+        "content",
+        "content_excerpt",
+        "excerpt",
+        "text",
+        "body",
+        "description",
+        "signature",
+    ):
+        v = get(field)
+        if isinstance(v, str) and v.strip():
+            text = v
+            break
+    # A code unit whose body was elided under budget still has an identity
+    # (path, span, symbol). Lead with the location so it can
+    # grade reachability even when the text is thin.
+    path = get("path")
+    if isinstance(path, str) and path:
+        where = f"{path}:{get('start_line') or 0}-{get('end_line') or 0}"
+        sym = str(get("symbol") or "")
+        head = f"{where} {sym}".strip()
+        text = f"{head}\n{text}" if text else head
+    return text
+
+
 def _excerpts(hits: list[Any], limit: int) -> list[str]:
-    """Bounded excerpt text from search hits, newest field names tolerated."""
-    out: list[str] = []
-    for h in hits[:limit]:
-        get = h.get if isinstance(h, dict) else lambda k, d=None, _h=h: getattr(_h, k, d)
-        text = ""
-        # Memory hits: value/content/excerpt. Code units (code.search): body,
-        # else description/signature when the body was elided under budget.
-        # Without these the judge would see every code.search as "no results".
-        for field in (
-            "value",
-            "content",
-            "content_excerpt",
-            "excerpt",
-            "text",
-            "body",
-            "description",
-            "signature",
-        ):
-            v = get(field)
-            if isinstance(v, str) and v.strip():
-                text = v
-                break
-        # A code unit whose body was elided under budget still has an identity
-        # (path, span, symbol). Lead with the location so it can
-        # grade reachability even when the text is thin.
-        path = get("path")
-        if isinstance(path, str) and path:
-            where = f"{path}:{get('start_line') or 0}-{get('end_line') or 0}"
-            sym = str(get("symbol") or "")
-            head = f"{where} {sym}".strip()
-            text = f"{head}\n{text}" if text else head
-        if text:
-            out.append(text[:600])
-    return out
+    """Bounded excerpt text from the first `limit` search hits, those without text
+    left out."""
+    return [text[:600] for h in hits[:limit] if (text := excerpt_text(h))]
 
 
 def _stored_in(hit: Any) -> str:
@@ -253,7 +257,7 @@ def submit(
     Synchronous and non-blocking: the caller is inside a request.
     """
     global _dropped
-    if not enabled() or not trace_id or not query or reads_llm_free():
+    if not enabled() or not trace_id or not query or no_llm_call():
         return False
     if not _sampled(trace_id):
         return False
@@ -444,12 +448,19 @@ async def _judge_one(item: dict[str, Any]) -> None:
 
 
 async def _judge_counted(item: dict[str, Any]) -> None:
-    global _judged
+    global _judged, _dropped_llm_disabled
+    if settings.llm_disabled():
+        # Queued before LOOM_LLM_PROVIDER=none took effect, after which `submit` queues
+        # none: dropped unjudged with no client, since every factory refuses under it,
+        # and counted apart from the judged ones.
+        _dropped_llm_disabled += 1
+        return
     await _judge_one(item)
     _judged += 1
 
 
-_q = LoopBoundQueue(name="retrieval-judge", maxsize=_MAX_QUEUE, handle=_judge_counted)
+# Traced: each judgement is a paid model call whose generation needs a trace.
+_q = LoopBoundQueue(name="retrieval-judge", maxsize=_MAX_QUEUE, handle=_judge_counted, traced=True)
 
 
 async def stop() -> None:
@@ -474,6 +485,7 @@ def status() -> dict[str, Any]:
         "judged": _judged,
         "dropped_queue_full": _dropped,
         "dropped_shutdown": _dropped_shutdown,
+        "dropped_llm_disabled": _dropped_llm_disabled,
         "worker_running": _q.running(),
     }
 
@@ -482,6 +494,7 @@ __all__ = [
     "SCORE_JUDGE_VERDICT",
     "SCORE_RELEVANCE",
     "enabled",
+    "excerpt_text",
     "status",
     "stop",
     "submit",

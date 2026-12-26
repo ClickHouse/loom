@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 
 # Past the bound a table's new rows are dropped and counted: a slow store must not grow
 # the process, and a lost row reads as "not recorded".
-_MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capacity to tune
+MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capacity to tune
 # The sender waits this long before each round. An insert costs the process about two
 # milliseconds of CPU whatever it carries, so the reads of the interval share one.
 _SEND_INTERVAL_S = 0.5  # not a setting: the insert rate the design pages state follows from it
@@ -69,7 +69,7 @@ class Table:
             asyncio.get_running_loop()
         except RuntimeError:
             return
-        if len(self.queued) + len(rows) > _MAX_QUEUED_ROWS:
+        if len(self.queued) + len(rows) > MAX_QUEUED_ROWS:
             self.dropped += len(rows)
             metrics.record_read_batch_drop(self.name, len(rows))
             if self.log_due("queue"):

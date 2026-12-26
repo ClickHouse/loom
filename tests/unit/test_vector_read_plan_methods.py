@@ -9,17 +9,24 @@ each; a scan named `codes_first` while it sends no codes; a brute-force request 
 keeps a namespace off the exact scan; a past-time or hidden read, or one whose filters
 or label removals keep too few of a graph's rows, sent to the graph; removals weighed
 by anything but a count of the chunk rows they leave, the graph's own unit; a share at
-the cut sent to the scan, or an unread one sent to the graph; an unread removal summary
-that sends every graph to its scan, or that over-fetches every graph read; a status
-that depends on its reader's removals; a filter count kept under a value that changes
-at every search; a graph read past the candidate ceiling; a page too large for any
-graph read through one; and coverage that does not name each namespace's path and skip.
+the cut sent to the scan, or an unread one sent to the graph; a failed count warned of
+under another reason than the one it scans for; an unread removal summary that sends
+every graph to its scan, that over-fetches every graph read, or under which the filter
+count counts rows the caller cannot read; a status that depends on its reader's
+removals; a filter count kept under a value that changes at every search; a graph read
+past the candidate ceiling, one it cut that the answer does not name, one the removals
+alone widen that the answer names, which tells the caller a row is hidden, or one it did
+not cut logged as cut; a facet filter whose count names a parameter it does not bind, so
+that every faceted search takes the scan; groups of graph legs other than those the
+audience cut reserves pool slots for; a page too large for any graph read through one;
+and coverage that does not name each namespace's path and skip.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
@@ -29,7 +36,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import VectorLeg
+from server.core.read_envelope import Applied, VectorLeg
 from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
@@ -37,6 +44,8 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.methods import MethodState
 from server.knowledge.app import copy_freshness, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
+from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
 from tests.unit._warm_graphs import every_graph_warm
@@ -44,9 +53,10 @@ from tests.unit._warm_graphs import every_graph_warm
 ORG, MODEL, WIDTH = "acme", "m", 8
 ROWS = 1000
 SCAN = methods.class_scan("documents")
-# The method state's own readers, which the `world` fixture stubs.
+# The method state's own readers and the filter count, which the `world` fixture stubs.
 _METHOD_FROM = methods.method_from
 _SLOT_VALUES = index_state.slot_values
+_FILTER_MATCHES = repo.filter_matches
 
 
 def _method(configured: str, serving: str | None = None, phase: str = "ready") -> MethodState:
@@ -213,13 +223,14 @@ async def test_an_unreadable_state_is_read_once_for_every_namespace(
 async def test_a_scan_that_sends_no_codes_is_named_exact(
     world: _World, monkeypatch: pytest.MonkeyPatch, off: str
 ) -> None:
-    """With the codes switched off for the deployment, or patch parts on `loom.chunks`,
-    a `codes_first` namespace and a graph sent to its scan read full precision: each is
-    named `exact`, the path `search._scan` then takes. A graph read is unchanged."""
+    """With the codes switched off for the deployment, or patch parts on the copy a scan
+    ranks (`loom.chunk_ivf`), a `codes_first` namespace and a graph sent to its scan read
+    full precision: each is named `exact`, the path `search._scan` then takes. A graph
+    read is unchanged."""
     if off == "switch":
         monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
     else:
-        patch_parts.set_reading(2, "loom.chunks")
+        patch_parts.set_reading(2, copy_repo.COPY_TABLE)
     world.on("c", _method("codes_first"))
     world.on("b", _method("hnsw", SCAN, "building"))
     world.on("h", _method("hnsw"))
@@ -458,6 +469,68 @@ async def test_the_removal_count_reads_the_namespace_s_own_rows_under_its_entrie
     assert params == {"kept_t0": "h", "kept_u0": ["acme/private#0:everyone"]}
 
 
+async def test_under_unread_removals_the_filter_count_reads_only_readable_rows(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the removals unread there is no entry to count, and the filter count runs
+    under the label predicate that leaves out every row carrying an entry the request
+    does not hold: a hidden row that matches the filters never decides the path."""
+    asked: list[list[str]] = []
+
+    async def filter_matches(org: str, namespace: str, *, filters: list[str], **_: Any) -> int:
+        asked.append(filters)
+        return ROWS
+
+    async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("h",), summary_unread=True)
+
+    monkeypatch.setattr(repo, "filter_matches", filter_matches)
+    monkeypatch.setattr(label_scope, "scope", scoped)
+    world.on("h", _method("hnsw"))
+
+    leg = (await _plan(_q("h", tags=["policy"]))).leg("h")
+
+    assert (leg.method, leg.fallback, leg.count) == ("hnsw", "filtered", 800)
+    ((*_tags, readable),) = asked
+    assert readable == "((namespace = {kept_t0:String}) AND empty(reach_removed))"
+
+
+@pytest.mark.parametrize(
+    ("unheld", "failed", "reason"),
+    [
+        ({"h": ("acme/private",)}, "label", "permission"),
+        ({}, "filters", "filtered"),
+    ],
+)
+async def test_a_failed_share_count_names_the_reason_it_scans_for(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    unheld: dict[str, tuple[str, ...]],
+    failed: str,
+    reason: str,
+) -> None:
+    """A removal count that fails sends the namespace to its scan as `permission`, and a
+    filter count as `filtered`; the warning names the namespace and which."""
+
+    async def filter_matches(org: str, namespace: str, *, filters: list[str], **_: Any) -> int:
+        labelled_only = len(filters) == 1 and "reach_removed" in filters[0]
+        if (failed == "label") == labelled_only:
+            raise TimeoutError("count")
+        return ROWS
+
+    monkeypatch.setattr(repo, "filter_matches", filter_matches)
+    world.on("h", _method("hnsw"))
+    world.unheld = unheld
+
+    with caplog.at_level(logging.WARNING, logger=vector_index_read.__name__):
+        plan = await _plan(_q("h", tags=["policy"]))
+
+    assert _paths(plan) == {"h": (SCAN, reason)}
+    (warned,) = [r.getMessage() for r in caplog.records if "share count failed" in r.getMessage()]
+    assert f"namespace h; scanned as {reason}:" in warned
+
+
 async def test_the_status_plans_without_its_readers_removals(world: _World) -> None:
     """Removals the reader does not hold send that reader's search to the scan, and leave
     the index status, which says what the namespace serves whoever asks, serving."""
@@ -491,7 +564,8 @@ async def test_with_nothing_unheld_the_plan_is_unchanged(world: _World) -> None:
 
 async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
     """top_k 30 at a rescore multiplier of 8 is 240 candidates; the over-fetch of 10 asks
-    for 2,400, which the ceiling cuts to 1,000."""
+    for 2,400, which the ceiling cuts to 1,000, and the answer's `applied` names the cut
+    once for both namespaces."""
     assert settings.vector_hnsw_rescore_multiplier == 8.0
     assert settings.vector_filter_fetch_multiplier == 10.0
     world.on("h", _method("hnsw"))
@@ -502,6 +576,113 @@ async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
 
     assert {leg.count for leg in plan.graph()} == {1000}
     assert {leg.fallback for leg in plan.graph()} == {"filtered"}
+    with vector_index_read.reporting() as report:
+        vector_index_read.record(plan)
+    assert report.applied() == [
+        Applied(
+            field="candidates",
+            requested=2400,
+            served=1000,
+            setting="vector_index_candidate_ceiling",
+        )
+    ]
+
+
+@pytest.mark.parametrize(("ceiling", "cut"), [(800, False), (700, True)])
+async def test_only_a_read_the_ceiling_cuts_is_logged_as_cut(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    ceiling: int,
+    cut: bool,
+) -> None:
+    """At top_k 10 a filtered read wants 800 candidates: a ceiling of exactly 800 cuts
+    nothing and logs no cut; one of 700 cuts the read and says so at debug."""
+    monkeypatch.setattr(settings, "vector_index_candidate_ceiling", ceiling)
+    world.on("h", _method("hnsw"))
+    world.matches = {"h": 500}
+
+    with caplog.at_level(logging.DEBUG, logger=vector_index_read.__name__):
+        leg = (await _plan(_q("h", tags=["policy"]))).leg("h")
+
+    assert leg.count == min(800, ceiling)
+    assert leg.capped == ((800, 700) if cut else None)
+    cuts = [r for r in caplog.records if "to the ceiling of" in r.getMessage()]
+    assert len(cuts) == cut
+
+
+async def test_a_read_the_removals_alone_widen_names_no_cap(world: _World) -> None:
+    """At top_k 30 a read under removals that hide some rows wants 2,400 candidates and
+    asks for the ceiling's 1,000, as a filtered read does. Only the filtered read names
+    the cap: under removals alone the entry would tell the caller that a row of the
+    namespace is hidden from it."""
+    world.on("h", _method("hnsw"))
+    world.unheld = {"h": ("acme/private",)}
+    world.readable = {"h": 990}
+
+    alone = (await _plan(_q("h", top_k=30))).leg("h")
+    filtered = (await _plan(_q("h", top_k=30, tags=["policy"]))).leg("h")
+
+    assert (alone.count, alone.fallback, alone.capped) == (1000, "permission", None)
+    assert (filtered.count, filtered.fallback, filtered.capped) == (
+        1000,
+        "filtered",
+        (2400, 1000),
+    )
+    with vector_index_read.reporting() as report:
+        vector_index_read.record(vector_index_read.Plan((alone,)))
+    assert report.applied() == []
+
+
+class _Bound:
+    """Answers the filter count as ClickHouse does: a statement that names a parameter
+    it was not sent is refused; any other counts `kept` rows."""
+
+    def __init__(self, kept: int) -> None:
+        self.kept = kept
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        if unset := set(re.findall(r"\{(\w+):", sql)) - set(params):
+            raise RuntimeError(f"substitution {sorted(unset)} is not set")
+        self.sent.append((sql, params))
+        return [{"n": self.kept}]
+
+
+async def test_a_facet_filter_is_counted_and_a_share_over_the_cut_reads_the_graph(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A facet term reads the facet rows of the statement's `nss`, which the count binds
+    to the namespace: a facet filter that keeps half the rows reads the graph,
+    post-filtered, rather than sending every faceted search to the scan."""
+    monkeypatch.setattr(repo, "filter_matches", _FILTER_MATCHES)
+    world.on("h", _method("hnsw"))
+    ch = _Bound(kept=ROWS // 2)
+    q = _q("h", docset=DocSetFilter(facets=(FacetPredicate("team", ("search",)),)))
+
+    leg = (await vector_index_read.plan(q, ch)).leg("h")  # type: ignore[arg-type]
+
+    assert (leg.method, leg.skipped, leg.fallback, leg.share) == ("hnsw", None, "filtered", 0.5)
+    ((sql, params),) = ch.sent
+    assert "namespace IN {nss:Array(String)}" in sql and params["nss"] == ["h"]
+
+
+async def test_the_plan_forms_the_groups_the_pool_reserves_for(world: _World) -> None:
+    """The audience cut reserves pool slots for the groups of graph legs its plan can
+    form (`page_reads`): with no filter, the group nothing filters and one for each kind
+    of removal, hiding no row and hiding some; a request's filters put every leg in
+    one."""
+    names = ("plain", "none_hidden", "some_hidden")
+    for ns in names:
+        world.on(ns, _method("hnsw"))
+    world.unheld = {"none_hidden": ("acme/private",), "some_hidden": ("acme/private",)}
+    world.readable = {"some_hidden": 990}
+
+    unfiltered = await _plan(_q(*names))
+    filtered = await _plan(_q(*names, tags=["policy"]))
+
+    assert len(unfiltered.graph_groups()) == 1 + vector_index_read._REMOVAL_GROUPS
+    assert [len(group) for group in filtered.graph_groups()] == [len(names)]
 
 
 async def test_a_page_past_the_ceiling_takes_the_scan(world: _World) -> None:
@@ -522,7 +703,7 @@ async def test_coverage_names_each_namespace_s_path_and_skip(world: _World) -> N
 
     with vector_index_read.reporting() as report:
         vector_index_read.record(plan)
-    assert report.legs() == [
+    assert report.vector_legs() == [
         VectorLeg(namespace="c", method="codes_first"),
         VectorLeg(namespace="h", method="hnsw"),
         VectorLeg(namespace="w", method=SCAN, skipped="filtered"),

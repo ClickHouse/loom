@@ -339,7 +339,7 @@ def _outline(
     async def _as_of(*a: Any, **k: Any) -> dict[str, Any]:
         return {"commit": "x"}
 
-    monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     with patch.object(h, "CodeRepo", return_value=repo):
         out = asyncio.run(h.handle_code_outline(CodeOutlineInput(path=path)))
     return out, calls

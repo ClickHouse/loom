@@ -14,7 +14,7 @@ import itertools
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -285,7 +285,7 @@ class _World:
         if doc is None:
             return None
         revision = self.rewritten.get(uri, doc.revision)
-        return SimpleNamespace(source_uri=uri, revision=revision, content=doc.content)
+        return SimpleNamespace(source_uri=uri, revision=revision, content=doc.content, title="")
 
     async def get_one(self, org: str, namespace: str, uri: str) -> Any:
         self._read("document", namespace)
@@ -318,7 +318,7 @@ class _World:
     async def controls_of(self, src: KnowledgeSource) -> Any:
         if isinstance(self.links_on, Exception):
             raise self.links_on
-        return SimpleNamespace(recording_links=self.links_on)
+        return SimpleNamespace(recording_links=self.links_on, follow_store=False)
 
 
 @pytest.fixture
@@ -366,7 +366,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
 def _listing(uuid: str) -> Any:
     return source_sync_recording.listing_meta(
-        {"id": uuid, "uri": _uri(uuid), "modifiedTime": STARTED, "name": "", "meeting_id": ""}
+        {"id": uuid, "uri": _uri(uuid), "start": STARTED, "name": "", "meeting_id": ""}
     )
 
 
@@ -374,7 +374,9 @@ def _rendered(world: _World, uuid: str, *, first_file: bool = False) -> str:
     """The text the store's recording of `uuid` renders to now (with `first_file`, its
     first transcript file alone, as a build that read one file wrote it)."""
     session = source_sync_recording.Session("zoom", "tok", frozenset(ZOOM_SCOPES.split()))
-    source = source_sync_recording.ZoomDiscussionSource(_zoom_src(), session, recording_links=False)
+    source = source_sync_recording.ZoomDiscussionSource(
+        _zoom_src(), session, recording_links=False, fleet_reads_options=True
+    )
     described, rec = asyncio.run(source.describe(_listing(uuid)))
     texts = asyncio.run(source.download(rec))
     if first_file:
@@ -401,8 +403,8 @@ def _two_files() -> dict[str, Any]:
 
 
 def _run(deadline_s: float = 600.0, *, resume: str = "") -> tuple[bf.BackfillResult, Any]:
-    """One pass inside a fresh pass context, which `asyncio.run` copies into its task."""
-    pass_context.clear()
+    """One pass in a fresh pass context, which `asyncio.run` copies into its task: no
+    caller holds a pass, so `ensure_pass` opens one."""
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         ctx.resume_cursor = resume
         result = asyncio.run(bf.run_backfill(deadline_s=deadline_s))
@@ -414,6 +416,25 @@ def _state(world: _World, src: KnowledgeSource) -> dict[str, Any]:
 
 
 # -- Zoom: one read of the store
+
+
+def test_a_transcript_dated_by_its_completion_is_mapped_at_its_meeting_start(
+    world: _World,
+) -> None:
+    """A transcript a build wrote created at its meeting's start and dated by the time its
+    transcript completed renders again at that start, and its map's item time is the
+    start."""
+    src = _zoom_src()
+    world.sources = [src]
+    doc = world.zoom_doc("r000")
+    doc.metadata |= {
+        "source_created_at": "2026-11-03T14:00:00+00:00",
+        "source_modified_at": "2026-11-03T15:00:00+00:00",
+    }
+    _run()
+    assert world.inserts == [[(NS, doc.source_uri, 1, "turn")]]
+    tm = world.maps[(NS, doc.source_uri, 1)]
+    assert tm.item_time is not None and tm.item_time.isoformat() == "2026-11-03T14:00:00+00:00"
 
 
 def test_a_transcript_rendered_again_to_its_stored_text_gets_its_turn_map(world: _World) -> None:
@@ -686,6 +707,61 @@ def test_a_map_carries_the_participants_and_their_keyed_names(world: _World) -> 
     assert "email:ana@example.com" in keys
 
 
+def test_a_maps_participants_are_stamped_after_the_suppression_and_before_the_insert(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backfill holds its source, so it stamps each participant's person identity in
+    the registration's scope (its identity stream is on), from the participant's verified
+    email alone. Cy, a silent attendee a speaker erasure keeps out, is gone from the
+    stored map and never reaches identification."""
+    from server.erasure.app import speaker_entries
+    from server.knowledge.app import identity_stream
+    from server.memory.app import person_identity
+    from server.memory.domain.person_identity import IdentityScope, PersonIdentity
+    from tests.unit import speaker_world as sw
+
+    request = sw.request(emails=("cy@example.com",), namespaces=(NS,))
+    entry = sw.entry_of(sw.stored(request, org=ORG), NS, org=ORG)
+    asked: list[tuple[list[str], IdentityScope | None]] = []
+
+    async def active_entries(org: str, ns: str) -> tuple[Any, ...]:
+        return (entry,)
+
+    async def entry_ids(org: str, ns: str) -> frozenset[str]:
+        return frozenset({entry.entry_id})
+
+    async def identify(
+        org: str, refs: Any, *, scope: IdentityScope | None, linked: Any = None
+    ) -> Any:
+        asked.append(([r.email for r in refs], scope))
+        return [
+            PersonIdentity((f"key-{r.email}",)) if r.email_verified else PersonIdentity()
+            for r in refs
+        ]
+
+    monkeypatch.setattr(speaker_entries, "active_entries", active_entries)
+    monkeypatch.setattr(speaker_entries, "entry_ids", entry_ids)
+    monkeypatch.setattr(person_identity, "identify", identify)
+    world.sources = [_zoom_src(identity_stream=True)]
+    world.zoom.scopes["zoom.us"] = f"{ZOOM_SCOPES} {PARTICIPANTS_SCOPE}"
+    doc = world.zoom_doc("r000")
+    world.zoom.participants["r000"] = [
+        [
+            {"id": "u1", "name": "Ana Lima", "user_email": "ana@example.com"},
+            {"id": "u3", "name": "Cy Park", "user_email": "cy@example.com"},
+            {"id": "", "name": "Guest", "user_email": "guest@example.org"},
+        ]
+    ]
+    _run()
+    origin = identity_stream.origin(_zoom_src())
+    assert asked == [(["ana@example.com", "guest@example.org"], IdentityScope(NS, origin))]
+    tm = world.maps[(NS, doc.source_uri, 1)]
+    assert [(p.email, p.email_verified, p.person_keys) for p in tm.participants] == [
+        ("ana@example.com", True, ("key-ana@example.com",)),
+        ("guest@example.org", False, ()),
+    ]
+
+
 def test_failing_transcripts_ahead_of_a_good_one_do_not_hold_it_back(world: _World) -> None:
     src = _zoom_src()
     world.sources = [src]
@@ -845,7 +921,6 @@ def test_served_and_mirrored_sources_count_the_served_ones_alone(world: _World) 
     for n in range(3):
         world.drive_doc(n)
         world.drive_doc(n, src=mirrored.name, namespace=MIRROR)
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         result = asyncio.run(worker.run_pass())
     assert len(world.maps) == 6
@@ -866,7 +941,6 @@ def test_a_failed_mirrored_source_is_one_code_and_no_log(
     assert result.failed == 1 and result.errors == [f"{_key(src)}: SYNC_FAILED"]
     assert [r for r in caplog.records if r.name.startswith("loom")] == []
     with caplog.at_level(logging.DEBUG):
-        pass_context.clear()
         with pass_context.ensure_pass(bf.WORKER) as ctx:
             asyncio.run(worker.run_pass())
     assert [r.getMessage() for r in caplog.records if r.name.startswith("loom")] == [
@@ -957,7 +1031,6 @@ def test_an_unanswered_lease_fails_the_source_and_the_next_is_mapped(world: _Wor
 def test_a_stopped_pass_writes_nothing_more_and_declares_its_counts(world: _World) -> None:
     world.sources = [_drive_src()]
     world.drive_doc(0)
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         ctx.stopped.set()
         with pytest.raises(pass_context.PassStopped):
@@ -1022,7 +1095,6 @@ def test_a_served_pass_records_its_figures_as_its_outcome(world: _World) -> None
     world.sources = [_drive_src(), _drive_src("held")]
     world.drive_doc(0)
     world.lease_error["held"] = leases.LeaseBusy("held")
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         asyncio.run(worker.run_pass())
     assert ctx.outcome == {
@@ -1108,7 +1180,7 @@ async def test_a_map_the_persons_turns_are_in_reads_section(
 
     s = _Suppression(monkeypatch)
     spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)]))
-    out = await bf._suppressed_maps(_speaker_src(), sw.NS, [spoke])
+    out = await bf._kept_out_maps(_speaker_src(), sw.NS, [spoke])
     [(row, tm)] = out.maps
     assert row == spoke[0] and tm.time_precision == "section" and tm.participants == ()
     assert out.applied == {s.entry.entry_id} and out.held == []
@@ -1119,7 +1191,7 @@ async def test_a_silent_attendees_map_is_kept_without_them(monkeypatch: pytest.M
 
     s = _Suppression(monkeypatch)
     silent = s.add(sw.meeting("zoom://m/2", [("Ben Ode", sw.DEMO)]))
-    [(_row, tm)] = (await bf._suppressed_maps(_speaker_src(), sw.NS, [silent])).maps
+    [(_row, tm)] = (await bf._kept_out_maps(_speaker_src(), sw.NS, [silent])).maps
     assert tm.time_precision == "turn" and [p.name for p in tm.participants] == ["Ben Ode"]
 
 
@@ -1131,7 +1203,7 @@ async def test_a_held_documents_map_is_kept_and_its_turns_wait(
     s = _Suppression(monkeypatch)
     spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)]))
     s.holds = {"zoom://m/1": (6,)}
-    out = await bf._suppressed_maps(_speaker_src(), sw.NS, [spoke])
+    out = await bf._kept_out_maps(_speaker_src(), sw.NS, [spoke])
     assert out.maps == [spoke]
     [(uri, result, hold_ids)] = out.held
     assert (uri, hold_ids, result.kept_for_holds) == ("zoom://m/1", (6,), 1)
@@ -1145,7 +1217,7 @@ async def test_a_document_written_again_since_its_map_was_built_stays_pending(
     s = _Suppression(monkeypatch)
     row, tm = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], revision=3))
     section = bf._section(row)
-    out = await bf._suppressed_maps(_speaker_src(), sw.NS, [(row, tm), (row, section)])
+    out = await bf._kept_out_maps(_speaker_src(), sw.NS, [(row, tm), (row, section)])
     assert out.maps == [(row, section)]  # a section map names no one and reads nothing
     assert s.doc_reads == [["zoom://m/1"]]
 
@@ -1162,7 +1234,7 @@ async def test_a_mirrored_sources_held_copy_keeps_its_map_and_its_turns_wait(
     src = _speaker_src(access=MIRRORED_ACCESS, mirror=MIRROR)
     spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], ns=MIRROR, source=src.name))
     s.sources = {src.name: (6,)}
-    out = await bf._suppressed_maps(src, MIRROR, [spoke])
+    out = await bf._kept_out_maps(src, MIRROR, [spoke])
     assert s.hold_reads == [MIRROR] and out.maps == [spoke]
     [(uri, _result, hold_ids)] = out.held
     assert (uri, hold_ids) == ("zoom://m/1", (6,))
@@ -1176,8 +1248,138 @@ async def test_a_mirrored_sources_unheld_copy_reads_section(
     s = _Suppression(monkeypatch)
     spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], ns=MIRROR))
     src = _speaker_src(access=MIRRORED_ACCESS, mirror=MIRROR)
-    out = await bf._suppressed_maps(src, MIRROR, [spoke])
+    out = await bf._kept_out_maps(src, MIRROR, [spoke])
     assert s.hold_reads == [MIRROR] and out.maps[0][1].time_precision == "section"
+
+
+def _stored(monkeypatch: pytest.MonkeyPatch, *docs: Any) -> list[tuple[PendingDoc, TurnMap]]:
+    """`docs` as the stored heads a check reads, and the walk's maps of them."""
+    by_uri = {d.source_uri: d for d in docs}
+
+    async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
+        return [by_uri[u].row for u in uris if u in by_uri]
+
+    monkeypatch.setattr(documents_repo, "get_many_by_uris", get_many_by_uris)
+    return [(_pending(d), d.turn_map) for d in docs]
+
+
+def _identified(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Identification keys a participant by its verified email alone; the refs it was
+    handed, in order."""
+    from server.memory.app import person_identity
+    from server.memory.domain.person_identity import PersonIdentity
+
+    asked: list[Any] = []
+
+    async def identify(org: str, refs: Any, *, scope: Any, linked: Any = None) -> Any:
+        asked.extend(refs)
+        return [
+            PersonIdentity((f"key-{r.email}",)) if r.email_verified else PersonIdentity()
+            for r in refs
+        ]
+
+    monkeypatch.setattr(person_identity, "identify", identify)
+    return asked
+
+
+def _attendees() -> tuple[Any, Any]:
+    """Ana and Ben, each with an email the store attests."""
+    from tests.unit import speaker_world as sw
+
+    return replace(sw.ANA, email_verified=True), replace(sw.BEN, email_verified=True)
+
+
+async def test_the_opt_out_list_drops_a_silent_attendee_and_leaves_a_listed_speaker_unkeyed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace's attribution opt-out list applies as at a sync write: Ana, on it,
+    loses her participant entry where she never spoke. A map whose text the list would
+    change is kept as built, for the stored-map rewrite to find and relabel, text and
+    map; until then she gets no person keys there, and identification is handed none of
+    her identifiers."""
+    from server.memory.domain.person_identity import ParticipantRef
+    from tests.unit import speaker_world as sw
+    from tests.unit.test_discussion_writes import OptOuts
+
+    lists = OptOuts(monkeypatch)
+    asked = _identified(monkeypatch)
+    ana, ben = _attendees()
+    silent = sw.meeting("zoom://m/2", [("Ben Ode", sw.DEMO)], (ana, ben))
+    spoke = sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)], (ana, ben))
+    out = await bf._kept_out_maps(_speaker_src(), sw.NS, _stored(monkeypatch, silent, spoke))
+    [(_, dropped), (_, kept)] = out.maps
+    assert dropped.time_precision == "turn" and dropped.participants == (ben,)
+    assert kept == spoke.turn_map and out.listed == {"zoom://m/1": (0,)}
+    assert lists.reads == 1 and out.held == []
+    [(_, dropped), (_, kept)] = await bf._stamped(_speaker_src(), out)
+    assert [p.person_keys for p in dropped.participants] == [("key-ben@acme.com",)]
+    assert [p.person_keys for p in kept.participants] == [(), ("key-ben@acme.com",)]
+    assert [r.email for r in asked] == ["ben@acme.com", "", "ben@acme.com"]
+    assert asked[1] == ParticipantRef()
+
+
+async def test_a_held_documents_map_the_opt_out_would_change_keeps_the_held_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ana is both erased and on the list, and a hold keeps her turns: the map stays as
+    built, so the hold's release still finds the turns it erases."""
+    from tests.unit import speaker_world as sw
+    from tests.unit.test_discussion_writes import OptOuts
+
+    s = _Suppression(monkeypatch)
+    OptOuts(monkeypatch)
+    spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)]))
+    s.holds = {"zoom://m/1": (6,)}
+    out = await bf._kept_out_maps(_speaker_src(), sw.NS, [spoke])
+    [(_, tm)] = out.maps
+    assert tm == spoke[1] and [t.speaker for t in tm.turns] == ["Ana Ruiz", "Ben Ode"]
+    [(uri, result, hold_ids)] = out.held
+    assert (uri, hold_ids, result.kept_for_holds) == ("zoom://m/1", (6,), 1)
+    assert out.listed == {"zoom://m/1": (0,)}
+
+
+async def test_a_listed_speaker_in_a_held_map_gets_no_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hold keeps erased Ana's turns, so the map stays as built, as a held sync write
+    keeps it. Ben, on the opt-out list and not erased, speaks in it with a verified email
+    and gets no person keys, as he gets none from a sync write that relabels him."""
+    from server.knowledge.app import attribution_optout
+    from server.knowledge.domain.attribution_optout import OptOut, entry_of
+    from tests.unit import speaker_world as sw
+
+    listed = OptOut(sw.ORG, (entry_of(sw.ORG, "Ben Ode <ben@acme.com>", actor="", at=sw.WHEN),))
+
+    async def read(org: str, ns: str) -> OptOut:
+        return listed
+
+    monkeypatch.setattr(attribution_optout, "read", read)
+    s = _Suppression(monkeypatch)
+    _identified(monkeypatch)
+    turns = [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)]
+    held = s.add(sw.meeting("zoom://m/1", turns, _attendees()))
+    s.holds = {"zoom://m/1": (6,)}
+    out = await bf._kept_out_maps(_speaker_src(), sw.NS, [held])
+    assert [uri for uri, _, _ in out.held] == ["zoom://m/1"]
+    [(_, tm)] = await bf._stamped(_speaker_src(), out)
+    assert replace(tm, participants=()) == replace(held[1], participants=())
+    assert [(p.name, p.person_keys) for p in tm.participants] == [
+        ("Ana Ruiz", ("key-ana@acme.com",)),
+        ("Ben Ode", ()),
+    ]
+
+
+async def test_an_unreadable_opt_out_list_fails_the_sources_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import attribution_optout
+    from tests.unit import speaker_world as sw
+    from tests.unit.test_discussion_writes import OptOuts
+
+    OptOuts(monkeypatch, unreadable=True)
+    maps = _stored(monkeypatch, sw.meeting("zoom://m/2", [("Ben Ode", sw.DEMO)]))
+    with pytest.raises(attribution_optout.OptOutUnreadable):
+        await bf._kept_out_maps(_speaker_src(), sw.NS, maps)
 
 
 def test_an_erasure_registered_after_the_maps_were_built_writes_nothing_this_pass(
@@ -1191,12 +1393,12 @@ def test_an_erasure_registered_after_the_maps_were_built_writes_nothing_this_pas
     world.zoom_doc("r000")
 
     async def suppressed(src: Any, namespace: str, maps: Any) -> Any:
-        return bf._Suppressed(list(maps), frozenset(), [])
+        return bf._KeptOut(list(maps), frozenset(), [])
 
     async def entry_ids(org: str, ns: str) -> frozenset[str]:
         return frozenset({"sx_000000000001"})
 
-    monkeypatch.setattr(bf, "_suppressed_maps", suppressed)
+    monkeypatch.setattr(bf, "_kept_out_maps", suppressed)
     monkeypatch.setattr(speaker_entries, "entry_ids", entry_ids)
     _run()
     assert world.inserts == [] and world.maps == {}

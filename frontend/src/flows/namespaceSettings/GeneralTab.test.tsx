@@ -1,14 +1,16 @@
 /** The archive rows of a namespace's and a collection's General tab: the date it is
  *  archived since and the namespaces to use instead, saved together in one call with only
  *  what changed, read-only on a server that does not serve them, and a field the server
- *  did not apply, or a save whose settings could not be read again, kept typed. */
+ *  did not apply, or a save whose settings could not be read again, kept typed. The person
+ *  grouping row: a choice of Allow or Deny, saved by the same Save through each subject's
+ *  op. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { NamespaceInfo } from "../../api";
 import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { ROLE_NAMESPACE, roleState } from "../../test/renderAsRoles";
-import { act, fireEvent, render, screen } from "../../test/rtl";
+import { act, fireEvent, render, screen, within } from "../../test/rtl";
 import { CollectionSettingsDialog } from "../CollectionSettingsDialog";
 import { NamespaceSettingsDialog } from "../NamespaceSettingsDialog";
 
@@ -30,7 +32,11 @@ const INFO: NamespaceInfo = {
   archived_on: "2026-01-31",
   preferred_namespaces: ["docs"],
   archived_down_rank_factor: null,
+  assistant_default_namespaces: [],
   attribution_opt_out: [],
+  facet_person_grouping: "allow",
+  label_person_writes: false,
+  decision_categories: [],
   label_settings: null,
   created_at: "",
   updated_at: "",
@@ -57,7 +63,9 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const body = JSON.parse(init.body) as Record<string, unknown>;
   const ignored = ignoring.filter((field) => field in body);
   const kept = Object.fromEntries(
-    ["archived_on", "preferred_namespaces"].filter((f) => f in body && !ignored.includes(f)).map((f) => [f, body[f]]),
+    ["archived_on", "preferred_namespaces", "facet_person_grouping"]
+      .filter((f) => f in body && !ignored.includes(f))
+      .map((f) => [f, body[f]]),
   );
   stored = { ...stored, ...kept };
   return json({ registered: true, namespace: stored.namespace, ignored_args: ignored });
@@ -147,9 +155,11 @@ describe("the General tab's archive rows", () => {
     fireEvent.change(useInstead(), { target: { value: "wiki" } });
     await userEvent.click(save());
     await settle();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Not applied by this server: Archived since. Try again after the upgrade.",
-    );
+    // The protection control's status line is mounted empty, so that a screen reader hears
+    // what it says later: the warning is the one status that says anything.
+    const said = screen.getAllByRole("status").filter((status) => status.textContent !== "");
+    expect(said).toHaveLength(1);
+    expect(said[0]).toHaveTextContent("Not applied by this server: Archived since. Try again after the upgrade.");
     expect(date()).toHaveValue("2026-05-01");
     expect(useInstead()).toHaveValue("wiki");
     ignoring = [];
@@ -260,5 +270,66 @@ describe("the General tab's archive rows", () => {
     await namespace();
     expect(date()).toBeDisabled();
     expect(useInstead()).toBeDisabled();
+  });
+});
+
+const DENY = "Deny: counts and group-by on person facets are refused";
+const grouping = () => screen.getByLabelText("Person grouping");
+
+// Click UI's Select: its options open in a popover dialog above the settings dialog.
+async function pickGrouping(option: string) {
+  await userEvent.click(grouping());
+  await userEvent.click(within(screen.getAllByRole("dialog").at(-1) as HTMLElement).getByText(option));
+}
+
+describe("the General tab's person grouping row", () => {
+  // Fails when the row is not a choice of the two options in their words, loses its help
+  // line, or saves a namespace's choice through anything but namespace.register.
+  it("offers Allow and Deny, with the filter that still works, and saves a namespace's through namespace.register", async () => {
+    await namespace();
+    expect(grouping()).toHaveTextContent("Allow");
+    expect(screen.getByText("Filtering by one person still works")).toBeInTheDocument();
+    await userEvent.click(grouping());
+    const options = within(screen.getAllByRole("dialog").at(-1) as HTMLElement);
+    expect(options.getByText("Allow")).toBeInTheDocument();
+    expect(options.getByText(DENY)).toBeInTheDocument();
+    await userEvent.click(options.getByText(DENY));
+    await userEvent.click(save());
+    await settle();
+    const [[path, body]] = posted() as [readonly [string, Record<string, unknown>]];
+    expect(path).toBe("/v1/namespace.register");
+    expect(body["facet_person_grouping"]).toBe("deny");
+    expect(body).not.toHaveProperty("archived_on");
+    expect(grouping()).toHaveTextContent(DENY);
+  });
+
+  // Fails when a collection's choice goes anywhere but collection.settings_set, or a server
+  // that kept no choice reads as saved.
+  it("saves a collection's through collection.settings_set, and keeps a choice the server did not apply", async () => {
+    await collection({ ...INFO, facet_person_grouping: "deny" });
+    expect(grouping()).toHaveTextContent(DENY);
+    await pickGrouping("Allow");
+    await userEvent.click(save());
+    await settle();
+    expect(posted()).toEqual([
+      [
+        "/v1/collection.settings_set",
+        { consumer: "loom-ui", org: "dev", namespace: "col-plans", facet_person_grouping: "allow" },
+      ],
+    ]);
+    ignoring = ["facet_person_grouping"];
+    await pickGrouping(DENY);
+    await userEvent.click(save());
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent("Not applied by this server: Person grouping.");
+    expect(grouping()).toHaveTextContent(DENY);
+  });
+
+  // Fails when a server that does not keep the choice gets a control that sends it.
+  it("is read-only on a server that does not serve it", async () => {
+    const { facet_person_grouping: _grouping, ...older } = INFO;
+    await namespace(older);
+    expect(grouping()).toBeDisabled();
+    expect(grouping().closest("div:has(> p)")?.parentElement).toHaveTextContent(NOT_SERVED);
   });
 });

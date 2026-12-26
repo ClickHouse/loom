@@ -26,6 +26,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import _http
 from server.llm import customer
 from server.settings import settings
+from tests.unit._assistant_script import unlabelled
 
 ORG = "acme"
 MIRROR = "acl-" + "0123456789abcdef01234567"
@@ -180,6 +181,7 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
     tools answer with no rows."""
     from server.assistant.app import agent, runtime, tools
     from server.llm import agent as model
+    from server.llm.billing import Usage
 
     for name, value in (
         ("assistant_enabled", True),
@@ -204,17 +206,26 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
             async with wire_client(sent) as client:
                 await client.post(LLM_URL, json={"messages": messages})
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop, turn.text = model.Usage(10, 1), "stop", "An answer."
+            turn.usage, turn.stop, turn.text = Usage(10, 1), "stop", "An answer."
             yield turn.text
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", no_rows)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(no_rows))
     monkeypatch.setattr(model, "model_for", lambda *_: _WireModel())
 
     async def answer(question: str, *, reads_mirrors: bool = False) -> None:
         asked = [{"role": "user", "content": question}]
         state = agent.State()
-        frames = agent.run(ORG, "open", "t", "viewer", asked, state, reads_mirrors=reads_mirrors)
+        frames = agent.run(
+            ORG,
+            "open",
+            "t",
+            "viewer",
+            asked,
+            state,
+            reads_mirrors=reads_mirrors,
+            reader_digest="reader",
+        )
         with customer.for_org(ORG, namespace="open"):
             async for _ in frames:
                 pass

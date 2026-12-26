@@ -63,9 +63,9 @@ Check which evidence the agent applied to the current order.
 
 1. **Check what the model received.** Record the memory keys returned by search and
    compare them with the evidence your application passes to the model.
-2. **Check what the agent relied on.** Inspect the answer or action for the rule the
-   agent applied to the order. [Run history](../features/runs.md#recalled-is-not-relied-on)
-   separates recalled keys from `memories_used`, which records what the agent reports using.
+2. **Check what the agent used.** Inspect the answer or action for the rule the
+   agent applied to the order. [Run history](../features/runs.md#served-is-not-used)
+   separates the keys a run was served from `memories_used`, which records what the agent reports using.
 3. **Check the outcome.** Grade the decision against the approved policy. To measure
    the effect of memory, [compare runs with and without saved lessons](../getting-started/evaluate.md#compare-coding-agents-with-and-without-memory)
    using the same model, tools, policy revision, and acceptance criteria.
@@ -115,7 +115,8 @@ flowchart LR
 1. **Write.** `memory.set` runs its checks ([below](#how-a-write-is-judged)), embeds the
    value inline, and inserts the memory row, its embedding row, verbatim chunks for long
    values and a hash-only audit row. If the inline embed fails, the call fails and nothing
-   is written.
+   is written. A new key's write that answers `pending` stores its row first and is
+   embedded and judged after the answer.
    `memory.set_from_messages` has the LLM pick the durable facts in a transcript and
    writes through the same bulk path.
 2. **Derive.** Workers add what is too slow for the write path: entity tags
@@ -125,7 +126,7 @@ flowchart LR
 3. **Read.** `memory.search` runs several legs (vector, lexical, entity graph, verbatim
    chunks, session digests), fuses them, ranks, and returns hits or abstains.
    `memory.ask` writes a grounded answer; `context.pack` builds a budgeted prompt block.
-4. **Feed back.** A run that names the memories it relied on (`run.complete`
+4. **Feed back.** A run that names the memories it used (`run.complete`
    `memories_used`, or `memory.outcome`) credits them; a bad outcome records harm. This
    becomes a bounded, decaying ranking term. It never deletes a row or ranks it below
    its relevance.
@@ -351,6 +352,9 @@ A refuted or set-aside row's `use_guidance` is `inspect_only`, with reason
 `evidence_refuted` or `not_pursued`. A search serves it below current rows of equal
 relevance, moved as a memory whose code changed is
 (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
+`memory.search` and `loom_search` move an undecided row, and one that applies elsewhere than
+where the caller works, the same way
+([what is settled here ranks first](retrieval-and-ranking.md#what-is-settled-here-ranks-first)).
 Session start, with a query or without, both sections of `memory.stack` (pinned rows
 included), profiles, the lessons a code read shows, the rows a review brief lists and the
 decisions a drafted document (`code.draft_doc`) lists or counts as undecided leave it out;
@@ -450,7 +454,8 @@ Five operations cover the memory lifecycle:
 A searchable `memory.set` runs these checks in order:
 
 1. **Lock and pin guards** on the row under the key. `memory.lock` (`read_only` or
-   `no_delete`) answers 423 `LOCKED`. A changed value under a pinned key is 409
+   `no_delete`) answers 423 `LOCKED`. A changed value under a key that a pinned row holds,
+   the writer's own or another agent's or session's of the same user and scope, is 409
    `PINNED_CONFLICT`. A byte-identical restatement passes every guard.
 2. **Blacklist.** A value matching a registered pattern is 422 `BLACKLISTED`; in a bulk
    write the entry is skipped. Replicas cache patterns and learn of a change from a
@@ -463,7 +468,8 @@ A searchable `memory.set` runs these checks in order:
 4. **Restatement.** A value byte-identical to the live row writes a new version that
    carries the live row's `reinforcement_count + 1`. The bulk path (`memory.bulk_set`,
    used by `set_from_messages`) treats any live row with the same hash in
-   `(org, namespace, agent, user_id)` as the fact (`LOOM_MEMORY_BULK_DEDUP_SCOPE=identity`).
+   `(org, namespace, agent, user_id)` as the fact (`LOOM_MEMORY_BULK_DEDUP_SCOPE=identity`),
+   unless it is tagged with other repositories than the entry's.
 5. **Peer search and verdict.** Active rows of the same `memory_type` whose embedding is
    close to the new value are **peers**, compared closest first; a write that names its
    `user_id` takes them from that user's rows only
@@ -475,16 +481,25 @@ A searchable `memory.set` runs these checks in order:
      value is written);
    - under `newest_wins`, a peer that states the same subject and predicate with a
      different object → `refines`: the peer is retired, unless its `valid_at` is later
-     than the new row's, which answers `conflict`;
+     than the new row's or
+     [each key names its own value](../features/memory/conflicts-and-refusal.md#members-of-a-set-under-newest_wins),
+     which answers `conflict`;
    - cosine at or above the duplicate threshold with the same content words, no
      differing value (a number, time, amount or unit; "27:10" / "26:30") and the same
      negations ("supports resumable uploads" / "does not support resumable uploads"
-     differ; "doesn't" and "does not" count as the same negation) → `duplicate`;
+     differ; "doesn't" and "does not" count as the same negation), and not one span
+     replaced by another ("dark_mode is enabled" / "dark_mode is disabled") → `duplicate`;
    - cosine at or above the conflict threshold but different → `conflict`, both rows
      `conflicted`;
    - no close peer → `clear`.
 6. **Insert** into `loom.memory` and `loom.memory_embeddings`, supersession, entity
    projection and one hash-only row in `loom.audit_log`.
+
+Under ClickHouse alone, a new key's write that does not wait answers `pending` once its
+row is stored, and is judged after the answer: a text close to a pinned peer is then
+stored and flagged `conflicted`, not refused. A write that sends
+`wait_for_verdict: true`, or comes over MCP, runs step 5 before step 6
+([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A non-searchable type or a `high`-sensitivity row skips the peer search: it has no
 embedding to compare. `dry_run=true` runs every check and writes nothing, which answers
@@ -516,10 +531,11 @@ carries `conflict_verdict`, up to five `peers`, and a `next` hint.
 details, the policies, the Review queue and `conflicts.resolve` are in
 [conflicts and refusal](../features/memory/conflicts-and-refusal.md).
 
-**Pins protect what the user said.** A pinned row is never replaced by a write that does
-not itself pin, by key or by a close value under another key. To change it, use
-`memory.update` (keeps the pin) or `memory.set` with `pinned=true` (re-pins). `memory.for_file` lists
-pinned rows first; no other read orders by the pin.
+**Pins protect what the user said.** A write that does not itself pin never replaces a
+pinned row nor puts another text beside it, whatever agent writes it: by key, or by a close
+value under another key. An agent that is refused keeps following the pinned memory and
+tells its user what it would change. `memory.for_file` lists pinned rows first; no other
+read orders by the pin.
 
 **Consolidation keeps lineage.** `memory.consolidate` (and the consolidation worker, when
 a namespace opts in) merges fragments about one subject into canonical rows with
@@ -548,7 +564,7 @@ stateDiagram-v2
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
     active --> tombstoned: memory.delete, blacklist sweep, expiry
-    tombstoned --> active: memory.restore (automatic delete, no refusal), back at the status before the delete
+    tombstoned --> active: memory.restore (automatic delete or withdrawn version, no refusal), back at the status before the delete
 ```
 
 Every arrow is a new version; the old one stays in `loom.memory_versions`.
@@ -583,19 +599,25 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   that name), or as an absolute path that ends in it. A longer relative path is another
   directory's file.
 
-`memory.for_file` renders one line per memory. A decision or a constraint prints whole,
-up to the ceiling below, and does not count against the request's `token_budget` (300
-tokens by default); the other rows are held to it, cut to one line of 220 characters. A
-row that does not fit is left out whole while the rows after it still get their turn,
-and a closing `- … <n> more` line, which counts against the budget too, says how many
-were left out and how to list them. The header and the removal footer are always
-printed, and the `… more` line whenever a row is left out, so a budget smaller than those
-can be exceeded. The answer also names the rows the block prints, each with its line
-(`printed`): a reader that keeps what a session was already given, as the coding plugins
-do, takes a line the session holds out and adds no block that holds nothing new. A team
-row, a decision and a constraint are marked `binding`, and the reader leaves those in
-under every file; a refuted or set-aside one is held to the budget as the other rows are,
-and is not `binding`. The MCP result leaves `printed` out, since `rendered` holds the lines.
+`memory.for_file` renders one line per memory, and under it a `Check …` line for each
+word of a meeting decision that no person checked and a line for each other definition
+of a disputed definition
+([what a listing prints](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
+A decision or a constraint prints whole, up to the ceiling below, and does not count
+against the request's `token_budget` (300 tokens by default); the other rows are held to
+it, cut to one line of 220 characters. A row that does not fit is left out whole while
+the rows after it still get their turn, and a closing `- … <n> more` line, which counts
+against the budget too, says how many were left out and how to list them. The header and
+the removal footer are always printed, the `… more` line whenever a row is left out, and
+the `DISPUTED with` lead and the closing note of a disputed definition whenever its row
+is printed, so a budget smaller than those can be exceeded; the other definitions' lines
+are printed only in the room the rows left. The answer also names the rows the block
+prints, each with its line and the lines under it (`printed`): a reader that keeps what
+a session was already given, as the coding plugins do, takes a line the session holds
+out, with the lines under it, and adds no block that holds nothing new. A team row, a
+decision and a constraint are marked `binding`, and the reader leaves those in under
+every file; a refuted or set-aside one is held to the budget as the other rows are, and
+is not `binding`. The MCP result leaves `printed` out, since `rendered` holds the lines.
 
 With `include_taken_up: true` the lookup also reads the memory namespaces the caller
 [took up](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces),
@@ -635,6 +657,12 @@ When the read of what the caller took up fails or passes its bound, `degraded` n
 the other rows are served either way. The coding plugins send the flag with every
 lookup; from a shell it is
 `loom call memory.for_file path=src/payments/charge.py include_taken_up:=true`.
+
+With or without the flag, up to two of the caller's own
+[private notes](../features/namespaces-and-sharing.md#private-notes) about the namespace that name the
+file follow the other rows, on lines of the same form that say `(private)`. When their read
+fails or passes its bound, `degraded` names `private_notes_unread` and the other rows are
+served.
 
 A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
 in the present tense, and what was changed after it, in its "Fixed in" clause. When the
@@ -758,6 +786,24 @@ follows them as soon as its ingest pass ends:
 | `unresolved` | Its name is gone and a new definition in its place may be it, but none certainly is. Served, with a review signal. |
 | `missing`    | The code is gone: nothing new took its place. The link keeps its place, so a revert finds it again.                |
 
+`changed_since` is the commit on the indexed branch that changed or removed the code; for
+merged work, the merge. When a pass covers several commits, the worker reads the versions
+of the file between them, under each name the file had. Code changed more than once names
+the first change after the last version that held the text the link was last read with, so
+a change reverted and made again names the second one. The worker reads at most 32 versions
+for a link and 256 in a pass, where a version of a file that several links share counts
+once, but for links to the file itself. Past either bound, or when a version does not
+parse, `changed_since` is the newest commit that changed the file. A removal found in the
+versions before the one that does not parse still names its own commit. When git cannot
+read the history it is the indexed head.
+
+What a name became is looked for among definitions of its own kind: a constant or a class
+added to the file leaves no doubt about a function, while a function and a method, or a
+class and an interface, may become each other. A link whose only doubt is what else the
+file now holds is settled by the commit that removed its code. When that commit added
+nothing there that could be its new form, the link reads `missing`, whatever later commits
+added.
+
 A link to a file follows the lines of that file that hold a name the memory cites: the
 last part of each name above, of four or more characters, as a whole word. A name on
 more than eight lines of the file (`None`, `self`) is a word of that file and is not
@@ -849,27 +895,41 @@ that has the mirror takes both up. The pass outcome names what it left alone und
 of a pass.
 
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
-files its own pass followed, not those a `code.refresh` call followed first. A `missing`
-link comes back only when its own name does. A definition moved to another file under its
-own name with an edit is followed there when its text is close to the one the link last
-read. A new definition left where it was stops that search only when it may be the old
-one under a new name: an export list or an unrelated function added beside it does not. A
-name gone from its file is looked for in the files changed since its last check as the
-mirror holds them, beside the index, so a definition moved by a commit the index has not
-taken in whole (past `code_ingest_max_files_per_commit`) is followed when the link is
-rechecked. When `memory_code_links_mirror_naming_files` or more of those files name it,
-or more than `memory_code_links_mirror_changed_files` changed under the entry's prefixes,
-or the diff cannot be read, or the paths are more than git takes in one command or
-searches in its time, the mirror adds nothing and the index decides. When git cannot run
-the search, or a definition it finds cannot be fingerprinted, a live link the index's
-namesakes do not settle is `unresolved`. Files the ingest would not index (outside the
-entry's `path_prefixes`, refused by its denylist, over the byte cap, binary) add no
-definition; a generated file, which the ingest declares without searching its text, does.
-A file the parser fails on keeps its links as they were until it parses. When the
-fingerprint rules change, every link is re-hashed from the commits its hashes were taken
-at. When its old text is gone from git, a link that matched it takes the text the next
-check finds and a changed one stays `changed`; one whose old text no longer parses keeps
-its last state, and the worker reports it.
+files its own pass followed, not those a `code.refresh` call followed first. It counts in
+`since_walks` the changes whose versions it read to find `changed_since` or the commit
+that changed a called function, and in `since_capped` those it gave their file's newest
+commit because they had more versions than it may read. `deps_marked` counts the
+functions, methods and constants recorded as changed on a memory whose linked code calls
+or reads them ([called code that
+changed](../architecture/memory-architecture.md#called-code-that-changed)), and
+`deps_cleared` those taken off again, as by a revert. `deps_hubs` counts the ones that
+changed since the head of the pass before and were left out because
+`code_symbol_uses_hub_fan_in` or more definitions outside tests use them, `deps_cut` the
+symbols with more call sites than the pass reads (200), once a pass in each direction
+(their callers and their callees), and `deps_unparsed` the file versions that did not
+parse.
+
+A `missing` link comes back only when its own name does. A definition moved to another
+file under its own name with an edit is followed there when its text is close to the one
+the link last read. A new definition left where it was stops that search only when it
+may be the old one under a new name: an export list or an unrelated function added
+beside it does not. A name gone from its file is looked for in the files changed since
+its last check as the mirror holds them, beside the index, so a definition moved by a
+commit the index has not taken in whole (past `code_ingest_max_files_per_commit`) is
+followed when the link is rechecked. When `memory_code_links_mirror_naming_files` or
+more of those files name it, or more than `memory_code_links_mirror_changed_files`
+changed under the entry's prefixes, or the diff cannot be read, or the paths are more
+than git takes in one command or searches in its time, the mirror adds nothing and the
+index decides. When git cannot run the search, or a definition it finds cannot be
+fingerprinted, a live link the index's namesakes do not settle is `unresolved`. Files
+the ingest would not index (outside the entry's `path_prefixes`, refused by its
+denylist, over the byte cap, binary) add no definition; a generated file, which the
+ingest declares without searching its text, does. A file the parser fails on keeps its
+links as they were until it parses. When the fingerprint rules change, every link is
+re-hashed from the commits its hashes were taken at. When its old text is gone from git,
+a link that matched it takes the text the next check finds and a changed one stays
+`changed`; one whose old text no longer parses keeps its last state, and the worker
+reports it.
 
 After a rename a memory's text still says the old name until it is revised, by the link
 pass where the swap is certain ([below](#a-memorys-text-after-a-rename)), whether or not
@@ -956,26 +1016,28 @@ The links are read where the code is:
   serves at most three; when it, or one matched member's read, fails or runs past that
   bound, the definition carries `lessons_unread: true`, so a caller can tell it apart from
   a symbol with none. The lessons it still carries may then be incomplete.
-- `code.search`, `code.callers`, `code.callees`, `code.impact`, `code.outline` and a task's
-  `code.context_pack` attach `lessons` for the answer's top files
-  (`code_result_lessons_paths`): from the same namespaces, less any other repository's code
-  namespace, the memories linked to code in each file or naming it by its path or a tail of it
-  (a bare filename, `search/handler.py`; an absolute path is trusted to name a file below the
-  root that it ends in), each with its `code_state`, within `code_result_lessons_tokens`. Each
-  row carries `path`, `memory_key`, `namespace`, `excerpt`, `code_state`, `rev` (the first 12
-  characters of the commit its link was anchored at) for a linked row, `first_written` (the
-  day it was first written) for a row with a code state, `changed_since` (the
-  commit that put its code in a changed, unresolved or missing state) when one is known, and
-  `supersedes_key` when it replaces an older row, and `code_moved` (its links to code in the
-  file that is now at another path or symbol than it was written against) when there are
-  any; a row another row read for the answer supersedes is not served. These rows' links
-  are checked against the trunk only: on an answer from another branch, a row that check
-  found `fresh` or `moved` reads `code_state: "unknown"` with no `rev` or `code_moved`, and
-  a `changed`, `unresolved` or `missing` row reads as on trunk. `lessons_left_out`
-  counts the rows the cap, a cut or that rule left out. A decision or constraint is served
-  whole or left out. The read runs after the answer, never enters the search memo, and is
-  skipped for `include_lessons: false`, with `code_result_lessons` off, or for a token
-  narrowed to its own user or session.
+- `code.search`, `code.grep`, `code.read`, `code.callers`, `code.callees`, `code.impact`,
+  `code.enclosing`, `code.outline` and a task's `code.context_pack` attach `lessons` for the
+  answer's top files (`code_result_lessons_paths`): from the same namespaces, less any other
+  repository's code namespace, the memories linked to code in each file or naming it by its
+  path or a tail of it (a bare filename, `search/handler.py`; an absolute path is trusted to
+  name a file below the root that it ends in), each with its `code_state`, within
+  `code_result_lessons_tokens` and a `code.search` call's `token_budget`. Each row carries
+  `path`, `memory_key`, `namespace`, `excerpt`, `code_state`, `rev` (the first 12 characters
+  of the commit its link was anchored at) for a linked row, `first_written` (the day it was
+  first written) for a row with a code state, `changed_since` (the commit that put its code
+  in a changed, unresolved or missing state) when one is known, and `supersedes_key` when it
+  replaces an older row, and `code_moved` (its links to code in the file that is now at
+  another path or symbol than it was written against) when there are any; a row another row
+  read for the answer supersedes is not served. These rows' links are checked against the
+  trunk only: on an answer from another branch, a row that check found `fresh` or `moved`
+  reads `code_state: "unknown"` with no `rev` or `code_moved`, and a `changed`, `unresolved`
+  or `missing` row reads as on trunk. `lessons_left_out` counts the rows those caps, a cut,
+  the reply's room or that rule left out: the lessons beside an answer's rows take only the
+  room the rest of the reply leaves, while a task briefing's are the items its cut pages. A
+  decision or constraint is served whole or left out. The read runs after the answer, never
+  enters the search memo, and is skipped for `include_lessons: false`, with
+  `code_result_lessons` off, or for a token narrowed to its own user or session.
 - `code.grep` in matches mode focuses inline lessons on the definitions its
   matches name in trunk files. When selecting files to read, grep prefers
   files with a current lesson linked to a matched definition at the returned
@@ -995,6 +1057,10 @@ The links are read where the code is:
   where the deployment's default scope is `all_mine` and the call carries a `repo:`
   tag, also the rows the caller wrote in their other namespaces
   ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
+  It reads the links of the repository an `extra_namespaces` entry names, else of the
+  one the first `repo:` tag names, else of the addressed namespace when that is a code
+  namespace. A call that names no repository, or one that is not indexed, shows no link
+  state.
   A line whose code changed, was not found again or went says so and
   names the first indexed commit at which it read so, and a line whose code is now at
   another path or symbol says where (each hit lists those links as `code_moved`);
@@ -1006,8 +1072,8 @@ The links are read where the code is:
   written against, or of one that names no code. A row of a review brief's `rationale`
   carries the `memory.for_file` line, so its `line` shows no state for a `fresh` link
   either; its `code_state` field holds the state of every row.
-- `memory.get` returns the links as `code` (each with its lines, any `suggestion`, and
-  `was_path` and `was_symbol` when the code moved); `memory.search` hits
+- `memory.get` and `memory.bulk_get` return the links as `code` (each with its lines, any
+  `suggestion`, and `was_path` and `was_symbol` when the code moved); `memory.search` hits
   read from a memory's own row carry its worst link as `code_state` and, when that is
   `changed`, `unresolved` or `missing`, the commit that put it there, when one is known,
   as `code_changed_since`, and the links now at another path or symbol as `code_moved`
@@ -1018,6 +1084,21 @@ The links are read where the code is:
   and leaves `memory_ask_code_staleness` on, `memory.ask` gives its synthesis a note of
   the memories whose code moved, changed or went, with the same clause for a link now at
   another path or symbol.
+- `memory.get` and the lessons of a code answer also name what the linked code calls or
+  reads that changed since the memory was written: up to five functions, methods and
+  constants in `dependencies_changed` (`path`, `symbol`, and in `changed_since` the
+  indexed commit that changed it), the number of the others in `dependencies_changed_more`,
+  and the whole as a sentence in `dependencies_note`: "Code it relies on changed:
+  `apply_pricing_rules` in `billing/rules.py`, commit 9b5c03f. Read it before you rely on
+  this note." It is apart from `code_state`, which keeps its value, and no memory is ranked
+  down or left out for it: where a token cap bounds the lessons, the three fields take the
+  room that the lessons leave. While linked code is `changed`, `unresolved` or `missing`,
+  that mark comes first and the three fields are left out. `memory.get` goes by all of the
+  memory's links, and a lesson by those its own `code_state` is about. The changes are
+  those of the trunk, so a lesson on another branch's answer carries none. The index does
+  not hold every call and read
+  ([what counts](../architecture/memory-architecture.md#called-code-that-changed)), so a
+  read without the fields does not say that nothing changed.
 - Each of those reads says of a memory that names code which state it is in, the commit
   its link was anchored at (`code_rev` on a search hit, `rev` on a line or a lesson) and
   a day, under a label that says which day it is (a `memory.for_file` line and a
@@ -1049,6 +1130,33 @@ The links are read where the code is:
   `memory.for_file` block and a `context.pack` memory block whose lines show no state
   print no sentence. A review brief's `note` explains the `code_state` field of its
   rows, so a section whose rows are all `fresh` keeps it.
+- `memory.get`, `memory.bulk_get`, `memory.get_by_id` and each entry of `memory.list` carry
+  the worst state of the memory's links as `code_state` and, when that is `changed`,
+  `unresolved` or `missing`, the commit that put it there, when one is known, as
+  `changed_since`, with no `rev` and no day. A memory with no link the caller may see
+  carries neither field, and nothing says that a link was left out. One statement reads the
+  links of a whole page, and none runs when no row names an indexed repository. All but
+  `memory.get` read them only when a ClickHouse pool slot is free and wait at most 250 ms:
+  with no free slot, past that wait, or when the read fails, the rows are served without a
+  state and `degraded` names `code_links_dropped`. A read at another time, a `count_only`
+  list, an `unchanged` answer and `procedure.list` read no link.
+- The first page of a `memory.list` also carries the caller's own
+  [private notes](../features/namespaces-and-sharing.md#private-notes) about the namespace, in
+  `private_entries` apart from `entries`. An `unchanged` answer carries them too: it says
+  only that the namespace's own memories did not change, and a saved note does not move
+  `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
+  `private_total` and `private_namespace` on every answer. When the notes could not be read
+  in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
+- A `memory.list` with `deleted_only` marks with `restore_refused` the deleted entries
+  whose whole text a deletion or an erasure refused, for a caller who holds the role
+  `memory.restore` needs on the namespace;
+  [Automatic clean-up](../features/memory/retention-and-erasure.md#automatic-clean-up) says
+  which entries are looked up and which reads get no mark. The role read and the lookup
+  start only when the pool of the store that holds them has a free slot, and are cut at
+  most 200 ms after they start; under the Postgres memory authority the list then waits for
+  the cut read's connection, one second at most. When the caller's role or the policy
+  cannot be read, or not in that time, no entry carries a mark and `degraded` names
+  `restore_refusals_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a
@@ -1059,13 +1167,18 @@ The links are read where the code is:
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.
+- `memory.verify` says that a memory is still true and clears its `changed`, `unresolved`
+  and `missing` marks: every read, the ranking and `namespace.validate` then take those
+  links as `fresh`, until the code changes again. The changed code in
+  `dependencies_changed` goes with them
+  ([still true](../features/memory/history-and-provenance.md#still-true)).
 - A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once
   the item merges or closes after the text was written, until its writer rewrites it or
   keeps it with `memory.verify`, and so is one that calls work on a branch unfinished once a
   PR from that branch merges. `memory.get` serves each PR, issue and branch the text names
   as `events`, with its state; `namespace.validate` lists the out-of-date memories as
   `event_stale` and `memory.health` counts them, in the repositories the caller may read
-  ([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+  ([out-of-date memories](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 
 A memory with no link carries no link state: a read marks it `unlinked` when its text
 names a file by its path, and serves it without a label otherwise. `namespace.validate`
@@ -1085,7 +1198,7 @@ never linked, is not counted. How far each repository's links trail its
 index is a gauge, and a health warning when it lasts
 ([monitoring](../operations/monitoring.md#what-to-alert-on)).
 
-### Memories made stale by a PR or issue
+### Memories a PR or issue made out of date
 
 A memory that calls a PR or issue unfinished ("until #4127 lands", "PR #4130 is not merged
 yet") is out of date once the item merges or closes after the text was written. The wording
@@ -1112,7 +1225,7 @@ Only repositories Loom indexes with PR history, and that the caller may read, la
 memory. A read that cannot reach the items in time serves its lines unlabelled and
 names `use_guidance: event_state_unknown` in `degraded`; one that cannot read the branches
 serves only the branch lines unlabelled and names `event_refs: branch_state_unknown`
-([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+([out-of-date memories](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 
 ### A memory's text after a rename
 
@@ -1300,19 +1413,19 @@ label instead.
 The note compares what the upstream key held when the resting row last stood behind it
 with what it holds now:
 
-| What happened at the upstream key                                                                              | Note                                                    |
-| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| New content on a row (a write, an update, an amend, `decision.record` again, `decision.outcome` on a decision) | `revised`                                               |
-| A row live now that was not live then: another writer's new row, or a write after the key's rows went          | `revised`, unless it restates a claim the key held then |
-| The first write of a key that had no memory history when the edge was written                                  | none; later changes count                               |
-| Superseded, by a row at this key or another, or by the peer a `conflicts.resolve` `revise` keeps               | `superseded`, naming the row that replaced it           |
-| Rejected, marked a duplicate or deleted                                                                        | `retired`, naming the row that replaced it when one did |
-| `expires_at` or `valid_to` passed (an expiry that demotes the row serves the same text and raises none)        | `expired`                                               |
-| Restored to the claim it held then                                                                             | clears the note                                         |
-| A hypothesis refuted, or a requirement, hypothesis, experiment or decision set aside                           | `refuted` or `set_aside`, with its `cause`              |
-| Returned to open or supported, or restored after a set-aside                                                   | clears a `refuted` or `set_aside` note                  |
-| The same, for a resting row set aside for it (reason `premise`, the upstream's key as its note)                | `reinstated`                                            |
-| Whitespace, tags that keep a row's state, pins, locks, verification, redaction, a move without a new value     | none                                                    |
+| What happened at the upstream key                                                                                   | Note                                                    |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| New content on a row (a write, an update, an amend, `decision.record` again, `decision.outcome` on a decision)      | `revised`                                               |
+| A row live now that was not live then: another writer's new row, or a write after the key's rows went               | `revised`, unless it restates a claim the key held then |
+| The first write of a key that had no memory history when the edge was written                                       | none; later changes count                               |
+| Superseded, by a row at this key or another, or by the peer a `conflicts.resolve` `revise` keeps                    | `superseded`, naming the row that replaced it           |
+| Rejected, marked a duplicate or deleted                                                                             | `retired`, naming the row that replaced it when one did |
+| `expires_at` or `valid_to` passed (an expiry that lowers the row's confidence serves the same text and raises none) | `expired`                                               |
+| Restored to the claim it held then                                                                                  | clears the note                                         |
+| A hypothesis refuted, or a requirement, hypothesis, experiment or decision set aside                                | `refuted` or `set_aside`, with its `cause`              |
+| Returned to open or supported, or restored after a set-aside                                                        | clears a `refuted` or `set_aside` note                  |
+| The same, for a resting row set aside for it (reason `premise`, the upstream's key as its note)                     | `reinstated`                                            |
+| Whitespace, tags that keep a row's state, pins, locks, verification, redaction, a move without a new value          | none                                                    |
 
 A `refuted` or `set_aside` note follows the upstream row's state, not its text. Its `cause`
 says why: `experiment` with the `experiment_key` of the experiment that refuted a
@@ -1405,25 +1518,40 @@ same second as either counts as one the resting memory saw.
 | `valid_to`        | world  | When the fact stopped being true. A read drops a row past its `valid_to`.               |
 | `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                          |
 | `created_at`      | record | When Loom wrote the row.                                                                |
+| `version`         | record | The stamp of the write, in nanoseconds, which a read at a record time compares.         |
 | `invalid_at`      | record | When Loom retired the row (supersession).                                               |
 | `tombstoned_at`   | record | When the writer deleted it.                                                             |
 | `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
 
-A read or a search with a time field answers from the version history. `as_of` asks
-what held at T in the world: the versions whose content applied then, by `valid_at`,
-else the event date the row carries, else its first write, each of those two only when
-it is before the row's `valid_to`. With neither, the row held from an unknown time until
-that end, and reads as one stated to hold from the earliest time. `known_as_of` asks
-what Loom had recorded by T: each key's newest version at T
-([past-time reads](../features/memory/past-time-reads.md)).
+A read with no time field returns the current state. A read with a time field answers
+from the version history, about one clock or both:
+
+| Request carries | Question                                                                |
+| --------------- | ----------------------------------------------------------------------- |
+| `known_as_of`   | What would a read with no time field have returned at that record time? |
+| `as_of`         | What does Loom hold now about that world time?                          |
+| both            | What did Loom hold at that record time about that world time?           |
+
+`as_of_basis="knowledge_time"` on `memory.search` and `memory.ask` makes `as_of` a
+record time, the same as `known_as_of`. The world time of a version is its `valid_at`,
+else its `temporal_anchor`, else the key's first write, each of those two only when it
+is before the version's `valid_to`; with neither, the version held from an unknown time
+until that end. Each item says which it rests on (`valid_basis`: `stated`, `anchor` or
+`first_write`), and `stated_dates_only` leaves out the two stand-ins. Every past-time
+answer carries a coverage statement that says what could be reconstructed. Content
+removed on request or by a retention window is not returned, and access is checked as
+of now ([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
 `valid_at` is not later than the new row's (a new row with a `valid_to` and no start is
 dated a second before it), so a backfill of old facts does not retire current ones.
-This is valid time plus a retirement stamp, not a bi-temporal model: supersession, not
-exclusion by date, decides which of two rows is current. A full
-interval model would need every writer to state when each fact ended, which agents
-rarely know.
+Supersession decides which of two rows is current; the dates decide which row answers
+for a past world time. An earlier revision answers for a date before a later revision's
+start. A revision with the same start replaces the earlier one for every date. A
+revision that ended never lets an older one resume after it: a date past its end
+answers `ended`. Loom keeps one stated start and at most one end for a memory, not a
+history of intervals, because writers rarely know when a fact ended. A correction of a
+bounded past span is the explicit `memory.amend`.
 
 ## Versions and history
 
@@ -1437,6 +1565,12 @@ view on every insert. `memory.history` reads every version of a key;
 `memory.redact` scrubs a historical value and keeps its audit entry. `content_sha256` on
 each version is what `if_match_sha256` compares and what an attestation binds to.
 
+A past-time read takes its content from this mirror, never from the current table:
+`memory.get` with `known_as_of` or an exact `version`, `memory.list`, `memory.search`
+and `memory.ask` at an instant, and `memory.changes` for what was added, revised,
+retired, deleted or restored between two record times. `memory.history` takes a period
+(`since`, `until`).
+
 ## Provenance
 
 The server stamps two columns on every write and never takes them from the body:
@@ -1444,14 +1578,14 @@ The server stamps two columns on every write and never takes them from the body:
 - `actor`: `human:<subject>` or `process:<subject>` (a service account), from the token.
 - `source_class`: how Loom came to hold the content, from the operation and the token.
 
-| `source_class` | Means                                                                         |
-| -------------- | ----------------------------------------------------------------------------- |
-| `asserted`     | A caller stated it directly (`memory.set`).                                   |
-| `extracted`    | The extraction pipeline inferred it from a transcript.                        |
-| `observed`     | Loom recorded it from activity it saw.                                        |
-| `derived`      | Computed from other memories (consolidation output, session digests).         |
-| `imported`     | Loaded from another system by an importer.                                    |
-| `external`     | Declared by the writer as outside content: a tool result, a page, a document. |
+| `source_class` | Means                                                                                                                            |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `asserted`     | A caller stated it directly (`memory.set`).                                                                                      |
+| `extracted`    | The extraction pipeline inferred it from a transcript.                                                                           |
+| `observed`     | Loom recorded it from activity it saw.                                                                                           |
+| `derived`      | Computed from other memories: a merge of memories written in Loom, session digests. A merge of a copied memory takes `imported`. |
+| `imported`     | Loaded from another system by an importer.                                                                                       |
+| `external`     | Declared by the writer as outside content: a tool result, a page, a document.                                                    |
 
 A request may only declare a downgrade (`derived`, `external` or `imported`); anything
 else is a 422. `memory.set_from_messages` takes one for every fact it extracts: the
@@ -1499,8 +1633,14 @@ ahead of the durable sections, so an agent sees its own state first.
 Loom deletes only what its writer asked for. No memory table has a default TTL and no
 sweep retires rows by age. A row leaves the served set when its writer deletes or
 supersedes it, when its writer gave it an expiry (`ttl_seconds`, `valid_to`), or when the
-namespace owner or operator configured a retention window. `memory.restore` reverses an automatic
-tombstone within 14 days when no permanent refusal exists.
+namespace owner or operator configured a retention window. One exception: a row declared
+derived from a mined decision and written since it was mined is purged with that decision
+when a provider's terms remove the decision's source
+([terms causes](../architecture/decision-lineage.md#terms-causes)).
+`memory.restore` reverses an automatic tombstone, or the tombstone of a version withdrawn
+by `memory.delete_version` with `withdraw_version`, within 14 days when no permanent
+refusal exists. A retention window covers a key's version history with the key, and a
+past-time read returns nothing that was removed on request or by a window.
 [Retention and erasure](../features/memory/retention-and-erasure.md) covers the settings
 and the erasure saga.
 
@@ -1515,8 +1655,12 @@ In March a user says "I live in Delhi"; in June, "I moved to Berlin."
   Delhi row close but different and marks both `conflicted`, linked by `conflict_with`.
   The namespace policy decides what follows (see
   [how a write is judged](#how-a-write-is-judged)).
-- **"Where did they live in April?"** An `as_of` read answers it, by when the fact was
-  true or by what Loom knew at that date ([time](#time)).
+- **"Where did they live in April?"** `memory.get` with `as_of` set to an April date
+  answers by when the fact was true, with `known_as_of` by what Loom had recorded then,
+  and with both by what Loom then held about April ([time](#time)).
+- **"We had the dates wrong."** `memory.amend` corrects what the memory says about a
+  bounded past span. The current value's text stays, and its stated start moves to the
+  span's end when the span overlaps it.
 - **"Who said so?"** `actor` and `source_class` record the writer and how the fact
   arrived; `memory.evidence` returns the turns an extracted fact came from.
 - **A bad import.** `namespace.rollback` returns every head in the namespace to its
@@ -1550,6 +1694,7 @@ async def main() -> None:
         tags=["kind:constraint", "service:billing"],
         entities=["billing"],
         valid_at=datetime.now(timezone.utc),
+        wait_for_verdict=True,  # the dry run below is judged against it
     )
     print(out["conflict_verdict"], out["content_sha256"])
 

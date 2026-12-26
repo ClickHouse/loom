@@ -4,8 +4,7 @@ that cite a section of one of its documents.
 A decision mined from a document (`loom decisions extract`, or any `decision.record`
 that names the section) carries `source_resource_id = knowledge:<namespace>/<uri>#<section>`.
 The statement filters on (org, namespace), the prefix of loom.memory's sort key, reads
-FINAL, and takes the caller's read `scope` and the whole label condition after it
-(`label_scope`).
+FINAL, and takes the request's label scope and the caller's read `scope`.
 """
 
 from __future__ import annotations

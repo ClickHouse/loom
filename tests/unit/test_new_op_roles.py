@@ -79,10 +79,13 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "delegation.grant",
             "delegation.list",
             "delegation.revoke",
+            "deployment.status",
             "entity.suggestions",
             "governance.declassify",
             "governance.labelled_list",
+            "grants.resolve",
             "identity.members_in",
+            "instance.absorb",
             "knowledge.access.explain",
             "knowledge.catalog",
             "knowledge.composite.approve",
@@ -99,6 +102,8 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.source.worker.put_batch",
             "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
+            "knowledge.suites.decision_label",
+            "knowledge.suites.decision_sample",
             "knowledge.vector_search_report",
             "live.catalogue.confirm",
             "live.query",
@@ -109,9 +114,13 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "live.source.remove",
             "live.source.rotate",
             "live.source.set_spec",
+            "org.identity_source",
+            "org.set_identity_source",
             "person.alias_add",
             "person.alias_confirm",
             "person.alias_remove",
+            "session.list",
+            "session.receipt",
             "tracker.source.set_audience",
         ),
         "new",
@@ -130,6 +139,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "cost.budget_status",
             "cost.summary",
             "entity.decide",
+            "entity.history",
             "erasure.export",
             "erasure.list",
             "erasure.request",
@@ -140,6 +150,13 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "grants.create",
             "grants.revoke",
             "insights.query",
+            "instance.bundle.get_part",
+            "instance.bundle.put_part",
+            "instance.export",
+            "instance.import",
+            "instance.transfer.delete",
+            "instance.transfer.get",
+            "instance.transfer.list",
             "knowledge.bulk_add",
             "knowledge.citations.check",
             "knowledge.get",
@@ -159,6 +176,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.source.push_confirm",
             "knowledge.source.remove",
             "knowledge.source.rotate",
+            "knowledge.source.set_retention",
             "knowledge.source.set_rules",
             "knowledge.source.sync_now",
             "knowledge.source.update",
@@ -199,6 +217,10 @@ WRITE_ONLY: dict[str, str] = {
     "delegation.consent_link": (
         "writes its audit row and answers a signed link for the calling bot itself, built "
         "from the bot's own row and the request; it reads no row of a person"
+    ),
+    "instance.absorb": (
+        "it queues one absorb transfer and answers that row alone, the one it wrote; it "
+        "reads no transfer it did not write"
     ),
 }
 
@@ -393,13 +415,15 @@ def test_the_role_is_the_registrys_and_the_sdks(row: dict[str, Any]) -> None:
 def test_the_scope_matches_the_ops_flags(row: dict[str, Any]) -> None:
     """`deployment` is an op the gate checks no namespace of, for any caller the deployment
     admits; `org` is one whose handler authorizes the caller in its own org (it skips the
-    namespace check, and may also be deployment-scoped, as `namespace.register` is);
-    `namespace` is gated on the namespace it names."""
+    namespace check, and may also be deployment-scoped, as `namespace.register` is); `bot`
+    is one whose handler answers only a bot's own token, whose namespace roles the gate
+    admits it on (deployment-scoped too); `namespace` is gated on the namespace it names."""
     op, scope = _op(row), row["scope"]
     assert scope != "deployment" or op.deployment_scoped, f"{op.name} is not deployment-scoped"
-    assert not op.deployment_scoped or scope in ("deployment", "org"), (
-        f"{op.name} is deployment-scoped: its scope is deployment, or org"
+    assert not op.deployment_scoped or scope in ("deployment", "org", "bot"), (
+        f"{op.name} is deployment-scoped: its scope is deployment, org or bot"
     )
+    assert scope != "bot" or op.deployment_scoped, f"{op.name} refuses a bot's own token"
     assert scope != "namespace" or not op.skip_namespace_authz, f"{op.name} skips the check"
     assert scope != "org" or op.skip_namespace_authz, f"{op.name} is gated on a namespace"
 

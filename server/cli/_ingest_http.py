@@ -164,12 +164,22 @@ def post_op(
 
 
 def capabilities(base: str, headers: dict[str, str]) -> tuple[dict[str, set[str]], OpReply]:
-    """Each op `ops.capabilities` lists, with its request fields, and the reply."""
-    r = post_op(base, headers, "ops.capabilities", {}, timeout=15.0)
-    ops = r.body.get("ops")
-    listed = [o for o in ops if isinstance(o, dict)] if isinstance(ops, list) else []
-    fields = {str(o.get("name")): {str(f) for f in o.get("request_fields") or []} for o in listed}
-    return fields, r
+    """Each op `ops.capabilities` lists, with its request fields, and the last reply: a
+    reply cut to its budget is followed by its `next_cursor`, which lists the rest."""
+    fields: dict[str, set[str]] = {}
+    body: dict[str, Any] = {}
+    while True:
+        r = post_op(base, headers, "ops.capabilities", body, timeout=15.0)
+        ops = r.body.get("ops")
+        listed = [o for o in ops if isinstance(o, dict)] if isinstance(ops, list) else []
+        fields.update(
+            {str(o.get("name")): {str(f) for f in o.get("request_fields") or []} for o in listed}
+        )
+        # A cursor that does not read past the last one ends the walk.
+        after = r.body.get("next_cursor")
+        if r.rc or not isinstance(after, str) or after <= body.get("cursor", ""):
+            return fields, r
+        body = {"cursor": after}
 
 
 def checked_ops(
@@ -298,7 +308,7 @@ def thread_turns(
 class NamespacePolicy:
     recording: bool
     retention_days: int  # the namespace's effective conversation retention; 0 = none
-    own: bool  # the caller's own namespace: only they read its sessions
+    own: bool  # the caller's own namespace
     owner_email: str
 
 

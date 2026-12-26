@@ -94,6 +94,7 @@ async def test_each_row_names_its_namespace_whatever_fields_are_asked(
                 "namespace": "b",
                 "source_uri": "doc://a",
                 "title": "A",
+                "source_class": "asserted",
                 "tags": [],
                 "ingested_at": AT,
                 "chunk_count": 1,
@@ -112,11 +113,12 @@ async def test_each_row_names_its_namespace_whatever_fields_are_asked(
         KnowledgeListInput(org="acme", namespace="a", namespaces=["b"], fields=["title"])
     )
     [row] = out.model_dump(mode="json")["rows"]
-    # Where the text is changed rides whatever `fields` names.
+    # Where the text is changed, and its class, ride whatever `fields` names.
     assert row == {
         "namespace": "b",
         "source_uri": "doc://a",
         "title": "A",
+        "source_class": "asserted",
         "text_owner": row["text_owner"],
     }
     assert row["text_owner"]["kind"] == "loom"

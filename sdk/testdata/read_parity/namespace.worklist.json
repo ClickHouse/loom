@@ -168,6 +168,30 @@
         "capped": false,
         "groups_total": null,
         "open_conflicts": null
+      },
+      {
+        "kind": "labelled_output",
+        "total": 0,
+        "truncated": false,
+        "reason": "A run wrote rows labelled with this namespace, or declared rows complete, into a target that asks for review. A holder of the label's declassify role declassifies labelled rows; the target's admins or declassify-role holders mark a declared-complete run reviewed.",
+        "settle_op": "governance.declassify",
+        "settle_role": "viewer",
+        "listing_role": "viewer",
+        "capped": false,
+        "groups_total": null,
+        "open_conflicts": null
+      },
+      {
+        "kind": "names_replaced",
+        "total": 0,
+        "truncated": false,
+        "reason": "The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.",
+        "settle_op": "memory.verify",
+        "settle_role": "writer",
+        "listing_role": "viewer",
+        "capped": false,
+        "groups_total": 0,
+        "open_conflicts": null
       }
     ],
     "items": [],
@@ -211,6 +235,12 @@
       },
       {
         "kind": "channel_pending_notice",
+        "cause": "role",
+        "listing_role": "admin",
+        "code": ""
+      },
+      {
+        "kind": "channel_proposed",
         "cause": "role",
         "listing_role": "admin",
         "code": ""

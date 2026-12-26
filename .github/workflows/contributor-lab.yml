@@ -16,6 +16,7 @@ on:
       - dev/contributor-lab/**
       - tests/__init__.py
       - tests/_loop_state.py
+      - tests/_per_item_scope.py
       - tests/_shards.py
       - tests/conftest.py
       - tests/unit/__init__.py
@@ -23,6 +24,7 @@ on:
       - tests/unit/mirror_latch_fake.py
       - tests/unit/claims_fake.py
       - tests/unit/clock_fake.py
+      - tests/unit/principals.py
       - tests/unit/switch_state.py
       - tests/unit/upstream_budget_fake.py
       - tests/unit/test_provenance.py
@@ -38,6 +40,7 @@ on:
       - dev/contributor-lab/**
       - tests/__init__.py
       - tests/_loop_state.py
+      - tests/_per_item_scope.py
       - tests/_shards.py
       - tests/conftest.py
       - tests/unit/__init__.py
@@ -45,6 +48,7 @@ on:
       - tests/unit/mirror_latch_fake.py
       - tests/unit/claims_fake.py
       - tests/unit/clock_fake.py
+      - tests/unit/principals.py
       - tests/unit/switch_state.py
       - tests/unit/upstream_budget_fake.py
       - tests/unit/test_provenance.py
@@ -94,6 +98,7 @@ jobs:
             /extractor/
             /tests/__init__.py
             /tests/_loop_state.py
+            /tests/_per_item_scope.py
             /tests/_shards.py
             /tests/conftest.py
             /tests/unit/__init__.py
@@ -101,6 +106,7 @@ jobs:
             /tests/unit/mirror_latch_fake.py
             /tests/unit/claims_fake.py
             /tests/unit/clock_fake.py
+            /tests/unit/principals.py
             /tests/unit/switch_state.py
             /tests/unit/upstream_budget_fake.py
             /tests/unit/test_provenance.py

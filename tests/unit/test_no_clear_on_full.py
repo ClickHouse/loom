@@ -10,11 +10,14 @@ site not listed fails, and so does a listed one that no longer matches.
 2. Maps with no bound: a module-level empty dict or set that a function of its module writes
    into, directly or by passing it to a parameter some function writes into directly, and
    that the module never measures with `len()`. A local name a function binds to the map
-   (`learned = _TRAITS`) stands for it, in a write and a `len()` alike. Callees are matched
-   by name: a parameter that any function so named writes counts as written, and as
-   measured when every function of the module so named that writes it also measures it. A
-   map handed on by a function that only hands it to another is not followed. Each listed
-   one carries a reason that starts with a tag saying why it stays small.
+   with a plain assignment (`learned = _TRAITS`, `a = b = _TRAITS`) stands for it in that
+   function's own writes and `len()` calls, and in its calls to a function the module also
+   hands one of its maps by name; one bound with an annotation is not followed. Callees
+   are matched by name: a parameter that any function so named writes counts as written,
+   and as measured when every function of the module so named that writes it also
+   measures it. A map handed on by a function that only hands it to another is not
+   followed. Each listed one carries a reason that starts with a tag saying why it stays
+   small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -79,6 +82,8 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/issuer_keys.py::_fetching": _IN_FLIGHT,
     "server/auth/keyring.py::_warned": _CODE_KEYED,
     "server/auth/machines.py::_discovered": "code-keyed: the issuers of the trusts an operator registered",
+    "server/auth/namespace_labels.py::_unread_at": "per-org: an org whose label removals were unread, dropped at its next good read",
+    "server/auth/namespace_labels.py::_sets_unread_at": "per-org: an org whose label sets were unread, dropped at its next good read",
     "server/auth/oauth.py::_exchanging": _IN_FLIGHT,
     "server/auth/oauth.py::_refused_logged_at": _CODE_KEYED,
     "server/auth/tenancy.py::_held": _PER_ORG,
@@ -95,6 +100,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/bootstrap.py::_MIRROR_JOBS": _PER_MIRROR,
     "server/code/app/index/compiler_tier.py::_unshared_logged": _PER_MIRROR,
     "server/code/app/index/compiler_tier.py::_last_runs": "code-keyed: a configured entry a compiler tier runs here, pruned to them at each pass",
+    "server/code/app/index/compiler_tier.py::_heap_caps_logged": "code-keyed: one per heap setting and the values the deployment sets",
     "server/code/app/index/maintainers.py::_UNSYNCED": "code-keyed: an operator entry whose sync waited for the registry's first read",
     "server/code/app/index/mirrors.py::_QUEUED": "in-flight: a mirror leaves when its clone starts",
     "server/code/app/index/mirrors.py::_MERGE_BELOW": "per-mirror: a ledger-merge cursor per mirror and entry on this host",
@@ -104,9 +110,9 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/pass_fetch.py::_UNPINNED": _PER_MIRROR,
     "server/code/app/index/shards.py::_unkept_since": "code-keyed: a configured entry's mirror, pruned to them at each sweep",
     "server/code/app/index/tier_health.py::_HELD": "per-mirror: a not-due tier of an entry this host indexes, dropped when the entry is forgotten",
+    "server/code/app/index/pr_overlay.py::_BINDING": _IN_FLIGHT,
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index_status.py::_ledger_passes_inflight": _IN_FLIGHT,
-    "server/code/app/index_status.py::_status_refreshing": _IN_FLIGHT,
     "server/code/app/search/vector.py::_DEFAULT_VECTOR_MODEL_WARNED": _CODE_KEYED,
     "server/code/domain/index/repos.py::_config_errors_logged": _CODE_KEYED,
     "server/code/domain/index/repos.py::_skipped_logged": _CODE_KEYED,
@@ -126,6 +132,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/fail_open.py::_FAIL_OPEN_SINCE_LOG": _CODE_KEYED,
     "server/core/fail_open.py::_FAIL_OPEN_TOTAL": _CODE_KEYED,
     "server/core/governance_journal.py::_WARNED": _CODE_KEYED,
+    "server/core/governance_journal_store.py::_OPENED": "code-keyed: one store per kind and mode",
     "server/core/grant_cache.py::_generation": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_loading": _IN_FLIGHT,
     "server/core/grant_cache.py::_marks": "per-org: a watermark mark per (org, kind), never dropped",
@@ -134,6 +141,9 @@ UNBOUNDED: dict[str, str] = {
     "server/core/grant_cache.py::_running": _IN_FLIGHT,
     "server/core/grant_cache.py::_seen": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_warned": _CODE_KEYED,
+    "server/core/leg_work.py::_INSTRUMENTS": "code-keyed: one instrument per `loom.search.*` name a recorder of the module passes as a literal",
+    "server/core/limiter_errors.py::_gates": _CODE_KEYED,
+    "server/core/limiter_errors.py::_totals": "code-keyed: one entry per (op, outcome) the code names",
     "server/core/mode_steps.py::_passed": _CODE_KEYED,
     "server/core/namespace_write_marks.py::_pending": _OWED,
     "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
@@ -148,10 +158,12 @@ UNBOUNDED: dict[str, str] = {
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
     "server/core/rmt_carry.py::_prints": "in-flight: an entry leaves when its generation's writes end",
     "server/core/runtime_files.py::_pruned": _CODE_KEYED,
+    "server/core/runtime_overrides.py::_newest": "code-keyed: one version per override kind, replaced whole at each load",
     "server/core/runtime_overrides.py::_own": _CODE_KEYED,
     "server/core/schema/status.py::_created_cache": _CODE_KEYED,
     "server/core/settings_overrides.py::_applied": _CODE_KEYED,
     "server/core/settings_overrides.py::_assigned": _CODE_KEYED,
+    "server/core/settings_overrides.py::_left_out": _CODE_KEYED,
     "server/core/settings_overrides.py::_started_with": _CODE_KEYED,
     "server/core/settings_overrides.py::_warned": _CODE_KEYED,
     "server/core/tenant_slots.py::_HELD": _IN_FLIGHT,
@@ -167,14 +179,24 @@ UNBOUNDED: dict[str, str] = {
     "server/core/vectors/index/warm.py::_COLD": "code-keyed: one entry per index spec",
     "server/embedding/_cache.py::_INFLIGHT": _IN_FLIGHT,
     "server/embedding/embedder.py::_secondary": _CODE_KEYED,
+    "server/embedding/local.py::_INFERENCE_EXECUTORS": "code-keyed: one executor per lane of each pinned alias with a token budget or serial batches",
+    "server/embedding/local_models.py::_DOWNLOAD_FAILED_LOGGED": "code-keyed: one entry per pinned alias and download error type",
+    "server/embedding/local_models.py::_REGISTERED": "code-keyed: one entry per pinned embedder alias fastembed does not list",
+    "server/embedding/local_models.py::_VERIFIED": "code-keyed: one stat per pinned file, embedder's or reranker's, in the configured model directory",
     "server/embedding/local_rerank.py::_RERANKERS": "code-keyed: one entry per pinned reranker alias",
     "server/erasure/app/saga.py::_DETACHED": _IN_FLIGHT,
     "server/erasure/store/health.py::_OTEL_INDEX_CACHE": "code-keyed: one entry per telemetry database",
+    "server/erasure/store/key_tables.py::_refusal_warned": "code-keyed: one entry per key table",
+    "server/erasure/workers/patch_fold.py::_seen": "code-keyed: one per table of the schema with a patch part",
     "server/erasure/workers/retention_restamp.py::_refusals": _CODE_KEYED,
     "server/identity/app/history_policy.py::_count_tasks": _IN_FLIGHT,
     "server/identity/app/namespace_classification.py::_cache": _PER_ORG,
     "server/identity/app/namespace_classification.py::_closed": _PER_ORG,
     "server/identity/app/namespace_classification.py::_code_join": _PER_ORG,
+    "server/identity/app/namespace_classification.py::_noted": _IN_FLIGHT,
+    "server/identity/app/namespace_classification.py::_read_began": _PER_ORG,
+    "server/identity/app/namespace_classification.py::_reading": _IN_FLIGHT,
+    "server/identity/app/namespace_classification.py::_started": _IN_FLIGHT,
     "server/identity/app/namespace_kinds.py::_cache": _PER_ORG,
     "server/identity/app/restricted_access.py::_TASKS": _IN_FLIGHT,
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
@@ -184,23 +206,34 @@ UNBOUNDED: dict[str, str] = {
     "server/insights/app/provider_barrier.py::_sweep_stale": "in-flight: a sweep pass's blockers, emptied when the pass ends",
     "server/insights/workers/usage_cost_rollup.py::_retry_at": "owed: an hour still to roll up, dropped once rolled up or past LOOKBACK",
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
+    "server/knowledge/app/catalog_section.py::_AGAIN": "in-flight: a namespace leaves when its running refresh after a change takes it again",
+    "server/knowledge/app/catalog_section.py::_NOTED": _IN_FLIGHT,
+    "server/knowledge/app/conversations.py::_joinable": _IN_FLIGHT,
+    "server/knowledge/app/conversations.py::_live": _IN_FLIGHT,
     "server/knowledge/app/decision_link_pass.py::_FAILED_NOW": "in-flight: the targets counted failing this pass, emptied at each pass's start",
     "server/knowledge/app/decision_link_pass.py::_FAILS": "replaced: a failure count per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",
     "server/knowledge/app/decision_link_pass.py::_THROUGH": "replaced: a bound per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",
+    "server/knowledge/app/dependency_holds.py::_ANSWERED_UNDER_HOLD": "code-keyed: one URL per extractor service the deployment routes to",
+    "server/knowledge/app/dependency_holds.py::_LAST": "code-keyed: one hold per shared dependency of `failures.SHARED`",
+    "server/knowledge/app/dependency_holds.py::_RECOVERED_AT": "code-keyed: one time per dependency of `failures.Dependency`",
+    "server/knowledge/app/dependency_holds.py::_SERVICES": "code-keyed: one hold per extractor service the deployment routes to",
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
+    "server/knowledge/app/field_masking.py::_warned": "per-org: one per org and class a declaration names that the deployment's configuration no longer defines",
     "server/knowledge/app/grep.py::_ORG_SLOTS": _IN_FLIGHT,
     "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
     "server/knowledge/app/ingest_jobs.py::_last_org": "code-keyed: one org per queue lane of `ingestions.Lane`",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
-    "server/knowledge/app/revalidation.py::_REGISTRY": "code-keyed: at most one revalidator per source kind of KINDS, registered at import",
+    "server/knowledge/app/vector_ivf_maintenance.py::_COUNTERS": "code-keyed: one counter per name of `_COUNTED`, and a name it lacks stores none",
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
+    "server/knowledge/workers/entity_catalog.py::_BACKOFF": _PRUNED,
     "server/live/app/query.py::_ROUTERS": "code-keyed: one router per reserved live source name (`RESERVED_NAMES`)",
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
     "server/llm/gateway.py::_logged_at": "code-keyed: one entry per gateway status and code",
     "server/llm/traits.py::_TRAITS": _CODE_KEYED,
+    "server/memory/app/after_write.py::_CANCELLED_AT_DRAIN": _IN_FLIGHT,
     "server/memory/app/after_write.py::_SCOPES": _IN_FLIGHT,
     "server/memory/app/after_write.py::_TASKS": _IN_FLIGHT,
     "server/memory/app/blacklist_guard.py::_cache": "per-org: the patterns of an org that holds some, or whose patterns changed",
@@ -219,6 +252,8 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/loom_search/sections.py::_SECTIONS": "code-keyed: one per registered section",
     "server/memory/app/pg_delivery.py::_partitions": "code-keyed: one entry per sent table",
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
+    "server/memory/app/receipt_commit.py::_in_flight": "code-keyed: one row count per receipt table",
+    "server/memory/app/run_reads.py::_logged": "code-keyed: one time per cause the code names (a literal at a call of `refuse`, or a `RunReadsIncompleteReason`, alone or after `unmarked:`)",
     "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
     "server/memory/app/search/user_contradicted.py::_LOADING": _IN_FLIGHT,
     "server/memory/app/worklist.py::_next": _IN_FLIGHT,
@@ -232,21 +267,30 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/workers/structured_profile.py::_scans": _PRUNED,
     "server/memory/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,
     "server/observability/audit.py::_dropped": _CODE_KEYED,
+    "server/observability/budget.py::_bot_loading": _IN_FLIGHT,
     "server/observability/budget.py::_loading": _IN_FLIGHT,
     "server/observability/budget.py::_waiting": "in-flight: stale keys the background read takes within a second",
+    "server/observability/credential_age.py::_counts": _REPLACED,
     "server/observability/events_stream.py::_dropped": _CODE_KEYED,
+    "server/observability/label_cap.py::_seen": "code-keyed: one per metric family that caps a label an admin names, each holding at most its cap of values",
     "server/observability/metrics.py::_read_batch_tables": "code-keyed: one per read batch table",
+    "server/observability/metrics.py::_receipt_tables": "code-keyed: one per receipt table",
+    "server/observability/metrics.py::_rerank_started": "code-keyed: one per endpoint name an admin set in the live LOOM_RERANK_ENDPOINTS_JSON since start, each builtin kind and other",
     "server/observability/instance.py::_cache": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
+    "server/observability/metrics_gauges.py::_worker_success": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_stt_queue_age": "code-keyed: one per transcribed format (audio, video)",
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
     "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",
     "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
+    "server/observability/metrics_gauges.py::_erasure_sagas": "code-keyed: one per erasure scope type and state, replaced whole at each recovery pass",
+    "server/observability/pg_pipeline.py::_content_keys": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_database": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_journal": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_lane_checks": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_published": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_readings": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_stats_reads": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_sweep_backlogs": _CODE_KEYED,
@@ -256,7 +300,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/observability/usage_meter.py::_totals": "per-org: a total per (org, day, meter), dropped after its day once flushed",
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
-    "server/storage/retention_state.py::_published_at": _CODE_KEYED,
+    "server/storage/retention_state.py::_current_until": _CODE_KEYED,
     "server/storage/retention_state.py::_readings": _CODE_KEYED,
     "server/tasks/app/inbox_notices.py::_serial": _PER_ORG,
     "server/tasks/app/wakeups.py::_waiters": _IN_FLIGHT,
@@ -264,6 +308,7 @@ UNBOUNDED: dict[str, str] = {
     "server/tasks/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,
     "server/tracker/app/similar.py::_BACKGROUND": _IN_FLIGHT,
     "server/tracker/domain/sources.py::_warned": _CODE_KEYED,
+    "server/workers/governance_journal_health.py::_GENESIS": "code-keyed: one per store kind",
     "server/workers/pg_publish_jobs.py::_after": "code-keyed: one org per publish kind",
     "server/workers/pg_publish_jobs.py::_partitions": "code-keyed: one entry per projection",
     "source_worker/loom_source_worker/sync.py::_claim_failed_logged_at": _CODE_KEYED,
@@ -291,6 +336,14 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"
     ),
+    "server/knowledge/app/archive_leg.py::self._held": (
+        "one archive walk's parsed day files, charged up to REPLY_CACHE_BYTES in all, gone"
+        " when the walk ends: a dropped one is read and parsed again"
+    ),
+    "server/knowledge/app/source_sync_notion_workspace.py::t.objects": (
+        "one sync turn's window of at most _OBJECTS_KEPT objects read by id, gone when the"
+        " turn ends"
+    ),
     "server/memory/app/decision_cascade.py::_SEEN": (
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
         " one costs one extra backfill"
@@ -303,9 +356,14 @@ HAND_WRITTEN_LRU: dict[str, str] = {
         "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
         " a dropped one starts its tries again"
     ),
-    "server/live/app/engines/clickhouse.py::self._held": (
-        "the live ClickHouse runner's clients, at most CLIENTS_MAX: an evicted one is retired"
-        " and closes once no read still holds it"
+    "server/core/governance_journal_store.py::cache": (
+        "a bucket store's parsed objects and their first record numbers, at most"
+        " _OBJECT_CACHE and _FIRST_CACHE: an object never changes, so a dropped one is read"
+        " again"
+    ),
+    "server/live/app/pinned_clients.py::self._held": (
+        "a live engine's clients, at most the engine's bound: an evicted one is retired and"
+        " closes once no call still holds it"
     ),
 }
 
@@ -469,16 +527,19 @@ def _root_writes(name: str) -> frozenset[_Param]:
 
 
 def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
-    maps = set()
+    # Each name of a chained binding (`_X = _Y = {}`) to the first: they name one map.
+    first: dict[str, str] = {}
     for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target, value = node.targets[0], node.value
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
         elif isinstance(node, ast.AnnAssign):
-            target, value = node.target, node.value
+            targets, value = [node.target], node.value
         else:
             continue
-        if isinstance(target, ast.Name) and _empty_map(value):
-            maps.add(target.id)
+        names = [target.id for target in targets if isinstance(target, ast.Name)]
+        if names and _empty_map(value):
+            first |= dict.fromkeys(names, names[0])
+    maps = set(first)
     if not maps:
         return set()
     # Only a callee handed a map can write or measure it, so only functions so named are
@@ -495,16 +556,16 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     written: set[str] = set()
     for fn, _ in functions:
         alias = {
-            n.targets[0].id: n.value.id
+            target.id: n.value.id
             for n in ast.walk(fn)
-            if isinstance(n, ast.Assign)
-            and isinstance(n.targets[0], ast.Name)
-            and isinstance(n.value, ast.Name)
-            and n.value.id in maps
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in maps
+            for target in n.targets
+            if isinstance(target, ast.Name)
         }
         written |= {alias.get(name, name) for name in _uses(ast.walk(fn), writers)[0]}
         measured |= {alias[name] for name in _uses(ast.walk(fn), own)[1] if name in alias}
-    return {f"{rel}::{name}" for name in (maps & written) - measured}
+    grown = {first[name] for name in maps & written} - {first[name] for name in maps & measured}
+    return {f"{rel}::{name}" for name in grown}
 
 
 def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool, bool]]:
@@ -547,9 +608,9 @@ def _picked_evictions(rel: str, fn: ast.AST) -> set[str]:
     """Each map in `fn` that a pop or `del` drops the key `_picked_from` names from."""
     picked: dict[str, str] = {}
     for node in ast.walk(fn):
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+        if isinstance(node, ast.Assign):
             if (held := _picked_from(node.value, {})) is not None:
-                picked[node.targets[0].id] = held
+                picked |= {t.id: held for t in node.targets if isinstance(t, ast.Name)}
         if isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.target, ast.Name):
             it = node.iter.value if isinstance(node.iter, ast.Subscript) else node.iter
             if isinstance(it, ast.Call) and getattr(it.func, "id", "") == "sorted" and it.args:
@@ -679,6 +740,11 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
         "def f(k):\n    _X[k] = 1\n    return _remember(_X, k)\n",
         "_X = {}\ndef f(k, other):\n    _X[k] = 1\n    other.mark(_X, k)\n",
         "_X = {}\ndef f(k, m=None):\n    if m is None:\n        m = _X\n    m[k] = 1\n",
+        "_X = {}\ndef f(k):\n    m = n = _X\n    n[k] = 1\n",
+        "_X = _Y = {}\ndef f(k):\n    _X[k] = 1\n",
+        # h hands _X to _planted_put's k, which it never writes, so only f's alias writes _X.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef h(k):\n    _planted_put(k, _X)\n"
+        "def f(k):\n    m = _X\n    _planted_put(m, k)\n",
     ],
 )
 def test_a_planted_unbounded_map_is_found(source: str) -> None:
@@ -694,14 +760,33 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
         "_X = {}\ndef f(k):\n    m = _X\n    if len(m) < 8:\n        m[k] = 1\n",
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "def f(k):\n    _planted_put(_X, k)\n",
-        # A helper that only hands the map on is not followed, and this case keeps it so:
-        # callees match by name, so following such helpers would keep growing through every
-        # name two functions share.
-        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef _planted_pass(m, k):\n"
-        "    _planted_put(m, k)\ndef f(k):\n    _planted_pass(_X, k)\n",
+        # f's alias is written and measured through the callee h hands _X to.
+        "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
+        "def h(k):\n    _planted_put(k, _X)\ndef f(k):\n    m = _X\n    _planted_put(m, k)\n",
+        "_X = _Y = {}\ndef f(k):\n    _X[k] = 1\ndef g():\n    return len(_Y)\n",
     ],
 )
-def test_a_handed_map_the_helper_leaves_unwritten_or_measures_is_not_found(source: str) -> None:
+def test_a_map_left_unwritten_or_measured_is_not_found(source: str) -> None:
+    assert _walk(source, unbounded_maps) == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A helper that only hands the map on: callees match by name, so following such
+        # helpers would keep growing through every name two functions share.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef _planted_pass(m, k):\n"
+        "    _planted_put(m, k)\ndef f(k):\n    _planted_pass(_X, k)\n",
+        # An alias bound with an annotation.
+        "_X = {}\ndef f(k):\n    m: dict = _X\n    m[k] = 1\n",
+        # An alias handed to a function the module never hands the map by name.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(k):\n    m = _X\n    _planted_put(m, k)\n",
+    ],
+)
+def test_a_write_the_census_does_not_follow_is_not_found(source: str) -> None:
+    """Each case writes the map and never measures it, through a path census 2 of the
+    module docstring says it does not follow: it fails when that path is followed, and
+    the docstring then needs to say so."""
     assert _walk(source, unbounded_maps) == set()
 
 
@@ -724,6 +809,7 @@ def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> N
         "def f():\n    X.pop(next(iter(X)))\n",
         "def f():\n    X.pop(min(X, key=lambda k: X[k][0]), None)\n",
         "def f():\n    old = min(X, key=X.get)\n    del X[old]\n",
+        "def f():\n    old = k = min(X, key=X.get)\n    del X[k]\n",
         "def f():\n    for k in sorted(X, key=X.get)[:8]:\n        X.pop(k, None)\n",
     ],
 )

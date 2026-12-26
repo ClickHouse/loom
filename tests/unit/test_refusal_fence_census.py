@@ -1,12 +1,13 @@
 """Where `memory_refusal/` stripes are still taken, as a census.
 
 Under the Postgres authority no send takes them: a delivery's send runs under its delivery
-lease, a content send (evidence, chunks, a user correction, a search document no delivery
-owes) commits a content delivery row (`server/core/content_deliveries.py`), and
-`fence_slots` raises there, since the erasure's refusal step drains no fence. Each place
-that still takes them is listed here with when it takes them, so a new one fails until it
-is listed: a call of `fence_slots`, `forget_fence` or `erasure_fence`, or of
-`refusals.publication` with neither `delivered=True` nor `content=True`.
+lease, a content send (evidence, chunks, a user correction, a change request, a search
+document no delivery owes) commits a content delivery row
+(`server/core/content_deliveries.py`), and `fence_slots` raises there, since the erasure's
+refusal step drains no fence. Each place that still takes them is listed here with when it
+takes them, so a new one fails until it is listed: a call of `fence_slots`, `forget_fence`
+or `erasure_fence`, or of `refusals.publication` with neither `delivered=True` nor
+`content=True`.
 """
 
 from __future__ import annotations
@@ -28,7 +29,9 @@ FENCED = {
     ("server/memory/store/refusals.py", "shared_retirement"): "ClickHouse alone: a retirement",
     ("server/memory/store/summary_sources.py", "_send_fenced"): "ClickHouse alone: a digest",
     ("server/memory/store/write_fence.py", "checked_write"): "ClickHouse alone",
-    ("server/memory/app/decision_purge.py", "_purge_group"): "both modes: the forget fence",
+    ("server/memory/app/decision_purge.py", "_fenced"): (
+        "both modes: the forget fence, over a group's deletes and a derived call's mutations"
+    ),
     ("server/wiring.py", "wire"): "ClickHouse alone: the erasure's drain (`ConsentPolicy.fence`)",
 }
 

@@ -18,7 +18,6 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import LoomServerError
-from server.erasure.domain.person_hash import person_hash
 from server.knowledge.api.models_sources import (
     KnowledgeSourceExcludeInput,
     KnowledgeSourceInspectInput,
@@ -27,7 +26,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import catalog_tags, mirrors, source_sync
 from server.knowledge.app import source_exclusions as app
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_sha256, requester_hmac
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
@@ -244,6 +243,30 @@ def test_the_row_keeps_the_address_the_upstream_id_and_the_title(
     ]
     # The list's lists were one read for both sources, not one a source.
     assert exclusion_rows.reads[-2] == (ORG, HOME, ("notes", "decks"))
+
+
+def test_a_later_exclusion_removes_the_imported_copy(
+    world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
+) -> None:
+    """Fails when the copy read leaves out a copy an archive import wrote
+    (docs/architecture/document-sources.md, "Archive import"): it carries the sync
+    worker's actor and the source's tag, as a live copy does, and the job in its
+    metadata."""
+    chat = world.write(
+        KnowledgeSource(
+            org=ORG,
+            namespace=HOME,
+            name="chat",
+            kind="slack",
+            source_id="22222222-3333-4444-8555-000000000002",
+        )
+    )
+    thread = "slack://T0123ABCD/C0123ABCD/1772355600.000000"
+    _shared_copy(library, chat, thread, "#design · thread started 09:00 UTC · 1 Mar 2026")
+    library.docs[thread]["metadata"] = json.dumps({"source_import_job": "ai_" + "a" * 24})
+    as_admin = principal("admin", subject="ada", namespaces=(HOME,))
+    assert _exclude(as_admin, name="chat", add=[thread]).retired == [thread]
+    assert thread not in library.docs
 
 
 def test_excluding_a_copy_under_legal_hold_writes_nothing(
@@ -681,15 +704,15 @@ def test_a_removal_for_good_is_refused_here_before_any_read(
     assert _exclude(add=[uri], reason="legal", requester="user:Ada").retired == [uri]
 
 
-def test_the_audit_row_names_a_requester_s_email_only_by_its_hash() -> None:
+def test_the_audit_row_names_a_requester_s_email_only_by_its_keyed_hash() -> None:
     op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
     body = {"org": ORG, "namespace": HOME, "name": "notes", "add": ["source-doc:1"]}
     answer = {"name": "notes", "excluded": 1, "retired": []}
     by_mail = op.audit_subject(
         KnowledgeSourceExcludeInput(**body, reason="legal", requester="Ada@Example.com"), answer
     )
-    assert by_mail["reason"] == "legal" and "requester" not in by_mail
-    assert by_mail["requester_person_sha256"] == person_hash(ORG, "email", "ada@example.com")
+    assert by_mail["reason"] == "legal"
+    assert by_mail["requester"] == {"hmac": requester_hmac(ORG, HOME, "ada@example.com")}
     assert "example.com" not in json.dumps(by_mail)
     by_name = op.audit_subject(KnowledgeSourceExcludeInput(**body, requester="user:Ada"), answer)
     assert (by_name["reason"], by_name["requester"]) == ("other", "user:ada")

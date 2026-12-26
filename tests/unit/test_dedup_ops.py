@@ -10,47 +10,72 @@ from fastapi import HTTPException
 
 from server.core.hashing import sha256_value
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store.dedup import CanonicalRef, DuplicateCluster
+from server.memory.store import pg_memory
+from server.memory.store.dedup import DuplicateCluster
 from server.memory.store.rows import MemoryRow
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "projection", "eligible"),
+    [
+        ("k" * 256, None, True),
+        ("k" * 257, None, False),
+        ("ok", pg_memory.Barrier({}), True),
+        ("rewrite", pg_memory.Barrier({"finance": 2}), False),
+        ("parked", pg_memory.Barrier({}, parked=True), False),
+        ("unconfirmed", pg_memory.Barrier({}, marked=7), False),
+    ],
+)
 async def test_memory_dedup_list_enriches_with_canonical(
     monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    projection: pg_memory.Barrier | None,
+    eligible: bool,
 ) -> None:
+    from server.core import ch as ch_module
+    from server.core import pg
     from server.memory import store as memory_repo
     from server.memory.api.models_graph import MemoryDedupListInput
     from server.memory.app.dedup import handle_memory_dedup_list
 
-    async def fake_clusters(*a, **kw):
+    async def barrier(org, namespaces, owed, *, parked, marked):
+        assert namespaces == ["finance"] and owed == pg_memory.MEMORY_ROW
+        assert parked == "history" and marked
+        return projection
+
+    monkeypatch.setattr(pg, "enabled", lambda: projection is not None)
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
+
+    async def fake_clusters(*args, **kwargs):
         return [
-            DuplicateCluster.from_row(x)
-            for x in [
-                {
-                    "canonical_id": "canon-uuid-1",
-                    "dup_count": 2,
-                    "dups": [
-                        ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18)),
-                        ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18)),
-                    ],
-                },
-            ]
+            DuplicateCluster(
+                canonical_id="canon-uuid-1",
+                dup_count=2,
+                dups=(
+                    ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18), 1),
+                    ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18), 1),
+                ),
+            ),
+            DuplicateCluster(canonical_id="gone", dup_count=1, dups=()),
         ]
 
-    async def fake_canonical(org, namespace, mid, *, ch=None):
-        return CanonicalRef.from_row(
+    ch = RecordingCH().on(
+        "FROM loom.memory",
+        [
             {
-                "memory_id": "canon-uuid-1",
-                "memory_key": "canonical_key",
+                "mid": "canon-uuid-1",
+                "memory_key": key,
                 "agent": "canonical-agent",
-                "value": "value",
+                "version": 1,
                 "created_at": datetime(2026, 5, 17),
             }
-        )
-
+        ],
+    )
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", fake_clusters)
-    monkeypatch.setattr(memory_repo, "get_canonical_row", fake_canonical)
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
 
     out = await handle_memory_dedup_list(
         MemoryDedupListInput(
@@ -58,10 +83,17 @@ async def test_memory_dedup_list_enriches_with_canonical(
             namespace="finance",
         )
     )
-    assert len(out.clusters) == 1
+    assert len(out.clusters) == 2
+    assert out.clusters[1].canonical_key == ""
+    assert not out.clusters[1].bulk_revision
+    assert bool(out.clusters[0].bulk_revision) is eligible
+    (read,) = ch.calls
+    assert set(read.params["ids"]) == {"canon-uuid-1", "gone"}
+    assert "value" not in read.sql
+    assert out.clusters[0].canonical_created_at == datetime(2026, 5, 17)
     c = out.clusters[0]
     assert c.canonical_id == "canon-uuid-1"
-    assert c.canonical_key == "canonical_key"
+    assert c.canonical_key == key
     assert c.canonical_agent == "canonical-agent"
     assert c.dup_count == 2
     assert [d.memory_key for d in c.duplicates] == ["key_A", "key_B"]
@@ -495,6 +527,76 @@ async def test_knowledge_resolve_swap_supersedes_canonical(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("admitted", [True, False], ids=["admitted", "left_out"])
+async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """The head the resolve retires is noted when the caller's label scope admits it: the
+    call's audit row, which names its URI, carries the label of a document that carries a
+    removal, and none for a plain one. The read leaves no document out, so one the scope
+    leaves out is noted for none: the caller's own audit row stays listed to it."""
+    import json
+    from types import SimpleNamespace
+
+    from server.core import label_scope, request_work
+    from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
+    from server.knowledge.app import document_rules, source_claims
+    from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
+    from server.observability.audit import audit_row, input_subject
+
+    removal = "finance#0:default_label"
+    removed = [True]
+    _fake_retirement(monkeypatch)
+
+    async def heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
+        rows = {
+            uri: SimpleNamespace(
+                org=org,
+                namespace=ns,
+                source_uri=uri,
+                doc_id="d-1",
+                reach_removed=[removal] if removed[0] else [],
+            )
+            for uri in read
+        }
+        return source_claims.Heads(rows=rows, moved=frozenset())
+
+    async def admits(*_: Any, **__: Any) -> None:
+        return None
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={"finance": (removal,)})
+
+    monkeypatch.setattr(source_claims, "heads_under_claim", heads)
+    monkeypatch.setattr(document_rules, "judge", admits)
+    if not admitted:
+        monkeypatch.setattr(label_scope, "_loader", load)
+    body = KnowledgeDedupResolveInput(
+        org="clickhouse",
+        namespace="finance",
+        canonical_uri="s3://docs/A.pdf",
+        duplicate_uri="s3://docs/B.pdf",
+        decision="keep_canonical",
+        confirm_duplicate_uri="s3://docs/B.pdf",
+    )
+    label = {
+        "namespace": "finance",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    for labels in ([label], None):
+        removed[0] = labels is not None
+        with request_work.bind(request_work.RequestWork()):
+            await handle_knowledge_dedup_resolve(body)
+            row = audit_row(
+                "knowledge.dedup_resolve", "clickhouse", "finance", "x", input_subject(body)
+            )
+        stored = json.loads(row["subject"])
+        assert stored.get("row_labels") == (labels if admitted else None), stored
+
+
+@pytest.mark.asyncio
 async def test_knowledge_resolve_confirm_mismatch_raises_400() -> None:
     from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
     from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
@@ -820,3 +922,68 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
         assert call.sql != sql and "startsWith(source_uri, {wh_prefix:String})" in call.sql
         assert [tuple(pair) for pair in call.params["wh_pairs"]] == [("finance", SOURCE_ID)]
         assert SOURCE_ID not in call.sql
+
+
+@pytest.mark.asyncio
+async def test_the_duplicate_list_refuses_a_request_a_field_class_is_hidden_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the duplicate list, with `include_chunk_clusters` or without it, reads
+    a document or a chunk or names a title for a request a field class of the namespace
+    is hidden from: an admin under an audience, an agent of a bot, a person whose call
+    runs through a bot, or a person or a bot on a call a trusted caller carries; or when
+    it refuses the admin alone; or when the refusal names a value or a party of the
+    request."""
+    from server.auth import reach
+    from server.core.errors import AuthInsufficientError
+    from server.core.field_classes import Declaration
+    from server.knowledge.api.models_knowledge import KnowledgeDedupListInput
+    from server.knowledge.app.dedup import handle_knowledge_dedup_list
+    from server.knowledge.store import chunks as knowledge_repo
+    from tests.unit._field_class_world import parties_world, requests_with_another_party
+    from tests.unit.principals import acting_as, principal
+
+    title, reads = "Call with ACME-7", []
+
+    async def doc_clusters(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        reads.append((org, namespace))
+        return [
+            {
+                "content_sha256": "hash-1",
+                "doc_count": 2,
+                "docs": [
+                    ("doc-1", "doc://made-up/one", title, datetime(2026, 5, 18)),
+                    ("doc-2", "doc://made-up/two", title, datetime(2026, 5, 18)),
+                ],
+            },
+        ]
+
+    async def chunk_clusters(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        reads.append((org, namespace, "chunks"))
+        return []
+
+    monkeypatch.setattr(knowledge_repo, "find_doc_duplicate_clusters", doc_clusters)
+    monkeypatch.setattr(knowledge_repo, "find_chunk_duplicate_clusters", chunk_clusters)
+    parties_world(monkeypatch, [Declaration("a", "customer", "customer_id", "facet:t/customer")])
+    body = KnowledgeDedupListInput(org="org-a", namespace="a")
+    with_chunks = KnowledgeDedupListInput(org="org-a", namespace="a", include_chunk_clusters=True)
+
+    alone = principal("admin", org="org-a", namespaces=("a",), subject="ci", service_account=False)
+    with acting_as(alone):
+        out = await handle_knowledge_dedup_list(body)
+    assert [d["title"] for d in out.doc_clusters[0].docs] == [title, title]
+    assert reads == [("org-a", "a")]
+
+    reads.clear()
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.dedup_list", org="org-a", namespace="a"
+    )
+    for auth, bound in requests:
+        for sent in (body, with_chunks):
+            with acting_as(auth), reach.bound(bound):
+                with pytest.raises(AuthInsufficientError) as refused:
+                    await handle_knowledge_dedup_list(sent)
+            assert refused.value.extra["reason"] == "field_class_not_granted"
+            named = ("ACME-7", "helper", "group:g", "u1", "gateway")
+            assert not any(word in refused.value.message for word in named)
+    assert reads == []

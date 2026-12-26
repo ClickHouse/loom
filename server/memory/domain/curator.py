@@ -383,6 +383,9 @@ QUESTION_BLACKLISTED = "blacklisted"
 QUESTION_KEY_HOLDS_FACT = "key_holds_fact"
 QUESTION_PINNED_CONFLICT = "pinned_conflict"
 QUESTION_WRITE_REFUSED = "write_refused"
+# The material is a document that may be a copy of a rolling source, derived again
+# within its window: no draft derived from it is kept (`rolling.may_be_rolling`).
+QUESTION_ROLLING_SOURCE = "rolling_source"
 # A code of the second group says why the step did not finish with the question in this
 # pass. No hash is kept with one, so the next pass takes the question up again.
 # `erasure`, `gap_ineligible` and `older_misses` are of this group when the draft step
@@ -424,6 +427,7 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_KEY_HOLDS_FACT: "A fact is stored under the draft's key",
     QUESTION_PINNED_CONFLICT: "The drafted answer conflicts with a pinned fact",
     QUESTION_WRITE_REFUSED: "The write path refuses the drafted answer",
+    QUESTION_ROLLING_SOURCE: "The answer is in a copy of a rolling source, not drafted from",
     QUESTION_MODEL_ERROR: "The model call failed",
     QUESTION_TIMEOUT: "The model call ran out of time",
     QUESTION_OVER_CAP: "The curator's share of the daily cost cap is spent",
@@ -448,6 +452,7 @@ DRAFT_DECIDED: frozenset[str] = frozenset(
         QUESTION_KEY_HOLDS_FACT,
         QUESTION_PINNED_CONFLICT,
         QUESTION_WRITE_REFUSED,
+        QUESTION_ROLLING_SOURCE,
         QUESTION_ALREADY_DRAFTED,
     }
 )

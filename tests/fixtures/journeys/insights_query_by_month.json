@@ -1,0 +1,57 @@
+{
+  "op": "insights.query",
+  "answer": {
+    "columns": [
+      {
+        "name": "tag",
+        "type": "String"
+      },
+      {
+        "name": "month",
+        "type": "Date"
+      },
+      {
+        "name": "n",
+        "type": "UInt64"
+      }
+    ],
+    "rows": [
+      [
+        "billing",
+        "2026-01-01",
+        14
+      ],
+      [
+        "login",
+        "2026-01-01",
+        9
+      ],
+      [
+        "billing",
+        "2026-02-01",
+        11
+      ],
+      [
+        "login",
+        "2026-02-01",
+        12
+      ],
+      [
+        "billing",
+        "2026-03-01",
+        17
+      ],
+      [
+        "login",
+        "2026-03-01",
+        8
+      ]
+    ],
+    "row_count": 6,
+    "truncated": false,
+    "sql_digest": "sha256:1584b42e96558d5c30d03a5157e93b417a048dc39c87ae25867edd66d2229706/171",
+    "doc_sets": [],
+    "statement": "",
+    "coverage": null
+  }
+}

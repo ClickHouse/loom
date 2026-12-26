@@ -59,8 +59,8 @@ COMMAND = (
 )
 DRY_RUN = [
     f"would restore version {OLDER} of deploy/window in team",
-    f"  version {OLDER}  recorded 2029-12-29T09:26:40Z  by agent:bot",
-    f"  current version {NEWER}  written 2029-12-30T10:00:00Z  by human:ana",
+    f"  version {OLDER}  recorded 2029-12-29T09:26:40Z  written by agent:bot",
+    f"  current version {NEWER}  updated 2029-12-30T10:00:00Z  written by human:ana",
     f"  current sha256: {HEAD_SHA}",
     "",
     "text to restore:",
@@ -319,6 +319,30 @@ def test_a_read_only_lock_is_refused_with_who_unlocks_it(
     wire.serve(kept, VERSION, update=(200, WROTE))
     assert _restore(capsys, *APPLY)[0] == 0
     assert wire.paths == [*READS, "/v1/memory.update_by_id"]
+
+
+def test_a_memory_only_a_person_changes_prints_the_suggestion_and_names_no_lock(
+    wire: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The refusal of a protected memory answers `LOCKED` as a lock does. Fails when the
+    command says who unlocks a memory that no lock holds, or drops the call the refusal
+    offers in its place."""
+    offered = {"memory_id": "m-1", "action": "text", "value": VERSION["value"]}
+    refusal = {
+        "code": "LOCKED",
+        "message": "`deploy/window` is protected and was not changed",
+        "reason": "memory_protected",
+        "next": {"op": "memory.suggest_change", "arguments": offered},
+    }
+    wire.serve(HEAD, VERSION, update=(423, {"detail": refusal}))
+    code, out, err = _restore(capsys, *APPLY)
+    assert (code, out, len(wire.calls)) == (1, "", 3)
+    assert err.splitlines() == [
+        "loom history: [LOCKED] `deploy/window` is protected and was not changed",
+        "  reason: memory_protected",
+        "  to suggest the change instead: loom call memory.suggest_change --data "
+        f"'{json.dumps(offered)}' --org acme",
+    ]
 
 
 def test_a_version_with_no_text_cannot_be_restored(

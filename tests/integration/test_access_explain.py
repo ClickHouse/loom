@@ -7,8 +7,9 @@ and a platform admin explains it.
 The copy is `leak_probe`'s (`tests/integration/fixtures/access.py`): a source assigned to
 a worker uploads one document whose list names only `READER`. The personal source is
 registered in this process, as a connection's sync leaves it. Skips on a server without
-sign-in and runs in CI's auth-on step; the reads a running server cannot be made to fail
-are `tests/unit/test_access_explain_op.py`."""
+sign-in and runs in CI's auth-on step with mirrored sources on, which the probe's mirrored
+assignment needs; the reads a running server cannot be made to fail are
+`tests/unit/test_access_explain_op.py`."""
 
 from __future__ import annotations
 
@@ -142,7 +143,12 @@ def test_a_personal_copy_answers_a_namespace_admin_as_a_missing_item(
 ) -> None:
     """Fails when a namespace admin's answer for a copy of a person's own connected source
     differs by a byte from the one for an address nothing holds, or when a platform admin
-    is not told why the reader its list names reads it."""
+    is not told why the reader its list names reads it. The server has mirrored sources
+    on, so the copy is not withheld (`access_explain._stopped`). The source has no
+    connected account, so a read would not serve the copy; explain answers by the list
+    alone, as documented ("A source's own authority, such as a crawl's delegation or a
+    connection, is not checked again": docs/architecture/access-lists.md, Explaining
+    access), and this case pins that."""
     item = f"personal/{probe.word}.md"
     _in_process.run(lambda: _personal_copy(probe, item))
     admin = probe.bearer(ADMIN)

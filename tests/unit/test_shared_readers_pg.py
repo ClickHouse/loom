@@ -34,6 +34,7 @@ from server.memory.store import shared as shared_repo
 from server.memory.store.rows import SHARED_PERSISTED_COLS
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 pytestmark = pytest.mark.asyncio
 
@@ -88,8 +89,8 @@ def _shared_hit(key: str, excerpt: str) -> _MemorySearchHit:
 
 
 class Heads:
-    """Postgres's shared heads behind a fake that answers pg_shared's reads by their
-    statements, recording each."""
+    """Postgres's shared heads, each row sealed under `CONTENT_KEY`, behind a fake that
+    answers pg_shared's reads by their statements, recording each."""
 
     def __init__(self) -> None:
         self.heads: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -98,7 +99,7 @@ class Heads:
     def put(self, *rows: dict[str, Any]) -> None:
         for row in rows:
             key = (row["org"], row["namespace"], row["memory_key"])
-            self.heads[key] = pg_shared.encode_row(row)
+            self.heads[key] = sealed(pg_shared.encode_row(row))
 
     def _live(self, key: tuple[str, str, str]) -> bool:
         return key in self.heads and self.heads[key]["tombstoned_at"] is None
@@ -121,7 +122,7 @@ class Heads:
                     "namespace": ns,
                     "memory_key": k,
                     "row": self.heads[(org, ns, k)],
-                    "content_key": None,
+                    "content_key": CONTENT_KEY,
                 }
                 for ns, k in zip(nss, keys, strict=True)
                 if (org, ns, k) in self.heads
@@ -130,19 +131,8 @@ class Heads:
             org, ns, keys = args
             return [{"memory_key": k} for k in keys if self._live((org, ns, k))]
         if sql == pg_shared._DEFINITIONS:
-            return [{"row": row, "content_key": None} for row in self._definitions(args)]
-        if sql == pg_shared._DEFINITION_NAMES:
-            # A plain row's names alone, as the statement takes them out of its value.
             return [
-                {
-                    "memory_key": row["memory_key"],
-                    "promoted_from": row["promoted_from"],
-                    "promoted_at": row["promoted_at"],
-                    "promotion_event": row["promotion_event"],
-                    "names": {k: json.loads(row["value"]).get(k) for k in ("term", "aliases")},
-                    "row": None,
-                    "content_key": None,
-                }
+                {"memory_key": row["memory_key"], "row": row, "content_key": CONTENT_KEY}
                 for row in self._definitions(args)
             ]
         if sql.startswith("SELECT org, namespace, count(*) AS n FROM "):
@@ -161,7 +151,7 @@ class Heads:
             "row": row,
             "content_sha256": "",
             "source_class": "user",
-            "content_key": None,
+            "content_key": CONTENT_KEY,
         }
 
 
@@ -208,6 +198,7 @@ async def test_use_guidance_reads_each_shared_hits_head_a_tombstone_included(
             "version": 4,
             "superseded_by": None,
             "tombstoned_at": None,
+            "promoted_from": [ENTRY],
             # as `shared_embedding_source` hashes the body a shared hit serves
             "content_sha256": sha256_value("the promoted value"),
         },
@@ -217,6 +208,7 @@ async def test_use_guidance_reads_each_shared_hits_head_a_tombstone_included(
             "version": 7,
             "superseded_by": "k",
             "tombstoned_at": NOW,
+            "promoted_from": [ENTRY],
             "content_sha256": sha256_value("x"),
         },
     }
@@ -239,9 +231,6 @@ async def test_the_term_leg_names_definitions_from_the_heads(
     named = await term_leg.named_definitions("o", "n", "annual revenue")
     assert [d.memory_key for d in named.definitions] == ["definition/arr"]
     assert named.definitions[0].version == 3
-    # The listing reads the definitions' names, never their whole rows.
-    sent = [sql for sql, _ in heads.statements]
-    assert pg_shared._DEFINITION_NAMES in sent and pg_shared._DEFINITIONS not in sent
 
 
 async def test_the_definitions_list_reads_the_heads_with_their_count(

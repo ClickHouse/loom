@@ -3,12 +3,14 @@ count of the rows of a target that carry each entry, and the counted entries wri
 (docs/architecture/labels.md).
 
 A count is the verifying read of an entry. One statement reads every table whose rows
-carry `reach_removed`, under the target and its shadow, and `FINAL` on a
-ReplacingMergeTree table, so an older version of a row is not counted. The estimate is
-the head rows that carry the entry: a head's chunks, embeddings and fields go with it,
-and only an entry no head carries is estimated by the dependent rows that do. Under the
-Postgres memory authority memory heads and working-memory blocks are counted in Postgres,
-which holds them, and the summary is read and written there. A written entry is a waited
+carry `reach_removed` but the link ends (`counted_tables`), under the target and its
+shadow, and `FINAL` on a ReplacingMergeTree table, so a row stored twice is counted once.
+The estimate is the head rows that carry the entry: a head's chunks, embeddings and fields
+go with it, and only an entry no head carries is estimated by the dependent and derived
+rows, and the earlier versions of a head, that do. A version is read by a head's history
+and by a read as of a past time, so an entry only an earlier version carries still hides
+rows and is not cleared. Under the Postgres memory authority the heads it holds are counted
+there (`_PG_HELD`), and the summary is read and written there. A written entry is a waited
 insert, as `label_sets` writes it.
 """
 
@@ -21,17 +23,22 @@ from datetime import datetime
 from typing import Final
 
 from server.core import ch, naming, pg
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.label_scope import (
-    DEPENDENT_TABLES,
     LABELLED_TABLES,
     SUMMARY_COLUMNS,
     SummaryEntry,
     summary_entry,
 )
-from server.memory.store.label_sets import REMOVAL_COLUMNS, REMOVALS, removal_row
+from server.knowledge.domain.item_links import ENDS_TABLE
+from server.memory.store.label_sets import CARRYING_TABLES, REMOVAL_COLUMNS, REMOVALS, removal_row
 
 # not a setting: the entries one pass counts per org, the oldest count first
 RECOUNT_ENTRIES_PER_PASS: Final = 500
+# How long an entry a count cleared stays due: a row whose write found the entry live, and
+# so wrote no summary entry, may land after the count, and the passes within this count it.
+# not a setting: three passes of the worker's 300 s interval
+RECHECK_SECONDS: Final = 900
 # The distinct entries the rows of one target are read for; a read that meets it refuses
 # rather than add a part (`CarriedPastBound`). The rows of a target that carry this many
 # also carry more than the default `label_removals_max` lets an org's summary hold.
@@ -48,12 +55,36 @@ _COUNT_SETTINGS: Final = {
     "max_execution_time": COUNT_SECONDS,
 }
 _READ_SETTINGS: Final = {"select_sequential_consistency": 1, "use_query_condition_cache": 0}
-# A waited insert, as `label_sets` writes the summary.
-_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # The tables a ReplacingMergeTree does not keep: every row there is one version.
-_APPEND_ONLY: Final = frozenset({"loom.conversations", "loom.skills", "loom.chunks"})
-# The tables Postgres holds under its memory authority, counted there.
-_PG_HELD: Final = frozenset({"loom.memory", "loom.working_memory"})
+_APPEND_ONLY: Final = frozenset(
+    {
+        "loom.conversations",
+        "loom.skills",
+        "loom.chunks",
+        "loom.chunk_ivf",
+        "loom.session_brief_revisions",
+    }
+)
+# The tables whose heads Postgres holds under its memory authority, counted there, where a
+# read finds them as soon as their write commits:
+_PG_HELD: Final = frozenset(
+    {
+        # in `memory_current`; ClickHouse's row lands when its publication is sent, which a
+        # pending publication holds back
+        "loom.memory",
+        # in `knowledge_heads`; ClickHouse's row of a version lands with its delivery
+        "loom.documents",
+        # in Postgres alone; ClickHouse's table stays as the first boot's copy left it
+        "loom.working_memory",
+        # in Postgres; ClickHouse's projection of a head carries its labels only once the
+        # head shows the titler's work and its publication job ran
+        "loom.conversation_threads",
+    }
+)
+# The carrying tables a count leaves out: the link ends are the links again, by end, written
+# by their view from `item_links`, so each link is counted once, there, and its ends carry
+# what it carries.
+_UNCOUNTED: Final = frozenset({ENDS_TABLE})
 
 
 class CarriedPastBound(RuntimeError):
@@ -66,14 +97,18 @@ def counted(entry: SummaryEntry, rows: int, *, now: datetime) -> SummaryEntry:
 
 
 def counted_tables() -> list[str]:
-    """The ClickHouse tables a count reads: every table whose rows carry `reach_removed`,
-    but those Postgres holds under its authority."""
-    tables = LABELLED_TABLES | DEPENDENT_TABLES
+    """The ClickHouse tables a count reads: every table whose rows carry `reach_removed`
+    (`label_sets.CARRYING_TABLES`) but the link ends, and those whose heads Postgres holds
+    under its authority."""
+    tables = CARRYING_TABLES - _UNCOUNTED
     return sorted(tables - _PG_HELD if pg.enabled() else tables)
 
 
 _FIELDS: Final = ", ".join(SUMMARY_COLUMNS)
-_DUE: Final = "((cleared = 0 AND est_rows = 0) OR counted_at < now64(3) - INTERVAL 1 DAY)"
+_DUE: Final = (
+    "((cleared = 0 AND est_rows = 0) OR counted_at < now64(3) - INTERVAL 1 DAY"
+    f" OR (cleared = 1 AND counted_at > now64(3) - INTERVAL {RECHECK_SECONDS} SECOND))"
+)
 _CANDIDATES_SQL: Final = f"""
 SELECT {_FIELDS}
 FROM {REMOVALS} FINAL
@@ -84,7 +119,8 @@ LIMIT {{cap:UInt32}}
 _CANDIDATES_PG: Final = f"""
 SELECT {_FIELDS}
 FROM loom.label_removals
-WHERE org = $1 AND ((NOT cleared AND est_rows = 0) OR counted_at < now() - interval '1 day')
+WHERE org = $1 AND ((NOT cleared AND est_rows = 0) OR counted_at < now() - interval '1 day'
+                   OR (cleared AND counted_at > now() - interval '{RECHECK_SECONDS} seconds'))
   AND NOT namespace = ANY($3::text[])
 ORDER BY counted_at
 LIMIT $2
@@ -118,6 +154,30 @@ LIMIT $3
 _CARRIED_WORKING_PG: Final = """
 SELECT DISTINCT e AS entry
 FROM loom.working_memory, unnest(reach_removed) AS e
+WHERE org = $1 AND namespace = ANY($2)
+LIMIT $3
+"""
+_COUNT_DOCUMENTS_PG: Final = """
+SELECT e AS entry, count(*) AS n
+FROM loom.knowledge_heads, jsonb_array_elements_text(row->'reach_removed') AS e
+WHERE org = $1 AND namespace = ANY($2) AND e = ANY($3)
+GROUP BY e
+"""
+_CARRIED_DOCUMENTS_PG: Final = """
+SELECT DISTINCT e AS entry
+FROM loom.knowledge_heads, jsonb_array_elements_text(row->'reach_removed') AS e
+WHERE org = $1 AND namespace = ANY($2)
+LIMIT $3
+"""
+_COUNT_THREADS_PG: Final = """
+SELECT e AS entry, count(*) AS n
+FROM loom.conversation_threads, unnest(reach_removed) AS e
+WHERE org = $1 AND namespace = ANY($2) AND e = ANY($3)
+GROUP BY e
+"""
+_CARRIED_THREADS_PG: Final = """
+SELECT DISTINCT e AS entry
+FROM loom.conversation_threads, unnest(reach_removed) AS e
 WHERE org = $1 AND namespace = ANY($2)
 LIMIT $3
 """
@@ -190,9 +250,9 @@ async def orgs(*, refused: Collection[str]) -> list[str]:
 
 async def candidates(org: str, *, skip: Collection[str] = ()) -> list[SummaryEntry]:
     """The org's entries due a count, the oldest count first, at most
-    `RECOUNT_ENTRIES_PER_PASS`: each live one no count has estimated yet, and each one
-    last counted a day ago or more, cleared ones included; none of a target `skip`
-    names."""
+    `RECOUNT_ENTRIES_PER_PASS`: each live one no count has estimated yet, each one last
+    counted a day ago or more, cleared ones included, and each one a count cleared within
+    `RECHECK_SECONDS`; none of a target `skip` names."""
     left_out = sorted(skip)
     if pg.enabled():
         rows = await pg.fetch_rows(_CANDIDATES_PG, org, RECOUNT_ENTRIES_PER_PASS, left_out)
@@ -207,10 +267,11 @@ async def candidates(org: str, *, skip: Collection[str] = ()) -> list[SummaryEnt
 
 async def count_carriers(org: str, target: str, entries: Iterable[str]) -> dict[str, int]:
     """The rows of `target` and its shadow that carry each of `entries` in
-    `reach_removed`, in one statement over every table that carries it: the head rows
+    `reach_removed`, in one statement over every counted table: the head rows
     (`LABELLED_TABLES`), whose dependent rows go with them, or, for an entry no head
-    carries, the dependent rows that do. An entry no row carries is absent. Raises when
-    the count fails or runs past its time: nothing is left half counted."""
+    carries, the dependent and derived rows, and the earlier versions of a head, that do.
+    An entry no row carries is absent. Raises when the count fails or runs past its time:
+    nothing is left half counted."""
     wanted = sorted(set(entries))
     if not wanted:
         return {}
@@ -222,10 +283,16 @@ async def count_carriers(org: str, target: str, entries: Iterable[str]) -> dict[
     heads: Counter[str] = Counter({str(r["entry"]): int(r["heads"]) for r in rows})
     carried: Counter[str] = Counter({str(r["entry"]): int(r["carried"]) for r in rows})
     if pg.enabled():
-        # Memory heads and working-memory blocks: head rows both.
-        for sql in (_COUNT_MEMORY_PG, _COUNT_WORKING_PG):
+        # Each statement is named here, so the census of labelled reads sees it; a thread
+        # head is a derived row.
+        for sql, head in (
+            (_COUNT_MEMORY_PG, True),
+            (_COUNT_DOCUMENTS_PG, True),
+            (_COUNT_WORKING_PG, True),
+            (_COUNT_THREADS_PG, False),
+        ):
             for r in await pg.fetch_rows(sql, org, names, wanted):
-                heads[str(r["entry"])] += int(r["n"])
+                heads[str(r["entry"])] += int(r["n"]) if head else 0
                 carried[str(r["entry"])] += int(r["n"])
     return {entry: heads[entry] or n for entry, n in carried.items() if n}
 
@@ -241,7 +308,12 @@ async def distinct_carried(org: str, target: str) -> set[str]:
     )
     out = {str(r["entry"]) for r in rows}
     if pg.enabled():
-        for sql in (_CARRIED_MEMORY_PG, _CARRIED_WORKING_PG):
+        for sql in (
+            _CARRIED_MEMORY_PG,
+            _CARRIED_DOCUMENTS_PG,
+            _CARRIED_WORKING_PG,
+            _CARRIED_THREADS_PG,
+        ):
             out.update(str(r["entry"]) for r in await pg.fetch_rows(sql, org, names, CARRIED_MAX))
     # Each read stops at the bound, so one that met it leaves the union at it too.
     if len(out) >= CARRIED_MAX:
@@ -269,5 +341,7 @@ async def write_entries(org: str, entries: Sequence[SummaryEntry]) -> None:
         )
         return
     await ch.get_client().insert(
-        REMOVALS, [removal_row(org, e) for e in entries], settings=dict(_WRITE_SETTINGS)
+        REMOVALS,
+        [removal_row(org, e) for e in entries],
+        settings=sequential_quorum_insert_settings(),
     )

@@ -61,6 +61,10 @@ class _Repo:
         self.calls.append(f"live_contracts_for_paths:{','.join(sorted(paths))}")
         return {p: [] for p in paths}
 
+    async def live_registrations_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        self.calls.append(f"live_registrations_for_paths:{','.join(sorted(paths))}")
+        return {p: [] for p in paths}
+
     async def live_files_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
         self.calls.append(f"live_files_for_paths:{','.join(sorted(paths))}")
         return {p: [] for p in paths}
@@ -73,6 +77,10 @@ class _Repo:
 
     async def live_contracts_for_path(self, org: str, ns: str, path: str) -> Any:
         self.calls.append(f"live_contracts_for_path:{path}")
+        return []
+
+    async def live_registrations_for_path(self, org: str, ns: str, path: str) -> Any:
+        self.calls.append(f"live_registrations_for_path:{path}")
         return []
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> Any:
@@ -131,8 +139,14 @@ def test_a_refused_path_is_tombstoned_from_the_rounds_reads() -> None:
     repo, reads = asyncio.run(go())
     # the refused path alone
     assert "live_contracts_for_paths:logo.png" in repo.calls
+    assert "live_registrations_for_paths:logo.png" in repo.calls
     assert "live_files_for_paths:logo.png" in repo.calls
-    per_path = ("live_chunks_for_path:", "live_contracts_for_path:", "live_files_for_path:")
+    per_path = (
+        "live_chunks_for_path:",
+        "live_contracts_for_path:",
+        "live_registrations_for_path:",
+        "live_files_for_path:",
+    )
     assert not [c for c in repo.calls if c.startswith(per_path)]
     assert reads.misses == 0
 

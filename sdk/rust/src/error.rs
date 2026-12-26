@@ -53,14 +53,26 @@ impl fmt::Display for ErrorCategory {
 }
 
 /// The class of an API error, as the other SDKs pick an exception class: a
-/// known `detail.code` picks it, else the HTTP status does.
+/// `detail.reason` with a class of its own under its code picks it, else a known
+/// `detail.code` does, else the HTTP status. [`ErrorKind::is_auth`] and
+/// [`ErrorKind::is_validation`] count a reason's class with the class of its code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {
     /// `VALIDATION_FAILED`, or HTTP 400 or 422 without a known code.
     Validation,
+    /// `VALIDATION_FAILED` whose reason refuses a write for the label the server would
+    /// store it under (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
+    /// `label_too_wide`): nothing was stored. [`ApiError::namespaces`] names the
+    /// namespaces the write read.
+    LabelRefused,
     /// `AUTH_INVALID`, `AUTH_INSUFFICIENT`, or HTTP 401 or 403 without a known code.
     Auth,
+    /// `AUTH_INVALID` whose reason is `delegation_required`: the person the call acts for
+    /// has not approved the bot, or their consent ended. Show them
+    /// [`ApiError::consent_link`], to them alone. The client neither renews the token nor
+    /// resends the call for it.
+    DelegationRequired,
     /// `RESOURCE_NOT_FOUND`, or HTTP 404 without a known code.
     NotFound,
     /// `PRECONDITION_FAILED`, or HTTP 409 or 412 without a known code. Read
@@ -82,8 +94,44 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    fn of(status: u16, code: &str) -> Self {
-        let class = match code {
+    /// An authentication or authorization refusal, [`ErrorKind::DelegationRequired`] included.
+    pub fn is_auth(self) -> bool {
+        matches!(self, Self::Auth | Self::DelegationRequired)
+    }
+
+    /// A refused request, [`ErrorKind::LabelRefused`] included.
+    pub fn is_validation(self) -> bool {
+        matches!(self, Self::Validation | Self::LabelRefused)
+    }
+
+    /// The class a refusal reason has of its own (`REASON_CLASSES`), when `code` is the
+    /// code that class extends: a reason under another code is another refusal.
+    fn of_reason(reason: &str, code: &str) -> Option<Self> {
+        let (_, name) = crate::wire_models::REASON_CLASSES
+            .iter()
+            .find(|(known, _)| *known == reason)?;
+        match (*name, code) {
+            ("DelegationRequired", "AUTH_INVALID") => Some(Self::DelegationRequired),
+            ("LabelRefused", "VALIDATION_FAILED") => Some(Self::LabelRefused),
+            _ => None,
+        }
+    }
+
+    fn of(status: u16, code: &str, reason: &str) -> Self {
+        let class = Self::of_reason(reason, code).unwrap_or_else(|| Self::of_code(status, code));
+        if status == 429 {
+            Self::RateLimited
+        } else if status >= 500
+            && !matches!(class, Self::BackendUnavailable | Self::IdempotentInProgress)
+        {
+            Self::BackendUnavailable
+        } else {
+            class
+        }
+    }
+
+    fn of_code(status: u16, code: &str) -> Self {
+        match code {
             // A document write whose text holds a credential-shaped value under a secret
             // policy of refuse: `ApiError::code` reads SECRET_REFUSED.
             "VALIDATION_FAILED" | "SECRET_REFUSED" => Self::Validation,
@@ -108,17 +156,25 @@ impl ErrorKind {
                 409 | 412 => Self::PreconditionFailed,
                 _ => Self::Other,
             },
-        };
-        if status == 429 {
-            Self::RateLimited
-        } else if status >= 500
-            && !matches!(class, Self::BackendUnavailable | Self::IdempotentInProgress)
-        {
-            Self::BackendUnavailable
-        } else {
-            class
         }
     }
+}
+
+/// Whether an error answer's body refuses for a consent only the person can give
+/// ([`ErrorKind::DelegationRequired`], picked by reason and code as for an error): a
+/// renewed token or a resend cannot pass it, so a 401 of this reason ends the call and
+/// keeps the token.
+pub(crate) fn delegation_required(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|payload| {
+        let field = |name: &str| {
+            payload
+                .get("detail")
+                .and_then(|detail| detail.get(name))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        ErrorKind::of_reason(field("reason"), field("code")) == Some(ErrorKind::DelegationRequired)
+    })
 }
 
 /// 5xx codes the SDK never resends, with their class.
@@ -246,11 +302,38 @@ pub(crate) fn parse_retry_after(raw: &str, now: SystemTime) -> Option<f64> {
 }
 
 impl ApiError {
-    /// The typed class derived from the code and HTTP status. HTTP 429 is
-    /// always [`ErrorKind::RateLimited`]. HTTP 5xx is
+    /// The typed class derived from the reason, the code and the HTTP status. HTTP 429
+    /// is always [`ErrorKind::RateLimited`]. HTTP 5xx is
     /// [`ErrorKind::BackendUnavailable`] unless the code is `IDEMPOTENT_IN_PROGRESS`.
     pub fn kind(&self) -> ErrorKind {
-        ErrorKind::of(self.status, &self.code)
+        ErrorKind::of(self.status, &self.code, self.reason().unwrap_or(""))
+    }
+
+    /// The server's `detail.reason`: which refusal of its code this is, the word to
+    /// branch on. `None` when the body names none.
+    pub fn reason(&self) -> Option<&str> {
+        self.detail.get("reason").and_then(Value::as_str)
+    }
+
+    /// The page that asks the person the call acts for to approve the bot, of a
+    /// [`ErrorKind::DelegationRequired`] answer: show it to that person alone, never in a
+    /// log. `None` for every other class and when the server signed none.
+    pub fn consent_link(&self) -> Option<&str> {
+        self.detail_of(ErrorKind::DelegationRequired, "consent_link")
+            .filter(|link| !link.is_empty())
+    }
+
+    /// The namespaces a write read, of a [`ErrorKind::LabelRefused`] answer, as the body
+    /// lists them; empty for every other class and when the body names none.
+    pub fn namespaces(&self) -> Vec<&str> {
+        if self.kind() != ErrorKind::LabelRefused {
+            return Vec::new();
+        }
+        self.detail
+            .get("namespaces")
+            .and_then(Value::as_array)
+            .map(|names| names.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
     }
 
     /// Whose move the error is: the category the server declared, else the
@@ -325,7 +408,10 @@ impl ApiError {
     }
 
     pub(crate) fn forbids_retry(&self) -> bool {
-        self.category.as_deref() == Some("configuration") || never_retried(&self.code).is_some()
+        // A consent only the person gives: no resend passes it.
+        self.kind() == ErrorKind::DelegationRequired
+            || self.category.as_deref() == Some("configuration")
+            || never_retried(&self.code).is_some()
     }
 
     /// A detail field of one class only, so a value of another class is not read as its own.
@@ -418,6 +504,9 @@ pub enum Error {
     /// attempt of the same call was, and the failure carries that attempt's metadata.
     #[display("automatic session capture is suppressed")]
     AutomaticCaptureSuppressed,
+    /// A reply was truncated and offers no cursor that can advance the walk.
+    #[display("page was truncated without a usable continuation cursor; reduce limit or increase reply_chars")]
+    TruncatedPage,
 }
 
 impl Error {
@@ -763,8 +852,89 @@ mod tests {
                 ErrorKind::Other,
             ),
             (423, json!({"code": "LOCKED"}), ErrorKind::Other),
+            (
+                401,
+                json!({"code": "AUTH_INVALID", "reason": "delegation_required"}),
+                ErrorKind::DelegationRequired,
+            ),
+            (
+                422,
+                json!({"code": "VALIDATION_FAILED", "reason": "label_too_wide"}),
+                ErrorKind::LabelRefused,
+            ),
+            // A reason under another code is another refusal.
+            (
+                403,
+                json!({"code": "AUTH_INSUFFICIENT", "reason": "delegation_required"}),
+                ErrorKind::Auth,
+            ),
+            (
+                401,
+                json!({"code": "AUTH_INVALID", "reason": "token_expired"}),
+                ErrorKind::Auth,
+            ),
+            (
+                503,
+                json!({"code": "AUTH_INVALID", "reason": "delegation_required"}),
+                ErrorKind::BackendUnavailable,
+            ),
         ] {
-            assert_eq!(api(status, detail).kind(), expected);
+            assert_eq!(api(status, detail.clone()).kind(), expected, "{detail}");
+        }
+    }
+
+    #[test]
+    fn a_reason_s_class_reads_its_own_fields() {
+        let link = "https://loom.example/consent/abc";
+        let refused = api(
+            401,
+            json!({"code": "AUTH_INVALID", "reason": "delegation_required",
+                   "message": "the person has not approved this bot", "consent_link": link}),
+        );
+        assert_eq!(refused.kind(), ErrorKind::DelegationRequired);
+        assert!(refused.kind().is_auth() && !refused.kind().is_validation());
+        assert_eq!(refused.reason(), Some("delegation_required"));
+        assert_eq!(refused.consent_link(), Some(link));
+        assert!(!refused.to_string().contains(link));
+        assert!(refused.namespaces().is_empty());
+
+        let label = api(
+            422,
+            json!({"code": "VALIDATION_FAILED", "reason": "derivation_required",
+                   "namespaces": ["ns-a", "ns-b"], "consent_link": link}),
+        );
+        assert_eq!(label.kind(), ErrorKind::LabelRefused);
+        assert!(label.kind().is_validation());
+        assert_eq!(label.namespaces(), ["ns-a", "ns-b"]);
+        assert_eq!(label.consent_link(), None);
+
+        let plain = api(
+            422,
+            json!({"code": "VALIDATION_FAILED", "namespaces": ["ns-a"]}),
+        );
+        assert_eq!(plain.reason(), None);
+        assert!(plain.namespaces().is_empty());
+        assert_eq!(
+            api(
+                401,
+                json!({"code": "AUTH_INVALID", "reason": "delegation_required"})
+            )
+            .consent_link(),
+            None
+        );
+
+        assert!(delegation_required(
+            br#"{"detail":{"code":"AUTH_INVALID","reason":"delegation_required"}}"#
+        ));
+        for body in [
+            &b"{}"[..],
+            b"not json",
+            br#"{"detail":"delegation_required"}"#,
+            br#"{"detail":{"reason":"token_expired"}}"#,
+            br#"{"detail":{"reason":"delegation_required"}}"#,
+            br#"{"detail":{"code":"AUTH_INSUFFICIENT","reason":"delegation_required"}}"#,
+        ] {
+            assert!(!delegation_required(body));
         }
     }
 

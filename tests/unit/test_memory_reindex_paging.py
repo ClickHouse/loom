@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import write_deadline
 from server.core.errors import RequestDeadlineError, ValidationError
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl_less_vector_codec, rows_read
 from tests.unit.test_memory_reindex_mirror import _CH, _at, _memory_mirror_row, _run
 
 
@@ -23,7 +25,7 @@ class _PagingCH(_CH):
     """Answers the page read as ClickHouse would: newest first, below the cursor, a page."""
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        if "AS created_at_s" not in sql:
+        if "AS created_at_s" not in sql or "AS stored_excerpt" in sql:
             return await super().query_all(sql, params)
         self.sql.append(sql)
         p = params or {}
@@ -110,7 +112,7 @@ def test_a_page_whose_inserts_are_withheld_still_goes_on(monkeypatch: Any) -> No
     monkeypatch.setattr(mr, "index_late_rows", index)
     ch = _PagingCH(_memories(3))
     assert _walk(monkeypatch, ch, force=True, limit=2) == [0, 0]
-    pages = [s for s in ch.sql if "AS created_at_s" in s]
+    pages = [s for s in ch.sql if "AS created_at_s" in s and "AS stored_excerpt" not in s]
     assert len(pages) == 2 and "< ({at:Int64}" in pages[1]  # the second read is below
 
 
@@ -414,3 +416,153 @@ def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) 
     with pytest.raises(type(error)):
         _run_with(monkeypatch, ch, embedder, force=True)
     assert _keys(ch) == [] and embedder.calls == 1
+
+
+class _EscapedCH(_CH):
+    """Every memory has a vector; `documents` are those whose excerpt holds an escape, read
+    in key order after the cursor, up to the end of the window over every vector."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        p = params or {}
+        keys = sorted(r["memory_key"] for r in self.rows)
+        after = [k for k in keys if "key" not in p or k > p["key"]]
+        if "OFFSET {last:UInt32}" in sql:
+            self.sql.append(sql)
+            if len(after) <= p["last"]:
+                return []
+            return [
+                {"agent": "a", "user_id": "u", "session_id": "s", "memory_key": after[p["last"]]}
+            ]
+        if "AS stored_excerpt" in sql:
+            self.sql.append(sql)
+            docs = sorted(self.documents, key=lambda d: d["memory_key"])
+            docs = [
+                d
+                for d in docs
+                if d["memory_key"] in after and d["memory_key"] <= p.get("end_key", d["memory_key"])
+            ]
+            return [{**d, "created_at_s": p["walk"]} for d in docs[: p["lim"]]]
+        if "AS created_at_s" in sql:
+            return []  # no memory lacks a vector
+        return await super().query_all(sql, params)
+
+
+def test_a_walk_goes_on_to_the_documents_that_hold_an_escape(monkeypatch: Any) -> None:
+    """After the memories, the walk re-embeds each memory whose vector's excerpt holds an
+    escape with the excerpt this build cuts, and leaves one whose escape-looking backslash
+    a procedure's writer put there, counting it current."""
+    import json
+
+    from server.memory.store.sweeps import DOCUMENT_WALK
+
+    base = _memory_mirror_row()
+    procedure = {"situation": "[prod] deploy, see \\u044f", "steps": ["roll back"]}
+    rows = [
+        {**base, "memory_key": "k1", "content_excerpt": json.dumps("Зоя пьёт чай")},
+        {
+            **base,
+            "memory_key": "k2",
+            "memory_type": "procedural",
+            "content_excerpt": json.dumps(procedure),
+        },
+    ]
+    documents = [
+        {**rows[0], "scope": "private", "stored_excerpt": json.dumps("Зоя пьёт чай") + " (#k1)"},
+        {
+            **rows[1],
+            "scope": "private",
+            "stored_excerpt": "[prod] deploy, see \\u044f\nroll back (#k2)",
+        },
+    ]
+    ch = _EscapedCH(rows, documents)
+    answers, cursor = [], None
+    for _ in range(4):
+        out = _run(monkeypatch, ch, limit=1, **({"cursor": cursor} if cursor else {}))
+        answers.append((out.processed, out.skipped_already_current))
+        cursor = out.next_cursor
+        if cursor is None:
+            break
+    assert answers == [(1, 0), (0, 1), (0, 0)]
+    ((_table, (row,)),) = ch.inserted
+    assert (row["memory_key"], row["content_excerpt"]) == ("k1", '"Зоя пьёт чай" (#k1)')
+
+    from server.memory.app.ops import _reindex_position
+
+    first = _run(monkeypatch, _EscapedCH(rows, documents), limit=1).next_cursor
+    assert (
+        first and _reindex_position(first, ("memory.reindex", "o", "n", "fill")).at == DOCUMENT_WALK
+    )
+
+
+def test_a_call_reads_one_window_of_vectors_and_goes_on_past_it(monkeypatch: Any) -> None:
+    """A call of the walk's second part reads the excerpts of one window of vectors: a
+    window with no escape answers an empty page with a cursor past it, and the walk ends
+    with the last window."""
+    import json
+
+    from server.memory.store import sweeps
+
+    monkeypatch.setattr(sweeps, "_DOCUMENT_WINDOW", 1)
+    base = _memory_mirror_row()
+    rows = [
+        {**base, "memory_key": "k1", "content_excerpt": json.dumps("plain")},
+        {**base, "memory_key": "k2", "content_excerpt": json.dumps("Зоя")},
+    ]
+    documents = [{**rows[1], "scope": "private", "stored_excerpt": json.dumps("Зоя") + " (#k2)"}]
+    ch = _EscapedCH(rows, documents)
+    answers, cursor = [], None
+    for _ in range(4):
+        out = _run(monkeypatch, ch, **({"cursor": cursor} if cursor else {}))
+        answers.append((out.processed, out.next_cursor is not None))
+        cursor = out.next_cursor
+        if cursor is None:
+            break
+    assert answers == [(0, True), (1, True), (0, False)]
+    ((_table, (row,)),) = ch.inserted
+    assert (row["memory_key"], row["content_excerpt"]) == ("k2", '"Зоя" (#k2)')
+
+
+class _Recorded(KeptCH):
+    """A KeptCH that records each read it answers."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kwargs: Any
+    ) -> list[Any]:
+        self.sent.append((sql, params or {}))
+        return await super().query_all(sql, params, **kwargs)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_forced_walk_reads_the_granules_of_the_shared_vectors_alone(
+    tmp_path: Path,
+) -> None:
+    """A forced walk's excerpt read filters the stored `scope`, a sorting key column, so
+    ClickHouse skips the private vectors' granules. A `scope` the select list renamed to a
+    string would be what the filter reads, and no granule would be skipped."""
+    from server.memory.store.sweeps import _escaped_documents
+
+    private, granule = 2048, 256  # the table's index_granularity
+    ch = _Recorded(
+        tmp_path,
+        ddl_less_vector_codec("memory_embeddings"),
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, scope, content_excerpt, embedding_model, embedding_dim) "
+        "SELECT 'o', 'n', 'a', 'u', 's', 'k' || leftPad(toString(number), 5, '0'), "
+        f"if(number < {private}, 'private', 'shared'), '\"Zo\\\\u0451\"', 'm', 3 "
+        f"FROM numbers({private + 8})",
+    )
+
+    documents, end = await _escaped_documents(
+        "o", "n", "m", force=True, limit=100, after=None, ch=ch
+    )
+
+    assert end is None
+    assert [d["scope"] for d in documents] == ["shared"] * 8
+    rows, read = rows_read(*ch.sent[-1], path=tmp_path)
+    assert len(rows) == 8
+    # the shared vectors' granule and the private one it shares a mark with, at most
+    assert read <= 2 * granule

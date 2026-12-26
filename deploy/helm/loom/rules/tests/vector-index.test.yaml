@@ -32,7 +32,7 @@ tests:
               index: chunk_vectors
             exp_annotations:
               summary: "Vector index builds are held for the vector index memory budget"
-              description: "A build that filled its index would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; ready indexes keep serving."
+              description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexbudget
       - eval_time: 70m
         alertname: LoomVectorIndexBudget
@@ -58,7 +58,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: "Vector index builds are held for the vector index memory budget"
-              description: "A build that filled its index would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; ready indexes keep serving."
+              description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexbudget
   - name: a queue that stays six hours fires for its index, one that empties fires nothing
     interval: 1m
@@ -127,6 +127,81 @@ tests:
       - eval_time: 50m
         alertname: LoomDocumentIndexCacheMisses
         exp_alerts: []
+  - name: a failed recall check fires for an hour, and a restart's fresh count does not
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",reason="recall_check_failed"}
+        values: 0x10 1x80
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-1:7",index="chunk_vectors",reason="recall_check_failed"}
+        values: _x100 0x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomVectorBuildFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomVectorBuildFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              index: chunk_vectors
+              reason: recall_check_failed
+            exp_annotations:
+              summary: "A chunk_vectors build failed: recall_check_failed"
+              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), with the ClickHouse mutation that builds an hnsw build's graphs in its staging table killed or still failing an hour after it was created (materialize_failed), or with the deletes of the rows an ivf rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). A rebuild of a worn hnsw index whose stamp was fresh keeps that index's graph serving for an hour from the build's start; after that, or at once for any other build, the namespace's searches scan its chunks. An ivf namespace's searches read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed
+      - eval_time: 80m
+        alertname: LoomVectorBuildFailed
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: LoomVectorBuildFailed
+        exp_alerts: []
+  - name: a staged build whose graph mutation failed fires under its own reason, and a reason that counted none does not
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-0:7",index="memory_vectors",reason="materialize_failed"}
+        values: 0x10 1x80
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-0:7",index="memory_vectors",reason="recall_check_failed"}
+        values: 0x90
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomVectorBuildFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomVectorBuildFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              index: memory_vectors
+              reason: materialize_failed
+            exp_annotations:
+              summary: "A memory_vectors build failed: materialize_failed"
+              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), with the ClickHouse mutation that builds an hnsw build's graphs in its staging table killed or still failing an hour after it was created (materialize_failed), or with the deletes of the rows an ivf rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). A rebuild of a worn hnsw index whose stamp was fresh keeps that index's graph serving for an hour from the build's start; after that, or at once for any other build, the namespace's searches scan its chunks. An ivf namespace's searches read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed
+      - eval_time: 80m
+        alertname: LoomVectorBuildFailed
+        exp_alerts: []
+  - name: an ivf build whose rewrite's deletes stay unapplied fires under its own reason and the copy's table
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_ivf",reason="recall_check_failed"}
+        values: 0x30
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_ivf",reason="deletes_unapplied"}
+        values: 0x10 1x20
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomVectorBuildFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              index: chunk_ivf
+              reason: deletes_unapplied
+            exp_annotations:
+              summary: "A chunk_ivf build failed: deletes_unapplied"
+              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), with the ClickHouse mutation that builds an hnsw build's graphs in its staging table killed or still failing an hour after it was created (materialize_failed), or with the deletes of the rows an ivf rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). A rebuild of a worn hnsw index whose stamp was fresh keeps that index's graph serving for an hour from the build's start; after that, or at once for any other build, the namespace's searches scan its chunks. An ivf namespace's searches read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed
   - name: a replica cold for 15 minutes fires once, an unread replica list fires, a warm-up that ends in time fires nothing
     interval: 1m
     input_series:
@@ -151,7 +226,7 @@ tests:
               replica: ch-0
             exp_annotations:
               summary: "ClickHouse replica ch-0 has not loaded 2 vector indexes for 15 minutes"
-              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there; the replica unread is a replica list the index worker could not read."
+              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexcold
           - exp_labels:
               severity: warning
@@ -159,7 +234,7 @@ tests:
               replica: unread
             exp_annotations:
               summary: "ClickHouse replica unread has not loaded 4 vector indexes for 15 minutes"
-              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there; the replica unread is a replica list the index worker could not read."
+              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexcold
   - name: a scope past the report share fires for its class and method, and resolves below it
     interval: 1m
@@ -207,7 +282,7 @@ tests:
               class: documents
             exp_annotations:
               summary: "A documents graph scope is not helping its searches"
-              description: "A scope's graph serves few of its reads, or holds fewer rows than half the graph minimum. Its reads scan either way; codes_first serves them without the graph's memory and builds."
+              description: "A scope's graph serves few of its reads, or holds fewer rows than half the graph minimum. Its reads scan either way; the class's scan serves them without the graph's memory and builds."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectormethodnothelping
       - eval_time: 100m
         alertname: LoomVectorMethodNotHelping

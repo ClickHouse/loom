@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 
 from server.code.app import common as cc
 from server.code.domain.index import verdicts
+from server.core.errors import listed_errors
+from server.core.listed_names import KEY_NOT_SHOWN, NAME_NOT_SHOWN_AT
 from server.observability import degradations
 from server.observability.event_args import bounded_error, validation_error_text
 from server.settings import settings
@@ -143,6 +145,91 @@ def test_validation_error_text_names_the_field_first_and_bounds_like_the_ledger(
         cc.bounded_error_text("mode: Input should be 'matches' or 'files'")
         == (bounded_error("mode: Input should be 'matches' or 'files'")[1])
     )
+
+
+_STRING = "Input should be a valid string"
+_ENDED = f"filter{NAME_NOT_SHOWN_AT}: {_STRING}"
+_LONG = "x" * 300
+
+
+def _cut(text: str) -> str:
+    return text[:199] + "…"
+
+
+@pytest.mark.parametrize(
+    ("errors", "kept"),
+    [
+        # A key the refusal lists whole, past the field's share of the row.
+        ([(("filter", "k" * 2044), _STRING)], _ENDED),
+        ([(("filter", "k" * 93), _STRING)], f"filter.{'k' * 93}: {_STRING}"),
+        ([(("filter", "k" * 94), _STRING)], _ENDED),
+        # The share bounds the field up to its last name: an index after it can pass it.
+        ([(("filter", "k" * 93, 0), _STRING)], f"filter.{'k' * 93}.0: {_STRING}"),
+        # What the bound would change: a line break, a run of spaces, a quote mark.
+        ([(("filter", "a\nb"), _STRING)], _ENDED),
+        ([(("filter", "a  b"), _STRING)], _ENDED),
+        (
+            [(("filter", "it's"), "Input should be 'x'")],
+            f"filter{NAME_NOT_SHOWN_AT}: Input should be '…'",
+        ),
+        ([(("filter", "a b"), _STRING)], f"filter.a b: {_STRING}"),
+        # The note follows the field, so the cut of a long message keeps it: the note the
+        # refusal ends a message with, and the row's own.
+        ([(("filter", ""), _LONG)], _cut(f"filter{KEY_NOT_SHOWN}: {_LONG}")),
+        ([(("filter", "k" * 2044), _LONG)], _cut(f"filter{NAME_NOT_SHOWN_AT}: {_LONG}")),
+        # A later error is written whole or not at all, in order: the text ends at the
+        # first that does not fit, and a shorter one after it is left out with it.
+        (
+            [(("a",), _STRING), (("b", "k" * 90), _STRING), (("c", "k" * 90), _STRING)],
+            f"a: {_STRING}; b.{'k' * 90}: {_STRING}; …",
+        ),
+        (
+            [(("a",), _STRING), (("b",), _LONG), (("c",), _STRING)],
+            f"a: {_STRING}; …",
+        ),
+        ([(("a",), _STRING), (("b",), _STRING)], f"a: {_STRING}; b: {_STRING}"),
+    ],
+    ids=[
+        "listed-past-the-share",
+        "at-the-share",
+        "past-the-share",
+        "index-past-the-share",
+        "line-break",
+        "two-spaces",
+        "quote-mark",
+        "one-space",
+        "a-long-message-under-a-key-not-shown",
+        "a-long-message-past-the-share",
+        "a-later-error-left-out",
+        "a-shorter-error-after-one-left-out",
+        "two-that-fit",
+    ],
+)
+def test_the_error_text_of_a_row_names_a_key_whole_or_not_at_all(
+    errors: list[tuple[tuple[str | int, ...], str]], kept: str
+) -> None:
+    """Fails when the 200 characters a ledger row and a trace row keep of a refusal cut a
+    segment of a field, change one, lose the first error's message to a long one, or lose
+    the note that says the field ends early: a key, field name or label that would take
+    the field past its share, or that the row would change, ends it at its parent, and an
+    index never ends it; the note follows the field, and the text ends at the first later
+    error that does not fit whole."""
+    listed = listed_errors([{"type": "x", "loc": loc, "msg": msg} for loc, msg in errors])
+    text = validation_error_text(listed)
+    assert bounded_error(text)[1] == cc.bounded_error_text(text) == kept
+
+
+@pytest.mark.asyncio
+async def test_the_422_row_hides_a_key_past_the_fields_share(capture: Any) -> None:
+    """Fails when the trace row of a refusal under a 2,044-character key, which the
+    refusal itself names whole, cuts the key or loses the message."""
+    rows, _, _ = capture
+    listed = listed_errors([{"type": "x", "loc": ("filter", "k" * 2044), "msg": _STRING}])
+    assert listed[0]["loc"] == ["filter", "k" * 2044]
+    cc.schedule_code_trace_validation_failure("code.grep", {"org": "o"}, listed, _FILED)
+    await _flush()
+    (row,) = rows
+    assert row["error_text"] == _ENDED
 
 
 def test_impact_reason_names_why_the_radius_is_empty() -> None:

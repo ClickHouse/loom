@@ -27,6 +27,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import (
+    bot_flags,
     machines,
     pg_machines,
     pg_revocation,
@@ -139,20 +140,7 @@ def _bot(**row: Any) -> machines.Machine:
         "max_agents": 1000,
         "max_access_token_s": 3600,
         "platform_admin": False,
-        # Its flags, each "no flag" (server/auth/bot_flags.py).
-        "read_only": False,
-        "grants_only": False,
-        "grants_only_max_role": "",
-        "acting_for": "",
-        "require_audience": False,
-        "companion_writer": "",
-        "declares_derivation": False,
-        "delegation": "",
-        "public_client": False,
-        "client_id_url": "",
-        "redirect_uris": [],
-        "reads_as": [],
-        "audience_groups": [],
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
         **row,
     }
     return bot  # type: ignore[return-value]
@@ -672,8 +660,9 @@ async def test_the_token_list_reads_the_admin_namespaces_in_its_one_statement(
     assert await pg_service_accounts.listed_for("acme", ["alice@x.io", "a\x00"], 200) == []
     ((sql, args),) = sent
     assert args == ("acme", ["alice@x.io"], 200)  # no row holds a NUL
-    assert "namespaces && ARRAY(SELECT namespace FROM loom.namespace_grants WHERE org = $1" in sql
-    assert "lower(subject) = ANY($2::text[]) AND role = 'admin' AND revoked_at IS NULL" in sql
+    # The admin grants, one probe of the person's index per spelling.
+    assert "namespaces && ARRAY(" in sql and pg_registry.each_spelling("$2::text[]") in sql
+    assert "org = $1 AND lower(subject) = s.spelling AND role = 'admin' AND revoked_at" in sql
 
 
 # The modules that send Postgres statements on `loom.service_accounts`.
@@ -754,7 +743,7 @@ async def test_a_write_stores_the_creator_lowered_and_a_persons_tokens_are_read_
         return [{"sa_subject": "sa:ci-1"}]
 
     monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
-    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "execute_in_transaction", execute)
     monkeypatch.setattr(pg, "fetch", fetch)
     await pg_service_accounts.upsert(_account(created_by="JOSÉ@x.io"))
     assert await pg_service_accounts.inheriting_tokens("acme", "José@X.io", 5) == ["sa:ci-1"]
@@ -770,8 +759,9 @@ async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(
 ) -> None:
     rows: dict[str, dict[str, Any]] = {}
 
-    async def save(row: dict[str, Any]) -> None:
+    async def save(row: dict[str, Any], *, replaces: str | None = None) -> bool:
         rows[row["name"]] = dict(row)  # one row a name, whichever org
+        return True
 
     async def get(name: str, *, active_only: bool) -> dict[str, Any] | None:
         row = rows.get(name)
@@ -880,8 +870,9 @@ async def test_a_release_drops_the_namespace_from_every_bot_in_postgres(
         row = rows.get(name)
         return dict(row) if row is not None and (row["active"] or not active_only) else None
 
-    async def save(row: dict[str, Any]) -> None:
+    async def save(row: dict[str, Any], *, replaces: str | None = None) -> bool:
         rows[row["name"]] = dict(row)
+        return True
 
     @contextlib.asynccontextmanager
     async def held(*_: Any) -> AsyncIterator[None]:
@@ -1140,7 +1131,20 @@ def test_a_bot_command_refuses_in_one_line_until_the_step_passed(
         max_agents=1000,
         max_access_token_ttl=3600,
         platform_admin=False,
+        read_only=False,
+        grants_only=None,
+        acting_for="attribution",
+        require_audience=False,
+        delegation="",
+        redirect_uri=[],
+        reads_as=[],
+        dry_run=False,
+        audience_groups=[],
+        companion_writer="",
+        declares_derivation=False,
+        isolates_contexts=False,
         replace=False,
+        clear_flags=False,
     )
     assert dispatch._dispatch(args) == 2
     err = capsys.readouterr().err.strip().splitlines()

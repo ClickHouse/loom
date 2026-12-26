@@ -11,14 +11,15 @@ shows it. The rerank reads each leg's head directly.
   confidence. The picks lead the `nearest` list. The verdict stays the fit's,
   and nothing is promoted.
 
-Everything fails open: a timeout, an error or a call held for a plain-HTTP or keyless
-endpoint (`ModelEndpointInsecure`) leaves the answer as it was. Pure except `rerank`,
-which takes the client it is given.
+Everything fails open: a timeout, an error, a reply that cannot be read or a call held
+for a plain-HTTP or keyless endpoint (`ModelEndpointInsecure`) leaves the answer as it
+was. Pure except `rerank`, which takes the client it is given.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,7 +28,7 @@ from server.core.errors import ModelEndpointInsecure, caller_text
 from server.llm import customer, endpoint_posture
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
-from server.tracker.domain.llm_reply import clip, json_object
+from server.tracker.domain.llm_reply import UNREADABLE_REPLY, clip, json_object
 
 log = logging.getLogger(__name__)
 
@@ -123,29 +124,37 @@ def _key(c: dict[str, Any]) -> int:
     return int(c.get("key") or c.get("number") or 0)
 
 
-def parse_top(text: str, numbers: list[int]) -> list[tuple[int, str, float]]:
+def parse_top(text: str, numbers: list[int]) -> list[tuple[int, str, float]] | None:
     """The model's picks among the numbers asked, `same` before `related`,
-    each by confidence; anything else it wrote is ignored."""
+    each by confidence; any other entry is ignored. None when the reply is not an
+    object with a `top` list, which is no answer; an empty list is one."""
     obj = json_object(text)
-    if obj is None:
-        return []
+    top = obj.get("top") if isinstance(obj, dict) else None
+    if not isinstance(top, list):
+        return None
     wanted = {int(n) for n in numbers}
     picks: list[tuple[int, str, float]] = []
     seen: set[int] = set()
-    for x in (obj.get("top") or []) if isinstance(obj, dict) else []:
+    for x in top:
         if isinstance(x, list | tuple) and len(x) >= 2:
             x = {"n": x[0], "l": x[1], "c": x[2] if len(x) > 2 else 0.0}
         if not isinstance(x, dict):
             continue
+        raw = x.get("n") or x.get("number") or 0
         try:
-            n = int(x.get("n") or x.get("number") or 0)
-            conf = max(0.0, min(1.0, float(x.get("c") or x.get("confidence") or 0.0)))
-        except (TypeError, ValueError):
+            n = int(raw)
+            conf = float(x.get("c") or x.get("confidence") or 0.0)
+        except (TypeError, ValueError, OverflowError):  # JSON reads 1e999 as infinity
+            continue
+        # `int` reads `true` as 1 and cuts 1.9 to 1, a number the reply did not name.
+        if isinstance(raw, bool) or (isinstance(raw, float) and n != raw):
+            continue
+        if not math.isfinite(conf):  # `min(1.0, nan)` is 1.0, which would sort the pick first
             continue
         lab = _SHORT.get(str(x.get("l") or x.get("label") or "").strip().lower(), "")
         if n in wanted and n not in seen and lab in _LABELS:
             seen.add(n)
-            picks.append((n, lab, round(conf, 3)))
+            picks.append((n, lab, round(max(0.0, min(1.0, conf)), 3)))
     picks.sort(key=lambda p: (_LABELS.index(p[1]), -p[2]))
     return picks[:MAX_PICKS]
 
@@ -159,7 +168,8 @@ async def rerank(
     body_chars: int,
     stage: str = "dupcheck_rerank",
 ) -> Rerank:
-    """One call over the pool. Fails open: `ran=False`, no picks."""
+    """One call over the pool. Fails open: `ran=False`, no picks. An unreadable reply
+    keeps its model and tokens: the call was billed."""
     numbers = [_key(c) for c in candidates if _key(c) > 0]
     res = Rerank(pool=len(numbers))
     if llm is None or not numbers or not (title or body):
@@ -188,16 +198,22 @@ async def rerank(
     except customer.HOLDS:
         raise  # the org's model calls are held: the request answers that
     except Exception as e:  # noqa: BLE001 — a rerank never breaks the answer
+        degradations.partial("llm", "dupcheck_rerank_skipped", e)
         log.info("dupcheck rerank failed (open, the answer stands): %s", e)
         res.error = caller_text(e)  # the provider's text is in the log
         res.ms = int((time.monotonic() - t0) * 1000)
         return res
     res.ms = int((time.monotonic() - t0) * 1000)
-    res.ran = True
     res.model = str(getattr(out, "model", "") or "")
     res.tokens_in = int(getattr(out, "tokens_in", 0) or 0)
     res.tokens_out = int(getattr(out, "tokens_out", 0) or 0)
-    res.picks = parse_top(str(getattr(out, "text", "") or ""), numbers)
+    picks = parse_top(str(getattr(out, "text", "") or ""), numbers)
+    if picks is None:
+        degradations.partial("llm", "dupcheck_rerank_skipped", UNREADABLE_REPLY)
+        res.error = UNREADABLE_REPLY
+        return res
+    res.ran = True
+    res.picks = picks
     return res
 
 

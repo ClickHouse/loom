@@ -53,7 +53,7 @@ from typing import Any
 
 from clickhouse_connect.driver.binding import bind_query
 
-from server.memory.app.reinforcement import apply_folded_reinforcement
+from server.memory.app.reinforcement import Folded, FoldKey, apply_folded_reinforcement
 from server.memory.workers import usage_fold
 from server.settings import settings
 
@@ -225,12 +225,9 @@ def read_dump(local: Local) -> Dump:
     return Dump(events, totals, memories, refold_at, newest, span)
 
 
-Folded = dict[tuple[str, str, str], tuple[int, datetime]]
-
-
 def fold(
-    local: Local, dump: Dump, days: int, holders: dict[tuple[str, str, str], str] | None = None
-) -> tuple[Folded, dict[tuple[str, str, str], str]]:
+    local: Local, dump: Dump, days: int, holders: dict[FoldKey, str] | None = None
+) -> tuple[dict[FoldKey, Folded], dict[FoldKey, str]]:
     """Each identity's folded (reinforcement, clock) under a retention of `days`, keyed by
     (agent, user_id, memory_key), and the memory that folded it last; an identity with no
     reinforcing activity is absent. A memory's write-time base replaces only a row it
@@ -256,14 +253,14 @@ def fold(
             r["written_at"] = _time(r["written_at"])
             by_id[(str(r["org"]), str(r["namespace"]), str(r["mid"]))].append(r)
         targets = usage_fold._targets(dump.totals, by_id)
-    folded: Folded = {}
+    folded: dict[FoldKey, Folded] = {}
     held = dict(holders or {})
     # The last refold's row is the identity's newest, as in the ReplacingMergeTree.
     for target in sorted(targets, key=lambda x: dump.refold_at[(x.org, x.namespace, x.memory_id)]):
         ident = (target.agent, target.user_id, target.memory_key)
         if target.reinforcement is None or (target.resets and held.get(ident) != target.memory_id):
             continue
-        folded[ident] = (int(target.reinforcement), target.last_activity)
+        folded[ident] = Folded(int(target.reinforcement), target.last_activity, target.memory_id)
         held[ident] = target.memory_id
     return folded, held
 
@@ -341,7 +338,7 @@ def pools(
 
 def top(
     pool: list[tuple[tuple[str, str, str], float]],
-    folded: Folded,
+    folded: dict[FoldKey, Folded],
     base: dict[tuple[str, str, str], dict[str, Any]],
     now: datetime,
 ) -> frozenset[tuple[str, str, str]]:

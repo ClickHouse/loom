@@ -25,20 +25,21 @@ ClickHouse table.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import logging
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
 import httpx
 import jwt
 
-from server.auth import pg_machines
+from server.auth import bot_flags, pg_machines
+from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
+from server.core import governance_journal, instances, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
@@ -56,16 +57,41 @@ _PLATFORM_ADMIN_MIGRATION = 76  # schemas/migrations/076_machine_platform_admin.
 ACCESS_TOKEN_MIGRATION = 77  # schemas/migrations/077_machine_access_token_ttl.sql
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
-SUBJECT_TOKEN_TYPES = frozenset(
-    {"urn:ietf:params:oauth:token-type:jwt", "urn:ietf:params:oauth:token-type:id_token"}
-)
+# RFC 8693 token types: a JWT (a workload's token, a delegating bot's key proof), an OIDC
+# ID token, a delegating bot's refresh grant, and the access token an exchange answers.
+JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
+REFRESH_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:refresh_token"
+ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+# What a workload's exchange takes as its subject token.
+SUBJECT_TOKEN_TYPES = frozenset({JWT_TOKEN_TYPE, "urn:ietf:params:oauth:token-type:id_token"})
 KEY_ALGORITHMS = frozenset({"ES256", "RS256", "EdDSA"})
 _WORKLOAD_ALGORITHMS = ["RS256", "ES256"]
 _ASSERTION_MAX_S = 300  # an assertion is made for one request, not kept
 _LEEWAY_S = 30
 
 
-class Machine(TypedDict):
+class FlagColumns(TypedDict):
+    """A bot's flags and attributes as its row holds them (server/auth/bot_flags.py), each
+    "no flag" by default: the narrowing flags its tokens carry, and the attributes only
+    its row holds."""
+
+    read_only: bool
+    grants_only: bool
+    grants_only_max_role: str  # '' reads as viewer
+    acting_for: str  # '' reads as attribution
+    require_audience: bool
+    companion_writer: str  # the bot that writes what this one reads; '' for none
+    declares_derivation: bool
+    isolates_contexts: bool
+    delegation: str
+    public_client: bool
+    client_id_url: str
+    redirect_uris: list[str]
+    reads_as: list[str]
+    audience_groups: list[str]
+
+
+class Machine(FlagColumns):
     name: str
     org: str
     ns_roles: list[tuple[str, str]]
@@ -87,21 +113,6 @@ class Machine(TypedDict):
     # Its tokens carry the platform_admin role, which spans every org; such a
     # bot names no namespace and tells no agents apart (`account_admin.bot_from`).
     platform_admin: bool
-    # Its flags and attributes (server/auth/bot_flags.py), each "no flag" by default: the
-    # narrowing flags its tokens carry, and the attributes only its row holds.
-    read_only: bool
-    grants_only: bool
-    grants_only_max_role: str  # '' reads as viewer
-    acting_for: str  # '' reads as attribution
-    require_audience: bool
-    companion_writer: str  # the bot that writes what this one reads; '' for none
-    declares_derivation: bool
-    delegation: str
-    public_client: bool
-    client_id_url: str
-    redirect_uris: list[str]
-    reads_as: list[str]
-    audience_groups: list[str]
 
 
 async def platform_admin_tokens_ready(ch: Any) -> bool:
@@ -122,34 +133,70 @@ ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in 
 async def fleet_at(ch: Any, migration: int) -> bool:
     """Every live replica, in every deployment, runs `migration` or later
     (`instances.fleet_state`). An unread fleet answers False, so what it gates refuses."""
-    from server.core import instances
-
     return await instances.fleet_state(ch, migration) is True
 
 
+def rollout_refusal() -> OverloadedError:
+    """The refusal of a call that waits for every live replica to run a migration: 503
+    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds."""
+    return OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+
+
 async def require_fleet(ch: Any, migration: int) -> None:
-    """Refuse a write, 503 `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, until every
-    live replica runs `migration` (`fleet_at`); an unread fleet refuses."""
+    """Refuse a write (`rollout_refusal`) until every live replica runs `migration`
+    (`fleet_at`); an unread fleet refuses."""
     if not await fleet_at(ch, migration):
-        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+        raise rollout_refusal()
+
+
+async def require_fleet_cached(migration: int) -> None:
+    """`require_fleet` on `instances.fleet_at_cached`'s answer, for a gate asked on
+    every request."""
+    if not await instances.fleet_at_cached(migration):
+        raise rollout_refusal()
 
 
 class Refused(Exception):
-    """A proof Loom does not accept; `error` is the OAuth error code."""
+    """A proof Loom does not accept; `error` is the OAuth error code, `extra` the fields
+    the answer carries beside it, each a string the server built, and `retry_after_s`,
+    when set, the seconds its `Retry-After` names."""
 
-    def __init__(self, error: str, description: str = "") -> None:
+    def __init__(
+        self,
+        error: str,
+        description: str = "",
+        *,
+        extra: dict[str, str] | None = None,
+        retry_after_s: int = 0,
+    ) -> None:
         super().__init__(description or error)
         self.error, self.description = error, description
+        self.extra = extra or {}
+        self.retry_after_s = retry_after_s
+
+
+# The token subject of a machine identity: `sa:<name>`, its agents' `sa:<name>:<agent>`.
+SUBJECT_PREFIX = "sa:"
 
 
 def subject(name: str) -> str:
-    return f"sa:{name}"
+    return f"{SUBJECT_PREFIX}{name}"
 
 
-def moved(name: str) -> GrantBusyError:
-    """A replace moved bot `name` to another org after its org was admitted or read: the
-    caller retries, and the org it is in then is admitted or read."""
-    return GrantBusyError(f"bot {name!r} moved to another org; send this again")
+def is_machine_subject(subject_: str) -> bool:
+    """Whether a token subject is a machine identity's: a bot's `sa:<name>`, or one of its
+    agents' `sa:<name>:<agent>`, in any case."""
+    return subject_.lower().startswith(SUBJECT_PREFIX)
+
+
+class Moved(GrantBusyError):
+    """Bot `name` is in another org than the one its caller admitted or read: a replace
+    moved it, or an absorb landed the name since. Nothing was saved; the caller retries,
+    and the org it is in then is admitted or read."""
+
+
+def moved(name: str) -> Moved:
+    return Moved(f"bot {name!r} moved to another org; send this again")
 
 
 async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Machine | None:
@@ -172,6 +219,18 @@ async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, 
             params={"name": name},
         )
     return row
+
+
+async def orgs_of(names: Sequence[str], *, ch: Any = None) -> dict[str, str]:
+    """The org of each bot of `names` the registry holds, active or disabled."""
+    if pg.enabled():
+        return await pg_machines.orgs_of(names)
+    with own_write_reads():
+        rows = await (ch or get_client()).query_all(
+            f"SELECT name, org FROM {TABLE} FINAL WHERE name IN {{names:Array(String)}}",
+            params={"names": list(names)},
+        )
+    return {str(r["name"]): str(r["org"]) for r in rows}
 
 
 def _machine(row: dict[str, Any]) -> Machine:
@@ -197,6 +256,7 @@ def _machine(row: dict[str, Any]) -> Machine:
         "require_audience": bool(row.get("require_audience", 0)),
         "companion_writer": str(row.get("companion_writer") or ""),
         "declares_derivation": bool(row.get("declares_derivation", 0)),
+        "isolates_contexts": bool(row.get("isolates_contexts", 0)),
         "delegation": str(row.get("delegation") or ""),
         "public_client": bool(row.get("public_client", 0)),
         "client_id_url": str(row.get("client_id_url") or ""),
@@ -302,6 +362,19 @@ async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[
     return changed
 
 
+async def declared_labels(org: str) -> set[str]:
+    """The identity labels (`reads_as`) the active bots of `org` declare."""
+    if pg.enabled():
+        return await pg_machines.declared_labels(org)
+    with own_write_reads():  # a bot another replica saved a moment ago counts
+        rows = await get_client().query_all(
+            f"SELECT DISTINCT arrayJoin(reads_as) AS label FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND active = 1",
+            params={"org": org},
+        )
+    return {str(r["label"]) for r in rows}
+
+
 async def listed() -> list[dict[str, Any]]:
     if pg.enabled():
         return await pg_machines.listed()
@@ -309,12 +382,17 @@ async def listed() -> list[dict[str, Any]]:
         return await get_client().query_all(
             f"SELECT name, org, ns_roles, public_keys != '' AS has_key, issuer, audience, claims, "
             f"agent_claim, jwks_uri, max_token_s, max_agents, max_access_token_s, "
-            f"platform_admin, {', '.join(pg_machines.FLAG_COLUMNS)}, active, updated_by, "
+            f"platform_admin, {', '.join(bot_flags.COLUMNS)}, active, updated_by, "
             f"updated_at FROM {TABLE} FINAL ORDER BY name"
         )
 
 
-async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
+async def save(
+    m: Machine, *, by: str, active: bool, ch: Any = None, replaces: str | None = None
+) -> None:
+    """Save bot `m`. Under Postgres, `replaces` is the org of the row of its name the caller
+    read, which the save may delete, and it raises Moved when another org holds the name
+    (an absorb landed it since); ClickHouse keys a bot by its name alone."""
     row = {
         **m,
         "platform_admin": int(m.get("platform_admin", False)),
@@ -328,21 +406,22 @@ async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
     await governance_journal.governed_write(
         TABLE,
         [row],
-        lambda: _save(row, ch=ch),
+        lambda: _save(row, ch=ch, replaces=replaces),
         # Postgres keys a name's row by its org too.
         stored=lambda: governance_journal.one_row(_stored(m["name"], active_only=False, ch=ch)),
     )
 
 
-async def _save(row: dict[str, Any], *, ch: Any) -> None:
+async def _save(row: dict[str, Any], *, ch: Any, replaces: str | None) -> None:
     from server.auth.authz import forget_ended
 
     name = row["name"]
     if pg.enabled():
-        # In place, the name's row in another org deleted with it.
+        # In place, the name's row in the org it replaces deleted with it.
         forget_ended("bot", name)
         try:
-            await pg_machines.save(row)
+            if not await pg_machines.save(row, replaces=replaces):
+                raise moved(name)
         finally:  # a write that raised may have landed
             forget_ended("bot", name)
         return
@@ -363,15 +442,32 @@ async def verify_assertion(
     """The machine a client assertion proves, and its claims. The assertion
     names its machine (`iss` = `sub` = the name), is signed by one of its
     keys, is meant for this token endpoint and lives at most five minutes;
-    the caller spends its `jti` once."""
+    the caller spends its `jti` once. A person assertion, whose `sub` is the
+    person's address, is no client assertion."""
     try:
         name = str(jwt.decode(assertion, options={"verify_signature": False}).get("iss") or "")
-        kid = jwt.get_unverified_header(assertion).get("kid")
     except jwt.PyJWTError:
         raise Refused("invalid_client", "the client assertion is not a JWT") from None
     m = await get(name) if name and client_id in ("", name) else None
     if m is None or not m["public_keys"]:
         raise Refused("invalid_client")
+    claims = _signed_by(assertion, m, audiences, error="invalid_client", what="client assertion")
+    if claims["sub"] != name:
+        raise Refused("invalid_client", "the assertion's sub must be the client")
+    return m, claims
+
+
+def _signed_by(
+    assertion: str, m: Machine, audiences: list[str], *, error: str, what: str
+) -> dict[str, Any]:
+    """The claims of `assertion`, signed by one of bot `m`'s registered keys (the one its
+    header's `kid` names, when it names one) with a key algorithm Loom takes, issued by the
+    bot for one of `audiences`, with every claim a proof carries, and living at most five
+    minutes; Refused with OAuth code `error` otherwise."""
+    try:
+        kid = jwt.get_unverified_header(assertion).get("kid")
+    except jwt.PyJWTError:
+        raise Refused(error, f"the {what} is not a JWT") from None
     keys = [k for k in jwt.PyJWKSet.from_json(m["public_keys"]).keys if kid in (None, k.key_id)]
     for key in keys:
         if key.algorithm_name not in KEY_ALGORITHMS:
@@ -382,20 +478,62 @@ async def verify_assertion(
                 key.key,
                 algorithms=[key.algorithm_name],
                 audience=audiences,
-                issuer=name,
+                issuer=m["name"],
                 options={"require": ["exp", "iat", "jti", "iss", "sub", "aud"]},
                 leeway=_LEEWAY_S,
             )
         except jwt.InvalidSignatureError:
             continue
         except jwt.PyJWTError as e:
-            raise Refused("invalid_client", f"client assertion refused: {e}") from None
-        if claims["sub"] != name:
-            raise Refused("invalid_client", "the assertion's sub must be the client")
+            raise Refused(error, f"{what} refused: {e}") from None
         if int(claims["exp"]) - int(claims["iat"]) > _ASSERTION_MAX_S:
-            raise Refused("invalid_client", "the assertion may live at most 5 minutes")
-        return m, claims
-    raise Refused("invalid_client", "no registered key signed the assertion")
+            raise Refused(error, f"the {what} may live at most 5 minutes")
+        return claims
+    raise Refused(error, f"no registered key signed the {what}")
+
+
+# The header `typ` of a person assertion: a bot's own signed statement of the person it
+# asks to read as, which a client assertion never carries.
+PERSON_ASSERTION_TYP = "loom-person+jwt"
+# not a setting: a person assertion's longest address, RFC 5321's local-part and domain limits
+_ADDRESS_MAX = 320
+
+
+@dataclass(frozen=True)
+class PersonAssertion:
+    """What a person assertion proves: the address of the person the bot asks to read
+    as, in lower case, and the `jti` and `exp` its single use is spent by."""
+
+    email: str
+    jti: str
+    exp: int
+
+
+def verify_person_assertion(assertion: str, m: Machine, audiences: list[str]) -> PersonAssertion:
+    """The person assertion bot `m` (proved by its client assertion) sent: header `typ`
+    `loom-person+jwt`, signed by one of the bot's keys, issued by the bot for this token
+    endpoint, living at most five minutes, and naming as `sub` one address. Refused
+    `invalid_grant` otherwise, so a client assertion is no person assertion; the caller
+    spends its `jti` once."""
+    try:
+        typ = jwt.get_unverified_header(assertion).get("typ")
+    except jwt.PyJWTError:
+        raise Refused("invalid_grant", "the person assertion is not a JWT") from None
+    if typ != PERSON_ASSERTION_TYP:
+        raise Refused(
+            "invalid_grant", f"send a person assertion: a JWT of typ {PERSON_ASSERTION_TYP}"
+        )
+    claims = _signed_by(assertion, m, audiences, error="invalid_grant", what="person assertion")
+    sub = claims["sub"]
+    if (
+        not isinstance(sub, str)
+        or any(c.isspace() for c in sub)
+        or len(sub) > _ADDRESS_MAX
+        or sub.count("@") != 1
+        or not all(sub.split("@"))
+    ):
+        raise Refused("invalid_grant", "the person assertion's sub must be the person's address")
+    return PersonAssertion(email=sub.lower(), jti=str(claims["jti"]), exp=int(claims["exp"]))
 
 
 async def verify_workload(token: str, name: str) -> tuple[Machine, dict[str, Any]]:
@@ -595,14 +733,6 @@ async def _copy_page(ch: _CHClient, after: str | None, limit: int) -> list[dict[
     )
 
 
-# The members an RFC 7638 thumbprint hashes, per key type.
-_THUMBPRINT_MEMBERS = {
-    "EC": ("crv", "kty", "x", "y"),
-    "RSA": ("e", "kty", "n"),
-    "OKP": ("crv", "kty", "x"),
-}
-
-
 def public_jwks(public_pem: bytes) -> str:
     """A JWKS holding one public key (PEM: P-256, RSA of 2048 bits or more, or
     Ed25519), with its algorithm and its RFC 7638 thumbprint as `kid`."""
@@ -619,10 +749,7 @@ def public_jwks(public_pem: bytes) -> str:
         jwk, alg = OKPAlgorithm.to_jwk(key, as_dict=True), "EdDSA"
     else:
         raise ValueError("use a P-256, Ed25519 or RSA (2048 bits or more) public key")
-    members = _THUMBPRINT_MEMBERS[jwk["kty"]]
-    canonical = json.dumps({m: jwk[m] for m in members}, separators=(",", ":"), sort_keys=True)
-    kid = base64.urlsafe_b64encode(hashlib.sha256(canonical.encode()).digest()).rstrip(b"=")
-    return json.dumps({"keys": [{**jwk, "alg": alg, "use": "sig", "kid": kid.decode()}]})
+    return json.dumps({"keys": [{**jwk, "alg": alg, "use": "sig", "kid": thumbprint(jwk)}]})
 
 
 def generate_key() -> tuple[bytes, bytes]:

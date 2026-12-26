@@ -13,7 +13,15 @@ vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api"
 // The confirm dialog renders in the app shell, not here: every confirmation says yes.
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn().mockResolvedValue(true) }));
 
-import { DeploymentSettings, gapWords, matching, parsed, undoIsReset, warningSentence } from "./DeploymentSettings";
+import {
+  DeploymentSettings,
+  gapWords,
+  matching,
+  parsed,
+  standing,
+  undoIsReset,
+  warningSentence,
+} from "./DeploymentSettings";
 
 const row = (over: Partial<SettingRow>): SettingRow => ({
   name: "memory_ask_recency_weight",
@@ -134,23 +142,6 @@ describe("DeploymentSettings", () => {
     expect(screen.getByText("0.2 (undo: reset) → 0.35")).toBeTruthy();
     // A setting read at startup offers no change.
     expect(screen.queryByRole("button", { name: "Change ch_host" })).toBeNull();
-  });
-
-  // Fails when a link to one setting opens on the changed settings alone, so a setting at
-  // its default is not on the page, or the search typed after it is lost on reload.
-  it("opens on the setting a link names, changed or not, and keeps the search in the address", async () => {
-    window.history.replaceState(null, "", "/admin/settings?q=memory_search_default_mode");
-    try {
-      render(<DeploymentSettings />);
-      expect(await screen.findByText("memory_search_default_mode")).toBeInTheDocument();
-      expect(screen.getByRole("textbox", { name: "Filter settings" })).toHaveValue("memory_search_default_mode");
-      expect(screen.getByRole("checkbox", { name: "Changed only" })).not.toBeChecked();
-      expect(screen.queryByText("ch_host")).toBeNull();
-      fireEvent.change(screen.getByRole("textbox", { name: "Filter settings" }), { target: { value: "ch_" } });
-      expect(new URLSearchParams(window.location.search).get("q")).toBe("ch_");
-    } finally {
-      window.history.replaceState(null, "", "/");
-    }
   });
 
   it("offers the MCP reply ceiling as a live setting, with what it bounds", async () => {
@@ -592,6 +583,40 @@ describe("DeploymentSettings", () => {
     });
     await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("table", { name: "Settings" })).toBeTruthy();
+  });
+
+  const REQUIRED = "audit_reads_required";
+  const NOTICE: SettingWarning = {
+    code: "receipts_refused_while_replica_down",
+    setting: REQUIRED,
+    text: "With two replicas, a read that must store its receipts is refused while either is down.",
+  };
+
+  // Fails when a notice the list answers for a value in force is not shown under its
+  // row, shows an Undo it has no value before for, or the server's sentence is replaced.
+  it("shows a standing notice under its row, without an Undo", async () => {
+    api.adminSettingsList.mockResolvedValue({
+      ...listAnswer([row({ name: REQUIRED, value: "bots", default: "off", source: "env", description: "required" })]),
+      notices: [NOTICE],
+    });
+    render(<DeploymentSettings />);
+    const notice = await screen.findByText(NOTICE.text!);
+    expect(notice.closest("[role=status]")).toBeTruthy();
+    expect(notice.closest("tr")).toHaveTextContent(REQUIRED);
+    expect(screen.queryByRole("button", { name: `Undo the change of ${REQUIRED}` })).toBeNull();
+  });
+
+  // Fails when a notice is shown under another setting's row, or a second time beside a
+  // change warning of the same code.
+  it("shows a notice once, and only under its own setting", () => {
+    const other: SettingWarning = { code: "fleet_not_ready", setting: BOUND, text: "later" };
+    expect(standing([NOTICE, other], REQUIRED, [])).toEqual([NOTICE]);
+    expect(standing([NOTICE, other], REQUIRED, [{ ...NOTICE, previous: "off", previous_source: "default" }])).toEqual(
+      [],
+    );
+    expect(warningSentence({ code: "later_code", setting: REQUIRED, text: "said by the server" })).toBe(
+      "said by the server",
+    );
   });
 
   it("tells a caller without a platform admin claim, and reads nothing", () => {

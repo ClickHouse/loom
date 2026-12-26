@@ -50,7 +50,9 @@ class DeploymentClient:
         """Every setting: value in force, default, where the value came from
         (override, dashboard, env, env_file, settings_file, inferred, default) and
         whether it is live. `changed`: only the ones off their default or overridden.
-        The answer's `clickhouse` holds the oldest replica's version against Loom's floor."""
+        The answer's `clickhouse` holds the oldest replica's version against Loom's floor,
+        and its `notices` what holds while a value is in force, each a warning as
+        `set_setting` answers one."""
         return await self._call(
             "POST", "/v1/admin/settings.list", {"prefix": prefix, "changed": changed}
         )
@@ -58,7 +60,10 @@ class DeploymentClient:
     async def set_setting(self, name: str, value: Any, *, expected: Any = ...) -> dict[str, Any]:
         """Override a live setting for the whole deployment; outlives a restart.
         `expected`: change nothing (409) unless that is the value in force. The answer's
-        `warnings` say what the stored value means for sources already there."""
+        `warnings` say what the stored value means. A warning's `text` is the server's
+        sentence, or "" for a code the caller words: `bound_shorter_than_turns` (from
+        `sources` and `more`), `interval_reaches_bound`, and the `advice_unavailable`
+        answered when the server's check of the change raised."""
         body: dict[str, Any] = {"name": name, "value": value}
         if expected is not ...:
             body["expected"] = expected
@@ -67,7 +72,7 @@ class DeploymentClient:
     async def reset_setting(self, name: str, *, expected: Any = ...) -> dict[str, Any]:
         """Remove the override: back to the environment's value or the default.
         `expected`: change nothing (409) unless that is the value in force. The answer's
-        `warnings` say what the value now in force means for sources already there."""
+        `warnings` say what the value now in force means, as `set_setting`'s do."""
         body: dict[str, Any] = {"name": name, "clear": True}
         if expected is not ...:
             body["expected"] = expected

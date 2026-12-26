@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.app import document_removals
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
 from server.knowledge.store import document_removals as removals_store
@@ -252,8 +253,8 @@ def install(
 ) -> Any:
     """Patch the worker's names; answers an async `run_pass(cursor="")` driver."""
     holds = holds or FakeHolds()
-    monkeypatch.setattr(worker.legal_holds, "held_set", holds.held_set)
-    monkeypatch.setattr(worker.document_state, "head_facts", holds.head_facts)
+    monkeypatch.setattr(document_removals.legal_holds, "held_set", holds.held_set)
+    monkeypatch.setattr(document_removals.document_state, "head_facts", holds.head_facts)
     monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=clock.monotonic, time=clock.time))
     monkeypatch.setattr(worker.removals_store, "due_for_purge", removals.due_for_purge)
     monkeypatch.setattr(
@@ -274,7 +275,7 @@ def install(
     async def audit_removed(rows: Sequence[Any], **kw: Any) -> None:
         audits.append((list(rows), kw))
 
-    monkeypatch.setattr(worker.removal_audit, "audit_removed", audit_removed)
+    monkeypatch.setattr(document_removals.removal_audit, "audit_removed", audit_removed)
 
     async def run_pass(cursor: str = "") -> Ran:
         lag: list[float] = []

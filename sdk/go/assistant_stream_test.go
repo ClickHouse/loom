@@ -92,7 +92,8 @@ func TestAssistantStreamDeliversTextBeforeCompletion(t *testing.T) {
 		_, _ = io.WriteString(w, frame[at:])
 		_, _ = io.WriteString(w, "data: {\"object\":\"chat.completion.chunk\",\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5,\"total_tokens\":17}}\n\n")
 		_, _ = io.WriteString(w, "data: {\"object\":\"loom.text_done\"}\n\n")
-		_, _ = io.WriteString(w, "data: {\"object\":\"loom.citations\",\"id\":\"answer-1\",\"citations\":[{\"kind\":\"document\",\"text\":\"release runbook\",\"verified\":true}],\"support\":\"supported\",\"unknown_names\":[],\"steps\":[{\"op\":\"knowledge.search\",\"text\":\"Searched documents\",\"ok\":true}]}\n\n")
+		// The second step, as an older server sends it, has no label and is left out.
+		_, _ = io.WriteString(w, "data: {\"object\":\"loom.citations\",\"id\":\"answer-1\",\"citations\":[{\"kind\":\"document\",\"text\":\"release runbook\",\"verified\":true}],\"support\":\"supported\",\"unknown_names\":[],\"steps\":[{\"op\":\"knowledge.search\",\"ok\":true,\"origin\":\"host_context\",\"duration_ms\":12,\"phase\":\"searching\",\"label\":\"Searching Handbook\"},{\"op\":\"knowledge.get\",\"text\":\"Read a document\",\"ok\":true},{\"op\":\"insights.query\",\"ok\":true,\"origin\":\"model_tool\",\"duration_ms\":3,\"phase\":\"counting\",\"label\":\"Running a SQL query\",\"statement\":\"SELECT count() FROM memory\"}]}\n\n")
 		_, _ = io.WriteString(w, "data: [DONE]\r\r")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
@@ -123,7 +124,12 @@ func TestAssistantStreamDeliversTextBeforeCompletion(t *testing.T) {
 	want := &AssistantAnswer{
 		Text: "hello 世界", RunID: "answer-1", Model: "test-model", Support: "supported",
 		Citations:    []AssistantCitation{{Kind: "document", Text: "release runbook", Verified: Ptr(true)}},
-		UnknownNames: []string{}, Steps: []AssistantStep{{Op: "knowledge.search", Text: "Searched documents", OK: true}},
+		UnknownNames: []string{}, Steps: []AssistantStep{{
+			Op: "knowledge.search", OK: true, Origin: "host_context", DurationMs: 12, Phase: "searching", Label: "Searching Handbook",
+		}, {
+			Op: "insights.query", OK: true, Origin: "model_tool", DurationMs: 3, Phase: "counting", Label: "Running a SQL query",
+			Statement: "SELECT count() FROM memory",
+		}},
 		Usage: &AssistantUsage{PromptTokens: 12, CompletionTokens: 5, TotalTokens: 17},
 	}
 	if event := stream.Event(); event.Text != "" || !reflect.DeepEqual(event.Answer, want) {
@@ -215,6 +221,59 @@ func TestAssistantStreamReadsDeltasWithoutCompletionObject(t *testing.T) {
 	if answer.Text != "Seven memories." || answer.RunID != "chatcmpl-1" || answer.Support != "none" ||
 		answer.Usage == nil || *answer.Usage != (AssistantUsage{PromptTokens: 1000, CompletionTokens: 100}) {
 		t.Fatalf("answer = %+v", answer)
+	}
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("unexpected event after final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+}
+
+func TestAssistantStreamSkipsUnknownLoomEvents(t *testing.T) {
+	unknown := "data: {\"object\":\"loom.future\",\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"not text\"}}],\"usage\":{\"prompt_tokens\":999}}\n\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAssistantEvent(w, unknown, assistantDelta, unknown, assistantFinal, unknown, assistantDone)
+	}))
+	defer server.Close()
+	stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !stream.Next() || stream.Event() != (AssistantEvent{Text: "hello "}) {
+		t.Fatalf("first event = %+v, err = %v", stream.Event(), stream.Err())
+	}
+	if !stream.Next() || stream.Event().Answer == nil {
+		t.Fatalf("missing final answer: %v", stream.Err())
+	}
+	if answer := stream.Event().Answer; answer.Text != "hello " || answer.RunID != "answer-1" || answer.Usage != nil {
+		t.Fatalf("answer = %+v", answer)
+	}
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("unexpected event after final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+}
+
+// The server's last event before [DONE] is loom.done, which this reader skips. It carries
+// no choices, so a reader that takes any event with choices for text reads past it too.
+func TestAssistantStreamReadsTheCompletionAfterTheCitations(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAssistantEvent(w,
+			assistantDelta,
+			assistantFinal,
+			"data: {\"object\":\"loom.done\",\"id\":\"answer-1\",\"completion\":{\"cost_usd\":0.01,\"cost_status\":\"reported\"}}\n\n",
+			assistantDone,
+		)
+	}))
+	defer server.Close()
+	stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !stream.Next() || stream.Event() != (AssistantEvent{Text: "hello "}) {
+		t.Fatalf("wanted the text, got %+v, %v", stream.Event(), stream.Err())
+	}
+	if !stream.Next() || stream.Event().Answer == nil || stream.Event().Answer.Text != "hello " {
+		t.Fatalf("missing final answer: %+v, %v", stream.Event(), stream.Err())
 	}
 	if stream.Next() || stream.Err() != nil {
 		t.Fatalf("unexpected event after final answer: %+v, %v", stream.Event(), stream.Err())

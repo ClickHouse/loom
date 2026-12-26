@@ -26,6 +26,7 @@ from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import (
     auth_on,
+    grant_row,
     grant_rows,
     register_rows,
     stored_grants,
@@ -55,22 +56,9 @@ def _tool_call(tool: str, arguments: dict) -> dict:
     }
 
 
-def _grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
-    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    return {
-        "org": org,
-        "namespace": namespace,
-        "subject": subject,
-        "role": role,
-        "granted_at": now,
-        "granted_by": "it",
-        "version": time.time_ns(),
-    }
-
-
 async def _grant_writer(org: str, namespace: str, subject: str, *, revoke: bool) -> None:
     """A person's writer grant on `namespace`, or its revocation."""
-    row = _grant_row(org, namespace, subject, "writer")
+    row = grant_row(org, namespace, subject, "writer")
     await _grant_rows({**row, "revoked_at": row["granted_at"] if revoke else None})
 
 
@@ -82,7 +70,9 @@ async def _grant_rows(*rows: dict[str, Any]) -> None:
 
 
 async def _assert_unaddressed_write_lands_in(base_url: str, token: str, namespace: str) -> None:
-    """An MCP memory_set naming no namespace, read back by key in `namespace`."""
+    """An MCP memory_set naming no namespace, read back by key in `namespace`. The minted
+    token is a service account's that served no read, so the write declares its content
+    from outside Loom (`labels: []`)."""
     key = f"mint-default-{uuid.uuid4().hex[:8]}"
     value = {"check": key}
     set_args = {
@@ -90,6 +80,7 @@ async def _assert_unaddressed_write_lands_in(base_url: str, token: str, namespac
         "memory_key": key,
         "memory_type": "semantic",
         "value": value,
+        "labels": [],
     }
 
     async def _write() -> dict | None:
@@ -350,9 +341,9 @@ async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
     home, secret = f"home-{uuid.uuid4().hex[:6]}", f"priv-{uuid.uuid4().hex[:6]}"
     await _restricted_namespace(org, secret)
     await _grant_rows(
-        _grant_row(org, home, person, "writer"),
-        _grant_row(org, secret, person, "viewer"),
-        _grant_row(org, home, other, "writer"),
+        grant_row(org, home, person, "writer"),
+        grant_row(org, secret, person, "viewer"),
+        grant_row(org, home, other, "writer"),
     )
 
     def token_of(subject: str) -> str:
@@ -386,7 +377,8 @@ async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
         return None if result["result"]["isError"] else result
 
     await eventually(_reads, description="the token reads the restricted namespace")
-    write = {**read, "memory_type": "semantic", "value": {"x": 1}}
+    # Declared, so the refusal is the viewer's role on the namespace.
+    write = {**read, "memory_type": "semantic", "value": {"x": 1}, "labels": []}
     r = await _mcp_post(control_plane_url, _tool_call("loom_memory_set", write), token)
     assert r.json()["result"]["isError"] is True
     await _assert_unaddressed_write_lands_in(control_plane_url, token, home)

@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_discussion import TranscribedByOut
-from server.knowledge.app import ingest, ingest_run
+from server.knowledge.app import ingest, ingest_run, media_sources
 from server.knowledge.app import media as app_media
 from server.knowledge.domain import media
 from server.knowledge.domain.media import MediaCapabilities
@@ -53,7 +53,8 @@ ROUTE = MediaCapabilities(
 
 
 def _failed_codes(fn: Callable[..., Any]) -> set[str]:
-    """The literal codes `fn` raises JobFailed with, or assigns to a job's `ended` code."""
+    """The literal codes `fn` raises JobFailed with, ends a job with (`_end`'s code, or a
+    stored `error_code`), or assigns to a job's `ended` code."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
     codes: set[str] = set()
     for node in ast.walk(tree):
@@ -65,6 +66,21 @@ def _failed_codes(fn: Callable[..., Any]) -> set[str]:
             and isinstance(node.args[0], ast.Constant)
         ):
             codes.add(node.args[0].value)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_end"
+            and len(node.args) > 2
+            and isinstance(node.args[2], ast.Constant)
+        ):
+            codes.add(node.args[2].value)
+        if (
+            isinstance(node, ast.keyword)
+            and node.arg == "error_code"
+            and isinstance(node.value, ast.Constant)
+            and node.value.value
+        ):
+            codes.add(node.value.value)
         if (
             isinstance(node, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == "ended" for t in node.targets)
@@ -88,6 +104,11 @@ STORED = (
                 app_media.admit,
                 app_media.stored_upload,
                 ingest._queue_media,
+                ingest_run._write_source,
+                ingest_run._source_stopped,
+                ingest_run._source_failed,
+                media_sources._adapter,
+                media_sources.write_job,
             ),
         )
     )
@@ -99,6 +120,15 @@ STORED = (
 def test_the_codes_are_read_from_the_code_that_stores_them() -> None:
     assert {"no_extractor", "too_large", "stt_unpriced", "original_gone", "no_speech"} <= STORED
     assert {"transcript_gone", "invalid_artifact", "cancelled"} <= STORED
+    # A source media job's own ends.
+    assert {"source_gone", "source_changed", "credential_invalid", "unsupported_source"} <= STORED
+    assert {"write_refused", "superseded"} <= STORED
+
+
+def test_a_source_jobs_too_large_text_names_the_setting_to_raise() -> None:
+    text = media.too_large_text(3 * 1024**3, 2 * 1024**3, source=True)
+    assert "raised" in text and "export" not in text
+    assert "raised" in media.too_large_text(None, 2 * 1024**3, source=True)
 
 
 @pytest.mark.parametrize("code", sorted(STORED))

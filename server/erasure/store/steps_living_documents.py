@@ -43,15 +43,16 @@ written before its census.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.code.domain.index import repo_documents
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.state_keys import org_parts
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store import steps_held
 from server.erasure.store.census import _count_deadline
@@ -73,7 +74,7 @@ from server.erasure.store.predicates import (
 )
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
 from server.knowledge.domain import marks
-from server.knowledge.domain.anchor_check import CURSOR_NS, LINKS_CURSOR
+from server.knowledge.domain.anchor_check import CURSOR_NS, FOCUS_PREFIX, LINKS_CURSOR, focus_kind
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
 from server.knowledge.domain.marks import Part
@@ -748,22 +749,109 @@ async def scrub_document_people(
     )
 
 
+def _named_before(cut: datetime, held: Mapping[str, Any]) -> str:
+    """The count of the document versions that name the user in one of `PERSON_COLUMNS`
+    set before `cut`, but those of the documents ClickHouse lists as held: the hold
+    condition over the parameters `held` (`bind_held`), none where it binds no held
+    namespace."""
+    return (
+        f"SELECT count() AS n FROM {DOCUMENTS}"
+        f" WHERE org = {{org:String}} AND ({' OR '.join(_people(cut).values())})"
+        + steps_held.held_exclusion(DOCUMENTS, "user_id", held.get("held_ns"))
+    )
+
+
 async def count_document_people_before(
-    org: str, spellings: Sequence[str], *, verified_at: datetime, ch: _CHClient | None = None
+    org: str,
+    spellings: Sequence[str],
+    *,
+    verified_at: datetime,
+    kept: Collection[tuple[str, str]] = (),
+    ch: _CHClient | None = None,
 ) -> int:
     """The document versions that name the user in one of `PERSON_COLUMNS` set before a
-    completed user erasure's census (`verified_at`), but those a legal hold keeps."""
-    params: dict[str, Any] = {"org": org, "spellings": list(spellings), "cut": verified_at}
+    completed user erasure's census (`verified_at`), but those of the held documents a
+    name rewrite keeps: the documents ClickHouse lists as held, which the count's hold
+    condition leaves out, and those at the addresses `kept`, the documents of
+    `held_by_address`'s filter, which hold every held address of the scope with such a
+    version, one held only through a head committed in Postgres and not yet published
+    among them. The count is one statement, and `count_document_people_at` answers how
+    many of its versions are at `kept`, which are taken off. Never below zero: the two
+    read the holds one after the other."""
+    held: dict[str, Any] = {}
     # A user's held namespaces are every held namespace of the org: no scope value is read.
-    await steps_held.bind_held(params, org, "user_id", "", ch=ch)
+    await steps_held.bind_held(held, org, "user_id", "", ch=ch)
+    params = {"org": org, "spellings": list(spellings), "cut": verified_at, **held}
     with _count_deadline("user"), sequential_reads():
-        row = await (ch or _default_client()).query_one(
-            f"SELECT count() AS n FROM {DOCUMENTS}"
-            f" WHERE org = {{org:String}} AND ({' OR '.join(_people(verified_at).values())})"
-            + steps_held.held_exclusion(DOCUMENTS, "user_id", params.get("held_ns")),
-            params,
+        row = await (ch or _default_client()).query_one(_named_before(verified_at, held), params)
+    counted = int((row or {}).get("n") or 0)
+    if not counted or not kept:
+        return counted
+    at_kept = await count_document_people_at(
+        org, spellings, kept, before=verified_at, held=held, ch=ch
+    )
+    return max(counted - at_kept, 0)
+
+
+async def count_document_people_at(
+    org: str,
+    spellings: Sequence[str],
+    addresses: Collection[tuple[str, str]],
+    *,
+    before: datetime,
+    held: Mapping[str, Any],
+    ch: _CHClient | None = None,
+) -> int:
+    """Of the versions `count_document_people_before` counts, those at `addresses`
+    (namespace, source_uri): the versions there that name the user in one of
+    `PERSON_COLUMNS` set before `before` and that the hold condition over `held`
+    (`bind_held`'s parameters) does not leave out. The addresses are bound, one
+    statement per 64 KiB of them, as `held_documents_naming_before` binds them, each
+    answers its count, and the counts are added: an address is in one statement. A
+    keyed read, under the read deadline, and a decision read: its answer says how many
+    versions a re-verify counts."""
+    params = {"org": org, "spellings": list(spellings), "cut": before, **held}
+    with sequential_reads(), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            _named_before(before, held)
+            + " AND (namespace, source_uri) IN {pairs:Array(Tuple(String, String))}",
+            params | {"pairs": sorted(set(addresses))},
+            "pairs",
         )
-    return int((row or {}).get("n") or 0)
+    return sum(int(r["n"]) for r in rows)
+
+
+async def held_documents_naming_before(
+    org: str,
+    spellings: Sequence[str],
+    addresses: Sequence[tuple[str, str]],
+    *,
+    before: datetime,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """Of `addresses` (namespace, source_uri), the held documents of a user's scope
+    (`HeldScope.docs`), those with a stored version that names the user in one of
+    `PERSON_COLUMNS` set before `before`, read with the predicate of
+    `count_document_people_before`. The addresses are bound, one statement per 64 KiB
+    of them, as `hold_waits.waiting_addresses` binds them, and the statement reads no
+    hold: the scope's held documents are those ClickHouse lists as held and those held
+    through a head committed in Postgres and not yet published, which no hold condition
+    read from ClickHouse's own heads answers. A keyed read, under the read deadline, as
+    `waiting_addresses` is: it reads the key range of its addresses. A decision read:
+    its answer says which heads a name rewrite keeps."""
+    params = {"org": org, "spellings": list(spellings), "cut": before, "pairs": list(addresses)}
+    with sequential_reads(), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"SELECT DISTINCT namespace, source_uri FROM {DOCUMENTS}"
+            " WHERE org = {org:String}"
+            " AND (namespace, source_uri) IN {pairs:Array(Tuple(String, String))}"
+            f" AND ({' OR '.join(_people(before).values())})",
+            params,
+            "pairs",
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 
 def _document(table: str, key: tuple[str, ...]) -> tuple[str, str]:
@@ -830,32 +918,50 @@ async def scrub_anchor_cursors(
     erased document's address), and delete every older version of them: one not yet
     merged away may name it while the current one does not. A focus item left with no
     document, and a tombstone purge cursor that names one, go whole; the links leg's
-    cursor starts the org over."""
+    cursor starts the org over.
+
+    The `seen/` and `retry/` cursors are read under each spelling of `org`'s name
+    (`state_keys.org_parts`). A key under one of them can be another org's, and such a
+    cursor holds namespaces and addresses and no org: it is scrubbed as `org`'s, since
+    leaving it would keep an erased document's address where it is `org`'s. A focus item's
+    key holds its org as it is, and an item of another org under `org`'s prefix is left
+    (`anchor_check.focus_kind`)."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        f"SELECT state_key, state_value, version FROM {_INDEX_STATE} FINAL"
-        " WHERE org = '' AND namespace = {ns:String} AND state_value != ''"
-        " AND (state_key = {rec:String} OR startsWith(state_key, {seen:String})"
-        " OR startsWith(state_key, {retry:String}) OR startsWith(state_key, {focus:String})"
-        " OR state_key IN {purge:Array(String)} OR (state_key = {links:String}"
-        " AND JSONExtractString(state_value, 'org') = {org:String}))",
-        {
-            "ns": CURSOR_NS,
-            "rec": f"reconcile/{org}",
-            "seen": f"seen/{org}/",
-            "retry": f"retry/{org}/",
-            "focus": f"focus/{org}/",
-            "purge": [f"purge/{table}/{org}" for table in _PURGED],
-            "links": LINKS_CURSOR,
-            "org": org,
-        },
-    )
+    spellings = [(f"seen/{part}/", f"retry/{part}/") for part in org_parts(org)]
+    rows: dict[str, dict[str, Any]] = {}
+    for seen, retry in spellings:
+        found = await ch.query_all(
+            f"SELECT state_key, state_value, version FROM {_INDEX_STATE} FINAL"
+            " WHERE org = '' AND namespace = {ns:String} AND state_value != ''"
+            " AND (state_key = {rec:String} OR startsWith(state_key, {seen:String})"
+            " OR startsWith(state_key, {retry:String}) OR startsWith(state_key, {focus:String})"
+            " OR state_key IN {purge:Array(String)} OR (state_key = {links:String}"
+            " AND JSONExtractString(state_value, 'org') = {org:String}))",
+            {
+                "ns": CURSOR_NS,
+                "rec": f"reconcile/{org}",
+                "seen": seen,
+                "retry": retry,
+                "focus": f"{FOCUS_PREFIX}{org}/",
+                "purge": [f"purge/{table}/{org}" for table in _PURGED],
+                "links": LINKS_CURSOR,
+                "org": org,
+            },
+        )
+        for r in found:
+            # A read can be answered from an older version than the read before it: the
+            # newer version of a key both return is the one to judge.
+            held = rows.get(str(r["state_key"]))
+            if held is None or int(r["version"]) > int(held["version"]):
+                rows[str(r["state_key"])] = r
 
     def erased(ns: str, uri: str) -> bool:
         return ns in namespaces or (ns, uri) in documents
 
-    for r in rows:
-        key, version = str(r["state_key"]), int(r["version"])
+    for key, r in rows.items():
+        if key.startswith(FOCUS_PREFIX) and focus_kind(org, key) is None:
+            continue  # the item of an org whose name continues `org`'s with `/`
+        version = int(r["version"])
         value = _cursor_scrubbed(key, json.loads(str(r["state_value"])), erased, targets)
         if value is None:
             continue

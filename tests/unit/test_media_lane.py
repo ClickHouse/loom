@@ -16,7 +16,7 @@ from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.schema import pg_online_index
 from server.knowledge.app import ingest_jobs
-from server.knowledge.domain import media
+from server.knowledge.domain import job_routes, media
 from server.knowledge.store import ingestions, pg_jobs
 from server.knowledge.store.ingestions import Lane
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, run
@@ -112,6 +112,136 @@ def test_each_lane_turns_through_the_orgs_from_where_it_last_read(
     ]
 
 
+def test_each_lane_s_queue_read_binds_the_routes_held_for_its_own_formats(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """The ingest lane's read leaves out the document formats sent to a held service, the
+    transcribe lane's the media formats; once the service answered, neither leaves out
+    any."""
+    from server.knowledge.app import dependency_holds
+
+    calls: list[tuple[Lane, Any]] = []
+
+    async def due(limit: int, *, lane: Lane, held: Any, **_: Any) -> list[dict[str, Any]]:
+        calls.append((lane, held))
+        return []
+
+    settings_override(
+        document_extractor_url="http://docs",
+        document_extractors_json='{"pdf": "http://pdf", "audio": "http://stt"}',
+    )
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_jobs, "due", due)
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
+    dependency_holds.hold_service("http://stt")
+    dependency_holds.hold_service("http://pdf")
+    for lane in (Lane.TRANSCRIBE, Lane.INGEST):
+        asyncio.run(ingest_jobs.due(8, stale_after_s=120, refused=[], lane=lane))
+    dependency_holds.service_answered("http://stt")
+    dependency_holds.service_answered("http://pdf")
+    asyncio.run(ingest_jobs.due(8, stale_after_s=120, refused=[], lane=Lane.TRANSCRIBE))
+    assert [(lane, held.own, held.by_default) for lane, held in calls] == [
+        (Lane.TRANSCRIBE, ("audio",), ()),
+        (Lane.INGEST, ("pdf",), ()),
+        (Lane.TRANSCRIBE, (), ()),
+    ]
+
+
+def test_each_postgres_queue_leaves_out_a_held_route_s_jobs_after_their_source_s_pick() -> None:
+    """Both org picks and the org's read leave out the jobs routed to a held service
+    ($5 to $8), by `route_format` in the ingest lane and `format` in the transcribe lane,
+    outside the probe for an earlier job: such a job still holds its source's later jobs
+    back."""
+    for lane, sql in pg_jobs._DUE_SQL.items():
+        up = pg_jobs._up(lane)
+        column = "format" if lane is Lane.TRANSCRIBE else "route_format"
+        assert sql.count(up) == 3 and f"j.row->>'{column}'" in up
+        probe = sql.split("e.source_uri = j.source_uri AND ", 1)[1].split("LIMIT 1", 1)[0]
+        assert not any(f"${n}" in probe for n in (5, 6, 7, 8))
+
+
+@pytest.mark.parametrize("held_orgs", [3, 0])
+def test_a_postgres_queue_read_is_one_statement_whatever_the_orgs_hold(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any, held_orgs: int
+) -> None:
+    """Under Postgres an idle ingest pass reads the queue once: three orgs hold only Word
+    files routed to the held service, and the one statement, which leaves those out in
+    every org it reads, offers nothing. With a fourth org's PDF, routed to a service that
+    is up, that one statement offers the PDF, which runs."""
+    from server.knowledge.app import dependency_holds, ingest_run
+    from server.knowledge.workers import ingest as ingest_worker
+    from server.workers import pass_context
+    from tests.unit.held_routes_fake import held_out
+
+    settings_override(
+        document_extractor_url="http://word", document_extractors_json='{"pdf": "http://pdf"}'
+    )
+    jobs = [
+        {
+            "org": f"org{o}",
+            "namespace": f"ns{n}",
+            "ingestion_id": f"{o}-{n}-{i}",
+            "route_format": "docx",
+            "content_type": "",
+            "filename": f"f{i}.docx",
+            "options": "{}",
+            "format": "",
+            "transcript_sha256": "",
+        }
+        for o in range(3)
+        for n in range(4)
+        for i in range(5)
+    ]
+    if not held_orgs:
+        jobs.append(
+            {
+                **jobs[0],
+                "org": "org3",
+                "ingestion_id": "pdf",
+                "route_format": "pdf",
+                "filename": "deck.pdf",
+            }
+        )
+    statements: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        """`_DUE_SQL` over `jobs`: the first org past $4 with a job its held terms leave
+        in, each namespace's first."""
+        statements.append(sql)
+        held = job_routes.HeldRoutes(*(tuple(a) for a in args[4:8]))
+        up = [j for j in jobs if not held_out(held, j["route_format"], j["content_type"])]
+        orgs = sorted({j["org"] for j in up}, key=lambda org: (org <= args[3], org))
+        if not orgs:
+            return []
+        firsts = {j["namespace"]: j for j in reversed(up) if j["org"] == orgs[0]}
+        return [{"row": j} for j in list(firsts.values())[: args[1]]]
+
+    ran: list[str] = []
+
+    async def take_and_run(job: dict[str, Any]) -> str:
+        ran.append(job["ingestion_id"])
+        return "ready"
+
+    async def refused() -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_jobs, "_decode", lambda row: row)
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
+    monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    dependency_holds.hold_service("http://word")
+    pass_context.begin("knowledge_ingest")
+    try:
+        for _ in range(3):
+            asyncio.run(ingest_worker.run_pass())
+    finally:
+        pass_context.clear()
+    assert statements == [pg_jobs._DUE_SQL[Lane.INGEST]] * 3
+    assert ran == ([] if held_orgs else ["pdf"] * 3)
+
+
 def _job(
     n: int,
     *,
@@ -120,6 +250,7 @@ def _job(
     uri: str = "",
     fmt: str = "",
     transcript: str = "",
+    artifact: str = "",
     state: str = "pending",
     code: str = "",
     created: str = "now64(3) - 60",
@@ -129,11 +260,11 @@ def _job(
 ) -> str:
     return (
         "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, source_uri,"
-        " upload_id, sha256, state, error_code, format, transcript_sha256, created_at,"
-        f" updated_at, next_attempt_at, version) VALUES ('{org}', '{ns}',"
+        " upload_id, sha256, state, error_code, format, transcript_sha256, artifact_sha256,"
+        f" created_at, updated_at, next_attempt_at, version) VALUES ('{org}', '{ns}',"
         f" '00000000-0000-0000-0000-{n:012d}', '{uri or f'files/{n}'}',"
         f" '00000000-0000-0000-0001-{upload or n:012d}', '{SHA}', '{state}', '{code}', '{fmt}',"
-        f" '{transcript}', {created}, {updated}, {due}, 2)"
+        f" '{transcript}', '{artifact}', {created}, {updated}, {due}, 2)"
     )
 
 
@@ -235,10 +366,12 @@ def test_a_lanes_running_jobs_are_its_live_runs_of_the_namespace() -> None:
 def test_the_queue_age_counts_only_the_jobs_a_run_could_take(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a job its namespace's quota or spend share holds back, or a job of an org
-    no pass takes work of (refused, or deleted and not yet erased), sets the age: a route
-    restarting beside a day-long quota wait would then page `LoomTranscriberQueueOld` at
-    once. A quota or spend wait that has ended counts: the job waits for a run."""
+    """Fails when a job its namespace's quota or spend share holds back, a job whose source
+    takes no new work (paused or held by its tier: `source_busy`), or a job of an org no
+    pass takes work of (refused, or deleted and not yet erased), sets the age: a route
+    restarting beside a day-long quota wait or a week-long pause would then page
+    `LoomTranscriberQueueOld` at once. A quota or spend wait that has ended counts: the job
+    waits for a run."""
     later = "now64(3) + 3600"
     ch = KeptCH(
         tmp_path,
@@ -250,6 +383,7 @@ def test_the_queue_age_counts_only_the_jobs_a_run_could_take(
         _job(5, fmt="audio", code="extractor_unavailable", created="now64(3) - 600"),
         _job(6, fmt="video", code="over_quota", created="now64(3) - 7200", due=later),
         _job(7, fmt="video", code="over_budget", created="now64(3) - 3600"),
+        _job(8, fmt="audio", code="source_busy", created="now64(3) - 86400", due=later),
     )
     monkeypatch.setattr(ingestions, "_default_client", lambda: ch)
     monkeypatch.setattr(org_registry, "retired", lambda org: org == "gone")
@@ -291,3 +425,20 @@ def test_an_ended_media_upload_holds_nothing_and_an_open_job_holds_its_transcrip
     ]
     held = {r["sha"] for r in run(setup, ingestions.HELD_SQL, {"org": "o", "ns": "ns"})} - {""}
     assert held == {media_open, held_transcript, doc_ended, unused}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_open_job_holds_the_artifact_it_stored_and_an_ended_job_holds_none() -> None:
+    open_file, ended_file, elsewhere_file = "1" * 64, "2" * 64, "3" * 64
+    open_artifact, ended_artifact, elsewhere_artifact = "6" * 64, "7" * 64, "8" * 64
+    setup = [
+        ddl("knowledge_uploads"),
+        ddl("knowledge_ingestions"),
+        _job(1, fmt="markdown", state="processing", artifact=open_artifact).replace(SHA, open_file),
+        _job(2, fmt="markdown", state="ready", artifact=ended_artifact).replace(SHA, ended_file),
+        _job(
+            3, ns="other", fmt="markdown", state="processing", artifact=elsewhere_artifact
+        ).replace(SHA, elsewhere_file),
+    ]
+    held = {r["sha"] for r in run(setup, ingestions.HELD_SQL, {"org": "o", "ns": "ns"})} - {""}
+    assert held == {open_file, open_artifact}

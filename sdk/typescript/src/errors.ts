@@ -1,3 +1,4 @@
+import { REASON_CLASSES } from "./generated/ops.js";
 import { DEFAULT_RETRY_AFTER_S } from "./retry-after.js";
 
 /**
@@ -81,6 +82,15 @@ export class LoomError extends Error {
     const named = this.detail.retryable;
     return typeof named === "boolean" ? named : fallbackClass(this)[1];
   }
+
+  /**
+   * The server's `detail.reason`: which refusal of its code this is, the word to branch on
+   * (the errors reference lists each with its next step); "" when the body names none.
+   */
+  get reason(): string {
+    const named = this.detail.reason;
+    return typeof named === "string" ? named : "";
+  }
 }
 
 /**
@@ -141,8 +151,33 @@ export class ValidationError extends LoomError {}
  * the detector kinds, never the values, and `detail.entry` the refused entry of a bulk write.
  */
 export class SecretRefused extends ValidationError {}
+/**
+ * 422 VALIDATION_FAILED whose `reason` refuses a write for the label the server would store
+ * it under (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
+ * `label_too_wide`): nothing was stored. `namespaces` names the namespaces the write read,
+ * as the body lists them; empty when it names none.
+ */
+export class LabelRefused extends ValidationError {
+  get namespaces(): readonly string[] {
+    const named = this.detail.namespaces;
+    return Array.isArray(named) ? named.map(String) : [];
+  }
+}
 /** 401 / 403: no or insufficient authorization for the op / namespace. */
 export class AuthError extends LoomError {}
+/**
+ * The person has not approved the bot, or their consent ended: thrown by
+ * `Delegation.tokenFor`, and for any answer whose `reason` is `delegation_required`. Show
+ * them `consentLink`, to them alone; "" when the server signed none. The message never holds
+ * the link, and no client renews a token or resends the call for it.
+ */
+export class DelegationRequired extends AuthError {
+  readonly consentLink: string;
+  constructor(message: string, consentLink: string, opts: LoomErrorOptions = {}) {
+    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required", consent_link: consentLink } });
+    this.consentLink = consentLink;
+  }
+}
 /** 404: the memory, document or namespace is not there. */
 export class NotFound extends LoomError {}
 /** 409 / 412: a version, idempotency or lifecycle precondition failed. */
@@ -163,6 +198,17 @@ export class WrongCell extends PreconditionFailed {
   }
 }
 /**
+ * 409 with code ANSWER_ALREADY_STARTED: an assistant answer with this request's turn key is
+ * running (`reason === "running"`) or completed within the server's turn-key window
+ * (`"completed"`), and nothing ran. `runId` names that answer ('' when the server could not
+ * tell): use it rather than asking again.
+ */
+export class AnswerAlreadyStarted extends PreconditionFailed {
+  get runId(): string {
+    return String(this.detail.run_id ?? "");
+  }
+}
+/**
  * 423 with code LOCKED: nothing was stored because what the call changes is locked. A
  * memory under a lock names `refusedAction`; only its user unlocks it. A document a person
  * protected, or an address under a protected prefix (`reason === "document_protected"`),
@@ -173,7 +219,6 @@ export class WrongCell extends PreconditionFailed {
  * has none.
  */
 export class Locked extends LoomError {
-  readonly reason: string;
   readonly protectedBy: string;
   readonly protectedAt: string;
   readonly refusedAction: string;
@@ -184,7 +229,6 @@ export class Locked extends LoomError {
   constructor(message: string, opts: LoomErrorOptions = {}) {
     super(message, opts);
     const text = (name: string): string => String(this.detail[name] ?? "");
-    this.reason = text("reason");
     this.protectedBy = text("protected_by");
     this.protectedAt = text("protected_at");
     this.refusedAction = text("refused_action");
@@ -212,16 +256,26 @@ export class PastTimeNotAnswered extends LoomError {
  * A field the call sent was not applied: the server that answered does not know it, as an
  * older build does during a rolling upgrade. `fields` names them (`field` the first);
  * `stored` says whether a write was made without them. Retryable only when nothing was
- * stored. Code `NOT_APPLIED`.
+ * stored. `answer` is that 2xx answer where the caller needs it because the write stands,
+ * such as a minted token, which no later call shows again; `null` otherwise. Code
+ * `NOT_APPLIED`.
  */
 export class NotAppliedError extends LoomError {
   readonly fields: readonly string[];
   readonly stored: boolean;
+  readonly answer: Readonly<Record<string, unknown>> | null;
 
-  constructor(message: string, fields: readonly string[], stored: boolean, opts: LoomErrorOptions = {}) {
-    super(message, { code: "NOT_APPLIED", ...opts });
+  constructor(
+    message: string,
+    fields: readonly string[],
+    stored: boolean,
+    opts: LoomErrorOptions & { answer?: Readonly<Record<string, unknown>> } = {},
+  ) {
+    const { answer, ...rest } = opts;
+    super(message, { code: "NOT_APPLIED", ...rest });
     this.fields = fields;
     this.stored = stored;
+    this.answer = answer ?? null;
     classed(this, "dependency", !stored);
   }
 
@@ -280,7 +334,11 @@ export const INVALID_RESPONSE_CODE = "INVALID_RESPONSE";
 /** The request exceeded the per-call timeout. */
 export class TimeoutError extends LoomError {}
 
-/** Map a non-2xx response to the error subclass the Python SDK would raise; `retryAfterS` feeds a 429's `RateLimited`. */
+/**
+ * Map a non-2xx response to the error subclass the Python SDK would raise: a `reason` with
+ * a class of its own under its code first (`REASON_CLASSES`), then the code and the status;
+ * `retryAfterS` feeds a 429's `RateLimited`.
+ */
 export function errorFromResponse(
   op: string,
   status: number,
@@ -292,6 +350,13 @@ export function errorFromResponse(
   const code = String(detail.code ?? "");
   const message = String(detail.message ?? "") || `${op}: HTTP ${status}`;
   const opts: LoomErrorOptions = { status, code, requestId, detail, op };
+  // A 429 is always RateLimited and a 5xx always BackendUnavailable, whatever the reason.
+  const byReason =
+    typeof detail.reason === "string" && status !== 429 && status < 500 ? REASON_CLASSES.get(detail.reason) : undefined;
+  if (byReason === "DelegationRequired" && code === "AUTH_INVALID") {
+    return new DelegationRequired(message, String(detail.consent_link ?? ""), opts);
+  }
+  if (byReason === "LabelRefused" && code === "VALIDATION_FAILED") return new LabelRefused(message, opts);
   if (status === 429) return new RateLimited(message, retryAfterS, opts);
   if (status === 422 && code === "SECRET_REFUSED") return new SecretRefused(message, opts);
   if (status === 400 || status === 422) return new ValidationError(message, opts);
@@ -299,6 +364,7 @@ export function errorFromResponse(
   if (status === 404) return new NotFound(message, opts);
   if (status === 409 && code === "IDEMPOTENT_CONFLICT") return new IdempotentConflict(message, opts);
   if (status === 409 && code === "WRONG_CELL") return new WrongCell(message, opts);
+  if (status === 409 && code === "ANSWER_ALREADY_STARTED") return new AnswerAlreadyStarted(message, opts);
   // The store refused an override: no precondition, and not retried.
   if (status === 409 && code === "OVERRIDE_NOT_STORED") return new LoomError(message, opts);
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);

@@ -422,7 +422,7 @@ def test_two_agents_that_read_one_row_file_one_report_bound_to_it(
     )
     lookups: list[tuple[str, str, bool]] = []
 
-    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
         lookups.append((identity.agent, identity.session_id, wide))
         if (identity.agent, identity.user_id, identity.session_id) == ("mcp", "bob", "s1"):
             return stored
@@ -451,7 +451,7 @@ def test_a_version_read_in_another_row_files_no_report_on_the_row_there_now(
     mcp = _stored_row(version=100, value={"t": "$10"}, agent="mcp", user_id="bob", session_id="-")
     rows = {"mcp": mcp}
 
-    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
         found = rows.get(identity.agent)
         return found if found is not None or not wide else mcp
 
@@ -482,7 +482,7 @@ def test_a_wildcard_agent_binds_the_report_to_a_row_of_its_own_user(
     bob = _stored_row(version=4, value={"t": "b"}, agent="cli", user_id="bob", session_id="s1")
     newest = [carol]
 
-    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
         # agent "*" drops every identity filter: the newest row at the key, any user's.
         return newest[0] if identity.agent == "*" else None
 
@@ -675,6 +675,10 @@ def test_a_changed_or_unreadable_target_shows_as_such(
     rid = _submit().report_id
     _as(monkeypatch, "maria", Role.ADMIN)
     assert _get(rid).report.target_changed is False
+    # A copy of the row with the text it had (an entity pass, a touch) moves its version
+    # alone: the reported text is still what readers are served.
+    _target(monkeypatch, (4, "a" * 64))
+    assert _get(rid).report.target_changed is False
     _target(monkeypatch, (4, "b" * 64))
     assert _get(rid).report.target_changed is True
     _update(report_id=rid, action="request_evidence", reason="Section 3 still says $10.")
@@ -689,6 +693,73 @@ def test_a_changed_or_unreadable_target_shows_as_such(
     _as(monkeypatch, "alice")
     own = _get(rid).report
     assert own.problem != "" and own.reason == ""
+
+
+@pytest.mark.parametrize(
+    ("reported", "read", "changed"),
+    [
+        # Stored again with the text it had, and served: the reported text is what
+        # readers are served.
+        ("active", ((4, "a" * 64), "active"), False),
+        ("active", ((4, "a" * 64), "conflicted"), False),
+        # Retired since the report: the row keeps its text and its hash, and readers
+        # are not served it.
+        ("active", ((4, "a" * 64), "superseded"), True),
+        ("active", ((4, "a" * 64), "duplicate"), True),
+        ("active", ((4, "a" * 64), "rejected"), True),
+        # Reported when it was already retired: as it was at the reported version, and
+        # changed once it is stored again and still not served.
+        ("superseded", ((3, "a" * 64), "superseded"), False),
+        ("duplicate", ((3, "a" * 64), "duplicate"), False),
+        ("rejected", ((3, "a" * 64), "rejected"), False),
+        ("superseded", ((4, "a" * 64), "superseded"), True),
+        # Another hash, whatever the status.
+        ("active", ((4, "b" * 64), "active"), True),
+        ("superseded", ((4, "b" * 64), "active"), True),
+    ],
+)
+def test_a_memory_target_changed_when_its_text_did_or_it_left_the_served_rows(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    reported: str,
+    read: tuple[tuple[int, str], str],
+    changed: bool,
+) -> None:
+    """Fails when a report on a memory row superseded, rejected or marked a duplicate
+    since it was filed reads as unchanged: the maintainer is then not told that readers
+    are not served the reported text. Fails too when a copy of a served row with the
+    text it had, or a row that was already retired at the reported version, reads as
+    changed."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64), status=reported)
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    state, status = read
+    _target(monkeypatch, state, status=status)
+    assert _get(rid).report.target_changed is changed
+
+
+def test_a_report_reads_its_row_s_status_from_the_row_s_own_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the status a report's target is judged by is not the one the read of
+    the row finds: a row superseded with the text it had then reads as unchanged."""
+    from server.memory.app import handlers
+
+    at = {"value": {"text": "x"}, "agent": "claude-code", "user_id": "bob", "session_id": "-"}
+    head = [_stored_row(version=4, **at)]
+
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
+        return head[0]
+
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    _as(monkeypatch, "alice")
+    rid = _submit(user_id="bob").report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    head[0] = _stored_row(version=5, **at)
+    assert _get(rid).report.target_changed is False
+    head[0] = _stored_row(version=6, **at, status="superseded")
+    assert _get(rid).report.target_changed is True
 
 
 def test_a_document_s_address_is_served_only_to_whoever_may_know_it(
@@ -1984,9 +2055,7 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
 
     seen: list[str] = []
 
-    async def lookup(
-        identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
-    ) -> Any:
+    async def lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
         seen.append(input.memory_key)
         return _Row()
 
@@ -3264,23 +3333,57 @@ def test_a_resolution_action_that_does_not_fit_is_refused(
     assert refused.value.reason == "resolution_action_mismatch"
 
 
-def test_a_stored_action_keeps_its_address_and_reads_without_it() -> None:
-    stored = rules.resolution_action_text("deleted_for_good", "r_7", "", "zoom://acme/abc")
+@pytest.mark.parametrize(
+    ("metadata", "item"),
+    [
+        ({"ingested_format": "transcript"}, "meeting"),
+        ({"source_kind": "slack"}, "chat"),
+        ({"source_kind": "github", "source_item_type": "issue_thread"}, "chat"),
+        ({"source_kind": "notion", "source_item_type": "meeting_transcript"}, "meeting"),
+        ({"source_kind": "notion", "source_item_type": "other_document"}, "page"),
+        ({"source_kind": "gdrive", "source_item_type": "other_document"}, ""),
+        ({}, ""),
+    ],
+)
+def test_a_removal_request_reaches_every_document_whose_map_names_its_authors(
+    metadata: dict[str, str], item: str
+) -> None:
+    """Fails when a page whose map names who wrote its blocks, which a person erasure acts
+    on, cannot be asked about, or a document that names no author can."""
+    assert rules.removal_item(metadata) == item
+
+
+def test_a_stored_action_keeps_its_address_and_kind_and_reads_without_them() -> None:
+    stored = rules.resolution_action_text(
+        "deleted_for_good", "r_7", "", "zoom://acme/abc", item="meeting"
+    )
     assert json.loads(stored) == {
         "kind": "deleted_for_good",
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
+        "item": "meeting",
     }
     assert rules.parse_resolution_action(stored) == {
         "kind": "deleted_for_good",
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
+        "item": "meeting",
         "saga": "",
     }
     assert rules.parse_resolution_action("") is None
     assert rules.parse_resolution_action("not json") is None
+    # The kind names the item it took out, and no other.
+    assert rules.recorded_item(stored, "zoom://acme/abc") == "meeting"
+    assert rules.recorded_item(stored, "zoom://acme/other") == ""
+    assert rules.recorded_item(stored, "") == ""
+    unnamed = rules.resolution_action_text("excluded", "", "", "zoom://acme/abc")
+    assert rules.recorded_item(unnamed, "zoom://acme/abc") == ""
+    page = rules.resolution_action_text(
+        "excluded", "", "", "https://wiki.example.com/p", item="page"
+    )
+    assert rules.recorded_item(page, "https://wiki.example.com/p") == "page"
     served = reports_app.served_action(stored)
     assert served is not None and served.model_dump() == {
         "kind": "deleted_for_good",

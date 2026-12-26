@@ -44,7 +44,7 @@ from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
-from tests.integration._resources import unique_org, without_ids
+from tests.integration._resources import unique_org
 
 EMAIL = "ana.ruiz@acme.test"
 ANA = Participant("Ana Ruiz", EMAIL, "zoom-ana")
@@ -324,10 +324,20 @@ def test_an_admin_of_another_namespace_finds_no_collection_to_change(
         url, other, "collection.settings_set", {"org": org, "namespace": missing, **change}
     )
 
-    assert (theirs.status_code, without_ids(theirs.json(), col)) == (
+    assert (theirs.status_code, _without_ids(theirs.json())) == (
         none.status_code,
-        without_ids(none.json(), missing),
+        _without_ids(none.json(), missing, col),
     )
+
+
+def _without_ids(body: Any, name: str = "", replacement: str = "") -> Any:
+    """`body` without what differs between two calls: the request id, and `name`."""
+    text = json.dumps(body).replace(name, replacement) if name else json.dumps(body)
+    found = json.loads(text)
+    if isinstance(found.get("detail"), dict):
+        found["detail"].pop("request_id", None)
+    found.pop("request_id", None)
+    return found
 
 
 def test_loom_namespace_set_previews_then_confirms_and_keeps_the_tags(

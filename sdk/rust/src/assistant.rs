@@ -54,13 +54,26 @@ pub enum AssistantSupport {
     None,
 }
 
-/// A tool step reported with the final citations.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// One step of the answer, reported with the final citations: the op it called
+/// (empty for a step the server took itself, such as starting the text), whether
+/// it succeeded, who started it (`host_context`, `model_tool` or `host`), how long
+/// it took, its phase (such as `searching`, `reading` or `answering`) and its
+/// label, one line of at most 80 characters. An `insights.query` or
+/// `knowledge.query` step also carries the statement it ran: for `insights.query`
+/// the SQL with one comment line per document set leading it, for
+/// `knowledge.query` the statement its plan compiled to; empty on any other step
+/// and from an older server.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
 #[non_exhaustive]
 pub struct AssistantStep {
     pub op: String,
-    pub text: String,
     pub ok: bool,
+    pub origin: String,
+    pub duration_ms: u64,
+    pub phase: String,
+    pub label: String,
+    pub statement: String,
 }
 
 /// A complete answer, emitted only after the server's completion marker.
@@ -713,7 +726,9 @@ impl Reading {
             _ => AssistantSupport::Unchecked,
         };
         self.answer.unknown_names = data.unknown_names;
+        // A step with no label, as an older server sends, is left out.
         self.answer.steps = data.steps;
+        self.answer.steps.retain(|step| !step.label.is_empty());
         self.answer.steps_cut = data.steps_cut;
         Ok(())
     }

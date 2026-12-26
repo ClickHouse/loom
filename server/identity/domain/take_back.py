@@ -24,7 +24,8 @@ def kept_join_rule(row: dict[str, Any] | None) -> str:
 # What a first row written over a soft-deleted one carries forward, so a take-back never
 # loosens what the name was held to: the retention of the data it keeps (the overrides
 # read soft-deleted rows too), its review rule (only a person turns it off,
-# `namespace.admit_review_policy_change`), its cost caps and its capture choice.
+# `namespace.admit_person_rule`), its memory protection and automatic clean-up, its cost
+# caps, its capture choice and its person grouping.
 _KEPT_COLUMNS = (
     "retention_days",
     "warm_days",
@@ -32,9 +33,13 @@ _KEPT_COLUMNS = (
     "retention_lowered_at",
     "retention_lengthened_at",
     "review_policy",
+    "memory_protection",
+    "writer_proposals",
+    "clean_up_auto",
     "daily_cost_cap_usd",
     "daily_user_cost_cap_usd",
     "capture_generation_io",
+    "facet_person_grouping",
 )
 
 

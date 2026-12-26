@@ -1,13 +1,22 @@
 import type { BadgeState } from "@clickhouse/click-ui/Badge";
+import type { Coverage } from "../api";
+import type { ReadCoverage } from "../api/knowledge";
 import { absoluteTime, displayAgent, fmtInt } from "./format";
 
 // The words every surface that shows what was recorded at another time shares: the
 // control, a key read at a time, and what a run was served.
 
-/** The answer without `coverage` is today's row from a server that did not read the time
- *  fields: it is an error, never shown as the value of then. */
+/** An answer whose `coverage` has no `clock` is today's row from a server that did not
+ *  read the time fields: it is an error, never shown as the value of then. */
 export const NOT_ANSWERED =
-  "The server did not answer for the time asked: its answer carries no coverage. Nothing is shown; try again.";
+  "The server did not answer for the time asked: its answer carries no coverage of that time. Nothing is shown; try again.";
+
+/** `coverage` when it answers for a time asked: the past-time block, which names its
+ *  `clock`. A read of today answers a block without one, so a block alone proves
+ *  nothing. */
+export function pastCoverage(coverage: Coverage | ReadCoverage | null | undefined): Coverage | null {
+  return coverage && "clock" in coverage ? coverage : null;
+}
 
 /** What a text of then reads as against today, as a badge. The server derives the word. */
 export const SINCE: Record<string, { text: string; state: BadgeState }> = {
@@ -159,11 +168,15 @@ export const RECORDED = "Recorded";
 /** The mark of a record that states no date: its period is counted from its first write. */
 export const NO_STATED_DATE = "no stated date";
 
-// The change list's filters, its count and its empty sentence.
+// The change list's filters, its mark, its count and its empty sentence.
 
 export const UNTIL = "Until";
 export const AGENT = "Agent";
 export const EVERY_AGENT = "Every agent";
+
+/** The mark of a revised key whose two versions hold the same text, in the words
+ *  `loom history changes` ends such a line with. */
+export const TEXT_UNCHANGED = "text unchanged";
 
 /** Beside Load more: the rows listed, of the changed keys the read may list. */
 export const showingLine = (n: number, total: number) => `Showing ${fmtInt(n)} of ${fmtInt(total)}`;

@@ -19,7 +19,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import sources as app
 from server.knowledge.domain.sources import KnowledgeSource
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _after_first_read, _Store
+from tests.unit.test_knowledge_sources import NS, ORG, _add, _after_first_read, _mined, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 BILLING = Repository("0123456789", "acme/billing", "acme-billing")
@@ -87,6 +87,9 @@ def test_an_update_that_names_no_repository_keeps_the_one_stored_meanwhile(
     """Another call sets `repo` between this update's first read and its write: the
     update writes the source as it found it then, with that repository."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
+    # Mined, so that turning mining off is a change to write: a plain Drive source is
+    # rolling and stored off, and an update to off would write nothing.
+    _mined(fake)
 
     async def set_repo(org: str, ns: str, name: str) -> None:
         held = fake.rows[(org, ns, name)]

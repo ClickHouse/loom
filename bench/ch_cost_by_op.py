@@ -101,12 +101,19 @@ def op_of(log_comment: str) -> str:
     return tag.split(" ", 1)[0]
 
 
+# The words that follow a tag and are never its request id: a statement digest
+# (`sql:<shape> <head>`), a sequentially consistent statement's site (`seq@<site>`), a
+# search leg's `leg:<leg>:<search>` and a scan slot's mark `scan_slot`. A step that sets
+# its own one-word tag has no request id, so one of them can stand second. One pattern
+# for Python and ClickHouse, so the two never disagree.
+_NOT_A_REQUEST = "^(sql:|seq@|leg:|scan_slot$)"
+
+
 def request_of(log_comment: str) -> str:
-    """The request id half of a tag, or '' for workers and untagged rows. A statement
-    digest (`sql:<shape> <head>`) follows the tag as trailing tokens and is never the
-    request id."""
+    """The request id half of a tag, or '' for workers, untagged rows and a tag whose
+    second word is a digest, a site, a leg or a scan slot's mark (`_NOT_A_REQUEST`)."""
     parts = (log_comment or "").strip().split(" ")
-    if len(parts) < 2 or parts[1].startswith("sql:"):
+    if len(parts) < 2 or re.match(_NOT_A_REQUEST, parts[1]):
         return ""
     return parts[1].strip()
 
@@ -122,7 +129,8 @@ def by_op_sql(hours: float, database: str = "loom") -> str:
             count() AS queries,
             uniqExactIf(splitByChar(' ', log_comment)[2],
                         length(splitByChar(' ', log_comment)) >= 2
-                        AND NOT startsWith(splitByChar(' ', log_comment)[2], 'sql:')) AS requests,
+                        AND NOT match(splitByChar(' ', log_comment)[2],
+                                      '{_NOT_A_REQUEST}')) AS requests,
             quantile(0.5)(query_duration_ms) AS p50_ms,
             quantile(0.95)(query_duration_ms) AS p95_ms,
             avg(read_rows) AS read_rows_avg,
@@ -203,7 +211,7 @@ def request_sql(request_id: str) -> str:
                substring(replaceRegexpAll(query, '\\\\s+', ' '), 1, 160) AS query
         FROM system.query_log
         WHERE type = 'QueryFinish' AND is_initial_query
-          AND endsWith(log_comment, {rid:String})
+          AND splitByChar(' ', log_comment)[2] = {rid:String}
           AND event_time > now() - INTERVAL 7 DAY
         ORDER BY at
     """
@@ -258,7 +266,7 @@ def render(report: CostReport) -> str:
 # ----------------------------------------------------------------------------
 
 
-_DATABASE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DATABASE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def ch_request(
@@ -280,13 +288,15 @@ def ch_request(
     )
 
 
-def _ch(
+def ch_rows(
     url: str,
     user: str,
     password: str,
     sql: str,
     params: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
+    """The rows of one read-only statement (`ch_request`). A refusal exits with
+    ClickHouse's status and the start of its message."""
     try:
         with urllib.request.urlopen(ch_request(url, user, password, sql, params), timeout=300) as r:
             return [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
@@ -325,11 +335,11 @@ def main() -> int:
         help="EXPLAIN indexes=1 the newest query of this shape hash",
     )
     args = ap.parse_args()
-    if not _DATABASE_RE.match(args.ch_database):
+    if not DATABASE_RE.match(args.ch_database):
         ap.error(f"--ch-database {args.ch_database!r} is not a database name")
 
     if args.explain:
-        rows = _ch(
+        rows = ch_rows(
             args.ch_url,
             args.ch_user,
             args.ch_password,
@@ -342,7 +352,7 @@ def main() -> int:
         text = str(rows[0]["query"])
         print(text.strip()[:2000])
         print()
-        plan = _ch(
+        plan = ch_rows(
             args.ch_url,
             args.ch_user,
             args.ch_password,
@@ -352,7 +362,7 @@ def main() -> int:
         return 0
 
     if args.shapes:
-        rows = _ch(
+        rows = ch_rows(
             args.ch_url,
             args.ch_user,
             args.ch_password,
@@ -366,7 +376,7 @@ def main() -> int:
         return 0
 
     if args.request_id:
-        rows = _ch(
+        rows = ch_rows(
             args.ch_url,
             args.ch_user,
             args.ch_password,
@@ -384,7 +394,9 @@ def main() -> int:
                 )
         return 0
 
-    rows = _ch(args.ch_url, args.ch_user, args.ch_password, by_op_sql(args.hours, args.ch_database))
+    rows = ch_rows(
+        args.ch_url, args.ch_user, args.ch_password, by_op_sql(args.hours, args.ch_database)
+    )
     report = build_report(args.hours, rows)
     print(json.dumps(report.to_json(), indent=2) if args.json else render(report))
     return 0

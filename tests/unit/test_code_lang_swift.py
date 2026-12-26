@@ -82,7 +82,7 @@ def test_detects_swift() -> None:
     assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}
     root = parse_swift("main.swift", b"func report() { }\n").symbols
     assert [(s.qualified_name, qualified_name_class(s.qualified_name)) for s in root] == [
-        ("root.main::report", "script")
+        ("/.main::report", "script")
     ]
 
 
@@ -125,11 +125,11 @@ extension Notes.Archive where Item == Note {
     ]
     # an extension is signed by its header, and named by the extended type's last name
     assert names == [
-        ("root.Note::Note", "struct", "struct Note"),
-        ("root.Note::Note", "type_extension", "extension Note: Equatable"),
-        ("root.Note::Note::size", "function", "() -> Int"),
-        ("root.Note::Archive", "type_extension", "extension Notes.Archive where Item == Note"),
-        ("root.Note::Archive::compact", "function", "()"),
+        ("/.Note::Note", "struct", "struct Note"),
+        ("/.Note::Note", "type_extension", "extension Note: Equatable"),
+        ("/.Note::Note::size", "function", "() -> Int"),
+        ("/.Note::Archive", "type_extension", "extension Notes.Archive where Item == Note"),
+        ("/.Note::Archive::compact", "function", "()"),
     ]
     # the type and its extension share a qualified name and keep apart by id
     note, ext = parse_swift("Note.swift", src).symbols[:2]
@@ -254,7 +254,7 @@ def test_typealias_overloads_doc_comment_and_return_type() -> None:
     ]
     # nested functions read under the function around them
     nested = parse_swift("A.swift", b"func outer() {\n    func inner() { }\n    inner()\n}\n")
-    assert [s.qualified_name for s in nested.symbols] == ["root.A::outer", "root.A::outer::inner"]
+    assert [s.qualified_name for s in nested.symbols] == ["/.A::outer", "/.A::outer::inner"]
 
 
 def test_a_mark_comment_is_no_doc_comment() -> None:

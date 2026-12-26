@@ -69,7 +69,7 @@ def workspace_folder(ws: Path) -> str:
     the opened folder, or the folder of the opened `.code-workspace` file; "" unknown."""
     try:
         data = json.loads((ws / "workspace.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # nested past the parser's depth
         return ""
     if not isinstance(data, dict):
         return ""

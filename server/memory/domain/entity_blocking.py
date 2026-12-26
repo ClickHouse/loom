@@ -33,6 +33,7 @@ import re
 from typing import Final, Literal, NamedTuple
 
 from server.memory.domain.graph_quality import (
+    MAX_ENTITY_CHARS,
     compact_canonical,
     error_key,
     has_file_extension,
@@ -53,7 +54,15 @@ WINDOW_MIN_LEN: Final = 10
 WINDOW_SPAN: Final = 2
 # Hyphen first: the same text is a character class in Python and in ClickHouse's RE2.
 TOKEN_SPLIT: Final = re.compile(r"[-/._ ]+")
-# The lengths a key that is no window matches.
+# A longer stored name is filed under no key. A map row can predate the write bound
+# (MAX_ENTITY_CHARS), and every `x` and `t` row copies the whole name, so a longer name's
+# keys grow as its length squared. With no key, such a name is in no prefix listing or
+# `did_you_mean`, no new spelling of it with fewer separators joins it, and no new name
+# reaches its head through it. A new name's window keys read up to WINDOW_SPAN lengths past
+# MAX_ENTITY_CHARS, so names of those lengths stay filed to keep that last path.
+# not a setting: the longest new name and the lengths past it a window key reads
+MAX_FILED_CHARS: Final = MAX_ENTITY_CHARS + WINDOW_SPAN
+# The lengths a key that is no window matches: every value of the UInt16 `clen` column.
 ANY_LENGTH: Final = (0, 65535)
 
 
@@ -80,8 +89,11 @@ class QueryKey(NamedTuple):
 
 
 def name_keys(name: str) -> list[NameKey]:
-    """The keys the stored name `name` (a canonical entity name) is filed under."""
+    """The keys the stored name `name` (a canonical entity name) is filed under: none
+    when it is longer than `MAX_FILED_CHARS`."""
     n = len(name)
+    if n > MAX_FILED_CHARS:
+        return []
     compact = compact_canonical(name)
     keys = [NameKey("c", compact, n)] if compact else []
     kind = identifier_kind(name)

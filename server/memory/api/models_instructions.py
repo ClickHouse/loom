@@ -164,6 +164,24 @@ class InstructionRefusal(BaseModel):
     detail: str = ""
 
 
+class InstructionCopied(BaseModel):
+    """A memory whose text was copied from outside Loom, which the plan writes into no
+    instruction file: agents read those files as trusted, so copied text becomes a rule
+    only once a person writes it as their own."""
+
+    # The memory's id.
+    memory_id: str
+    # The memory's key.
+    key: str
+    # The namespace the memory lives in.
+    namespace: str
+    # Its class: "imported" (an import, a migration, or a row stored with no class) or
+    # "external" (read back from an upstream).
+    source_class: str
+    # Why, in words: what the plan left out and how a person makes it a rule.
+    reason: str = ""
+
+
 class InstructionsScanned(BaseModel):
     """What the plan looked at. Each memory counted in `repo_tagged` is counted once more,
     in `eligible` or in one refusal count, unless `truncated`."""
@@ -185,7 +203,8 @@ class InstructionsScanned(BaseModel):
     # Put forward, never decided.
     undecided: int = 0
     # Refused for any other reason: conflicted, expired, out of date (or its check could
-    # not be read), sensitive, another user's, a procedure, not one line of text.
+    # not be read), sensitive, another user's, a procedure, not one line of text, copied
+    # from outside Loom.
     other: int = 0
     # Waiting for review.
     waiting_review: int = 0
@@ -236,6 +255,9 @@ class InstructionsPlanOutput(AudienceEcho):
     close: list[InstructionLine] = Field(default_factory=list)
     # Named memories that cannot become rules.
     refused: list[InstructionRefusal] = Field(default_factory=list)
+    # Memories, named or found, left out because their text was copied from outside Loom,
+    # and those whose line keeps the file's text for that reason, each once.
+    copied: list[InstructionCopied] = Field(default_factory=list)
     # Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories,
     # none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated.
     reason: PlanReason = ""

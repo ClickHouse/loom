@@ -9,10 +9,10 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   ApiError,
   decideSkill,
+  reviewSkill,
   getNamespace,
   getSkill,
   heldRevisions,
-  type NamespaceInfo,
   SKILL_NOTE_MAX,
   type SkillDetail,
   type SkillOperation,
@@ -23,7 +23,7 @@ import { toast } from "../../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { ACCESS_LOADING } from "../../lib/callReason";
+import { personReason, ruleOf, type Rule } from "./publish";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { notOverMcpLine } from "../../lib/skillWords";
@@ -32,7 +32,7 @@ import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
 import { isAvailable } from "./EvidencePanel";
 import { ReachPanel } from "./ReachPanel";
-import { lineageLine, noPublisherLine, signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
+import { authorName, lineageLine, noPublisherLine, singleUser, sourceLine } from "./revision";
 
 // The members and settings dialogs pull in their forms; each chunk loads on its first open.
 const MembersDialog = lazy(() => import("../../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
@@ -51,20 +51,6 @@ export const hasDecision = (detail: SkillDetail) => detail.revision_state === "d
  *  or is gone, or the caller may not decide on it. */
 const ABOUT_THE_SKILL = new Set(["PRECONDITION_FAILED", "RESOURCE_NOT_FOUND", "AUTH_INSUFFICIENT"]);
 
-/** Why the caller is no person who can publish, or null: a publish is recorded under a
- *  signed-in person's own name, or as the single user of a server only this machine
- *  reaches, whose whoami carries no subject. */
-function personReason(whoami: WhoAmI | null, signInOffLine: string): string | null {
-  if (!whoami) return ACCESS_LOADING;
-  if (singleUser(whoami)) return null;
-  // The server's sentence for this draft when it answered one, so the page says it once.
-  if (signInOff(whoami)) return signInOffLine || STAYS_DRAFT;
-  if (!whoami.subject) return "Publishing needs an administrator signed in as a person.";
-  if (whoami.is_service_account !== false)
-    return "This token is a service account's. Publishing needs an administrator signed in as a person.";
-  return null;
-}
-
 /** The caller's own part in the revision: "author", "contributor" or null. Only the
  *  subject is compared here; the server also compares the caller's other names in the
  *  org's directory, and its answer says when a publish was the caller's own. */
@@ -76,26 +62,11 @@ function ownPart(whoami: WhoAmI | null, detail: SkillDetail): "author" | "contri
   return (detail.contributors ?? []).some((name) => name.toLowerCase() === me) ? "contributor" : null;
 }
 
-/** A namespace's review rule as the page read it: on, off, or null while unread, after a
- *  failed read, and from a server that answers no rule. */
-type Rule = "on" | "off" | null;
-
-/** The rule of a namespace.get answer: a namespace with no record holds none, and every
- *  stored word but `off` turns it on (server/memory/domain/review_policy.py). */
-function ruleOf(info: NamespaceInfo | null): Rule {
-  if (info === null) return "off";
-  const word = info.review_policy;
-  if (word === undefined || word === null) return null;
-  return word === "" || word === "off" ? "off" : "on";
-}
-
 /** Why the caller's own part in the revision (`part`) keeps them from publishing it, or
  *  null. An administrator signed in as a person (`adminPerson`) publishes their own where
  *  the review rule is off: the server answers it for a draft (`self_publish`), and the
- *  page reads the rule for the rest, such as an archived skill's latest revision. Where
- *  the rule is on the reason names it. Where it is unknown, and for anyone else, who
- *  publishes nothing of their own whatever the rule, it says only that another
- *  administrator publishes it. */
+ *  page reads the rule for the rest, such as an archived skill's latest revision.
+ *  A writer can publish a draft after an administrator approves the exact revision. */
 function contributorReason(
   part: "author" | "contributor" | null,
   detail: SkillDetail,
@@ -106,9 +77,13 @@ function contributorReason(
   if (part === null || detail.self_publish || (adminPerson && rule === "off")) return null;
   const who =
     part === "author" ? "You wrote this revision" : "Written by a token you created, or on top of a draft you saved";
+  if (!adminPerson && detail.revision_state === "draft") {
+    return `${who}. You can publish once an administrator of ${namespace} approves this revision. They can also publish it for you.`;
+  }
+  const action = detail.revision_state === "draft" ? "approve or publish" : "publish";
   return adminPerson && rule === "on"
-    ? `${who}, and ${namespace} requires independent review: another administrator publishes it.`
-    : `${who}. Another administrator publishes it.`;
+    ? `${who}, and ${namespace} requires independent review. Another administrator must ${action} it.`
+    : `${who}. Another administrator can ${action} it.`;
 }
 
 /** The operations and tools of a report that the server does not serve, in the order answered. */
@@ -197,7 +172,8 @@ export function ReviewBar({
   // Why the draft may have nobody to publish it, as the server read it from the grants. It
   // is a hint: Publish and Send back are offered as without it.
   const noPublisher = noPublisherLine(detail.no_publisher, namespace);
-  const noOtherAdmin = detail.no_publisher === "no_other_admin" ? noPublisher : "";
+  const approved = waiting && !!detail.can_publish_approved && !detail.self_publish;
+  const noOtherAdmin = !approved && detail.no_publisher === "no_other_admin" ? noPublisher : "";
   const notAPerson = personReason(whoami, detail.no_publisher === "sign_in_off" ? noPublisher : "");
   const adminPerson = notAPerson === null && roleReason === null;
   // The rule decides only for an administrator, signed in as a person, who saved part of
@@ -215,7 +191,7 @@ export function ReviewBar({
         const info = await getNamespace({ org, namespace }, { signal });
         if (live()) setRuleRead({ key: ruleKey, rule: ruleOf(info) });
       } catch {
-        // Unknown: the reasons say only that another administrator publishes it.
+        // A failed read cannot establish whether the author may publish directly.
         if (live()) setRuleRead({ key: ruleKey, rule: null });
       }
     },
@@ -231,7 +207,7 @@ export function ReviewBar({
   // The reason names the rule; where it is Publish's description, the rule has a line of
   // its own, and where it is a line, the settings stand beside it.
   const ruleOn = readsRule && !detail.self_publish && rule === "on";
-  const ruleLine = ruleOn && waiting;
+  const ruleLine = ruleOn && waiting && !approved;
   const settings = ruleOn && (
     <Button type="secondary" htmlType="button" onClick={() => setSettingsOpen(true)}>
       Settings…
@@ -245,8 +221,7 @@ export function ReviewBar({
   const publishReason =
     notAPerson ??
     stale ??
-    contributed ??
-    roleReason ??
+    (approved ? null : (contributed ?? roleReason)) ??
     (compares && servedNow === null ? "Still reading the published revision." : null);
   // Only the draft that waits is sent back, and a service account may send it back.
   const sendBackReason = roleReason ?? stale;
@@ -257,6 +232,28 @@ export function ReviewBar({
   const evidenceBlocks = (detail.evidence ?? []).some((e) => !isAvailable(e)) || (evidenceGone && waiting);
   // The server's refusal for evidence says the same in its own words: the fact is said once.
   const refusedForEvidence = refused instanceof ApiError && refused.detail.reason === "evidence_unavailable";
+
+  const approve = async () => {
+    if (busy || !detail.can_approve || !waiting || !detail.content_sha256) return;
+    const yes = await confirmAction({
+      title: `Approve revision ${revision} of ${namespace}/${name}?`,
+      message: adminPerson
+        ? "Your approval lets the author publish this revision. It remains a draft until someone publishes it."
+        : "This records your review. An administrator still needs to approve or publish this revision.",
+      confirmLabel: "Approve",
+    });
+    if (!yes || !mounted.current) return;
+    setBusy(true);
+    try {
+      await reviewSkill({ org, namespace }, name, revision, detail.content_sha256, "approve");
+      toast(`Approved revision ${revision} of ${name}. It remains a draft.`, "ok");
+      onDecided();
+    } catch (e) {
+      onRefused(e);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
 
   const publish = async () => {
     if (busy || publishReason) return;
@@ -275,6 +272,12 @@ export function ReviewBar({
     setBusy(true);
     try {
       // The hash of the answer drawn: never one read at the press, or taken from a refusal.
+      if (approved) {
+        await reviewSkill({ org, namespace }, name, revision, detail.content_sha256 ?? "", "publish");
+        toast(`Published revision ${revision} of ${name} with administrator approval.`, "ok");
+        onDecided();
+        return;
+      }
       const answer = await decideSkill({ org, namespace }, name, {
         decision: "publish",
         revision,
@@ -330,6 +333,36 @@ export function ReviewBar({
     <section aria-labelledby={DECISION_HEADING_ID} className="space-y-3 rounded border border-border p-3">
       <SectionHeading id={DECISION_HEADING_ID} level={2} label="Decision" focusable />
       {refused !== null && <Alert role="alert" state="danger" text={<span>{inline(humanizeError(refused))}</span>} />}
+      {!!detail.approvals?.length && (
+        <div className="space-y-1 text-sm">
+          <strong>Approvals for revision {revision}</strong>
+          <ul className="m-0 list-disc pl-5">
+            {detail.approvals.map((review) => (
+              <li key={review.actor} className="wrap-anywhere">
+                {authorName(review.actor)} · {review.admin ? "Administrator" : "Peer review"} ·{" "}
+                {new Date(review.at).toLocaleString()}
+              </li>
+            ))}
+          </ul>
+          {waiting && (
+            <p className="m-0 text-xs text-text-muted">
+              {detail.approvals.some((review) => review.admin)
+                ? "An administrator approved this revision."
+                : "Peer approval records feedback. This revision is still a draft."}
+            </p>
+          )}
+        </div>
+      )}
+      {waiting && detail.can_approve && !notAPerson && (
+        <div className="flex flex-wrap items-center gap-2">
+          <BusyButton type="secondary" htmlType="button" busy={busy} onClick={() => void approve()}>
+            Approve
+          </BusyButton>
+          <span className="text-xs text-text-muted">
+            {adminPerson ? "Let the author publish this revision later." : "Record your review without publishing."}
+          </span>
+        </div>
+      )}
       {noOtherAdmin && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="m-0 text-sm text-text-muted">{noOtherAdmin}</p>
@@ -343,8 +376,8 @@ export function ReviewBar({
       {ruleLine && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="m-0 text-sm text-text-muted">
-            {namespace} requires independent review: an administrator who saved no part of a revision publishes it.
-            Independent review is in the namespace's settings.
+            {namespace} requires independent review. An administrator who did not contribute must approve or publish
+            this draft. Independent review is in the namespace's settings.
           </p>
           {settings}
         </div>
@@ -385,6 +418,14 @@ export function ReviewBar({
         </div>
       ) : (
         <>
+          <p className="m-0 text-sm wrap-anywhere">
+            Publish to <strong>{namespace}</strong>
+            {approved
+              ? " with administrator approval."
+              : ownPublish || singleUser(whoami)
+                ? " yourself. No second administrator is required."
+                : "."}
+          </p>
           <ReachPanel namespace={namespace} />
           {servedNow && "error" in servedNow && (
             <p className="m-0 text-sm text-text-muted">
@@ -404,7 +445,7 @@ export function ReviewBar({
           {edited && (
             <Alert
               state="warning"
-              text={`Changed since it was forked from ${edited.namespace}/${edited.name}, revision ${edited.revision}. Review it as this namespace's own text.`}
+              text={`Changed since it was copied from ${edited.namespace}/${edited.name}, revision ${edited.revision}. Review it as this namespace's own text.`}
             />
           )}
           {unknown.length > 0 && (

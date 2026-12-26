@@ -2,8 +2,10 @@
 """Setting a live source's spec and approving it by digest (`live.source.set_spec`,
 `live.source.approve`) over the in-memory store: a spec is stored pending under its digest
 and answers its field diff, an approval runs the golden check before it writes and
-activates the spec, the list shows each caller the operations its audience admits, and
-the spec store's reads keep each registration's digest apart."""
+activates the spec, neither gives an operation an entity kind binds to an audience, a spec
+with entity catalogues waits for every process to read them, the list shows each caller the
+operations its audience admits, and the spec store's reads keep each registration's digest
+apart."""
 
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ import pydantic
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.auth import authz, context
+from server.auth import authz, context, machines
 from server.auth.jwt import AuthInfo
 from server.core.errors import (
     ErasureRunningError,
@@ -30,6 +32,8 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.secrets_at_rest import seal
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.live.api.models_sources import (
     LiveSourceApproveInput,
     LiveSourceCheckInput,
@@ -39,16 +43,20 @@ from server.live.api.models_sources import (
 from server.live.api.ops_sources import APPROVE_INSTEAD
 from server.live.app import checklist, engines, registrations
 from server.live.app import sources as handlers
-from server.live.domain import checks, spec
+from server.live.domain import checks, hop_grant, spec
 from server.live.domain.model import Limits, SourceRow, Spec
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
+from server.memory.domain.entity_kinds import EntitySpec, LiveBinding
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.test_live_sources import _T, Store, store  # noqa: F401 — fixture reuse
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW: dict[str, Any] = json.loads((ROOT / "tests/fixtures/live/spec_events.json").read_text())
+# The card text names a table the seeded registration reads: a spec whose card names a
+# table it may not read is refused.
+RAW["cards"] = {"db.events": RAW["cards"]["analytics.errors"]}
 _PASSED = json.dumps(
     checks.items_of(
         [
@@ -109,13 +117,15 @@ class SpecCH:
         live = [r for r in _final(self.rows) if r["org"] == params["org"]]
         if "keys" in params:
             keys = {tuple(k) for k in params["keys"]}
+            # A read of the headers, of the operations, or of whole specs.
             header = "operation = ''" in sql
+            whole = not header and "operation != ''" not in sql
             found = [
                 r
                 for r in live
                 if r["namespace"] in params["nss"]
                 and (r["namespace"], r["source_name"], r["spec_digest"]) in keys
-                and (r["operation"] == "") is header
+                and (whole or (r["operation"] == "") is header)
             ]
         else:
             found = [
@@ -474,6 +484,98 @@ async def test_approve_refuses_a_pending_spec_whose_rows_are_incomplete(
     assert e.extra["reason"] == "spec_incomplete" and golden.sent == []
 
 
+async def test_a_spec_may_not_give_an_operation_a_kind_binds_to_an_audience(
+    store: Store, ch: SpecCH, golden: Golden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a spec set or approved after an entity kind bound to one of its
+    operations gives that operation an audience: every reader of the kind's records is
+    handed the call. An approval refuses a binding it finds before its golden check, which
+    then sends nothing, and checks again under the registrations' claim, so a binding
+    registered while that check ran is seen."""
+    store.seed(check_items=_PASSED)
+    raw = copy.deepcopy(RAW)
+    raw["operations"][3]["audience"] = ["subject:sam@example.com"]
+    bound = EntitySpec(
+        key_pattern="[a-z][a-z0-9-]{1,62}",
+        live=LiveBinding(registration="events", operation="search_events", key_param="query"),
+    )
+    store.kinds["service"] = bound
+    held = len(store.specs)
+    e = await _refusal(handlers.handle_set_spec(_set(raw)))
+    assert e.extra["reason"] == "bound_operation_audience" and len(store.specs) == held
+    # A kind that binds once the spec is set stops its approval.
+    store.kinds.clear()
+    await handlers.handle_set_spec(_set(raw))
+    store.kinds["service"] = bound
+    with _as("dana@example.com", Role.ADMIN):
+        e = await _refusal(handlers.handle_approve(_approve(_digest(raw))))
+    assert e.extra["reason"] == "bound_operation_audience" and golden.sent == []
+    # One that binds while the golden check runs too.
+    store.kinds.clear()
+    golden_columns = remote_clickhouse.columns
+
+    async def binding_meanwhile(*args: Any, **kw: Any) -> list[tuple[str, str]]:
+        store.kinds["service"] = bound
+        return await golden_columns(*args, **kw)
+
+    monkeypatch.setattr(remote_clickhouse, "columns", binding_meanwhile)
+    with _as("dana@example.com", Role.ADMIN):
+        e = await _refusal(handlers.handle_approve(_approve(_digest(raw))))
+    assert e.extra["reason"] == "bound_operation_audience" and golden.sent
+    head = store.newest("acme", "team", "events")
+    assert head is not None and (head["active_spec"], head["pending_spec"]) == ("", _digest(raw))
+
+
+async def test_a_spec_with_catalogues_is_stored_only_once_every_process_reads_them(
+    store: Store, ch: SpecCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when set_spec stores a spec with entity catalogues while an older build, which
+    would approve or rewrite it without them, still serves."""
+    store.seed(check_items=_PASSED)
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        return migration != ENTITY_CATALOG_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(handlers, "get_client", lambda: object())
+    raw = copy.deepcopy(RAW)
+    raw["catalogues"] = [
+        {"operation": "recent", "entity_kind": "service", "columns": {"key": "service"}}
+    ]
+    held = len(store.specs)
+    e = await _refusal(handlers.handle_set_spec(_set(raw)))
+    assert isinstance(e, OverloadedError) and e.extra["reason"] == "rollout_incomplete"
+    assert len(store.specs) == held
+    head = store.newest("acme", "team", "events")
+    assert head is not None and head["pending_spec"] == ""
+
+
+async def test_set_spec_reads_the_entity_kinds_once_for_both_of_their_checks(
+    store: Store, ch: SpecCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a spec with an audience and catalogues reads the namespace's entity kinds
+    past the cache once for the bound audiences and again for the catalogues."""
+    from server.knowledge.app import entity_catalog as catalog_app
+    from server.knowledge.domain.entity_catalog import CatalogState
+
+    store.seed(check_items=_PASSED)
+    monkeypatch.setattr(handlers, "get_client", lambda: object())
+
+    # The catalogue check reads the namespace's catalogue states too: none was run.
+    async def no_states(org: str, ns: str) -> dict[str, CatalogState]:
+        return {}
+
+    monkeypatch.setattr(catalog_app, "namespace_states", no_states)
+    raw = copy.deepcopy(RAW)
+    raw["operations"][3]["audience"] = ["subject:sam@example.com"]
+    raw["catalogues"] = [
+        {"operation": "recent", "entity_kind": "service", "columns": {"key": "service"}}
+    ]
+    e = await _refusal(handlers.handle_set_spec(_set(raw)))
+    assert "catalogue_kind_unknown" in [p["code"] for p in e.extra["problems"]]
+    assert store.kinds_reads == 1
+
+
 async def test_approve_runs_the_golden_check_and_activates(
     store: Store, ch: SpecCH, golden: Golden, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -484,8 +586,12 @@ async def test_approve_runs_the_golden_check_and_activates(
         seconds=settings.live_registration_check_max_age_s + 1
     )
     monkeypatch.setattr(handlers, "utc_now", lambda: after)
+    store.settled.clear()
     with _as("dana@example.com", Role.ADMIN):
         out = await handlers.handle_approve(_approve())
+    # An activation the server has not answered keeps the claim a binding's register
+    # checks under, until it can no longer land.
+    assert store.settled == ["live.sources/acme/team"]
     head = store.rows[-1]
     assert (head["active_spec"], head["pending_spec"], head["generation"]) == (DIGEST, "", 4)
     assert out.check_state == head["check_state"] == "ready"
@@ -501,6 +607,10 @@ async def test_approve_runs_the_golden_check_and_activates(
     assert {r["version"] for r in rows} == {head["version"]}
     assert [o.address for o in out.operations] == [f"team/events/{o}" for o in _OPS]
     assert out.operations[0].params[0].name == "start"
+    # The approved card text reaches the schema cards and the catalogue: a cards run starts,
+    # which first refreshes the catalogue's operation lines.
+    assert store.refreshes == [("acme", "team", "events")]
+    assert store.catalogue_refreshes == [True]
 
 
 async def test_the_golden_statements_read_no_rows_and_carry_the_item(
@@ -514,7 +624,7 @@ async def test_the_golden_statements_read_no_rows_and_carry_the_item(
     sql, params, sent = by_op["errors_by_service"]
     assert sql.startswith("SELECT * FROM (\n") and sql.endswith("\n) LIMIT 0")
     assert json.loads(sent["log_comment"]) == {"loom_check": 12, "op": "errors_by_service"}
-    assert sent["max_execution_time"] == checklist.GOLDEN_STATEMENT_S
+    assert sent["max_execution_time"] == checklist.CHECK_STATEMENT_S
     assert re.fullmatch(r"loom_check_[0-9a-f]{32}_golden", sent["query_id"])
     assert sent["quota_key"]
     assert params["service"] is None
@@ -524,6 +634,35 @@ async def test_the_golden_statements_read_no_rows_and_carry_the_item(
     assert "analytics.recent_errors(since = {since:DateTime64(3)})" in recent
     # One connection, to the pinned address, with the stored credential.
     assert [c["password"] for c in store.connects] == ["stored-secret"]
+
+
+async def test_an_obo_approval_hands_the_golden_check_no_key(
+    store: Store, ch: SpecCH, golden: Golden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the golden check of an `obo` source is handed the key its grants are
+    signed with, which a login would send upstream as a password."""
+    seen: list[SourceRow] = []
+
+    async def check(row: SourceRow, *args: Any, **kw: Any) -> checks.CheckResult:
+        seen.append(row)
+        return await checklist.check_spec(row, *args, **kw)
+
+    monkeypatch.setitem(
+        engines.ENGINES,
+        "clickhouse",
+        replace(
+            engines.ENGINES["clickhouse"], modes=frozenset({"service", "obo"}), check_spec=check
+        ),
+    )
+    sealed = seal(sources.CREDENTIAL_PURPOSE, hop_grant.new_key()[0])
+    store.seed(check_items=_PASSED, credential_mode="obo", credential_enc=sealed)
+    await handlers.handle_set_spec(_set())
+    e = await _refusal(handlers.handle_approve(_approve()))
+    # The ClickHouse login finds no credential to send, and connects to nothing.
+    assert [row.credential_enc for row in seen] == [""]
+    assert [i["code"] for i in e.extra["checks"]] == ["login"]
+    assert store.connects == [] and golden.sent == []
+    assert store.rows[-1]["credential_enc"] == sealed
 
 
 async def test_a_column_mismatch_refuses_and_keeps_the_old_spec(
@@ -579,8 +718,8 @@ async def test_a_refused_pin_fails_the_host_with_no_connection(
     store.seed(check_items=_PASSED, source_id="src-pin")
     await handlers.handle_set_spec(_set())
 
-    async def vet(org: str, host: str) -> tuple[str, str]:
-        return "db.example.com resolves to a private address", ""
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return "db.example.com resolves to a private address", ()
 
     monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_approve(_approve()))
@@ -655,17 +794,31 @@ async def test_reapprove_after_target_change(store: Store, ch: SpecCH, golden: G
         check_items=_PASSED,
         check_state="pending",
     )
+    # The last probe failed: the answer shows it as `live.source.list` does.
+    probed = datetime(2026, 11, 2, 9, 30, tzinfo=UTC)
+    event = next(r for r in _of(store, DIGEST) if r["operation"] == "event")
+    failed = {"probe_state": "failing", "probed_at": probed, "probe_reason": "timeout"}
+    store.specs.append(event | failed | {"version": event["version"] + 1})
     out = await handlers.handle_approve(_approve())
     assert out.check_state == "ready" and store.rows[-1]["pending_spec"] == ""
     assert {r["state"] for r in _of(store, DIGEST)} == {"active"}
     assert store.connects[-1]["host"] == "db2.example.com"
+    shown = {op.id: (op.probe_state, op.probed_at, op.probe_reason) for op in out.operations}
+    assert shown["event"] == ("failing", probed, "timeout")
+    assert shown["recent"] == ("unknown", None, "")
+    with _as("dana@example.com", Role.ADMIN):
+        [row] = (
+            await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))
+        ).sources
+    assert row.operations == out.operations
 
 
 async def test_approve_keeps_a_stored_failing_item_and_its_words(
     store: Store, ch: SpecCH, golden: Golden
 ) -> None:
     failing = checks.items_of(
-        [*checks.results_of(_PASSED), checks.result("quota", False)], login="reader"
+        [*checks.results_of(_PASSED, engine="clickhouse"), checks.result("quota", False)],
+        login="reader",
     )
     store.seed(check_items=json.dumps(failing), check_state="refused")
     await handlers.handle_set_spec(_set())
@@ -780,8 +933,9 @@ def test_approve_refusal_names_the_place_and_the_command() -> None:
     op = OPERATIONS_BY_NAME["live.source.approve"]
     assert op.refused_instead == APPROVE_INSTEAD
     assert APPROVE_INSTEAD == (
-        "A namespace admin approves the spec by its digest over HTTP or an SDK, or through "
-        "the CLI's `loom call` with this operation."
+        "A namespace admin approves the spec by its digest on the dashboard's Live tab under "
+        "Library → Sources, or through "
+        "`loom live source approve --namespace <namespace> --name <name> --digest <digest>`."
     )
     assert mcp_op._INSTEAD["live.source.approve"].startswith(f"{mcp_op.PERSON_DECISION}: ")
     assert OPERATIONS_BY_NAME["live.source.set_spec"].required_role == Role.ADMIN
@@ -822,6 +976,42 @@ async def test_the_list_shows_the_operations_each_caller_may_call(
     projected = LiveSourceListInput(org="acme", namespace="team", fields=["check_state"])
     await handlers.handle_list(projected)
     assert sum("operation != ''" in sql for sql, _ in ch.statements) == 2
+
+
+async def test_the_list_shows_no_catalogue_of_an_operation_the_caller_may_not_call(
+    store: Store, ch: SpecCH, golden: Golden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a catalogue card names an operation the list hides from its caller."""
+    from server.knowledge.app import entity_catalog as catalog_app
+    from server.knowledge.domain.entity_catalog import CatalogState
+
+    store.seed(check_items=_PASSED)
+    raw = copy.deepcopy(RAW)
+    raw["operations"][3]["audience"] = ["subject:sam@example.com"]
+    await handlers.handle_set_spec(_set(raw))
+    with _as("dana@example.com", Role.ADMIN):
+        await handlers.handle_approve(_approve(_digest(raw)))
+
+    # The states of catalogues an earlier spec declared, which this one declares no more.
+    async def namespace_states(org: str, ns: str) -> dict[str, CatalogState]:
+        return {
+            f"events:{op}": CatalogState(state="removed", entity_kind="service")
+            for op in ("recent", "search_events")
+        }
+
+    async def viewer(org: str, ns: str, role: Any = None) -> bool | None:
+        return role in (None, Role.VIEWER)
+
+    monkeypatch.setattr(catalog_app, "namespace_states", namespace_states)
+    monkeypatch.setattr(authz, "row_reach", viewer)
+    listing = LiveSourceListInput(org="acme", namespace="team")
+    with _as("sam@example.com", Role.VIEWER):
+        [row] = (await handlers.handle_list(listing)).sources
+    assert [c.operation for c in row.catalogues] == ["recent", "search_events"]
+    with _as("lee@example.com", Role.VIEWER):
+        [row] = (await handlers.handle_list(listing)).sources
+    assert [c.operation for c in row.catalogues] == ["recent"]
+    assert "search_events" not in row.model_dump_json()
 
 
 async def test_active_operations_keep_namespaces_apart(store: Store, ch: SpecCH) -> None:

@@ -21,8 +21,9 @@ from typing import TYPE_CHECKING, Any
 import jwt
 
 from server.auth import bot_flags, org_host
-from server.auth.authz import Role, grant_role
+from server.auth.authz import ACCOUNT_STATE_UNREAD, Role, grant_role
 from server.auth.bot_flags import NO_FLAGS, BotFlags
+from server.auth.sign_in_client import CLAIM as SIGN_IN_CLIENT_CLAIM
 from server.core import claim_conditions
 from server.core.listed_names import quoted_name
 from server.core.principals import BLANK_SUBJECT, CREDENTIAL_KINDS, subject_refusal
@@ -86,6 +87,10 @@ class AuthUnavailable(TokenError):
 
     reason = "unavailable"
     retry_after_s = 5
+    # Raised by a check of a delegation token's own (its bot's row, the person's account,
+    # the revocation list read for it): its 503 also counts
+    # `loom.auth.delegation{outcome="unavailable"}` (`metrics.record_auth_refusal`).
+    delegation = False
 
 
 class BotFlagsPending(AuthUnavailable):
@@ -118,6 +123,20 @@ class CellUnavailable(AuthUnavailable):
 class KeyringUnavailable(AuthUnavailable):
     """This process has not read the signing keyring yet, or not within
     `jwt_revocation_max_stale_seconds`, so a retired kid may not be known."""
+
+
+class SealingRootUnavailable(KeyringUnavailable):
+    """The token's signing key may be sealed under the sealing root, which the key manager
+    has not unwrapped in this process (`server.auth.sealing`): the keyring is read again
+    once it answers."""
+
+    retry_after_s = 30
+
+    def __init__(self, kid: str) -> None:
+        super().__init__(
+            f"signing key {kid!r} does not open until the key manager unwraps the sealing "
+            "root; retry shortly"
+        )
 
 
 def _key_fingerprint(key: Any) -> str:
@@ -212,8 +231,8 @@ class AuthorizationClaims:
     capture_origin: str = ""
     # `traffic_class` claim: the operator's override of the
     # class every request under this token runs as, or the class of the
-    # answer an assistant answer token serves — production |
-    # interactive | bench. '' = the namespace row (then the request's hint,
+    # answer an assistant answer token serves — production | interactive |
+    # bench | background. '' = the namespace row (then the request's hint,
     # then interactive) decides.
     traffic_class: str = ""
     # Delegation chain (server/auth/delegation.py). `parents`: the token ids
@@ -231,6 +250,15 @@ class AuthorizationClaims:
     creator: str = ""
     # Explicit personal-agent or answer token; delegation never inherits this claim.
     reads_as_creator: bool = False
+    # `live_accounts` claim: a personal agent token (with `reads_as_creator`) runs live legs
+    # of its creator's connected accounts and on-behalf-of upstreams as its creator
+    # (`reader_identity.live_accounts_subject`). Signed at mint, missing means false; set
+    # without `reads_as_creator` it names nobody. Delegation never inherits this claim.
+    live_accounts: bool = False
+    # The answer token of a bot's own token: its tool calls read mirrored lists through the
+    # labels the bot's row declares, as that token does (`reader_identity.bot_name`).
+    # Delegation never inherits this claim.
+    reads_as_bot: bool = False
     # `ceiling_bound` claim: the token's own roles bound every read of its creator's, a
     # code repository's included, which a delegated token otherwise reads through its
     # creator's grant alone (`authz._check_delegated`). Set for a strict bot acting for a
@@ -251,12 +279,16 @@ class AuthorizationClaims:
     # dashboard), whose children may outlive it (`delegation._child_ttl`);
     # False for a session a third-party client holds.
     first_party: bool = False
+    # `cl` claim: the sign-in that minted the token, `dashboard` for the dashboard's
+    # (`server.auth.sign_in_client`); '' for any other token.
+    sign_in_client: str = ""
     # The agent an end-user token names (`agent:<id>`, signed by its issuer),
     # whose grants on a collection the request also holds; '' otherwise.
     agent_principal: str = ""
-    # `bot_flags` claim: a registered bot's narrowing flags, copied from its row at mint
-    # (server/auth/bot_flags.py); NO_FLAGS for every other token. A `read_only` one holds
-    # `roles` and `ns_roles` at viewer (`verify_token`).
+    # `bot_flags` claim: a registered bot's narrowing and run flags (`BotFlags.in_token`),
+    # copied from its row at mint (server/auth/bot_flags.py); NO_FLAGS for every other
+    # token. A `read_only` one holds `roles`, `ns_roles` and `ns_working` at viewer
+    # (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
     # A delegation token's bot (`act.sub`, `sa:<bot>`), which reads as the person in
     # `subject` under their consent `delegation_id` (server/auth/consent.py); '' on every
@@ -264,6 +296,20 @@ class AuthorizationClaims:
     # person (`reader_identity.reader_subject`).
     act: str = ""
     delegation_id: str = ""
+    # `ns_working` claim of a delegation token: the bot's own role, at most writer, on each
+    # of its working namespaces when the token was issued (viewer on a `read_only` token).
+    # Only the working rule reads it, as its ceiling there (`working.working_role`): no
+    # other check counts it, so it admits nothing where the rule does not apply, and a
+    # child never inherits it. Empty on every other token.
+    working_roles: tuple[tuple[str, str], ...] = ()
+    # `cnf.jkt` claim: the thumbprint of the proof key the token is bound to (RFC 9449),
+    # served only with a proof of that key (`server.auth.dpop.enforce`); '' for a bearer
+    # token. Never carried to a token minted from this one.
+    bound_key: str = ""
+    # `delegation_group` claim: the group whose org admin consented for the bot to read as
+    # its members (`consent.exchange_for_member`); every request checks the person is still
+    # in it (`consent.verify`). '' for a person's own consent and every other token.
+    delegation_group: str = ""
     # `aud_principal` claim: the audience every content read of the token is answered for
     # (server/auth/reach.py), as a request names it; '' for a token bound to none.
     aud_principal: str = ""
@@ -405,15 +451,22 @@ def mint_token(
     parent_iats: list[int] | None = None,
     creator: str | None = None,
     reads_as_creator: bool = False,
+    live_accounts: bool = False,
+    reads_as_bot: bool = False,
     session_protection: bool = False,
     answer_mirrors: bool = False,
     saves_to: str | None = None,
     issued_at: int | None = None,
     bot_flags: Mapping[str, Any] | None = None,
     ceiling_bound: bool = False,
+    sign_in_client: str | None = None,
     act: str | None = None,
     delegation_id: str | None = None,
+    working_roles: Mapping[str, str] | None = None,
+    cnf_jkt: str = "",
+    consent_exp: int | None = None,
     aud_principal: str = "",
+    delegation_group: str = "",
     credential_kind: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
@@ -443,8 +496,15 @@ def mint_token(
     `ceiling_bound`: the token's roles bound every read of its creator's
     (`AuthorizationClaims.ceiling_bound`). `act` and `delegation_id`: the bot a delegation
     token reads as the person for, as RFC 8693's `act` object, and the consent it reads
-    under (`consent.exchange`). `aud_principal`: the audience every content read of the
-    token is answered for (`reach.parse_audience`), written only when set.
+    under (`consent.exchange`); `delegation_group`, the group of an org admin's group
+    consent it reads under; `working_roles`, the bot's roles on its working namespaces
+    (the `ns_working` claim, `AuthorizationClaims.working_roles`), written only when it has
+    an entry; `consent_exp`, when that consent expires (unix seconds), which `/v1/whoami`
+    answers with no read. `cnf_jkt`: the thumbprint of the proof key the token is bound to
+    (`server.auth.dpop`), as RFC 9449's `cnf` object. `aud_principal`: the audience every
+    content read of the token is answered for (`reach.parse_audience`), written only when
+    set. `live_accounts`: the token runs live legs of its creator's accounts as its creator
+    (`AuthorizationClaims.live_accounts`), only beside `reads_as_creator`.
     `credential_kind`: the kind of credential the token is (`principals.CREDENTIAL_KINDS`),
     the `ck` claim, written only when set.
     """
@@ -454,6 +514,9 @@ def mint_token(
     if ns_roles is not None and not ns_roles:
         # A map is the token's per-namespace authority; a flat token carries none.
         raise ValueError("ns_roles must hold at least one entry; pass None for a flat token")
+    if live_accounts and not reads_as_creator:
+        # Only a token that reads as its creator reads its creator's live accounts.
+        raise ValueError("live_accounts needs reads_as_creator")
     if credential_kind and credential_kind not in CREDENTIAL_KINDS:
         raise ValueError(f"not a credential kind: {credential_kind!r}")
     now = int(time.time()) if issued_at is None else issued_at
@@ -493,9 +556,10 @@ def mint_token(
         payload["parent_iats"] = list(parent_iats)
     if creator:
         payload["creator"] = creator
-    if reads_as_creator:
-        payload["reads_as_creator"] = True
     for name, value in (
+        ("reads_as_creator", reads_as_creator),
+        ("live_accounts", live_accounts),
+        ("reads_as_bot", reads_as_bot),
         ("session_protection", session_protection),
         ("answer_mirrors", answer_mirrors),
         ("ceiling_bound", ceiling_bound),
@@ -504,11 +568,15 @@ def mint_token(
             payload[name] = True
     if bot_flags:
         payload["bot_flags"] = dict(bot_flags)
-    if act:
-        payload["act"] = {"sub": act}
+    if sign_in_client:
+        payload[SIGN_IN_CLIENT_CLAIM] = sign_in_client
+    payload.update(
+        _delegation_token_claims(act, delegation_id, delegation_group, consent_exp, working_roles)
+    )
+    if cnf_jkt:
+        payload["cnf"] = {"jkt": cnf_jkt}
     for name, text in (
         ("saves_to", saves_to),
-        ("delegation_id", delegation_id),
         ("aud_principal", aud_principal),
         ("ck", credential_kind),
     ):
@@ -558,6 +626,8 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         if algorithm not in keyring.ALGORITHMS or not isinstance(token_kid, str):
             raise TokenError(f"token alg {algorithm!r} is not one of {keyring.ALGORITHMS}")
         candidates = keyring.verification_keys(token_kid, algorithm)
+        if not candidates and keyring.awaits_sealing_root(token_kid):
+            raise SealingRootUnavailable(token_kid)
         if not candidates:
             raise TokenError(f"token kid {token_kid!r} has no {algorithm} key")
     else:
@@ -594,11 +664,8 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         raise TokenError(f"claim 'sub': {refused}")
     try:
         _check_not_revoked(decoded)
-    except RevocationUnavailable:
-        if "act" in decoded:
-            from server.observability.metrics import record_delegation
-
-            record_delegation(outcome="unavailable")
+    except RevocationUnavailable as e:
+        e.delegation = "act" in decoded
         raise
 
     roles: list[Role] = []
@@ -615,16 +682,19 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     if Role.ORG_ADMIN in roles and org not in ("", "*"):
         _check_org_admin_kept(decoded, org)
     _check_org_scim(decoded, org)
-    act, delegation_id = _delegation_claims(decoded)
+    _check_revoked_in_org(decoded, org)
+    act, delegation_id, delegation_group = _delegation_claims(decoded)
     aud_principal = _aud_principal_claim(decoded)
     exp = decoded.get("exp")
     flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
     ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
+    working_roles = _working_claim(decoded)
     if flags.read_only:
         # The claim alone makes the token read-only, whichever build minted it: every role
         # it names is served at viewer, and an entry that names no role still confers none.
         roles = [Role.VIEWER] if roles else []
-        ns_roles = [(ns, "viewer" if grant_role(r) is not None else r) for ns, r in ns_roles]
+        ns_roles = _at_viewer(ns_roles)
+        working_roles = _at_viewer(working_roles)
 
     return AuthInfo(
         subject=sub,
@@ -645,6 +715,8 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         parent_iats=tuple(_parent_iats(decoded)),
         creator=_creator_claim(decoded),
         reads_as_creator=_bool_claim(decoded, "reads_as_creator"),
+        live_accounts=_bool_claim(decoded, "live_accounts"),
+        reads_as_bot=_bool_claim(decoded, "reads_as_bot"),
         session_protection=_bool_claim(decoded, "session_protection"),
         answer_mirrors=_bool_claim(decoded, "answer_mirrors"),
         ceiling_bound=_bool_claim(decoded, "ceiling_bound"),
@@ -652,8 +724,12 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         session_id=_optional_str_claim(decoded, "sid"),
         first_party=_bool_claim(decoded, "fps"),
         bot_flags=flags,
+        sign_in_client=_optional_str_claim(decoded, SIGN_IN_CLIENT_CLAIM),
         act=act,
         delegation_id=delegation_id,
+        working_roles=tuple(working_roles),
+        bound_key=_bound_key_claim(decoded),
+        delegation_group=delegation_group,
         aud_principal=aud_principal,
         credential_kind=_credential_kind_claim(decoded),
         issued_at=_iat_of(decoded),
@@ -683,11 +759,13 @@ def sign_artifact(
     return jwt.encode(payload, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
 
 
-def open_artifact(token: str, *, audience: str) -> dict[str, Any]:
+def open_artifact(token: str, *, audience: str, allow_expired: bool = False) -> dict[str, Any]:
     """The claims of an artifact `sign_artifact` signed for `audience`. TokenError for one
     that is malformed, signed by no key of this deployment, for another audience or by
-    another issuer, and with reason `expired` past its `exp`; KeyringUnavailable while the
-    keyring cannot tell a retired key."""
+    another issuer, and with reason `expired` past its `exp` unless `allow_expired`, which
+    returns it and leaves the caller to compare `exp` with its clock; KeyringUnavailable
+    while the keyring cannot tell a retired key, or while its key waits for the sealing
+    root."""
     from server.auth import keyring
 
     if not keyring.loaded() or keyring.stale():
@@ -700,10 +778,14 @@ def open_artifact(token: str, *, audience: str) -> dict[str, Any]:
     if algorithm not in keyring.ALGORITHMS or not isinstance(kid, str):
         raise TokenError(f"alg {algorithm!r} is not one of {keyring.ALGORITHMS}")
     keys = keyring.verification_keys(kid, algorithm)
+    if not keys and keyring.awaits_sealing_root(kid):
+        raise SealingRootUnavailable(kid)
     if not keys:
         raise TokenError(f"kid {kid!r} has no {algorithm} key")
     try:
-        decoded, _ = _decode(token, keys, algorithm, audience=audience)
+        decoded, _ = _decode(
+            token, keys, algorithm, audience=audience, verify_exp=not allow_expired
+        )
     except jwt.ExpiredSignatureError as e:
         raise TokenError(f"expired: {e}", reason="expired") from e
     except jwt.PyJWTError as e:
@@ -843,6 +925,7 @@ async def _read_ahead(token: str) -> tuple[OrgIssuer, Any] | None:
 # Claims an end-user token may not carry: its identity is the user, nothing more.
 _NOT_FOR_END_USERS = (
     "answer_mirrors",
+    "reads_as_bot",
     "namespaces",
     "ns_write",
     "ns_roles",
@@ -856,8 +939,12 @@ _NOT_FOR_END_USERS = (
     "capture_origin",
     "bot_flags",
     "ceiling_bound",
+    # RFC 8693's actor: another party holds the token, which Loom would serve as the user's
+    # own, past any bound on that party.
     "act",
     "delegation_id",
+    "delegation_group",
+    "ns_working",
     "aud_principal",
 )
 
@@ -865,7 +952,8 @@ _NOT_FOR_END_USERS = (
 async def authenticate_token(
     token: str, *, secret: str | None = None, fallback_org: str | None = None
 ) -> AuthInfo:
-    """Verify the credential, then admit its complete person and ancestry graph.
+    """Verify the credential, then admit its complete person and ancestry graph. A token
+    bound to a proof key is admitted only with the request's proof of it (`dpop.enforce`).
 
     Caller routes supply their configured fallback for an org-less or wildcard bearer;
     the returned token identity remains unchanged.
@@ -887,6 +975,9 @@ async def authenticate_token(
     if host and auth.org not in (host, "*"):
         # The host only narrows: a token of another org is not one this host accepts.
         raise TokenError(f"this host serves org {host!r} only")
+    from server.auth import dpop
+
+    dpop.enforce(auth, token)
     org = fallback_org if auth.org in ("", "*") else None
     try:
         refused = (
@@ -895,9 +986,7 @@ async def authenticate_token(
             else await scim.refuses_auth(auth)
         )
     except login.SignInUnavailable as e:
-        raise AuthUnavailable(
-            "SCIM provisioning cannot be checked yet; retry shortly", reason="provisioning"
-        ) from e
+        raise AuthUnavailable(ACCOUNT_STATE_UNREAD) from e
     if refused:
         raise TokenError(
             "the person is not actively provisioned in this cell", reason="provisioning"
@@ -979,6 +1068,7 @@ def _verify_end_user(
         agent_principal=agent,
         token_id=token_id_of(token, decoded.get("jti")),
         consumer=_consumer_claim(decoded.get("consumer")),
+        bound_key=_bound_key_claim(decoded),
         issued_at=iat,
         expires_at=int(exp),
     )
@@ -1009,12 +1099,17 @@ def _check_required_claims(
 
 
 def _decode(
-    token: str, keys: list[Any], algorithm: str, *, audience: str | list[str] | None = None
+    token: str,
+    keys: list[Any],
+    algorithm: str,
+    *,
+    audience: str | list[str] | None = None,
+    verify_exp: bool = True,
 ) -> tuple[dict[str, Any], str]:
     """The claims under the first of `keys` the signature matches, for one of `audience`
     (by default `jwt_audience`). `issuer=` is checked by the caller (PyJWT takes one
     string, not a set); `exp` is not required (indefinite tokens) but enforced when
-    present."""
+    present, unless `verify_exp` is off."""
     error = jwt.InvalidSignatureError("no key")
     for key in keys:
         try:
@@ -1023,7 +1118,7 @@ def _decode(
                 key,
                 algorithms=[algorithm],
                 audience=audience or settings.jwt_audience,
-                options={"require": ["iat", "sub", "iss", "aud"]},
+                options={"require": ["iat", "sub", "iss", "aud"], "verify_exp": verify_exp},
                 leeway=settings.jwt_leeway_seconds,  # clock-skew tolerance
             )
             return decoded, _key_fingerprint(key)
@@ -1120,6 +1215,25 @@ def _check_org_scim(decoded: dict[str, Any], org: str) -> None:
         )
 
 
+def _check_revoked_in_org(decoded: dict[str, Any], org: str) -> None:
+    """Refuse a token of `org` whose holders (`_holders`) are revoked in `org`
+    (`revocation.in_org_key`), each judged by its iat as `_check_not_revoked` judges a
+    subject's own row. A token of no one org ('' or `*`) may act in every org, so a
+    revocation of its holder in any org refuses it. The same subject name revoked in
+    another org is another account, untouched."""
+    from server.auth.revocation import revoked_in, token_scope
+
+    scope = token_scope(org)
+    (sub, issued_at), *made_from = _holders(decoded)
+    if sub and revoked_in(sub, scope, issued_at=issued_at):
+        raise TokenError(f"token sub {sub!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked")
+    if any(s and revoked_in(s, scope, issued_at=iat) for s, iat in made_from):
+        raise TokenError(
+            f"a subject this token was made from is revoked{REVOKED_PRINCIPAL_NEXT}",
+            reason="revoked",
+        )
+
+
 def _bool_claim(decoded: dict[str, Any], claim: str) -> bool:
     value = decoded.get(claim, False)
     if not isinstance(value, bool):
@@ -1167,9 +1281,14 @@ def _read_scope_claim(decoded: dict[str, Any]) -> str:
 
 
 def _creator_claim(decoded: dict[str, Any]) -> str:
+    """The account a delegated token was made from, whose live grants cap it; '' for any
+    other token. A creator no token may carry as its subject (`subject_refusal`) ends the
+    token, as it ends the creator's own."""
     creator = decoded.get("creator") or ""
     if not isinstance(creator, str):
         raise TokenError("claim 'creator' must be a string")
+    if creator and (refused := subject_refusal(creator)):
+        raise TokenError(f"claim 'creator': {refused}")
     return creator
 
 
@@ -1177,28 +1296,50 @@ def _creator_claim(decoded: dict[str, Any]) -> str:
 _CONSENT_ID = re.compile(r"[0-9a-f]{32}")
 
 
-def _delegation_claims(decoded: dict[str, Any]) -> tuple[str, str]:
-    """A delegation token's bot (`act.sub`) and consent (`delegation_id`); two blanks for
-    a token that carries neither. Either one alone, or a token that names its bot without
-    the bot and the consent among its parents, reads as anyone but its creator, or is not
-    ceiling-bound, is refused: it would read past the consent's checks."""
+def _delegation_claims(decoded: dict[str, Any]) -> tuple[str, str, str]:
+    """A delegation token's bot (`act.sub`), consent (`delegation_id`) and the group of a
+    group consent (`delegation_group`, '' for a person's own); three blanks for a token
+    that carries none. Either of the first two alone, a group without them, or a token that
+    names its bot without the bot and the consent among its parents, reads as anyone but
+    its creator, or is not ceiling-bound, is refused: it would read past the consent's
+    checks."""
     act, delegation_id = decoded.get("act"), decoded.get("delegation_id")
-    if act is None and delegation_id is None:
-        return "", ""
+    group = decoded.get("delegation_group", "")
+    if act is None and delegation_id is None and group == "":
+        return "", "", ""
     bot = act.get("sub") if isinstance(act, dict) else None
     if (
         not isinstance(bot, str)
-        or not bot.removeprefix("sa:")
         or not bot.startswith("sa:")
+        or bot == "sa:"
         or not isinstance(delegation_id, str)
         or not _CONSENT_ID.fullmatch(delegation_id)
         or delegation_id not in _str_list(decoded, "parents")
         or bot not in _str_list(decoded, "parent_subjects")
         or _creator_claim(decoded) != decoded.get("sub")
         or not _bool_claim(decoded, "ceiling_bound")
+        or not isinstance(group, str)
     ):
         raise TokenError("malformed delegation claims")
-    return bot, delegation_id
+    return bot, delegation_id, group
+
+
+# An RFC 7638 SHA-256 thumbprint: 43 base64url characters.
+_THUMBPRINT = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
+def _bound_key_claim(decoded: dict[str, Any]) -> str:
+    """The proof key a token is bound to, `cnf.jkt`; '' for a token whose `cnf` holds no
+    `jkt`, or that has none. Any other `cnf` member (a certificate's `x5t#S256`) is not
+    checked here and is left alone, as it always was; a `jkt` that is no thumbprint is
+    refused."""
+    cnf = decoded.get("cnf")
+    if not isinstance(cnf, dict) or "jkt" not in cnf:
+        return ""
+    jkt = cnf["jkt"]
+    if not isinstance(jkt, str) or not _THUMBPRINT.fullmatch(jkt):
+        raise TokenError("malformed cnf claim")
+    return jkt
 
 
 def _ns_roles_claim(decoded: dict[str, Any]) -> dict[str, Any]:
@@ -1211,6 +1352,23 @@ def _ns_roles_claim(decoded: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(value, dict) or not value:
         raise TokenError("claim 'ns_roles' must be an object with at least one entry")
     return value
+
+
+def _at_viewer(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """`pairs` of namespace and role name with each role served at viewer: an entry that
+    names no role still confers none."""
+    return [(ns, "viewer" if grant_role(role) is not None else role) for ns, role in pairs]
+
+
+def _working_claim(decoded: dict[str, Any]) -> list[tuple[str, str]]:
+    """The `ns_working` map's entries; none when the claim is left out. Any other claim is
+    an object of namespace to role name."""
+    value = decoded.get("ns_working")
+    if value is None:
+        return []
+    if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
+        raise TokenError("claim 'ns_working' must be an object of role names")
+    return [(str(ns), role) for ns, role in value.items()]
 
 
 def _str_list(decoded: dict[str, Any], claim: str) -> list[str]:
@@ -1272,6 +1430,30 @@ def _consumer_claim(raw: Any) -> str:
 
 
 CAPTURE_ORIGINS = frozenset({"claude-code", "codex"})
+
+
+def _delegation_token_claims(
+    act: str | None,
+    delegation_id: str | None,
+    delegation_group: str,
+    consent_exp: int | None,
+    working_roles: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    """A delegation token's claims (`mint_token`): the bot as RFC 8693's `act` object, the
+    consent it reads under, the group of a group consent, when that consent expires, and
+    the bot's roles on its working namespaces (`ns_working`); none that is not given."""
+    claims: dict[str, Any] = {}
+    if act:
+        claims["act"] = {"sub": act}
+    if delegation_id:
+        claims["delegation_id"] = delegation_id
+    if delegation_group:
+        claims["delegation_group"] = delegation_group
+    if consent_exp is not None:
+        claims["consent_exp"] = consent_exp
+    if working_roles:
+        claims["ns_working"] = dict(working_roles)
+    return claims
 
 
 def _label_claims(

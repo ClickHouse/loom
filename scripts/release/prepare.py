@@ -104,6 +104,14 @@ FOLLOWERS = [
 ]
 PINS = [SERVER, *FOLLOWERS]
 CHART = Pin("deploy/helm/loom/Chart.yaml", r"^version: (?P<v>\S+)$")
+# The first version of each client that carries the server's version to serve the
+# per-item read defaults (`server/core/client_build.py`), read from that file's source:
+# the release workflow's python3 cannot import it. A release below an entry would ship a
+# client the server serves as an earlier release's.
+ENTRIES = {
+    client: Pin("server/core/client_build.py", rf'^\s*"{client}": "(?P<v>[^"]+)",$')
+    for client in ("loom-py", "loom-ts")
+}
 
 
 def parse(version: str) -> tuple[int, int, int]:
@@ -173,10 +181,31 @@ def check(tag_version: str | None = None, root: Path = ROOT) -> list[tuple[str, 
     return errors
 
 
+def below_entries(version: str, root: Path = ROOT) -> list[tuple[str, str]]:
+    """(file, error) for each client of `ENTRIES` whose entry the release `version` is
+    below, and for an entry the file does not name once."""
+    errors = []
+    for client, pin in ENTRIES.items():
+        try:
+            entry = read(pin, root)
+        except PinError as e:
+            errors.append((e.path, e.reason))
+            continue
+        if parse(version) < parse(entry):
+            errors.append(
+                (
+                    pin.path,
+                    f"{client}'s per-item entry is {entry}: the release {version} is below it",
+                )
+            )
+    return errors
+
+
 def validate(version: str, root: Path = ROOT) -> None:
     """Refuse a final version the files cannot take, before any `gh` call or
     write: every pin is found as `Pin` says and names one version, the chart's own
-    version parses, and the version is not below the current one."""
+    version parses, and the version is not below the current one or a client's entry
+    (`below_entries`), which the tag run would refuse."""
     for pin in FOLLOWERS:
         read(pin, root)
     chart = read(CHART, root)
@@ -187,6 +216,8 @@ def validate(version: str, root: Path = ROOT) -> None:
     current = read(SERVER, root)
     if parse(version) < parse(current):
         raise ValueError(f"{version} is below the current version {current}")
+    if below := below_entries(version, root):
+        raise ValueError("; ".join(f"{path}: {error}" for path, error in below))
 
 
 def bump(version: str, chart: str, root: Path = ROOT) -> None:
@@ -242,12 +273,15 @@ def _version_of(tag: str) -> str:
 UNRELEASED = frozenset({"v1.4.0"})
 
 
+def released_final(tag: str) -> bool:
+    """`tag` is a final release that published: no candidate, and not UNRELEASED."""
+    return bool(FINAL.fullmatch(_version_of(tag))) and tag not in UNRELEASED
+
+
 def previous_release(version: str, root: Path = ROOT) -> str:
     """The highest final v* tag below `version` that was released (not UNRELEASED)."""
     listed = _git(root, "tag", "--list", "v*")
-    finals = [
-        t for t in listed.stdout.split() if FINAL.fullmatch(_version_of(t)) and t not in UNRELEASED
-    ]
+    finals = [t for t in listed.stdout.split() if released_final(t)]
     older = [t for t in finals if parse(_version_of(t)) < parse(version)]
     if not older:
         raise ValueError(f"no final release tag below {version} (are the tags fetched?)")
@@ -552,6 +586,14 @@ def release_notes(version: str, previous: str, root: Path = ROOT) -> str:
 
 def _check(args: argparse.Namespace) -> None:
     errors = check(tag_version=args.tag_version)
+    below = below_entries(final_of(args.tag_version))
+    if args.dry_run:
+        # A rehearsal runs at the version the tree names, which is below the entries
+        # until the release that reaches them.
+        for path, error in below:
+            print(f"::notice file={path}::{error}: a tag run refuses it")
+    else:
+        errors += below
     for path, error in errors:
         print(f"::error file={path}::{error}")
     if errors:
@@ -662,8 +704,13 @@ def main() -> None:
     notes_cmd.add_argument("version", type=_final_version, help="the release, X.Y.Z")
     notes_cmd.set_defaults(run=_notes)
     tag_version_help = "the tag's version, X.Y.Z or X.Y.Z-rc.N"
-    check_cmd = commands.add_parser("check", help="every file names the tag's final version")
+    check_cmd = commands.add_parser(
+        "check", help="every file names the tag's final version, not below a client's entry"
+    )
     check_cmd.add_argument("tag_version", type=_tag_version, help=tag_version_help)
+    check_cmd.add_argument(
+        "--dry-run", action="store_true", help="a version below a client's entry is a notice"
+    )
     check_cmd.set_defaults(run=_check)
     tag_cmd = commands.add_parser(
         "check-tag",

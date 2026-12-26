@@ -1,6 +1,6 @@
 """A person lets a bot read Loom as them, on the stores a server uses, through the real
 routes in this process: the bot asks `delegation.consent_link` for a link, the person signs
-in with a password on the page it opens, sees the bot's namespaces cut to their own view,
+in with a password on the page it opens, sees the bot's namespaces they read themself,
 and approves (one consent row) or denies (no row); `delegation.grant` approves from the
 person's own session. Another person, a person of another org, a spent or stale link, the
 bot itself and a trusted caller acting for the person are refused and record nothing. On
@@ -8,15 +8,10 @@ MCP the op is hidden, and the refusal names where the person approves instead.""
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import re
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -25,29 +20,40 @@ import pytest_asyncio
 from server.auth import consent
 from server.core.ch import sequential_reads, set_query_tag
 from tests.integration import _in_process
-from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration._delegation import (
+    CHALLENGE,
+    FRONT_DOOR,
+    ORIGIN,
+    RETURN,
+    World,
+    add_bot,
+    call_op,
+    consent_link,
+    decide,
+    link_body,
+    returned_query,
+    signed_in,
+)
+from tests.integration._delegation import world as world  # the fixture
+from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
-
-RETURN = "https://helper.example.com/back"
-CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(b"a-verifier").digest()).rstrip(b"=").decode()
-PASSWORD = f"pw-{uuid.uuid4().hex}"
-FRONT_DOOR = "front-door-service"
 
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """The store client and the real operations, admin routes and sign-in pages on a server
-    that requires a token, signs people in with a password and has delegation on."""
-    from fastapi import FastAPI
-
+    """The store client and the real operations, admin routes, sign-in pages and token
+    endpoint on a server at `ORIGIN` that requires a token, signs people in with a password
+    and has delegation on."""
     from server.auth import oauth, revocation
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "public_base_url", ORIGIN)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
@@ -55,214 +61,21 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     set_query_tag("test.delegation_consent")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         app.include_router(http_transport.build_router())
         app.include_router(admin_router)
         oauth.attach(app)
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="https://loom.example.com", timeout=60.0
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url=ORIGIN, timeout=60.0) as client:
             yield ch, client
     set_current_auth(None)
-
-
-@dataclass
-class World:
-    """An org with two people, ada and bob, who sign in with a password; an ordinary
-    namespace `ordinary` and a restricted one `restricted` neither holds a grant on; and
-    the bot `bot`, registered with `delegation: consented` on both."""
-
-    ch: Any
-    client: httpx.AsyncClient
-    mint: Any
-    org: str
-    ada: str
-    bob: str
-    ordinary: str
-    restricted: str
-    bot: str
-
-    def bot_token(self, bot: str = "") -> str:
-        return str(
-            self.mint(
-                org=self.org,
-                namespaces=[self.ordinary, self.restricted],
-                roles=["viewer"],
-                subject=f"sa:{bot or self.bot}",
-            )
-        )
-
-    def session(self, person: str, org: str = "") -> str:
-        """A person's own primary sign-in session."""
-        return str(
-            self.mint(
-                org=org or self.org,
-                namespaces=["*"],
-                roles=["writer"],
-                subject=person,
-                is_service_account=False,
-                session_id=f"s-{uuid.uuid4().hex[:8]}",
-                first_party=True,
-            )
-        )
-
-
-def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-
-
-async def _account(ch: Any, org: str, email: str) -> None:
-    """A password account whose sign-in is `email`, with a home namespace of its own."""
-    from server.auth.passwords import hash_password_off_loop
-
-    now = _now()
-    row = {
-        "org": org,
-        "namespace": f"home-{uuid.uuid4().hex[:6]}",
-        "owner_email": email,
-        "contact_email": email,
-        "password_hash": await hash_password_off_loop(PASSWORD),
-        "description": "",
-        "tags": [],
-        "active": True,
-        "visibility": "private",
-        "created_at": now,
-        "updated_at": now,
-    }
-    await register_rows(ch, [row])
-
-
-async def _namespace(ch: Any, org: str, ns: str, *, classification: str) -> None:
-    now = _now()
-    row = {
-        "org": org,
-        "namespace": ns,
-        "owner_email": "owner@example.com",
-        "description": "",
-        "active": True,
-        "visibility": "private",
-        "classification": classification,
-        "created_at": now,
-        "updated_at": now,
-    }
-    await register_rows(ch, [row])
-    if classification == "restricted":  # its one grant its owner's
-        grant = {
-            "org": org,
-            "namespace": ns,
-            "subject": "owner@example.com",
-            "role": "admin",
-            "granted_at": now,
-            "granted_by": "owner@example.com",
-            "revoked_at": None,
-            "version": 1,
-            "status": "active",
-        }
-        await grant_rows(ch, [grant])
-
-
-async def _bot(w: World, name: str, *, delegation: str = "consented") -> None:
-    operator = w.mint(
-        org="*",
-        namespaces=["*"],
-        roles=["platform_admin"],
-        subject="operator@example.com",
-        is_service_account=False,
-    )
-    body: dict[str, Any] = {
-        "name": name,
-        "org": w.org,
-        "namespace_roles": [f"{w.ordinary}=viewer", f"{w.restricted}=viewer"],
-        "generate_key": True,
-    }
-    if delegation:
-        body |= {"delegation": delegation, "redirect_uris": [RETURN]}
-    r = await w.client.post(
-        "/v1/admin/bots.create", json=body, headers={"Authorization": f"Bearer {operator}"}
-    )
-    assert r.status_code == 200, r.text[:400]
-
-
-@pytest_asyncio.fixture
-async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> World:
-    ch, client = served
-    org, domain = unique_org("delegation"), f"{uuid.uuid4().hex[:8]}.example.com"
-    tag = uuid.uuid4().hex[:6]
-    w = World(
-        ch=ch,
-        client=client,
-        mint=mint_test_token,
-        org=org,
-        ada=f"ada@{domain}",
-        bob=f"bob@{domain}",
-        ordinary=f"support-{tag}",
-        restricted=f"payroll-{tag}",
-        bot=f"helper{tag}",  # a name ending in -<6 hex> is a service account's
-    )
-    for person in (w.ada, w.bob):
-        await _account(ch, org, person)
-    await _namespace(ch, org, w.ordinary, classification="standard")
-    await _namespace(ch, org, w.restricted, classification="restricted")
-    await _bot(w, w.bot)
-    return w
-
-
-async def _op(
-    w: World, bearer: str, op: str, body: dict[str, Any], **headers: str
-) -> httpx.Response:
-    return await w.client.post(
-        f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}", **headers}
-    )
-
-
-def _link_body(hint: str, client_state: str = "") -> dict[str, Any]:
-    return {
-        "platform_user_hint": hint,
-        "return_url": RETURN,
-        "client_state": client_state,
-        "code_challenge": CHALLENGE,
-    }
-
-
-async def _link(w: World, *, hint: str = "", client_state: str = "") -> str:
-    """The state of a consent link the bot asks for, for `hint` (ada by default)."""
-    r = await _op(
-        w, w.bot_token(), "delegation.consent_link", _link_body(hint or w.ada, client_state)
-    )
-    assert r.status_code == 200, r.text[:400]
-    url = urlsplit(r.json()["url"])
-    assert url.path == consent.PAGE_PATH, r.json()
-    return str(parse_qs(url.query)["state"][0])
-
-
-async def _signed_in(w: World, state: str, email: str) -> httpx.Response:
-    """The page the link opens once `email` signs in with the password form, to the org the
-    link names."""
-    form = await w.client.get(consent.PAGE_PATH, params={"state": state})
-    assert form.status_code == 200 and 'name="password"' in form.text, form.text[:400]
-    return await w.client.post(
-        consent.PAGE_PATH, data={"state": state, "identifier": email, "password": PASSWORD}
-    )
-
-
-def _ticket(page: httpx.Response) -> str:
-    found = re.search(r'name="ticket" value="([^"]+)"', page.text)
-    assert page.status_code == 200 and found, page.text[:600]
-    return found.group(1)
-
-
-async def _decide(w: World, page: httpx.Response, decision: str) -> httpx.Response:
-    return await w.client.post(
-        f"{consent.PAGE_PATH}/decide", data={"ticket": _ticket(page), "decision": decision}
-    )
 
 
 async def _rows(w: World, bot: str = "") -> list[dict[str, Any]]:
     """Every stored version of the bot's consents in the org, oldest first."""
     with sequential_reads():
         rows = await w.ch.query_all(
-            "SELECT consent_id, person_id, namespaces, audiences, revoked, version"
+            "SELECT consent_id, person_id, ns_roles, revoked, version"
             " FROM loom.delegation_consents"
             " WHERE org = {org:String} AND bot_id = {bot:String} ORDER BY version",
             params={"org": w.org, "bot": bot or w.bot},
@@ -270,42 +83,43 @@ async def _rows(w: World, bot: str = "") -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def _query(location: str) -> dict[str, list[str]]:
-    assert location.startswith(f"{RETURN}?"), location
-    return parse_qs(urlsplit(location).query)
-
-
 async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: World) -> None:
     """Deny records nothing and sends `access_denied` with the bot's state; the page names
-    the bot, the ordinary namespace alone, the audiences and the expiry; Approve records one
-    consent on exactly what the page showed and sends a code with the bot's state."""
+    the bot, the namespace ada holds a grant on alone and the expiry; Approve
+    records one consent on exactly what the page showed and sends a code with the bot's
+    state."""
     from server.settings import settings
 
     w = world
-    page = await _signed_in(w, await _link(w, client_state="cs-0"), w.ada)
-    denied = await _decide(w, page, "deny")
+    page = await signed_in(w, await consent_link(w, client_state="cs-0"), w.ada)
+    denied = await decide(w, page, "deny")
     assert denied.status_code == 303, denied.text[:400]
-    assert _query(denied.headers["location"]) == {"error": ["access_denied"], "state": ["cs-0"]}
+    assert returned_query(denied.headers["location"]) == {
+        "error": ["access_denied"],
+        "state": ["cs-0"],
+    }
     assert await _rows(w) == []
 
-    page = await _signed_in(w, await _link(w, client_state="cs-1"), w.ada)
+    page = await signed_in(w, await consent_link(w, client_state="cs-1"), w.ada)
     assert page.status_code == 200, page.text[:600]
     days = settings.auth_delegation_max_days
     until = (datetime.now(UTC) + timedelta(days=days)).strftime("%Y-%m-%d")
-    for shown in (w.bot, w.ordinary, "Audiences: only you", f"Until: {until}", w.ada):
+    for shown in (w.bot, w.ordinary, "Reads what you can read", f"Until: {until}", w.ada):
         assert shown in page.text, (shown, page.text[:1200])
-    # The restricted namespace ada holds no grant on is named nowhere, nor counted.
-    assert w.restricted not in page.text
+    # The namespaces ada holds no grant on are named nowhere, nor counted: the restricted
+    # one, and the ordinary one an org-wide view of the org would show.
+    assert w.restricted not in page.text and w.unread not in page.text
     assert page.text.count("<tr><td>") == 1, page.text[:1200]
 
-    approved = await _decide(w, page, "approve")
+    approved = await decide(w, page, "approve")
     assert approved.status_code == 303, approved.text[:400]
-    back = _query(approved.headers["location"])
+    back = returned_query(approved.headers["location"])
     assert back["state"] == ["cs-1"] and back["code"][0], back
     rows = await _rows(w)
     assert len(rows) == 1, rows
-    assert (rows[0]["person_id"], list(rows[0]["namespaces"])) == (w.ada, [w.ordinary])
-    assert (list(rows[0]["audiences"]), rows[0]["revoked"]) == ([], 0)
+    roles = [tuple(pair) for pair in rows[0]["ns_roles"]]
+    assert (rows[0]["person_id"], roles) == (w.ada, [(w.ordinary, "viewer")])
+    assert rows[0]["revoked"] == 0
 
 
 async def test_another_person_opening_the_link_is_refused_and_nothing_is_recorded(
@@ -314,7 +128,7 @@ async def test_another_person_opening_the_link_is_refused_and_nothing_is_recorde
     """Bob signing in with ada's link gets the refusal page, which names none of the bot's
     namespaces and records no consent."""
     w = world
-    bob = await _signed_in(w, await _link(w), w.bob)
+    bob = await signed_in(w, await consent_link(w), w.bob)
     assert bob.status_code == 403 and "This link is for someone else" in bob.text, bob.text
     assert 'name="ticket"' not in bob.text and w.ordinary not in bob.text
     assert await _rows(w) == []
@@ -326,22 +140,23 @@ async def test_consent_link_answers_only_a_consented_bot_for_a_registered_return
     from server.settings import settings
 
     w = world
-    person = await _op(w, w.session(w.ada), "delegation.consent_link", _link_body(w.ada))
+    person = await call_op(w, w.session(w.ada), "delegation.consent_link", link_body(w.ada))
     assert person.status_code == 403, person.text[:400]
     assert person.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
 
-    elsewhere = {**_link_body(w.ada), "return_url": "https://elsewhere.example.com/back"}
-    unregistered = await _op(w, w.bot_token(), "delegation.consent_link", elsewhere)
+    elsewhere = {**link_body(w.ada), "return_url": "https://elsewhere.example.com/back"}
+    unregistered = await call_op(w, await w.bot_token(), "delegation.consent_link", elsewhere)
     assert unregistered.status_code == 422, unregistered.text[:400]
 
     plain = f"plain{uuid.uuid4().hex[:6]}"
-    await _bot(w, plain, delegation="")
-    refused = await _op(w, w.bot_token(plain), "delegation.consent_link", _link_body(w.ada))
+    await add_bot(w, plain, delegation="")
+    plain_token = await w.bot_token(plain)
+    refused = await call_op(w, plain_token, "delegation.consent_link", link_body(w.ada))
     assert refused.status_code == 403, refused.text[:400]
     assert refused.json()["detail"]["reason"] == "delegation_not_registered"
 
     monkeypatch.setattr(settings, "auth_delegation_enabled", False)
-    off = await _op(w, w.bot_token(), "delegation.consent_link", _link_body(w.ada))
+    off = await call_op(w, await w.bot_token(), "delegation.consent_link", link_body(w.ada))
     assert off.status_code == 403, off.text[:400]
     assert off.json()["detail"]["reason"] == "delegation_disabled"
 
@@ -349,14 +164,14 @@ async def test_consent_link_answers_only_a_consented_bot_for_a_registered_return
 async def test_delegation_grant_approves_once_from_the_persons_own_session(
     world: World,
 ) -> None:
-    """The person's session approves what the page would show, the ordinary namespace
-    alone; the same link again is spent, a stale one expired, and neither the bot nor a
+    """The person's session approves what the page would show, the namespace the person
+    holds a grant on alone; the same link again is spent, a stale one expired, and neither the bot nor a
     trusted caller acting for the person approves. Only the one approval writes a row."""
     w = world
-    state = await _link(w, client_state="cs-2")
+    state = await consent_link(w, client_state="cs-2")
     for refused in (
-        await _op(w, w.bot_token(), "delegation.grant", {"state": state}),
-        await _op(
+        await call_op(w, await w.bot_token(), "delegation.grant", {"state": state}),
+        await call_op(
             w,
             w.mint(org=w.org, namespaces=["*"], roles=["writer"], subject=FRONT_DOOR),
             "delegation.grant",
@@ -368,18 +183,18 @@ async def test_delegation_grant_approves_once_from_the_persons_own_session(
     assert await _rows(w) == []
 
     session = w.session(w.ada)
-    r = await _op(w, session, "delegation.grant", {"state": state})
+    r = await call_op(w, session, "delegation.grant", {"state": state})
     assert r.status_code == 200, r.text[:400]
     answer = r.json()
-    assert answer["namespaces"] == [w.ordinary], answer
-    back = _query(answer["redirect_url"])
+    assert answer["ns_roles"] == [[w.ordinary, "viewer"]], answer
+    back = returned_query(answer["redirect_url"])
     assert back["state"] == ["cs-2"] and back["code"][0], back
     rows = await _rows(w)
-    assert [(row["consent_id"], list(row["namespaces"])) for row in rows] == [
+    assert [(row["consent_id"], [pair[0] for pair in row["ns_roles"]]) for row in rows] == [
         (answer["consent_id"], [w.ordinary])
     ]
 
-    again = await _op(w, session, "delegation.grant", {"state": state})
+    again = await call_op(w, session, "delegation.grant", {"state": state})
     assert again.status_code == 409, again.text[:400]
     assert again.json()["detail"]["code"] == "PRECONDITION_FAILED"
     assert again.json()["detail"]["reason"] == "link_spent"
@@ -393,7 +208,7 @@ async def test_delegation_grant_approves_once_from_the_persons_own_session(
         code_challenge=CHALLENGE,
         now=datetime.now(UTC) - timedelta(hours=2),
     )
-    expired = await _op(w, session, "delegation.grant", {"state": stale})
+    expired = await call_op(w, session, "delegation.grant", {"state": stale})
     assert expired.status_code == 409, expired.text[:400]
     assert expired.json()["detail"]["reason"] == "link_expired"
     assert len(await _rows(w)) == 1
@@ -404,11 +219,11 @@ async def test_delegation_grant_out_of_reach_answers_as_missing(world: World) ->
     person of another org as for a link of an org nobody uses; nothing is recorded. Ada's
     own session approves the same link."""
     w = world
-    state = await _link(w)
-    nobody = await _link(w, hint=f"nobody-{uuid.uuid4().hex[:6]}@example.com")
+    state = await consent_link(w)
+    nobody = await consent_link(w, hint=f"nobody-{uuid.uuid4().hex[:6]}@example.com")
     bob = w.session(w.bob)
-    theirs = await _op(w, bob, "delegation.grant", {"state": state})
-    absent = await _op(w, bob, "delegation.grant", {"state": nobody})
+    theirs = await call_op(w, bob, "delegation.grant", {"state": state})
+    absent = await call_op(w, bob, "delegation.grant", {"state": nobody})
     assert theirs.status_code == absent.status_code == 403, theirs.text[:400]
     assert theirs.json()["detail"] == absent.json()["detail"]
 
@@ -423,14 +238,15 @@ async def test_delegation_grant_out_of_reach_answers_as_missing(world: World) ->
         code_challenge=CHALLENGE,
         now=datetime.now(UTC),
     )
-    theirs = await _op(w, elsewhere, "delegation.grant", {"state": state})
-    absent = await _op(w, elsewhere, "delegation.grant", {"state": unused_link})
+    theirs = await call_op(w, elsewhere, "delegation.grant", {"state": state})
+    absent = await call_op(w, elsewhere, "delegation.grant", {"state": unused_link})
     assert theirs.status_code == absent.status_code == 403, theirs.text[:400]
     assert theirs.json()["detail"] == absent.json()["detail"]
     assert await _rows(w) == []
 
-    own = await _op(w, w.session(w.ada), "delegation.grant", {"state": state})
-    assert own.status_code == 200 and own.json()["namespaces"] == [w.ordinary], own.text[:400]
+    own = await call_op(w, w.session(w.ada), "delegation.grant", {"state": state})
+    assert own.status_code == 200, own.text[:400]
+    assert own.json()["ns_roles"] == [[w.ordinary, "viewer"]], own.text[:400]
 
 
 async def test_on_mcp_delegation_grant_is_hidden_and_says_where_the_person_approves(

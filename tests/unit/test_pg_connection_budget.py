@@ -372,7 +372,7 @@ async def test_work_that_outlives_its_request_waits_as_background_work() -> None
             reservations = [
                 ctx.run(pg._holding_reservation)
                 for ctx in (
-                    background._outside_lane(),
+                    background.outside_request(),
                     pg.leave_request(contextvars.copy_context()),
                 )
             ]
@@ -682,12 +682,13 @@ def _calls(path: Path) -> list[str]:
 
 
 def test_every_postgres_connection_a_serving_process_opens_is_counted() -> None:
-    """Outside the CLI and the router's own database, a Postgres connection opens in
-    `server/core/pg.py` alone, each site with its class: the pool and its connect hook, the
-    dedicated sessions (`pg.dedicated`, `pg.lock_session`), the workers election's session
-    (`pg.open_election`), the cache generations' listen session (`pg.listen_session`) and
-    the retirement proof. A new site needs a class here and a term in the chart's budget
-    (`loom.pgBudget`)."""
+    """Outside the CLI and the router's own database, a connection to Loom's Postgres opens
+    in `server/core/pg.py` alone, each site with its class: the pool and its connect hook,
+    the dedicated sessions (`pg.dedicated`, `pg.lock_session`), the workers election's
+    session (`pg.open_election`), the cache generations' listen session
+    (`pg.listen_session`) and the retirement proof. A new site needs a class here and a term
+    in the chart's budget (`loom.pgBudget`). The live Postgres engine's sites connect to a
+    registered source's database and are listed apart."""
     sites: dict[str, list[str]] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
@@ -705,7 +706,13 @@ def test_every_postgres_connection_a_serving_process_opens_is_counted() -> None:
             "connect_dedicated",  # lock_session: a source write's lock, on a short place
             "connect_dedicated",  # open_election: the workers election's session
             "connect_dedicated",  # listen_session: the cache generations' listener
-        ]
+        ],
+        # A live source's own database, not Loom's: its registration's role bounds what
+        # every process holds there, so no term of `loom.pgBudget` counts these.
+        "server/live/app/engines/postgres.py": [
+            "asyncpg.create_pool",  # a registration's pool
+            "asyncpg.connect",  # the checklist's login check
+        ],
     }
 
 
@@ -718,7 +725,7 @@ def busy_long(monkeypatch: pytest.MonkeyPatch, sessions) -> list[str]:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     recorded: list[str] = []
 
-    async def begin(input: Any, *, erasure_id: str | None = None) -> Any:
+    async def begin(input: Any, *, erasure_id: str | None = None, detail: str = "") -> Any:
         recorded.append("begin")
         return input, {"attempts": 1}, erasure_id or "e1", None
 

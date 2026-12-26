@@ -38,8 +38,8 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   // Codex loads a skill by reading SKILL.md whole (`sed -n 1,240p`): a
   // definition question pays for the whole file before the one
   // loom_code_symbol call, and Claude Code pays it on invocation too. The file
-  // is about 5,710 chars and 90 lines (about 1,430 tokens), of which the section
-  // on other runs is about 1,130 chars, the rows for code.why, review briefs
+  // is about 5,570 chars and 87 lines (about 1,390 tokens), of which the section
+  // on other runs is about 1,110 chars, the rows for code.why, review briefs
   // and catch-up about 490, the row that sends a person's own runs and
   // questions to the dashboard or their terminal about 190, and the row for a
   // module's drafted document about 160. Keep the short form short.
@@ -60,6 +60,15 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   assert.match(skill, /reference\.md/);
   assert.ok(fs.existsSync(path.join(here, "..", "skills", "loom-code", "reference.md")));
   assert.match(skill, /^---\nname: loom-code\n/, "frontmatter first");
+});
+
+test("the code skill chooses search evidence by need within the listed options", () => {
+  const row = skill.split("\n").find((line) => line.includes("| `loom_code_search`")) ?? "";
+  assert.match(row, /\bquery\b/);
+  assert.match(row, /\blisted\b.*`bodies`/);
+  assert.match(row, /one namespace.*no cursor.*`paths` for file names only/);
+  assert.match(row, /`preview` for .*lines/);
+  assert.match(row, /`auto` for source/);
 });
 
 test("the loom-code skill routes why a line exists, PR review evidence and catch-up through loom_op", () => {
@@ -202,6 +211,18 @@ test("loom-memory names the report op and the fields of the memory a report is a
   for (const name of ["knowledge.reports.submit", "target_kind", "target_key", "target_version", "version_text"]) {
     assert.ok(bullet[0].includes(`\`${name}`), `the bullet names ${name}`);
   }
+});
+
+test("loom-memory rewrites a fact a stated change ends, and asks about a decision or one it infers", () => {
+  // The bullet stands before the report bullet: a fact of the session's own is rewritten,
+  // another person's is reported. A decision changes only on the user's answer.
+  const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
+  const bullet = memory.match(/^- The user or a source states a change[^]*?(?=^- A fact or passage that is wrong)/m);
+  assert.ok(bullet, "loom-memory has a bullet, before the report bullet, for a stated change that ends a fact");
+  const said = bullet[0].replace(/\s+/g, " ");
+  assert.match(said, /ends a fact of yours: rewrite it under its key to what holds now/);
+  assert.match(said, /tell the user which\. A decision: ask first\./);
+  assert.match(said, /Only inferred: ask or leave it\. Only related: leave it\./);
 });
 
 test("loom-memory saves a stated fact without waiting for the word remember", () => {

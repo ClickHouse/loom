@@ -20,7 +20,12 @@ from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
 
 Exclusion = Literal[
-    "pending_review", "not_served", "sensitive", "redacted", "type_not_copied", "is_a_copy"
+    "pending_review",
+    "not_served",
+    "sensitive",
+    "redacted",
+    "type_not_copied",
+    "is_a_copy",
 ]
 # `applied` and `failed` are a real run's: the proposal it wrote, and a write that
 # failed and the next run tries again.

@@ -5,7 +5,10 @@ The only module here that imports handlers; the model modules stay free of them.
 
 from __future__ import annotations
 
+import dataclasses
+
 from server.code.api.models_branch import CodeBranchDiffInput, CodeBranchDiffOutput
+from server.code.api.models_common import _WorkingTree
 from server.code.api.models_context import (
     CodeContextPackInput,
     CodeContextPackOutput,
@@ -70,6 +73,12 @@ from server.code.api.models_navigation import (
     CodeTraceOutput,
 )
 from server.code.api.models_outcome import CodeOutcomeInput, CodeOutcomeOutput
+from server.code.api.models_paths import (
+    CodePathsIngestInput,
+    CodePathsIngestOutput,
+    CodePathsStatusInput,
+    CodePathsStatusOutput,
+)
 from server.code.api.models_read import CodeReadInput, CodeReadOutput
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
@@ -143,13 +152,11 @@ from server.code.api.models_verify import (
 )
 from server.code.app import result_lessons
 from server.code.app.admin import handle_code_calibrate, handle_code_reindex
-from server.code.app.ask import handle_code_ask
 from server.code.app.backport import handle_code_backport_gap
 from server.code.app.backport_gaps import handle_code_backport_gaps
 from server.code.app.bisect import handle_code_bisect_candidates
 from server.code.app.blame import handle_code_blame_range
 from server.code.app.branch_diff import handle_code_branch_diff
-from server.code.app.catch_up import handle_code_catch_up
 from server.code.app.changed_paths import handle_code_changed_paths
 from server.code.app.citations import handle_code_verify_citations
 from server.code.app.context import (
@@ -179,8 +186,19 @@ from server.code.app.ingest import (
 )
 from server.code.app.outcome import handle_code_outcome
 from server.code.app.path_guards import handle_code_path_guards
+from server.code.app.paths_ingest import handle_code_paths_ingest, handle_code_paths_status
 from server.code.app.pr_check import handle_code_pr_check
 from server.code.app.read import handle_code_read
+from server.code.app.read_receipts import (
+    receipted_code_ask,
+    receipted_code_catch_up,
+    receipted_code_edit_context,
+    receipted_code_review_brief,
+    receipted_code_search,
+    receipted_code_symbol,
+    receipted_code_trace,
+    receipted_code_why,
+)
 from server.code.app.repo_admin import (
     handle_code_repo_add,
     handle_code_repo_add_branch,
@@ -193,29 +211,43 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_source,
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
+    repo_set_access_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
-from server.code.app.review_brief import handle_code_review_brief
-from server.code.app.search.handler import handle_code_search
 from server.code.app.settings import handle_code_setting_facts
 from server.code.app.symbol import (
     handle_code_callees,
     handle_code_callers,
-    handle_code_edit_context,
     handle_code_enclosing,
     handle_code_examples,
     handle_code_history,
     handle_code_impact,
     handle_code_outline,
-    handle_code_symbol,
     handle_code_test_gate,
-    handle_code_trace,
     handle_code_verify,
 )
 from server.code.app.symbol_history import handle_code_symbol_history
-from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, OFFSET, ReplyShape
+
+# A checkout's edited files are what the session wrote: the fields of an op whose other
+# calls carry no session content.
+_WORKING_TREE = frozenset(_WorkingTree.model_fields)
+
+
+def _beside_lessons(shape: ReplyShape) -> ReplyShape:
+    """`shape` for an answer that carries `lessons` (`result_lessons.WithLessons`), read for
+    its caller alone: the reply is fitted without them, then holds the first its budget has
+    room for and counts the rest in `lessons_left_out`, so they never cost the answer a row
+    or fail the call."""
+    return dataclasses.replace(
+        shape, spare=("lessons", "lessons_left_out"), spare_left_out="lessons_left_out"
+    )
+
+
+# The shape the transport gives a read op that declares none, with the answer's lessons
+# beside it.
+_DEFAULT_BESIDE_LESSONS = _beside_lessons(DEFAULT_SHAPE)
 
 OPERATIONS: list[Operation] = [
     Operation(
@@ -223,24 +255,40 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeSearchInput,
         output_model=CodeSearchOutput,
-        handler=result_lessons.WithLessons(handle_code_search, result_lessons.search_paths),
+        handler=receipted_code_search,
         idempotent=True,
         required_role=Role.VIEWER,
+        # A call may expand its query and pick among its hits with a model, so a cut never
+        # replays it: it continues with a cursor at the pool position of the first unit it
+        # leaves out (`search_cursor.code_search_parker`), which reads past the answer's
+        # own `next_cursor` too, and `has_more`, which mirrors it.
+        reply_shape=_beside_lessons(
+            ReplyShape(
+                kind="items",
+                paths=("results",),
+                narrow=("top_k", "token_budget", "bodies"),
+                replaced_by_next=("next_cursor", "has_more"),
+            )
+        ),
+        audience_split=CodeSearchInput.splits_audience,
     ),
     Operation(
         name="code.ask",
         input_model=CodeAskInput,
         output_model=CodeAskOutput,
-        handler=handle_code_ask,
+        handler=receipted_code_ask,
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: each call may synthesize
+        # its answer with a model and writes a search trace, which a replay would repeat.
+        reply_shape=ReplyShape(kind="items", narrow=("token_budget",)),
     ),
     Operation(
         name="code.symbol",
         session_content=True,
         input_model=CodeSymbolInput,
         output_model=CodeSymbolOutput,
-        handler=handle_code_symbol,
+        handler=receipted_code_symbol,
         idempotent=True,
         required_role=Role.VIEWER,
     ),
@@ -250,7 +298,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeEditContextInput,
         output_model=CodeSymbolOutput,
-        handler=handle_code_edit_context,
+        handler=receipted_code_edit_context,
         idempotent=True,
         required_role=Role.VIEWER,
     ),
@@ -261,6 +309,8 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_callers, result_lessons.edge_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        session_content_fields=_WORKING_TREE,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.callees",
@@ -270,6 +320,8 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_callees, result_lessons.edge_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        session_content_fields=_WORKING_TREE,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.impact",
@@ -279,6 +331,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_impact, result_lessons.impact_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.test_gate",
@@ -307,6 +360,10 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_bisect_candidates,
         idempotent=True,
         required_role=Role.VIEWER,
+        # A call may rerank its candidates with a model, so a cut never replays it: the
+        # transport parks the candidates it leaves out by PR number, which the call's
+        # `page` reads again (`parked.park`).
+        reply_shape=ReplyShape(kind="items", paths=("candidates",), narrow=("limit",)),
     ),
     Operation(
         name="code.backport_gap",
@@ -343,7 +400,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeWhyInput,
         output_model=CodeWhyOutput,
-        handler=handle_code_why,
+        handler=receipted_code_why,
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
@@ -356,7 +413,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeCatchUpInput,
         output_model=CodeCatchUpOutput,
-        handler=handle_code_catch_up,
+        handler=receipted_code_catch_up,
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
@@ -421,9 +478,10 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeReviewBriefInput,
         output_model=CodeReviewBriefOutput,
-        handler=handle_code_review_brief,
+        handler=receipted_code_review_brief,
         idempotent=True,
         required_role=Role.VIEWER,
+        session_content_fields=_WORKING_TREE,
     ),
     Operation(
         name="code.grep",
@@ -432,6 +490,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_grep, result_lessons.grep_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.read",
@@ -443,7 +502,7 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
         # the bundle is fitted to the reply budget as it is read (`bundle.budget_for`)
-        reply_shape=ReplyShape(kind="self"),
+        reply_shape=_beside_lessons(ReplyShape(kind="self")),
     ),
     Operation(
         name="code.tests_for",
@@ -471,6 +530,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_enclosing, result_lessons.enclosing_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.outline",
@@ -481,6 +541,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_outline, result_lessons.outline_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.verify",
@@ -498,6 +559,7 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_verify_citations,
         idempotent=True,
         required_role=Role.VIEWER,
+        session_content_fields=_WORKING_TREE,
     ),
     Operation(
         name="code.path_guards",
@@ -512,7 +574,7 @@ OPERATIONS: list[Operation] = [
         name="code.trace",
         input_model=CodeTraceInput,
         output_model=CodeTraceOutput,
-        handler=handle_code_trace,
+        handler=receipted_code_trace,
         idempotent=True,
         required_role=Role.VIEWER,
     ),
@@ -523,6 +585,17 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_context_pack, result_lessons.pack_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        # The pack's text, then its lessons, continued by replaying the call. A task's
+        # briefing is built around a `code.search`, which may ask a model: a cut parks the
+        # search's hits (`reply_budget.PINNERS`), and each replay builds the briefing from
+        # them with no search.
+        reply_shape=ReplyShape(
+            kind="items",
+            paths=("lessons",),
+            lead=("context",),
+            narrow=("token_budget", "sections"),
+            resume=OFFSET,
+        ),
     ),
     Operation(
         name="code.examples",
@@ -630,6 +703,9 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
+        # Cut where the reply is largest, with no continuation: a `next` repeats the call's
+        # arguments, and this call's can carry the remote's access token.
+        reply_shape=ReplyShape(kind="items", narrow=("query", "limit")),
     ),
     Operation(
         name="code.repo.add_branch",
@@ -667,10 +743,19 @@ OPERATIONS: list[Operation] = [
         input_model=CodeRepoSetAccessInput,
         output_model=CodeRepoSetAccessOutput,
         handler=handle_code_repo_set_access,
-        # Two directory writes and two cache refreshes
+        # A forced registry refresh first. An access change, per namespace it changes (the
+        # trunk and each branch that takes its readers): a directory write and a registry
+        # write, each branch's after a read of the trunk's row under its claims, and a
+        # maintainer sync; a forced registry refresh after the writes, and on a trunk one
+        # listing read for the answer; a restriction then reads the stored audience grants
+        # and drops `public` from them. An inheritance change: a registry write and a
+        # forced refresh, after two grant reads on a restricted repository. An audience
+        # grants change: the directory row and the stored grants read, a dry run's counts
+        # (four per namespace it reaches) and grant read, and one governed write
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,
+        audit_subject=repo_set_access_audit_subject,
         maturity="experimental",
     ),
     Operation(
@@ -764,6 +849,26 @@ OPERATIONS: list[Operation] = [
         input_model=CodeScipStatusInput,
         output_model=CodeScipStatusOutput,
         handler=handle_code_scip_status,
+        idempotent=True,
+        required_role=Role.VIEWER,
+    ),
+    Operation(
+        name="code.paths_ingest",
+        maturity="experimental",
+        input_model=CodePathsIngestInput,
+        output_model=CodePathsIngestOutput,
+        handler=handle_code_paths_ingest,
+        idempotent=True,  # the same part again changes nothing
+        required_role=Role.WRITER,
+        audit=True,
+        criticality="batch",
+    ),
+    Operation(
+        name="code.paths_status",
+        maturity="experimental",
+        input_model=CodePathsStatusInput,
+        output_model=CodePathsStatusOutput,
+        handler=handle_code_paths_status,
         idempotent=True,
         required_role=Role.VIEWER,
     ),

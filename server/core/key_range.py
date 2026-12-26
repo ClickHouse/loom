@@ -4,12 +4,14 @@ statements that walk a table one range at a time carry.
 ClickHouse does not prune the primary key by a tuple comparison such as
 `(namespace, agent, user_id, session_id, memory_key) > {after}`: it reads the whole org.
 Each predicate here is written out column by column instead, which the index prunes to
-the granules of the range.
+the granules of the range. A cursor carries the key it stopped at as JSON (`key_json`,
+read back typed by `key_from_json`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 
@@ -66,6 +68,12 @@ def after_key_sql(columns: Sequence[str], types: Sequence[str]) -> str:
     return _compare_by_column(columns, [f"a{i}" for i in range(len(columns))], ">", types)
 
 
+def after_named_sql(columns: Sequence[str], names: Sequence[str], types: Sequence[str]) -> str:
+    """`after_key_sql` with its bound named `names`, so one statement holds several
+    bounds (one per `UNION ALL` arm)."""
+    return _compare_by_column(columns, names, ">", types)
+
+
 def after_key_params(after: Sequence[Any]) -> dict[str, Any]:
     """The values `after_key_sql` binds, from the cursor's key."""
     return {f"a{i}": v for i, v in enumerate(after)}
@@ -80,3 +88,24 @@ def upto_key_sql(columns: Sequence[str], types: Sequence[str]) -> str:
 def upto_key_params(upto: Sequence[Any]) -> dict[str, Any]:
     """The values `upto_key_sql` binds, from the bound's key."""
     return {f"u{i}": v for i, v in enumerate(upto)}
+
+
+def key_json(key: Sequence[Any]) -> list[Any]:
+    """A key's values as a cursor carries them in JSON: a time as ISO text."""
+    return [v.isoformat() if isinstance(v, datetime) else v for v in key]
+
+
+def key_from_json(raw: Sequence[Any], types: Sequence[str]) -> tuple[Any, ...]:
+    """A key `key_json` wrote, each value typed as its column binds (`types`): a DateTime
+    as a datetime, an integer as an int, anything else as text. ValueError for one that
+    does not name every column."""
+    if len(raw) != len(types):
+        raise ValueError("a key names every key column")
+    return tuple(
+        datetime.fromisoformat(str(v))
+        if kind.startswith("DateTime")
+        else int(v)
+        if "Int" in kind
+        else str(v)
+        for kind, v in zip(types, raw, strict=True)
+    )

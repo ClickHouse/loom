@@ -136,6 +136,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "structured_profile",
         # The sampled retrieval judge: the query and the excerpts it returned.
         "retrieval_judge",
+        # The sampled online answer judge: one call per criterion of a finished answer.
+        "answer_judge",
         "code_answer",
         "ask_synthesize",
         "ask_synthesize_cheap",
@@ -174,6 +176,9 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         # (decision_extract) and the support check of what was read (decision_support).
         "decision_extract",
         "decision_support",
+        # decision.record: whether the turns a call names as evidence state its people
+        # fields, one call per record.
+        "decision_evidence",
         # tracker.duplicate_check judge over the uncertain band
         "dupcheck_judge",
         "observe_extract.event",
@@ -276,14 +281,30 @@ def admitted_identity() -> dict[str, str]:
     return dict(_identity.get() or {}) if admitted_org() else {}
 
 
+_uncached: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "loom_genai_uncached", default=False
+)
+
+
 def cache_org() -> str:
     """The org the embedding, query-entity and verb-synonym caches scope their keys by:
     `admitted_org`, but "" under private work (`codes_only`), whose vectors and answers they
     keep none of, since a later hit or a row of the shared table would carry what a mirror
-    holds. "" scopes nothing: the caller skips its cache."""
+    holds. Inside `uncached` it is "" too. "" scopes nothing: the caller skips its cache."""
     from server.core.diagnostics import codes_only
 
-    return "" if codes_only() else admitted_org()
+    return "" if codes_only() or _uncached.get() else admitted_org()
+
+
+@contextmanager
+def uncached() -> Iterator[None]:
+    """Calls made inside go to their provider, never to a cache (`cache_org`): a probe asks
+    whether the provider answers."""
+    token = _uncached.set(True)
+    try:
+        yield
+    finally:
+        _uncached.reset(token)
 
 
 def set_worker_identity(
@@ -671,11 +692,13 @@ class _Generation:
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
         price_model: str = "",
+        cost_usd: float | None = None,
     ) -> None:
         """`tokens_in` is the whole prompt (the provider's total);
         `cached_input_tokens` the share read from the provider's prompt cache
         and the `cache_write_*` counts the share written to it (Anthropic
-        only). The span's `gen_ai.usage.cost` prices the shares at the cache
+        only). The span's `gen_ai.usage.cost` is `cost_usd` when given, the sum
+        of the call's ledger rows; otherwise it prices the shares at the cache
         rates under the name the ledger row is booked under (`price_model`, else
         the span's model) so it agrees with that row."""
         if self._span is None:
@@ -707,7 +730,9 @@ class _Generation:
                 self._span.set_attribute("gen_ai.usage.cache_creation.input_tokens", w5 + w1)
             if self._attempts:
                 self._span.set_attribute("gen_ai.request.attempts", self._attempts)
-            if priced:
+            if priced and cost_usd is not None:
+                self._span.set_attribute("gen_ai.usage.cost", float(cost_usd))
+            elif priced:
                 reads = max(0, int(cached_input_tokens))
                 self._span.set_attribute(
                     "gen_ai.usage.cost",
@@ -742,8 +767,7 @@ def generation_span(
 
     The span covers the whole retry loop, so its duration is the latency the
     caller actually paid: the providers retry the POST within their retry budget
-    (`server/clients/_retry.py`) and return only the last attempt's usage, so
-    timing a single attempt would under-report it.
+    (`server/clients/_retry.py`), so timing a single attempt would under-report it.
 
     Streamed calls can close in another task. Set `attach=False` to inherit the
     request span without changing the active context.

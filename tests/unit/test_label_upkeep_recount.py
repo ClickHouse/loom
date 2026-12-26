@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -23,21 +24,23 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
-from server.core import grant_cache, label_scope
+from server.core import grant_cache, label_scope, pg
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import SummaryEntry
 from server.core.naming import shadow_of
 from server.erasure.store import steps_pg
+from server.knowledge.domain.item_links import ENDS_TABLE
 from server.memory.store import label_removals as store
 from server.memory.store import label_sets
 from server.memory.workers import label_upkeep
 from server.workers import pass_context
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
-from tests.unit.schema_ddl import column_names, engine
+from tests.unit.schema_ddl import column_names, engine, tables
 
 ORG = "acme"
-WAITED = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+WAITED = sequential_quorum_insert_settings()
 
 
 @dataclass
@@ -171,11 +174,79 @@ async def test_an_entry_is_estimated_by_the_head_rows_that_carry_it(
 
 
 async def test_an_entry_no_row_carries_is_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a clear leaves every process holding the entry live: a write that carries
+    it then writes no summary entry, and the clear stands while the write's row carries
+    the entry."""
     ch = _world(monkeypatch, _entry(est_rows=5), carried=0)
     out = await label_upkeep.recount_pass(ORG)
     [written] = ch.inserted("label_removals")
     assert (written["est_rows"], written["cleared"], written["actor"]) == (0, 1, "sa:writer")
     assert out["cleared"] == 1
+    assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
+
+
+async def test_clears_in_many_targets_of_an_org_move_its_watermark_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass moves the org's removal watermark once per target it clears in:
+    each move makes every process read the org's whole summary again, and under the
+    Postgres authority holds the org's memory commits behind its policy lock."""
+    targets = ("t1", "t2", "t3")
+    ch = _world(monkeypatch, *(_entry(namespace=t, est_rows=5) for t in targets), carried=0)
+    out = await label_upkeep.recount_pass(ORG)
+    assert sorted(r["namespace"] for r in ch.inserted("label_removals")) == list(targets)
+    assert out["cleared"] == 3
+    assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("rebuild", [True, False], ids=["a-rebuild", "a-daily-count"])
+async def test_a_count_that_adds_an_entry_and_clears_one_moves_the_watermark_once(
+    monkeypatch: pytest.MonkeyPatch, rebuild: bool
+) -> None:
+    """Fails when a target's count that adds one entry and clears another moves the org's
+    removal watermark twice: the added entry's move follows the write, so it covers the
+    clear too."""
+    old = naive_utc_now() - timedelta(days=2)
+    ch = _world(monkeypatch, _entry(est_rows=4, counted_at=old), carried=0)
+
+    def carried(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        n = {"m#3:public": 2}
+        if "loom.memory FINAL" not in sql:
+            return []
+        return [{"entry": e, "heads": n[e], "carried": n[e]} for e in params["entries"] if e in n]
+
+    route = type(ch._routes[0])
+    ch._routes[:0] = [
+        route("SELECT DISTINCT entry", lambda sql, _: [{"entry": "m#3:public"}], None),
+        route("SELECT entry, count() AS n", carried, None),
+    ]
+    if rebuild:
+        out = await label_upkeep.rebuild_target(ORG, "t")
+    else:
+        out = await label_upkeep.recount_pass(ORG)
+    assert (out["cleared"], out["added"]) == (1, 1)
+    assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
+
+
+async def test_a_recheck_of_a_fresh_clear_that_finds_no_row_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a recheck of an entry a count cleared minutes ago writes it again: the
+    write would land over a re-open a labelled write made since, and keep the entry due
+    at every pass."""
+    fresh = naive_utc_now() - timedelta(minutes=5)
+    ch = _world(monkeypatch, _entry(cleared=1, counted_at=fresh), carried=0)
+    out = await label_upkeep.recount_pass(ORG)
+    assert ch.inserted("label_removals") == []
+    assert (out["entries"], out["cleared"]) == (0, 0)
+    assert ch.moved == []  # type: ignore[attr-defined]
+    # A day on, the daily count writes the clear again: the passes within RECHECK_SECONDS
+    # count it once more, each writing nothing while no row carries it, then it waits a day.
+    old = naive_utc_now() - timedelta(days=2)
+    ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=0)
+    await label_upkeep.recount_pass(ORG)
+    [written] = ch.inserted("label_removals")
+    assert (written["cleared"], written["counted_at"] > old) == (1, True)
 
 
 async def test_a_failed_count_leaves_the_entries(
@@ -261,9 +332,20 @@ async def test_a_pass_starts_at_the_org_the_last_one_did_not_finish(
     assert label_upkeep._from(["acme", "beta", "gamma"], "b") == ["beta", "gamma", "acme"]
 
 
-async def test_a_cleared_entry_carried_again_is_reopened(monkeypatch: pytest.MonkeyPatch) -> None:
-    old = naive_utc_now() - timedelta(days=2)
-    ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=3)
+@pytest.mark.parametrize(
+    "age",
+    [
+        pytest.param(timedelta(minutes=5), id="a-fresh-clear-a-row-landed-after"),
+        pytest.param(timedelta(days=2), id="a-day-old-clear"),
+    ],
+)
+async def test_a_cleared_entry_carried_again_is_reopened(
+    monkeypatch: pytest.MonkeyPatch, age: timedelta
+) -> None:
+    """Fails when a cleared entry that rows carry stays cleared: a revoke's dry run then
+    leaves its target out. A fresh clear's recheck finds the row a write that took the
+    entry as live stored after the count that cleared it."""
+    ch = _world(monkeypatch, _entry(cleared=1, counted_at=naive_utc_now() - age), carried=3)
     out = await label_upkeep.recount_pass(ORG)
     [written] = ch.inserted("label_removals")
     assert (written["est_rows"], written["cleared"]) == (3, 0)
@@ -300,11 +382,11 @@ async def test_an_entry_rows_carry_and_the_summary_lacks_is_added(
     assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
 
 
-async def test_a_recount_that_adds_no_entry_moves_no_watermark(
+async def test_a_recount_that_adds_or_clears_no_entry_moves_no_watermark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a pass that only re-counts entries every process already holds makes
-    every process read the summary again."""
+    """Fails when a pass that only re-counts entries every process already holds, or
+    re-opens one, makes every process read the summary again."""
     old = naive_utc_now() - timedelta(days=2)
     ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=3)
     await label_upkeep.recount_pass(ORG)
@@ -452,7 +534,7 @@ async def test_a_written_entry_carries_every_column(monkeypatch: pytest.MonkeyPa
     ch = RecordingCH().install(monkeypatch)
     entry = SummaryEntry("t", "n", 0, "everyone", 1, False, naive_utc_now(), "sa:x")
     await store.write_entries(ORG, [entry])
-    await label_sets.insert_removals(ORG, "t", [(("n", 0, "everyone"), 3)], actor="sa:x")
+    await label_sets.insert_removals(ORG, "t", [(("n", 0, "everyone"), None)], actor="sa:x")
     recounted, written = ch.inserted("label_removals")
     assert set(recounted) == set(written) == columns
 
@@ -464,31 +546,164 @@ _FIELDS = (
 )
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_count_tells_head_rows_from_dependent_ones_against_the_tables() -> None:
-    """Run against every counted table: a document and three field rows carry one entry,
-    two field rows alone carry another. Fails when the statement does not run, or counts
-    a dependent row as a head row."""
-    tables = store.counted_tables()
-    setup = [
+# A facet row, a derived row, of the target carrying `{entry}`.
+_FACET = (
+    "INSERT INTO loom.document_facets (org, namespace, field, value, source_uri, value_type,"
+    " rule_id, revision, actor, source_class, reach_removed) VALUES ('{org}', 't', 'f', 'v',"
+    " 'u2', 'keyword', 'r', 1, 'sa:writer', 'derived', ['{entry}'])"
+)
+
+
+def _carrying_setup() -> list[str]:
+    """Every counted table, where a document and three field rows carry one entry, two
+    field rows alone carry another and a facet row alone a third."""
+    return [
         "SET enable_quantized_codec = 1",
-        *(ddl(t.removeprefix("loom.")) for t in tables),
+        *(ddl(t.removeprefix("loom.")) for t in store.counted_tables()),
         "INSERT INTO loom.documents (org, namespace, source_uri, reach_removed)"
         f" VALUES ('{ORG}', 't', 'u1', ['n#0:everyone'])",
         _FIELDS.format(org=ORG, entry="n#0:everyone", n=3),
         _FIELDS.format(org=ORG, entry="m#1:public", n=2),
+        _FACET.format(org=ORG, entry="d#0:everyone"),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_count_tells_head_rows_from_dependent_ones_against_the_tables() -> None:
+    """Run against every counted table. Fails when the statement does not run, counts a
+    dependent or derived row as a head row, or leaves out an entry only a derived row
+    carries, which a count would then clear while the row still carries it."""
     params = {
         "org": ORG,
         "t": "t",
         "shadow": shadow_of("t"),
-        "entries": ["n#0:everyone", "m#1:public"],
+        "entries": ["n#0:everyone", "m#1:public", "d#0:everyone"],
     }
-    rows = run(setup, store.count_sql(tables), params)
+    rows = run(_carrying_setup(), store.count_sql(store.counted_tables()), params)
     assert {r["entry"]: (int(r["heads"]), int(r["carried"])) for r in rows} == {
         "n#0:everyone": (1, 4),
         "m#1:public": (0, 2),
+        "d#0:everyone": (0, 1),
     }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_read_of_what_a_target_carries_finds_an_entry_only_a_derived_row_carries() -> None:
+    """Run against every counted table. Fails when the daily read of the entries a
+    target's rows carry leaves out one only a derived row carries: the summary would never
+    gain it, and the row would be read as if its removal held."""
+    params = {"org": ORG, "t": "t", "shadow": shadow_of("t"), "cap": store.CARRIED_MAX}
+    rows = run(_carrying_setup(), store.carried_sql(store.counted_tables()), params)
+    assert {r["entry"] for r in rows} == {"n#0:everyone", "m#1:public", "d#0:everyone"}
+
+
+# A version of head `k`; the version a test writes carries `{entry}`.
+_VERSION = (
+    "INSERT INTO loom.memory_versions (org, namespace, memory_key, version, reach_removed)"
+    " VALUES ('{org}', 't', 'k', {version}, {removed})"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_entry_only_an_earlier_version_carries_is_counted_and_read() -> None:
+    """Run against every counted table, where head `k` no longer carries an entry its
+    second version, stored twice, does, as a rollback to the first version leaves it.
+    Fails when the count clears the entry, counts the version as a head row or counts it
+    twice, or when the read of what a target carries leaves it out: history and as-of
+    reads serve the version under the entry, so a revoke dry run would omit the target."""
+    setup = [
+        *_carrying_setup(),
+        f"INSERT INTO loom.memory (org, namespace, memory_key) VALUES ('{ORG}', 't', 'k')",
+        _VERSION.format(org=ORG, version=1, removed="[]"),
+        _VERSION.format(org=ORG, version=2, removed="['v#0:everyone']"),
+        _VERSION.format(org=ORG, version=2, removed="['v#0:everyone']"),
+        _VERSION.format(org=ORG, version=3, removed="[]"),
+    ]
+    tables = store.counted_tables()
+    count = {"org": ORG, "t": "t", "shadow": shadow_of("t"), "entries": ["v#0:everyone"]}
+    rows = run(setup, store.count_sql(tables), count)
+    assert [(r["entry"], int(r["heads"]), int(r["carried"])) for r in rows] == [
+        ("v#0:everyone", 0, 1)
+    ]
+    carried = {"org": ORG, "t": "t", "shadow": shadow_of("t"), "cap": store.CARRIED_MAX}
+    assert "v#0:everyone" in {r["entry"] for r in run(setup, store.carried_sql(tables), carried)}
+
+
+def test_a_count_reads_every_table_whose_rows_carry_removals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a table whose schema has `reach_removed` is in neither the tables a
+    count reads nor those it leaves out for a stated reason (`_UNCOUNTED`), or when the
+    count and `loom reconcile` read different tables: a table added later would carry
+    entries a count never sees, and a count would clear one its rows still carry."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    carrying = {f"loom.{t}" for t in tables() if "reach_removed" in column_names(t)}
+    assert label_sets.CARRYING_TABLES == carrying
+    assert set(store.counted_tables()) == carrying - store._UNCOUNTED
+    # The link ends, which `item_links` counts.
+    assert store._UNCOUNTED == {ENDS_TABLE}
+
+
+async def test_under_the_postgres_authority_its_tables_are_counted_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count reads ClickHouse's copy of a table Postgres holds, leaves out
+    the document or thread heads Postgres holds, or counts a thread head, a derived row, as
+    a head row; or when the read of what a target carries leaves those heads out."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    answers = {
+        "loom.memory_current": [{"entry": "n#0:everyone", "n": 2}],
+        "loom.knowledge_heads": [{"entry": "n#0:everyone", "n": 1}],
+        "loom.conversation_threads": [
+            {"entry": "n#0:everyone", "n": 5},
+            {"entry": "d#0:everyone", "n": 3},
+        ],
+    }
+    asked: list[str] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append(sql)
+        return next((rows for t, rows in answers.items() if f"FROM {t}," in sql), [])
+
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    ch = _CH(strict=False)
+    ch.install(monkeypatch)
+    counted = await store.count_carriers(ORG, "t", ["n#0:everyone", "d#0:everyone"])
+    assert counted == {"n#0:everyone": 3, "d#0:everyone": 3}
+    [sql] = [sql for sql, _ in ch.sent if "count() AS n" in sql]
+    for held in store._PG_HELD:
+        assert re.search(rf"FROM {re.escape(held)}\b", sql) is None
+    assert await store.distinct_carried(ORG, "t") == {"n#0:everyone", "d#0:everyone"}
+    for held in ("loom.knowledge_heads", "loom.conversation_threads"):
+        assert sum(f"FROM {held}," in sql for sql in asked) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_due_read_takes_new_old_and_freshly_cleared_entries() -> None:
+    """Run against the table. Fails when the due read leaves out an entry no count has
+    estimated, one last counted a day ago, cleared or not, or one a count cleared within
+    `RECHECK_SECONDS`; or takes one counted since with its estimate, or a clear older than
+    the recheck and younger than a day."""
+    entries = {
+        "new": "0, 0, now64(3)",
+        "estimated": "4, 0, now64(3) - INTERVAL 1 HOUR",
+        "day_old": "4, 0, now64(3) - INTERVAL 2 DAY",
+        "fresh_clear": "0, 1, now64(3) - INTERVAL 5 MINUTE",
+        "settled_clear": f"0, 1, now64(3) - INTERVAL {store.RECHECK_SECONDS + 60} SECOND",
+        "day_old_clear": "0, 1, now64(3) - INTERVAL 2 DAY",
+    }
+    setup = [
+        ddl("label_removals"),
+        *(
+            "INSERT INTO loom.label_removals (org, namespace, removed_namespace, incarnation,"
+            f" rule, est_rows, cleared, counted_at) VALUES ('{ORG}', 't', '{n}', 0,"
+            f" 'everyone', {values})"
+            for n, values in entries.items()
+        ),
+    ]
+    params = {"org": ORG, "cap": store.RECOUNT_ENTRIES_PER_PASS, "skip": []}
+    due = {r["removed_namespace"] for r in run(setup, store._CANDIDATES_SQL, params)}
+    assert due == {"new", "day_old", "fresh_clear", "day_old_clear"}
 
 
 @pytest.mark.parametrize("table", sorted(store.counted_tables()))

@@ -9,7 +9,10 @@ experimental.
 ## Before you register
 
 Loom connects to the host over HTTPS on port 8443 by default. Plain HTTP is accepted only
-to a loopback address.
+to loopback addresses, at the checks and at every later connection: while the host of a
+source registered with `secure: false` resolves to another address, its calls read
+`unavailable: registration_refused` and a check fails item 2. A replica host that does
+gets no kill, and an approval or the next re-check fails item 2.
 
 The host must resolve to public addresses. A host on a private network (RFC 1918 or unique
 local addresses) or on loopback is accepted only when the operator lists it in
@@ -23,7 +26,10 @@ Under `outbound_hosts_mode` `enforce`, list the host in `outbound_hosts_allowlis
 ([outbound hosts](../architecture/security.md#outbound-hosts)). Once a source's spec is
 approved, its hosts are listed for the live calls of its org without the allowlist, so
 turning `enforce` on later keeps it serving
-([approved live hosts](../architecture/security.md#approved-live-hosts)).
+([approved live hosts](../architecture/security.md#approved-live-hosts)). With
+`outbound_hosts_implicit` false an approval lists no host: a source's host that
+`outbound_hosts_allowlist` does not name is reported under `report` and refused under
+`enforce`.
 
 ## Prepare the user on the target
 
@@ -84,18 +90,26 @@ CREATE ROW POLICY loom_live_own ON system.processes
 
 ## Register the source
 
-With the password in the variable `LOOM_LIVE_PASSWORD`, send the body on standard input,
-so the password stays off the command line:
+With the password in the variable `LOOM_LIVE_PASSWORD`, name the variable, so the password
+stays off the command line:
 
 ```bash
-jq -n '{name: "events", host: "db.example.com", login: "loom_live_reader",
-        objects: ["analytics.events"], credential: env.LOOM_LIVE_PASSWORD}' \
-  | loom call live.source.add --namespace analytics --data -
+loom live source add --namespace analytics --name events host=db.example.com \
+  login=loom_live_reader 'objects:=["analytics.events"]' --credential-env LOOM_LIVE_PASSWORD
 ```
+
+`--credential-file <path>` reads the password from a file, and `--credential-file -` from
+standard input. The command takes the password from nowhere else: `--credential` or a
+`credential=` field exits 2 and sends nothing. So does any argument that is no option of
+the command and no field of `live.source.add`, a misspelt one included, since it may be
+the password; the refusal does not show it. No output or log line holds the password.
+Every other field of `live.source.add` is a `name=text` or `name:=json` field after the
+flags. Through the API or an SDK the password is the `credential` field.
 
 Loom then runs the checklist. Each failing item reads one fixed sentence and, where one
 exists, the statement that fixes it; the database's own error text is never shown or
-logged.
+logged. The command prints each failing item as `failed: <item>: <sentence>`, then what
+failed and `run: <statement>`, and exits 1.
 
 | Item              | What must hold                                                                                                                                                                                                                                                                             | Fix when it fails                                                    |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
@@ -144,26 +158,98 @@ passing run; past it, or while refused or pending, its calls read
 `stale`) and `check_expires_at`. After a fix, run the checklist at once:
 
 ```bash
-loom call live.source.check --namespace analytics --data '{"name": "events"}'
+loom live source check --namespace analytics --name events
+```
+
+It prints `<name>: <serving>` and each failing item, and exits 1 while an item fails.
+`loom live source list --namespace analytics` prints each source with its engine, its
+`serving` state and how long ago its checks last passed (when they expired, for a `stale`
+source), then each operation's probe state:
+
+```text
+events  clickhouse  ready  last passing check 3h ago
+  db.example.com  loom_live_reader
+  analytics/events/errors_by_service  probe ok
 ```
 
 A run cut at 40 seconds changes only when it ran, and answers 422 `check_timeout` with
 the time the last passing run stands until.
 
+The same worker probes each approved operation with its golden parameters every
+`source_probe_interval_seconds` (five minutes by default). A table, column or grant that
+changes under an approved spec shows as the operation's `probe_state: failing` with a
+`probe_reason`, in `live.source.list` and on the source's catalogue card; the source and
+its other operations keep serving, and the namespace's reminder inbox, if it names one,
+gets one notice a day that names the failing operations
+([probes](../features/live-queries.md#probes)). Choose golden parameters that answer well
+inside 60 seconds.
+
 ### Change, rotate or remove it
 
 - A re-add changes a source: every field you leave out keeps its stored value, and a
   field you set to null takes its default (port 8443, database `default`). A re-add
-  without `credential` may change `objects`, `limits`, `cluster_reads` and the
-  declarations, but not the host, port, TLS, login or replica hosts: send the credential
+  without `credential` may change `objects`, `limits`, `cluster_reads`, the declarations
+  and `ad_hoc_sql`, but not the host, port, TLS, login or replica hosts: send the credential
   again to change where or as whom the source connects. Every re-add raises the source's
   `generation`.
+  `loom live source add` with only the fields to change, and no credential option, sends
+  no credential.
 - `live.source.rotate` replaces the password, and optionally the login. Loom logs in with
   the new one first; a failed check keeps the old password.
-- `live.source.remove` without `apply` says what it would remove; with `apply` it removes
-  the source and its stored password. A source added again under the name starts afresh.
+  `loom live source rotate --namespace analytics --name events --credential-file -` reads
+  the new one from standard input.
+- `live.source.remove` without `apply` says what it would remove; with `apply` it retires
+  the source's [schema cards](#schema-cards), which the answer's `cards_retired` counts,
+  then removes the source and its stored password. A card under a legal hold stays, and
+  the answer's `cards_kept` counts it, as a dry run counts those a hold would keep; once
+  the hold is released, send the applied remove again to retire it. A card kept while the
+  legal holds could not be read is counted too, and the `summary` says so: send the
+  applied remove again later. A source added again under the name starts afresh.
+  `loom live source remove --namespace analytics --name events` prints the answer's
+  `summary`, the sentence of what it would remove, and the command that removes it, which
+  adds `--confirm events`. For a name no source holds, it offers that command only when a
+  card left under the name would be retired, and it exits 1 when none would be, or, with
+  `--confirm`, when none was.
 
-At most `live_sources_max_per_namespace` sources (50 by default) live in one namespace.
+At most `live_sources_max_per_namespace` sources (50 by default, 1,000 at most) live in one
+namespace.
+
+### Environment tier
+
+A source may name the environment it belongs to: `tier` is `production`, `staging` or
+`development`, and a source without one takes the deployment's (`LOOM_ENVIRONMENT_TIER`).
+An add whose tier differs from the deployment's is refused with 422 `tier_mismatch`, which
+names both tiers, before the checklist contacts the target, unless it carries
+`tier_override_reason`: the namespace admin's reason is stored with who gave it and when,
+and binds to that pair of tiers. A re-add without `tier` keeps the stored tier and its
+override; `tier: ""` takes the deployment's.
+
+```bash
+loom live source add --namespace analytics --name events host=ch.example.com \
+    login=loom_reader 'objects:=["logs.events"]' --credential-file - \
+    --tier production --tier-override-reason "read-only replica for load tests"
+```
+
+A source whose tier differs from the deployment's with no override for the pair, after a
+change of `LOOM_ENVIRONMENT_TIER` for instance, serves no call: each reads
+`unavailable: tier_mismatch` and Loom sends the target nothing, no check included, and a
+check, a rotate or an approval is refused until the tier is set. `live.source.list` shows each
+source's `tier` and `tier_check` (`unchecked` while the deployment names no tier,
+`inherited`, `match`, `override` or `mismatch`), the override's reason to namespace admins
+only. `loom live source list` prints each source's tier followed by its check's state
+unless that is `match`, so `tier staging (inherited)`, a source that takes the deployment's
+tier and that a tier change does not hold, reads apart from `tier staging`. A source that
+does not match reads `not serving`, and a `TIER` line after the list gives the command that
+sets its tier. That command is a re-add with
+`--tier` and no credential option: it sends only the tier, so every other field keeps its
+stored value, and a source another change reached first is refused with nothing stored.
+
+```bash
+loom live source add --namespace analytics --name events --tier inherit
+```
+
+An override binds to the deployment's tier as well: two deployments of different tiers
+that share one store read the same row, so register one source per deployment.
 
 ## Named operations
 
@@ -229,8 +315,9 @@ and up to 64 `operations`. This operation counts each service's errors in a time
 
 Each operation has:
 
-- `id`, lower-case and unique in the spec, and `kind`: `query` (the default), `get`,
-  `status` or `search`.
+- `id`, lower-case and unique in the spec, and not `adhoc`, which names ad hoc
+  statements in the source's query log and in the audit; and `kind`: `query` (the
+  default), `get`, `status` or `search`.
 - `title`, `description` and `tags`: the card an agent reads. Loom lints them, and each
   parameter's `description`, as it lints a catalog card: a text that names an operation,
   tells an agent what to do or links anywhere is refused with `description_lint`.
@@ -290,8 +377,7 @@ types.
 ### Set and approve it
 
 ```bash
-jq -n --slurpfile spec spec.json '{name: "events", spec: $spec[0]}' \
-  | loom call live.source.set_spec --namespace analytics --data -
+loom live source set-spec --namespace analytics --name events --spec-file spec.json
 ```
 
 Loom checks the spec and stores it pending under its `digest`. A refused spec answers 422
@@ -302,15 +388,29 @@ in `changes` the fields that differ with their approved and new values, the audi
 first; `widens_audience` marks a changed operation that may admit someone the approved one
 did not. `hosts_added` lists the source's hosts that the outbound host allowlist does not
 hold and approving the digest lets the org's live calls reach. Under `enforce` it is empty:
-an approval adds no host then, and refuses until a platform admin lists each one. A newer
+an approval adds no host then, and refuses until a platform admin lists each one. With
+`outbound_hosts_implicit` false it is empty too, since an approval adds no host. A newer
 spec replaces a pending one. The approved spec sent again reads `state: unchanged` and
 withdraws a pending one; where its golden check does not stand, after a move to another
-target, it reads `state: pending` and waits for approval there.
+target, it reads `state: pending` and waits for approval there. The command prints the
+digest, then each operation approval adds, changes or removes with the fields that
+differ, the audience first and each statement as its own lines, before and after; then the
+hosts approving it lets this live source reach, and the command that approves it:
 
-```bash
-loom call live.source.approve --namespace analytics \
-  --data '{"name": "events", "digest": "<digest>"}'
+```text
+spec stored for events, waiting for approval; digest <digest>
+  errors_by_service: changed, widens audience
+    audience: Admins -> Every reader of this namespace
+    sql before:
+      SELECT service, count() AS n FROM analytics.events GROUP BY service
+    sql after:
+      SELECT service, count() AS n FROM analytics.events WHERE level = 'error' GROUP BY service
+Approving lets this live source reach these hosts: db.example.com
+approve it with `loom live source approve --namespace analytics --name events --digest <digest>`
 ```
+
+`loom live source list` prints the same lines under a source whose spec waits for
+approval, with who set it and when, for a namespace admin.
 
 Approval takes the digest, never the text. It reads the pending spec back, checks it
 against the source's limits as they are now, and runs item 12. A spec those limits refuse
@@ -330,7 +430,9 @@ target reports DateTime64(3, 'UTC'), the spec declares DateTime64(3)"). A connec
 check cannot make fails the item of its cause instead, in that item's words: item 1 for a
 host Loom may no longer reach, item 3 for a stored credential that cannot be opened or a
 login that fails, which a rotate fixes. Nothing is stored, and the approved spec keeps
-serving. A digest other than the pending one answers `digest_mismatch`.
+serving. `loom live source approve` prints the failed item as `failed: <item>: <sentence>`,
+then what failed and `run: <statement>`, and exits 1. A digest other than the pending one
+answers `digest_mismatch`.
 
 A passing check activates the spec, raises the source's `generation` and answers the
 source with every operation of the spec. The source is ready once items 1 to 11 and item
@@ -342,28 +444,163 @@ item 12 there, or set the approved spec again to make its digest the pending one
 
 `live.source.list` shows each source's approved `operations` that the caller's audience
 admits, each with its `address` (`<namespace>/<source>/<operation>`), card text,
-parameters and columns. The answer to an add, rotate, check or approval lists every one.
+parameters, columns and last probe (`probe_state`, `probed_at`, `probe_reason`). The
+answer to an add, rotate, check or approval lists every one.
+
+A namespace admin's list also fills each source's `breaker`, `opened_at`, `outcomes_24h`,
+`rate` and `pending`. Each process keeps a namespace's breaker and outcomes for 15
+seconds, so a breaker that just opened can read closed for up to that long. A read that
+fails leaves its columns null and is named in `degraded`: `leg_states_unread` for the
+breaker and outcomes, `rate_unread` for the rate and `pending_unread` for the pending
+spec.
+
+## From the dashboard
+
+The dashboard's Library → Sources → **Live** tab
+(`/library?namespace=<namespace>&sources=open&sources_tab=live`) lists the namespace's
+live sources for every reader, with each one's state and when its checks last passed. A
+namespace admin also sees each source's breaker, its outcomes over 24 hours and its rate,
+and does there what the commands above do:
+
+- **Add live source** takes the host, port, database, login and password, the tables it
+  may read and, under **Advanced**, the limits, replica hosts, required filters, value
+  columns and **Ad hoc SQL**. A failing checklist lists each failing item with its sentence
+  and the statement that fixes it, and nothing is registered. The password field empties
+  as soon as the request is sent.
+- **Edit** is a re-add that sends only the fields you changed, its environment tier
+  among them; a tier that differs from the deployment's asks for an override reason. The
+  State cell of a source held for its tier names both tiers and, to a namespace admin, how
+  to set it: "Not serving: tier production does not match this staging deployment. Set
+  the tier, or have a namespace admin record an override reason." Anyone else reads that
+  a namespace admin sets its tier.
+  **Rotate credential** replaces the password; a failing checklist keeps the old one.
+- **Check** under a source's checklist runs items 1 to 11 again. The call may run for a
+  minute; when it ends without an answer, the tab reads the list again before it says
+  anything, since the run may have finished.
+- **Set spec** takes the spec as JSON, typed or read from a file, and lists each finding of
+  a refused one. The next step shows the digest, what approving it changes operation by
+  operation (the audience first, each value before and after, a widened audience marked)
+  and the hosts approving it lets this live source reach. **Approve spec** names the first
+  12 characters of that digest and sends the whole digest shown: a spec set since then is
+  refused, and the dialog reads the source again and shows the spec pending now in place of
+  the refused one, or the spec form when no whole spec is pending.
+- **Remove** shows the server's summary of what it would remove, then removes the source
+  once its name is typed. A source removed since the list was read shows the server's
+  sentence that nothing was removed, with **Close** alone.
+
+## Schema cards
+
+Loom writes a schema card for each table in `objects`: a knowledge document at
+`live-card:<source>:<db>.<table>` in the namespace, which agents find by searching for a
+column or a table ([schema cards](../features/live-queries.md#schema-cards)). Loom builds
+it from what the checklist stored of the table and from the approved spec, right after an
+add, a rotate and an approval, and after a scheduled check finds the tables described
+differently (a row count that moved within its band is no change) or passes for a source
+it refused. A refused source's cards stay as they are until a check passes. Nobody edits a
+card as a document: a write, move, restore or delete at its address answers 422
+`LIVE_CARD_LOCKED`, unless it stores the card exactly as it is with no change note, as
+`loom rechunk` does, and no other document may name it in `replaces`. To change what it
+says:
+
+- Write a comment on the table and on each column, on the target. The card counts the
+  columns that have one (`Columns with a comment: 7 of 9.`), and its description is the
+  first sentence of the table's comment.
+- Give the spec's `cards` an entry for the table: its `description`, and `columns` with
+  the text that replaces a column's comment. Loom lints that text as it lints an
+  operation's, and refuses an entry for a table outside `objects`, or for a column the
+  table did not have at the last check, with `reason` `card_unknown` and the `field` it
+  names. The text serves once the spec is approved.
+- To list a column's values on its card, name it in `value_columns`
+  (`<db>.<table>.<column>`) and attest its table in `attested_objects`: a card shows a
+  table's values, and a band of its row count, only for a table whose rows no row policy
+  hides. Prefer an `Enum` column, whose values come from its type with no statement sent;
+  any other column's values are read from the first 100,000 rows of the table, so they are
+  a sample. Choose columns that hold categories, never a column of people's names,
+  identifiers or contact details: every reader of the namespace reads the card.
+  `live_value_index_max_values` (1000 by default) bounds the distinct values of one
+  column; a column past it is listed as not indexed.
+
+Each value read runs as the registered user with `max_execution_time` of 10 s, its
+`log_comment` `{"loom_check": 10, "part": "values"}` and its `query_id`
+`loom_check_<hex>_values`.
+
+## Ad hoc SQL
+
+A source's readers may send statements of their own where ad hoc SQL is on
+([live queries](../features/live-queries.md#ad-hoc-sql)). A namespace admin turns it on
+with a re-add:
+
+```bash
+loom call live.source.add --namespace analytics --data '{"name": "events", "ad_hoc_sql": true}'
+```
+
+- The deployment's `live_sql_enabled` must be on as well. Until it is, `live.source.list`
+  shows a namespace admin `ad_hoc_sql_off: "deployment"`.
+- With `live_sql_approval_role` set to `org_admin`, only an org admin may turn it on: a
+  namespace admin's `ad_hoc_sql: true` answers 403, unless an org admin already turned it
+  on, and `live.source.list` shows a namespace admin `ad_hoc_sql_off: "role"`. Raising the
+  role turns off every switch a namespace admin turned on, without a write; an org admin
+  turns each on again.
+- `ad_hoc_sql: false` or `null` turns it off. A re-add that leaves the field out keeps the
+  switch as it is.
+- A re-add or a rotate that moves the source to another host, port, TLS, login or replica
+  hosts keeps the switch only for an admin who may turn it on: with `org_admin`, a
+  namespace admin's move turns it off, as the move sends the spec back to approval.
+- `live.source.list` shows every reader `ad_hoc_sql`, whether the source runs ad hoc SQL
+  now, and a namespace admin `ad_hoc_sql_stored`, whether the source's own switch is on
+  at the role the deployment asks for.
+
+`required_filters` maps a table of `objects` to the column every ad hoc statement that
+reads it must filter on, such as the column a table is partitioned by:
+
+```bash
+loom call live.source.add --namespace analytics \
+  --data '{"name": "events", "required_filters": {"analytics.events": "day"}}'
+```
+
+The guard refuses a statement that reads the table without a condition on that column in
+the `WHERE`, `PREWHERE` or join condition of the query that reads it.
+
+The database user is the boundary. The guard reads each statement and the target's plan
+of it, but what a statement may read is what the user's grants allow, and what it may cost
+is what the user's pinned limits allow. Keep the user as
+[prepared above](#prepare-the-user-on-the-target): `readonly` pinned, `SELECT` granted on
+the source's tables alone, and the result, read and time limits pinned with the `throw`
+overflow modes. With only `SELECT` and `SHOW` access (item 7), the user is refused every
+write, every setting change past its constraints, and the `url`, `file` and `remote`
+table functions and dictionary reads, guard or no guard. A plan larger than the user's
+result limit is refused as `too_complex`. The guard refuses the functions that answer the
+login, host and port, which `live.source.list` shows to admins only; a reader still sees
+what the server tells any user, such as its version and the databases `SHOW DATABASES`
+lists.
 
 ## Where to use it
 
 - `live.source.add` ([reference](../reference/operations/live.md#livesourceadd)): register
-  or change a source with `loom call live.source.add`. Not served over MCP: the call
-  carries a credential.
+  or change a source with `loom live source add`, or in the dashboard, Library → Sources →
+  Live. Not served over MCP: the call carries a credential. `tier` and
+  `tier_override_reason` set its [environment tier](#environment-tier):
+  `loom live source add --name <name> --tier <tier>` with no credential option changes the
+  tier alone.
 - `live.source.rotate` ([reference](../reference/operations/live.md#livesourcerotate)):
-  replace the password with `loom call live.source.rotate`. Not served over MCP: the call
-  carries a credential.
+  replace the password with `loom live source rotate`, or in the dashboard, Library →
+  Sources → Live. Not served over MCP: the call carries a credential.
 - `live.source.remove` ([reference](../reference/operations/live.md#livesourceremove)):
-  remove a source with `loom call live.source.remove`. Not served over MCP: a person
-  removes a live source.
+  remove a source with `loom live source remove`, or in the dashboard, Library → Sources →
+  Live. Not served over MCP: a person removes a live source.
 - `live.source.list` ([reference](../reference/operations/live.md#livesourcelist)): list
-  the namespace's sources with `loom call live.source.list`, or over MCP through `loom_op`.
-  A namespace admin also sees each source's connection details and checks.
+  the namespace's sources with `loom live source list`, or over MCP through `loom_op`; in
+  the dashboard, Library → Sources → Live, and Health → Sources reads it for each namespace
+  a namespace admin administers. Each source shows its `tier` and `tier_check`. A
+  namespace admin also sees each source's connection details, checks, breaker and
+  pending spec, and a tier override's reason.
 - `live.source.check` ([reference](../reference/operations/live.md#livesourcecheck)): run a
-  source's checklist again now with `loom call live.source.check`, or over MCP through
-  `loom_op`.
+  source's checklist again now with `loom live source check`, over MCP through `loom_op`,
+  or in the dashboard, Library → Sources → Live.
 - `live.source.set_spec` ([reference](../reference/operations/live.md#livesourceset_spec)):
-  set a source's spec for approval with `loom call live.source.set_spec`, or over MCP
-  through `loom_op`.
+  set a source's spec for approval with `loom live source set-spec`, over MCP through
+  `loom_op`, or in the dashboard, Library → Sources → Live.
 - `live.source.approve` ([reference](../reference/operations/live.md#livesourceapprove)):
-  approve a source's spec by its digest with `loom call live.source.approve`. Not served
-  over MCP: a person approves a spec by its digest.
+  approve a source's spec by its digest with `loom live source approve`, or in the
+  dashboard, Library → Sources → Live. Not served over MCP: a person approves a spec by
+  its digest.

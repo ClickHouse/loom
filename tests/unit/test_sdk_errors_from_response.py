@@ -13,6 +13,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 from loom.errors import (
+    AnswerAlreadyStarted,
     AuthInsufficient,
     AuthInvalid,
     BackendTimeout,
@@ -34,7 +35,13 @@ from loom.errors import (
 )
 from loom.transport import Transport, unreachable_error
 
-from server.core.errors import LoomServerError, WrongCellError
+from server.core.errors import (
+    AnswerAlreadyStartedError,
+    DerivationPendingError,
+    LoomServerError,
+    WrongCellError,
+    classified,
+)
 
 
 def test_code_in_detail_wins_over_status() -> None:
@@ -117,6 +124,23 @@ def test_a_locked_refusal_names_what_holds_it() -> None:
     assert type(bare) is Locked and bare.code == "LOCKED" and bare.reason == ""
 
 
+@pytest.mark.parametrize(
+    ("status", "code", "cls"),
+    [(409, "PINNED_CONFLICT", PreconditionFailed), (423, "LOCKED", Locked)],
+)
+def test_a_refused_memory_change_names_the_request_to_send(
+    status: int, code: str, cls: type[PreconditionFailed] | type[Locked]
+) -> None:
+    """Fails when the call that asks a person for the change, or the day they rejected it,
+    is an attribute of one refusal and not of the other."""
+    call = {"op": "memory.suggest_change", "arguments": {"memory_id": "m1"}}
+    offered = from_response({"detail": {"code": code, "next": call}}, status)
+    assert isinstance(offered, cls) and (offered.next, offered.rejected_on) == (call, "")
+    rejected = from_response({"detail": {"code": code, "rejected_on": "2026-12-03"}}, status)
+    assert isinstance(rejected, cls)
+    assert (rejected.next, rejected.rejected_on) == (None, "2026-12-03")
+
+
 def test_detail_carries_what_the_server_said() -> None:
     pending = {"code": "SCHEMA_PENDING", "message": "m", "table": "loom.x", "migration": "0999"}
     e = from_response({"detail": pending}, 503)
@@ -147,6 +171,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
     "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
+    "SCOPE_UNKNOWN": ValidationError,  # a 422 a save kept to a session or branch it does not name
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
     "RULE_UNCHECKABLE": ValidationError,
     "SELF_LINK": ValidationError,  # a 422 memory.link answers for an edge from a key to itself
@@ -154,9 +179,9 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
     "PAST_TIME_UNSUPPORTED": ValidationError,  # a 422: the op has no such time field
-    # the 422s a knowledge.search ordered by date is refused with
-    "ORDER_RECENT_NEEDS_LEXICAL": ValidationError,
-    "ORDER_RECENT_NO_RERANK": ValidationError,
+    # a 422 namespace.register answers for clean_up_auto beside a retention
+    "RETENTION_APPLIES": ValidationError,
+    # the 422 a search with no word to order by is refused with
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
     "GLOSSARY_NEEDS_LEXICAL": ValidationError,
     "GLOSSARY_ORDER_RECENT": ValidationError,
@@ -180,10 +205,19 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
+    # A private note that was not saved or not moved: the SDK maps each by code.
+    "PRIVATE_UNAVAILABLE": AuthInsufficient,
+    "KEY_IN_USE": PreconditionFailed,
+    "KEY_TAKEN": PreconditionFailed,
+    # A change an agent asks a person for: mapped by code.
+    "NOT_PROTECTED": PreconditionFailed,
+    "CHANGE_REQUEST_LIMIT": RateLimited,
+    "MEMORY_MOVED": PreconditionFailed,
     "LEGAL_HOLD": Locked,  # a 423 with no SDK class: mapped by status
     "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,
     "READS_LLM_FREE": PreconditionFailed,
+    "LLM_DISABLED": PreconditionFailed,
     "SESSION_PROTECTION_REQUIRED": PreconditionFailed,
     "OVERLOADED": Overloaded,
     "RATE_LIMITED": RateLimited,
@@ -222,6 +256,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RUN_NOT_YOURS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "RUN_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
     "ONE_REPO_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
+    "WRONG_REPOSITORY": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     # question.ask's and question.answer's refusals, with no SDK class: mapped by status.
     "RUN_NOT_ACTIVE": PreconditionFailed,
     "QUESTION_LIMIT": PreconditionFailed,
@@ -233,9 +268,12 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
+    "LABELLED_COPY_REFUSED": ValidationError,  # a 422 with no SDK class
     "SECRET_REFUSED": SecretRefused,
+    "NO_ROOT_SECRET": ValidationError,  # a 422: the deployment has no sealing root
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
+    "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     "ORG_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
     # The org directory's refusals, with no SDK class of their own: mapped by status.
@@ -551,6 +589,20 @@ def test_an_answer_the_server_classes_configuration_is_not_retried() -> None:
     assert (err.retryable, len(calls)) == (False, 1)
 
 
+def test_a_write_from_a_run_that_lost_reads_is_sent_once() -> None:
+    """Only a new run passes it, so an idempotent write is not resent."""
+    calls: list[str] = []
+    refused = DerivationPendingError("m", run_incomplete=True)
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.path)
+        detail = classified(refused.to_detail(), refused.status_code)
+        return httpx.Response(503, json={"detail": detail}, headers=refused.headers())
+
+    err = _sent("memory.set", answer, attempts=3)
+    assert (err.detail["reason"], err.retryable, len(calls)) == ("derivation_pending", False, 1)
+
+
 def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:
     """The server's detail carries both; a caller looks the cell's host up and calls it."""
     detail = WrongCellError("acme", cell="eu-2").to_detail()
@@ -559,3 +611,18 @@ def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:
     assert (err.org, err.cell) == ("acme", "eu-2")
     unnamed = from_response({"detail": WrongCellError("acme").to_detail()}, 409)
     assert isinstance(unnamed, WrongCell) and (unnamed.org, unnamed.cell) == ("acme", "")
+
+
+@pytest.mark.parametrize("reason", ["running", "completed"])
+def test_an_answer_already_started_names_its_reason_and_run(reason: str) -> None:
+    """A caller uses the answer the run id names rather than asking again."""
+    run_id = "assistant-" + "a" * 32
+    detail = AnswerAlreadyStartedError(reason=reason, run_id=run_id).to_detail()  # type: ignore[arg-type]
+    err = from_response({"detail": detail}, 409, request_id="r-1")
+    assert isinstance(err, AnswerAlreadyStarted) and isinstance(err, PreconditionFailed)
+    assert (err.code, err.reason, err.run_id, err.request_id) == (
+        "ANSWER_ALREADY_STARTED",
+        reason,
+        run_id,
+        "r-1",
+    )

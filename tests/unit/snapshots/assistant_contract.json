@@ -1,0 +1,4155 @@
+{
+  "chat": {
+    "event_order": [
+      [
+        "mirrored"
+      ],
+      [
+        "loom.step",
+        "loom.context",
+        "loom.tool",
+        "loom.wrap_up",
+        "loom.model",
+        "chat.completion.chunk"
+      ],
+      [
+        "loom.text_done"
+      ],
+      [
+        "loom.chart"
+      ],
+      [
+        "loom.citations"
+      ],
+      [
+        "loom.done"
+      ],
+      [
+        "[DONE]"
+      ]
+    ],
+    "path": "/v1/assistant/chat/completions",
+    "request": {
+      "body": [
+        "loom",
+        "messages",
+        "stream"
+      ],
+      "headers": [
+        "Authorization",
+        "X-Loom-Namespace",
+        "X-Loom-On-Behalf-Of",
+        "X-Request-Id"
+      ]
+    },
+    "response_headers": [
+      "X-Request-Id"
+    ],
+    "whole_keys": [
+      "charts",
+      "charts_dropped",
+      "choices",
+      "citations",
+      "completion",
+      "coverage",
+      "history_used",
+      "id",
+      "model",
+      "namespaces_read",
+      "namespaces_unread_count",
+      "not_checked",
+      "object",
+      "searched",
+      "support",
+      "unknown_names",
+      "usage",
+      "wrapped_up"
+    ]
+  },
+  "op": {
+    "idempotent": false,
+    "input": {
+      "$defs": {
+        "AssistantMessage": {
+          "properties": {
+            "content": {
+              "description": "What was said, as text, at most 20,000 characters.",
+              "maxLength": 20000,
+              "title": "Content",
+              "type": "string"
+            },
+            "name": {
+              "default": "",
+              "description": "A display name for who said it, at most 64 characters: an untrusted label the model sees inside the history fence, never identity or authority; '' for none.",
+              "maxLength": 64,
+              "title": "Name",
+              "type": "string"
+            },
+            "role": {
+              "description": "Who said it: the caller (`user`) or the assistant.",
+              "enum": [
+                "user",
+                "assistant"
+              ],
+              "title": "Role",
+              "type": "string"
+            },
+            "speaker": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "asker",
+                    "person",
+                    "bot",
+                    "assistant"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Who said it, an untrusted label: asker (the default for user), person, bot, or assistant (the default and only value for assistant).",
+              "title": "Speaker"
+            }
+          },
+          "required": [
+            "role",
+            "content"
+          ],
+          "title": "AssistantMessage",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "answer_chars": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default.",
+          "title": "Answer Chars"
+        },
+        "audience": {
+          "anyOf": [
+            {
+              "maxLength": 320,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read",
+          "title": "Audience"
+        },
+        "charts": {
+          "default": true,
+          "description": "Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries.",
+          "title": "Charts",
+          "type": "boolean"
+        },
+        "effort": {
+          "default": "",
+          "description": "How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort.",
+          "enum": [
+            "",
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Effort",
+          "type": "string"
+        },
+        "history": {
+          "description": "Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom fits them into a budget of UTF-8 bytes and stores none.",
+          "items": {
+            "$ref": "#/$defs/AssistantMessage"
+          },
+          "maxItems": 50,
+          "title": "History",
+          "type": "array"
+        },
+        "history_budget_chars": {
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default.",
+          "title": "History Budget Chars"
+        },
+        "include_per_item": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "own",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Include Per Item",
+          "x-mcp-hidden": true
+        },
+        "live": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither.",
+          "title": "Live"
+        },
+        "namespace": {
+          "title": "Namespace",
+          "type": "string"
+        },
+        "namespaces": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only.",
+          "title": "Namespaces"
+        },
+        "org": {
+          "title": "Org",
+          "type": "string"
+        },
+        "question": {
+          "description": "The question about this namespace, answered as the caller, at most 20,000 characters.",
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "turn_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "title": "Turn Key"
+        }
+      },
+      "required": [
+        "org",
+        "namespace",
+        "question"
+      ],
+      "title": "AssistantAskInput",
+      "type": "object"
+    },
+    "maturity": "stable",
+    "name": "assistant.ask",
+    "output": {
+      "$defs": {
+        "AssistantChart": {
+          "description": "A chart an answer declared over the rows of one of its own query results.",
+          "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The result column that splits the rows into series; null for one series.",
+              "title": "Color"
+            },
+            "lower_bound": {
+              "description": "True when a document set or dataset the result read was cut, or its live call answered partial: its counts are at least those shown.",
+              "title": "Lower Bound",
+              "type": "boolean"
+            },
+            "mark": {
+              "description": "How the rows are drawn: bar, line, point or arc.",
+              "enum": [
+                "bar",
+                "line",
+                "point",
+                "arc"
+              ],
+              "title": "Mark",
+              "type": "string"
+            },
+            "points": {
+              "description": "The rows plotted, nulls included.",
+              "minimum": 0,
+              "title": "Points",
+              "type": "integer"
+            },
+            "receipt": {
+              "description": "The digest of the query result the chart plots, as the answer read it: an insights.query sql_digest, a live call's receipt.digest, or a knowledge.query loom_receipt.",
+              "maxLength": 100,
+              "title": "Receipt",
+              "type": "string"
+            },
+            "spec": {
+              "additionalProperties": true,
+              "description": "A Vega-Lite v5 spec whose inline values are the result's rows, in order and unchanged; it names no URL, dataset or transform.",
+              "title": "Spec",
+              "type": "object"
+            },
+            "title": {
+              "description": "The chart's title, ending ' (lower bound)' when `lower_bound` is true.",
+              "maxLength": 134,
+              "title": "Title",
+              "type": "string"
+            },
+            "x": {
+              "description": "The result column on the x axis; an arc's slices.",
+              "maxLength": 64,
+              "title": "X",
+              "type": "string"
+            },
+            "y": {
+              "description": "The result column of numbers on the y axis; an arc's angles.",
+              "maxLength": 64,
+              "title": "Y",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "mark",
+            "x",
+            "y",
+            "receipt",
+            "points",
+            "lower_bound",
+            "spec"
+          ],
+          "title": "AssistantChart",
+          "type": "object"
+        },
+        "AssistantCitation": {
+          "description": "One citation an answer wrote, as Loom checked it when the answer ended.",
+          "properties": {
+            "anchor": {
+              "default": "",
+              "title": "Anchor",
+              "type": "string"
+            },
+            "authority": {
+              "default": "",
+              "description": "How far readers may rely on the item's source, as graded.",
+              "title": "Authority",
+              "type": "string"
+            },
+            "complete": {
+              "default": false,
+              "description": "True when the read covered the cited item completely; for live, when the call answered ok with every row, not truncated.",
+              "title": "Complete",
+              "type": "boolean"
+            },
+            "created_at": {
+              "default": "",
+              "description": "When the item was created at its source, ISO UTC.",
+              "title": "Created At",
+              "type": "string"
+            },
+            "date": {
+              "default": "",
+              "description": "The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one.",
+              "title": "Date",
+              "type": "string"
+            },
+            "date_kind": {
+              "default": "",
+              "description": "Which date `date` is: created, modified (for a decision, its said time), or '' for none.",
+              "enum": [
+                "created",
+                "modified",
+                ""
+              ],
+              "title": "Date Kind",
+              "type": "string"
+            },
+            "decision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CitationDecision"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other."
+            },
+            "discussion": {
+              "default": "",
+              "description": "chat or meeting when the cited document is a discussion; '' otherwise.",
+              "enum": [
+                "",
+                "chat",
+                "meeting"
+              ],
+              "title": "Discussion",
+              "type": "string"
+            },
+            "doc_sets": {
+              "description": "For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read.",
+              "items": {
+                "$ref": "#/$defs/CitationDocSet"
+              },
+              "title": "Doc Sets",
+              "type": "array"
+            },
+            "fetched_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For live: when the live source read the rows.",
+              "title": "Fetched At"
+            },
+            "kind": {
+              "enum": [
+                "memory",
+                "doc",
+                "help",
+                "code",
+                "sql",
+                "live"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "link": {
+              "default": "",
+              "description": "The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens.",
+              "title": "Link",
+              "type": "string"
+            },
+            "modified_at": {
+              "default": "",
+              "description": "When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`.",
+              "title": "Modified At",
+              "type": "string"
+            },
+            "namespace": {
+              "default": "",
+              "description": "The namespace the read found the item in.",
+              "title": "Namespace",
+              "type": "string"
+            },
+            "operation": {
+              "default": "",
+              "description": "For live: the operation, as <namespace>/<live source>/<operation>.",
+              "title": "Operation",
+              "type": "string"
+            },
+            "operation_title": {
+              "default": "",
+              "description": "For live: the operation's title, when the answer offered the operation; '' otherwise.",
+              "title": "Operation Title",
+              "type": "string"
+            },
+            "origin": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Where the cited passage sits in its item (its locator).",
+              "title": "Origin"
+            },
+            "parameter_digest": {
+              "default": "",
+              "description": "For live: the digest of the operation and its bound parameters.",
+              "title": "Parameter Digest",
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "title": "Reason",
+              "type": "string"
+            },
+            "ref": {
+              "default": "",
+              "title": "Ref",
+              "type": "string"
+            },
+            "row_count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For live: how many rows the call's reply carried.",
+              "title": "Row Count"
+            },
+            "snippet": {
+              "default": "",
+              "description": "The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters.",
+              "maxLength": 200,
+              "title": "Snippet",
+              "type": "string"
+            },
+            "source": {
+              "default": "",
+              "description": "The name of the source that wrote the item, or the live source a call ran on.",
+              "title": "Source",
+              "type": "string"
+            },
+            "source_kind": {
+              "default": "",
+              "description": "The kind of that source, such as wiki.",
+              "title": "Source Kind",
+              "type": "string"
+            },
+            "sql_digest": {
+              "default": "",
+              "description": "For sql: the digest of the statement an insights.query read ran; '' for a knowledge.query read.",
+              "title": "Sql Digest",
+              "type": "string"
+            },
+            "status": {
+              "default": "",
+              "description": "The item's lifecycle status, such as current or archived.",
+              "title": "Status",
+              "type": "string"
+            },
+            "synced_at": {
+              "default": "",
+              "description": "When its source last confirmed the copy current, ISO UTC.",
+              "title": "Synced At",
+              "type": "string"
+            },
+            "tags": {
+              "description": "The item's tags, at most 20.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "title": "Tags",
+              "type": "array"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "title": {
+              "default": "",
+              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves.",
+              "title": "Title",
+              "type": "string"
+            },
+            "topic": {
+              "default": "",
+              "description": "A discussion's topic as its store names it, such as a channel; '' when none.",
+              "title": "Topic",
+              "type": "string"
+            },
+            "verified": {
+              "default": false,
+              "title": "Verified",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "title": "AssistantCitation",
+          "type": "object"
+        },
+        "AssistantCompletion": {
+          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and\nwhether its run takes a label.\n\nSent once the answer ended and its checks passed.",
+          "properties": {
+            "cost_status": {
+              "description": "reported, estimated (part of the cost is a reservation) or unknown.",
+              "enum": [
+                "reported",
+                "estimated",
+                "unknown"
+              ],
+              "title": "Cost Status",
+              "type": "string"
+            },
+            "cost_usd": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown.",
+              "title": "Cost Usd"
+            },
+            "duration_ms": {
+              "description": "From the answer's start to its end.",
+              "minimum": 0,
+              "title": "Duration Ms",
+              "type": "integer"
+            },
+            "effort_applied": {
+              "default": false,
+              "description": "Whether a model turn was sent with a reasoning effort; false where none was.",
+              "title": "Effort Applied",
+              "type": "boolean"
+            },
+            "feedback_note_chars": {
+              "default": 0,
+              "description": "Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the run takes no label or the server takes no note.",
+              "minimum": 0,
+              "title": "Feedback Note Chars",
+              "type": "integer"
+            },
+            "feedback_recorded": {
+              "default": false,
+              "description": "Whether the answer's record was stored, so its run takes a label.",
+              "title": "Feedback Recorded",
+              "type": "boolean"
+            },
+            "model": {
+              "description": "The model that answered.",
+              "title": "Model",
+              "type": "string"
+            },
+            "outcome": {
+              "description": "What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome.",
+              "enum": [
+                "ok",
+                "ok_partial",
+                "ok_unsupported",
+                "no_answer",
+                "needs_choice"
+              ],
+              "title": "Outcome",
+              "type": "string"
+            },
+            "queue_ms": {
+              "description": "From the request's arrival to the answer's start, its admission included.",
+              "minimum": 0,
+              "title": "Queue Ms",
+              "type": "integer"
+            },
+            "request_id": {
+              "description": "The request's id, as its response header echoes it.",
+              "title": "Request Id",
+              "type": "string"
+            },
+            "run_id": {
+              "description": "The answer's id: its tool calls' run_id on the ledger.",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "steps": {
+              "description": "The answer's model turns.",
+              "minimum": 0,
+              "title": "Steps",
+              "type": "integer"
+            },
+            "tool_calls": {
+              "description": "The tool calls its tool budget counted: host context, each call of a live request and calls refused as the model can correct; not repeats or calls refused after the wrap-up.",
+              "minimum": 0,
+              "title": "Tool Calls",
+              "type": "integer"
+            },
+            "turn_key_checked": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Whether the request's turn key was checked against the answers running and completed under it: false when the check could not run and the answer ran anyway; null when the request sent no key.",
+              "title": "Turn Key Checked"
+            },
+            "usage": {
+              "$ref": "#/$defs/AssistantUsage"
+            }
+          },
+          "required": [
+            "cost_usd",
+            "cost_status",
+            "duration_ms",
+            "queue_ms",
+            "usage",
+            "steps",
+            "tool_calls",
+            "run_id",
+            "model",
+            "request_id",
+            "outcome"
+          ],
+          "title": "AssistantCompletion",
+          "type": "object"
+        },
+        "AssistantHistoryUsed": {
+          "description": "What the answer did with the caller's earlier messages to fit its history budget.\n\nThe counts cover the earlier user and assistant messages that hold text: a message\ndropped before fitting, one with no text or on the chat route a system or tool\nmessage, is in no count.",
+          "properties": {
+            "cut": {
+              "default": 0,
+              "description": "Messages read only up to a cut mark.",
+              "minimum": 0,
+              "title": "Cut",
+              "type": "integer"
+            },
+            "left_out": {
+              "default": 0,
+              "description": "Earlier messages with text left out to fit the budget.",
+              "minimum": 0,
+              "title": "Left Out",
+              "type": "integer"
+            },
+            "read": {
+              "default": 0,
+              "description": "Earlier messages with text the model read, whole or cut.",
+              "minimum": 0,
+              "title": "Read",
+              "type": "integer"
+            }
+          },
+          "title": "AssistantHistoryUsed",
+          "type": "object"
+        },
+        "AssistantNotChecked": {
+          "description": "A call an answer asked for after it began wrapping up, which was not sent.",
+          "properties": {
+            "label": {
+              "description": "Its step's one-line label, from catalogue names and fixed words, such as 'Searching Wiki'.",
+              "maxLength": 80,
+              "title": "Label",
+              "type": "string"
+            },
+            "op": {
+              "description": "The op it would have called.",
+              "maxLength": 64,
+              "title": "Op",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "label"
+          ],
+          "title": "AssistantNotChecked",
+          "type": "object"
+        },
+        "AssistantUsage": {
+          "description": "The tokens of an answer's model turns, summed.",
+          "properties": {
+            "cache_read": {
+              "description": "Input tokens read from the provider's cache.",
+              "minimum": 0,
+              "title": "Cache Read",
+              "type": "integer"
+            },
+            "cache_write": {
+              "description": "Input tokens written to the provider's cache.",
+              "minimum": 0,
+              "title": "Cache Write",
+              "type": "integer"
+            },
+            "input": {
+              "description": "Input tokens the provider read uncached.",
+              "minimum": 0,
+              "title": "Input",
+              "type": "integer"
+            },
+            "output": {
+              "description": "Output tokens, reasoning included.",
+              "minimum": 0,
+              "title": "Output",
+              "type": "integer"
+            },
+            "reasoning": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Reasoning tokens; null unless every model turn reported a count.",
+              "title": "Reasoning"
+            }
+          },
+          "required": [
+            "input",
+            "output",
+            "cache_read",
+            "cache_write"
+          ],
+          "title": "AssistantUsage",
+          "type": "object"
+        },
+        "ChartDropped": {
+          "description": "A chart an answer declared and left out, with why.",
+          "properties": {
+            "reason": {
+              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts or rows_cut.",
+              "enum": [
+                "unknown_receipt",
+                "missing_column",
+                "non_numeric",
+                "too_many_points",
+                "too_many_series",
+                "too_many_charts",
+                "rows_cut"
+              ],
+              "title": "Reason",
+              "type": "string"
+            },
+            "title": {
+              "description": "The title it was declared with.",
+              "maxLength": 120,
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "reason"
+          ],
+          "title": "ChartDropped",
+          "type": "object"
+        },
+        "CitationDecision": {
+          "description": "The decision a verified memory citation names, as the read it matched served it.",
+          "properties": {
+            "decision_maker": {
+              "default": "",
+              "description": "Who made the decision, as its row names them.",
+              "title": "Decision Maker",
+              "type": "string"
+            },
+            "decision_maker_basis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stated",
+                    "field",
+                    "asserted",
+                    "reviewed",
+                    "self"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker.",
+              "title": "Decision Maker Basis"
+            },
+            "decision_maker_resolved": {
+              "default": false,
+              "description": "Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not.",
+              "title": "Decision Maker Resolved",
+              "type": "boolean"
+            },
+            "line": {
+              "default": "",
+              "description": "The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters.",
+              "title": "Line",
+              "type": "string"
+            },
+            "offset_ms": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Milliseconds into the recording where the quote starts; null for none.",
+              "title": "Offset Ms"
+            },
+            "origin": {
+              "description": "Where the decision came from: meeting, chat, document or recorded.",
+              "enum": [
+                "meeting",
+                "chat",
+                "document",
+                "recorded"
+              ],
+              "title": "Origin",
+              "type": "string"
+            },
+            "owner": {
+              "default": "",
+              "description": "Who carries the decision out, as its row names them.",
+              "title": "Owner",
+              "type": "string"
+            },
+            "owner_basis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stated",
+                    "field",
+                    "asserted",
+                    "reviewed",
+                    "self"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner.",
+              "title": "Owner Basis"
+            },
+            "owner_resolved": {
+              "default": false,
+              "description": "Whether the owner resolved to a person the reader can read; the line quotes a name that did not.",
+              "title": "Owner Resolved",
+              "type": "boolean"
+            },
+            "recording_file": {
+              "default": 0,
+              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote.",
+              "minimum": 0,
+              "title": "Recording File",
+              "type": "integer"
+            },
+            "said_at": {
+              "default": "",
+              "description": "When the quote was said, else when the decision was made, ISO UTC.",
+              "title": "Said At",
+              "type": "string"
+            },
+            "source_title": {
+              "default": "",
+              "description": "The title of the source the decision's quote is from, on one line.",
+              "title": "Source Title",
+              "type": "string"
+            },
+            "speaker": {
+              "default": "",
+              "description": "Who said the decision's quote, as the source labels them.",
+              "title": "Speaker",
+              "type": "string"
+            },
+            "version": {
+              "default": "",
+              "description": "The memory version the citation names, as a decimal string.",
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "origin"
+          ],
+          "title": "CitationDecision",
+          "type": "object"
+        },
+        "CitationDocSet": {
+          "description": "One document set that a sql citation's statement read.\n\nIt holds every filter of the set as the op applied it, each empty or false when not\nsent, and what the statement's answer reported the set held.",
+          "properties": {
+            "contains_whole": {
+              "default": false,
+              "description": "True when `predicate` matched whole identifiers only.",
+              "title": "Contains Whole",
+              "type": "boolean"
+            },
+            "cut": {
+              "default": "",
+              "description": "Why it held fewer: cap or deadline; '' when it held every match.",
+              "title": "Cut",
+              "type": "string"
+            },
+            "documents": {
+              "default": 0,
+              "description": "How many documents it held.",
+              "minimum": 0,
+              "title": "Documents",
+              "type": "integer"
+            },
+            "kinds": {
+              "description": "The kinds of source its documents came from; empty for all.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Kinds",
+              "type": "array"
+            },
+            "match": {
+              "default": "any",
+              "description": "With `query`: any word kept a document, or all of them.",
+              "enum": [
+                "any",
+                "all"
+              ],
+              "title": "Match",
+              "type": "string"
+            },
+            "name": {
+              "description": "The set's name: the statement read it as `docs_<name>`.",
+              "title": "Name",
+              "type": "string"
+            },
+            "predicate": {
+              "default": "",
+              "description": "The literal text its documents hold (`contains`); '' for none.",
+              "title": "Predicate",
+              "type": "string"
+            },
+            "prefix": {
+              "description": "The address prefixes its documents start with (`uri_prefix`).",
+              "items": {
+                "type": "string"
+              },
+              "title": "Prefix",
+              "type": "array"
+            },
+            "query": {
+              "default": "",
+              "description": "The words its documents hold (`query`); '' for none.",
+              "title": "Query",
+              "type": "string"
+            },
+            "sources": {
+              "description": "The sources its documents came from; empty for all.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Sources",
+              "type": "array"
+            },
+            "tags": {
+              "description": "The tags its documents carry: one of them, or each with `tags_every`.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Tags",
+              "type": "array"
+            },
+            "tags_every": {
+              "default": false,
+              "description": "True when its documents carry every tag of `tags`.",
+              "title": "Tags Every",
+              "type": "boolean"
+            },
+            "truncated": {
+              "default": false,
+              "description": "True when more documents matched than it held.",
+              "title": "Truncated",
+              "type": "boolean"
+            },
+            "window": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DocSetWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The dates its documents fall between; null for no date filter."
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "title": "CitationDocSet",
+          "type": "object"
+        },
+        "Coverage": {
+          "description": "What a read covered and what it may leave out.\n\nA block with `clock` set answers a read of another time and dumps the past-time keys;\none without dumps the present-time keys.",
+          "properties": {
+            "as_of": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Of"
+            },
+            "clock": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "record",
+                    "world",
+                    "both"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Clock"
+            },
+            "complete": {
+              "title": "Complete",
+              "type": "boolean"
+            },
+            "connect_to_read": {
+              "items": {
+                "$ref": "#/$defs/SourceNote"
+              },
+              "title": "Connect To Read",
+              "type": "array"
+            },
+            "delegation": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Delegation"
+            },
+            "facet_counts_scope": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Facet Counts Scope"
+            },
+            "gaps": {
+              "items": {
+                "$ref": "#/$defs/Gap"
+              },
+              "title": "Gaps",
+              "type": "array"
+            },
+            "kinds": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/KindCoverage"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Kinds"
+            },
+            "known_as_of": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Known As Of"
+            },
+            "legs": {
+              "items": {
+                "$ref": "#/$defs/LegCoverage"
+              },
+              "title": "Legs",
+              "type": "array"
+            },
+            "namespace": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Namespace"
+            },
+            "precision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Precision"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "recheck_unavailable": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Recheck Unavailable",
+              "type": "array"
+            },
+            "rechecked": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Rechecked"
+            },
+            "record_defaulted": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Record Defaulted"
+            },
+            "retention_days": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Retention Days"
+            },
+            "source_notes_more": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Source Notes More"
+            },
+            "source_withheld": {
+              "items": {
+                "$ref": "#/$defs/SourceNote"
+              },
+              "title": "Source Withheld",
+              "type": "array"
+            },
+            "sources": {
+              "items": {
+                "$ref": "#/$defs/SourceCoverage"
+              },
+              "title": "Sources",
+              "type": "array"
+            },
+            "sources_current": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sources Current"
+            },
+            "sources_more": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sources More"
+            },
+            "summary": {
+              "title": "Summary",
+              "type": "string"
+            },
+            "todays": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Todays"
+            },
+            "trimmed": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "propertyNames": {
+                "enum": [
+                  "answer_first",
+                  "below_floor",
+                  "no_created_at",
+                  "archived"
+                ]
+              },
+              "title": "Trimmed",
+              "type": "object"
+            },
+            "valid_basis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValidBasis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "withheld": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "propertyNames": {
+                "enum": [
+                  "unverified_copy",
+                  "stale_copy",
+                  "acl_stale",
+                  "audience",
+                  "label",
+                  "labelled_namespace",
+                  "changed_since_page",
+                  "unplaceable",
+                  "recheck_unavailable"
+                ]
+              },
+              "title": "Withheld",
+              "type": "object"
+            }
+          },
+          "required": [
+            "complete",
+            "summary"
+          ],
+          "title": "Coverage",
+          "type": "object"
+        },
+        "DocSetWindow": {
+          "description": "The dates a document set kept its documents between.",
+          "properties": {
+            "date": {
+              "default": "modified",
+              "description": "The date compared: modified or created.",
+              "enum": [
+                "modified",
+                "created"
+              ],
+              "title": "Date",
+              "type": "string"
+            },
+            "since": {
+              "default": "",
+              "description": "The earliest date kept, ISO UTC; '' for none.",
+              "title": "Since",
+              "type": "string"
+            },
+            "until": {
+              "default": "",
+              "description": "The latest date kept, ISO UTC; '' for none.",
+              "title": "Until",
+              "type": "string"
+            }
+          },
+          "title": "DocSetWindow",
+          "type": "object"
+        },
+        "Gap": {
+          "description": "One reason the answer may leave something out.",
+          "properties": {
+            "count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Count"
+            },
+            "kind": {
+              "enum": [
+                "memory",
+                "shared",
+                "documents",
+                "skills",
+                "guides",
+                "receipts",
+                "graph",
+                "conversations",
+                "code",
+                "tracker"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "reason": {
+              "enum": [
+                "before_retained_history",
+                "retention_window",
+                "not_recorded",
+                "pending",
+                "cut",
+                "date_not_stated",
+                "below_precision",
+                "todays"
+              ],
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "title": "Gap",
+          "type": "object"
+        },
+        "HeldBack": {
+          "description": "Hits a leg held back behind a leading answer, and why.",
+          "properties": {
+            "count": {
+              "minimum": 1,
+              "title": "Count",
+              "type": "integer"
+            },
+            "reason": {
+              "enum": [
+                "home_fact_leads",
+                "tracker_verdict_leads",
+                "loom_output",
+                "below_precision_floor"
+              ],
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "count",
+            "reason"
+          ],
+          "title": "HeldBack",
+          "type": "object"
+        },
+        "KindCoverage": {
+          "description": "How well one kind of content is answered for at the instants asked.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "memory",
+                "shared",
+                "documents",
+                "skills",
+                "guides",
+                "receipts",
+                "graph",
+                "conversations",
+                "code",
+                "tracker"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "level": {
+              "enum": [
+                "exact",
+                "identified",
+                "today_only",
+                "none"
+              ],
+              "title": "Level",
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
+            },
+            "retained_from": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Retained From"
+            }
+          },
+          "required": [
+            "kind",
+            "level"
+          ],
+          "title": "KindCoverage",
+          "type": "object"
+        },
+        "LegCoverage": {
+          "description": "One corpus or source a read searched: its state and why.",
+          "properties": {
+            "held_back": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HeldBack"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "hits": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Hits"
+            },
+            "leg": {
+              "maxLength": 80,
+              "minLength": 1,
+              "title": "Leg",
+              "type": "string"
+            },
+            "lexical": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Lexical"
+            },
+            "literal": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Literal"
+            },
+            "ms": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Ms"
+            },
+            "namespaces": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Namespaces"
+            },
+            "namespaces_more": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Namespaces More"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
+            },
+            "rerank": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RerankLeg"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "retry_after_s": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Retry After S"
+            },
+            "state": {
+              "enum": [
+                "searched",
+                "partial",
+                "cut_off",
+                "rate_limited",
+                "unavailable",
+                "skipped",
+                "refused",
+                "not_found"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "tier": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tier"
+            },
+            "vector": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/VectorLeg"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Vector"
+            }
+          },
+          "required": [
+            "leg",
+            "state"
+          ],
+          "title": "LegCoverage",
+          "type": "object"
+        },
+        "Precision": {
+          "description": "The precision of the record clock the answer was read on.",
+          "properties": {
+            "documents_s": {
+              "default": 1,
+              "title": "Documents S",
+              "type": "integer"
+            },
+            "record_clock": {
+              "const": "server_stamp_ns",
+              "default": "server_stamp_ns",
+              "title": "Record Clock",
+              "type": "string"
+            },
+            "settle_s": {
+              "title": "Settle S",
+              "type": "number"
+            },
+            "settled": {
+              "title": "Settled",
+              "type": "boolean"
+            },
+            "tolerance_s": {
+              "default": 60,
+              "title": "Tolerance S",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "settle_s",
+            "settled"
+          ],
+          "title": "Precision",
+          "type": "object"
+        },
+        "RerankLeg": {
+          "description": "The second-stage reranker a leg's head went through, or why it did not.\n\nBuilt by `rerank_leg`.",
+          "properties": {
+            "endpoint": {
+              "title": "Endpoint",
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
+            },
+            "state": {
+              "enum": [
+                "applied",
+                "skipped"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "words": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Words"
+            }
+          },
+          "required": [
+            "endpoint",
+            "state"
+          ],
+          "title": "RerankLeg",
+          "type": "object"
+        },
+        "SourceCoverage": {
+          "description": "A source a read drew on, and how current its copy is.",
+          "properties": {
+            "kind": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "lag_bound_s": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Lag Bound S"
+            },
+            "last_synced_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Last Synced At"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Mode"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "current",
+                "behind",
+                "not_syncing",
+                "paused",
+                "unknown"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "kind",
+            "state"
+          ],
+          "title": "SourceCoverage",
+          "type": "object"
+        },
+        "SourceNote": {
+          "additionalProperties": false,
+          "description": "A source in scope that served the caller nothing, by its name alone.\n\nA note never carries an item of the source or a count of its items.",
+          "properties": {
+            "link": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Link"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "namespace": {
+              "title": "Namespace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "namespace"
+          ],
+          "title": "SourceNote",
+          "type": "object"
+        },
+        "ValidBasis": {
+          "description": "How many items took their world start from each source.",
+          "properties": {
+            "anchor": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Anchor",
+              "type": "integer"
+            },
+            "first_write": {
+              "default": 0,
+              "minimum": 0,
+              "title": "First Write",
+              "type": "integer"
+            },
+            "stated": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Stated",
+              "type": "integer"
+            }
+          },
+          "title": "ValidBasis",
+          "type": "object"
+        },
+        "VectorLeg": {
+          "description": "The vector index method one namespace's leg read with.",
+          "properties": {
+            "method": {
+              "title": "Method",
+              "type": "string"
+            },
+            "namespace": {
+              "title": "Namespace",
+              "type": "string"
+            },
+            "skipped": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Skipped"
+            }
+          },
+          "required": [
+            "namespace",
+            "method"
+          ],
+          "title": "VectorLeg",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "answer": {
+          "default": "",
+          "title": "Answer",
+          "type": "string"
+        },
+        "audience": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audience"
+        },
+        "charts": {
+          "description": "The charts the answer declared over its query results, in order.",
+          "items": {
+            "$ref": "#/$defs/AssistantChart"
+          },
+          "title": "Charts",
+          "type": "array"
+        },
+        "charts_dropped": {
+          "description": "The charts it declared and left out, each once, with why.",
+          "items": {
+            "$ref": "#/$defs/ChartDropped"
+          },
+          "title": "Charts Dropped",
+          "type": "array"
+        },
+        "citations": {
+          "items": {
+            "$ref": "#/$defs/AssistantCitation"
+          },
+          "title": "Citations",
+          "type": "array"
+        },
+        "completion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssistantCompletion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the answer ran: its cost, time, usage, ids and outcome."
+        },
+        "coverage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Coverage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The union of the coverage blocks of the answer's searches; null when it made no search that reports one."
+        },
+        "history_used": {
+          "$ref": "#/$defs/AssistantHistoryUsed",
+          "description": "How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
+        },
+        "live": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Live"
+        },
+        "mirrored": {
+          "default": false,
+          "description": "True when this answer is private to the caller's protected session; false by default.",
+          "title": "Mirrored",
+          "type": "boolean"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        },
+        "namespaces_read": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespaces Read"
+        },
+        "namespaces_unread_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespaces Unread Count"
+        },
+        "not_checked": {
+          "description": "The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default.",
+          "items": {
+            "$ref": "#/$defs/AssistantNotChecked"
+          },
+          "maxItems": 64,
+          "title": "Not Checked",
+          "type": "array"
+        },
+        "run_id": {
+          "default": "",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "searched": {
+          "description": "What the answer's searches covered, one entry per distinct set of filters: the sources named, else 'all sources', then the other filters in parentheses.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Searched",
+          "type": "array"
+        },
+        "support": {
+          "default": "unchecked",
+          "title": "Support",
+          "type": "string"
+        },
+        "unknown_names": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unknown Names",
+          "type": "array"
+        },
+        "wrapped_up": {
+          "default": false,
+          "description": "True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default.",
+          "title": "Wrapped Up",
+          "type": "boolean"
+        }
+      },
+      "title": "AssistantAskOutput",
+      "type": "object"
+    },
+    "required_role": "VIEWER"
+  },
+  "outcomes": [
+    {
+      "category": "input",
+      "next_step": "This question is already being answered; use that answer.",
+      "outcome": "duplicate",
+      "retryable": false,
+      "row": "duplicate",
+      "when": [
+        [
+          "ANSWER_ALREADY_STARTED",
+          null
+        ],
+        [
+          "ANSWER_ALREADY_STARTED",
+          "completed"
+        ],
+        [
+          "ANSWER_ALREADY_STARTED",
+          "running"
+        ]
+      ]
+    },
+    {
+      "category": "capacity",
+      "next_step": "Too many questions right now; try again in {n} s.",
+      "outcome": "rate_limited",
+      "retryable": true,
+      "row": "rate",
+      "when": [
+        [
+          "RATE_LIMITED",
+          null
+        ]
+      ]
+    },
+    {
+      "category": "capacity",
+      "next_step": "Today's answer budget is spent; try again later.",
+      "outcome": "rate_limited",
+      "retryable": true,
+      "row": "daily",
+      "when": [
+        [
+          "RATE_LIMITED",
+          "daily_cap"
+        ]
+      ]
+    },
+    {
+      "category": "capacity",
+      "next_step": "The assistant is busy; try again in {n} s.",
+      "outcome": "rate_limited",
+      "retryable": true,
+      "row": "slots",
+      "when": [
+        [
+          "OVERLOADED",
+          null
+        ],
+        [
+          "OVERLOADED",
+          "answer_slots"
+        ],
+        [
+          "OVERLOADED",
+          "rollout_incomplete"
+        ]
+      ]
+    },
+    {
+      "category": "input",
+      "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+      "outcome": "too_broad",
+      "retryable": false,
+      "row": "too_broad",
+      "when": [
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "context_bound"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "cost_ceiling"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "output_bound"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "output_token_cap"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "result_bound"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "step_budget"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "token_budget"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "tool_budget"
+        ]
+      ]
+    },
+    {
+      "category": "dependency",
+      "next_step": "This answer took too long; narrow the question or try again.",
+      "outcome": "timeout",
+      "retryable": true,
+      "row": "deadline",
+      "when": [
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "deadline"
+        ]
+      ]
+    },
+    {
+      "category": "dependency",
+      "next_step": "The answer's sources could not be checked; ask again.",
+      "outcome": "error",
+      "retryable": true,
+      "row": "unchecked",
+      "when": [
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "unknown_name"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "unverified_citation"
+        ]
+      ]
+    },
+    {
+      "category": "dependency",
+      "next_step": "A search or the model failed; try again in a minute.",
+      "outcome": "error",
+      "retryable": true,
+      "row": "failed",
+      "when": [
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          null
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "model_failed"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "namespace_not_in_set"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "tool_failed"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "tool_outside_plan"
+        ]
+      ]
+    },
+    {
+      "category": null,
+      "next_step": "The assistant is unavailable right now; try again in a minute.",
+      "outcome": "error",
+      "retryable": null,
+      "row": "unavailable",
+      "when": [
+        [
+          "ASSISTANT_UNAVAILABLE",
+          null
+        ],
+        [
+          "BACKEND_UNAVAILABLE",
+          null
+        ],
+        [
+          "BACKEND_UNAVAILABLE",
+          "spend_unread"
+        ],
+        [
+          "SCHEMA_PENDING",
+          null
+        ]
+      ]
+    },
+    {
+      "category": "auth",
+      "next_step": "You don't have access to these sources.",
+      "outcome": "refused",
+      "retryable": false,
+      "row": "refused",
+      "when": [
+        [
+          "AUTH_INSUFFICIENT",
+          "subject_refused"
+        ]
+      ]
+    },
+    {
+      "category": "configuration",
+      "next_step": "This conversation is not set up for answers; the team has been told.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "audience",
+      "when": [
+        [
+          null,
+          "audience_required"
+        ],
+        [
+          null,
+          "audience_unresolved"
+        ]
+      ]
+    },
+    {
+      "category": "configuration",
+      "next_step": "Answers are switched off right now.",
+      "outcome": "disabled",
+      "retryable": false,
+      "row": "disabled",
+      "when": [
+        [
+          "MODEL_CALLS_DISABLED",
+          null
+        ]
+      ]
+    },
+    {
+      "category": "configuration",
+      "next_step": "The assistant is misconfigured; the team has been told.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "misconfigured",
+      "when": [
+        [
+          "ASSISTANT_SELF_CALL",
+          null
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "provider_refused"
+        ],
+        [
+          "AUTH_INSUFFICIENT",
+          null
+        ],
+        [
+          "AUTH_INSUFFICIENT",
+          "narrowed"
+        ],
+        [
+          "AUTH_INSUFFICIENT",
+          "no_read"
+        ],
+        [
+          "AUTH_INSUFFICIENT",
+          "org_wide"
+        ],
+        [
+          "AUTH_INSUFFICIENT",
+          "token_expires_soon"
+        ],
+        [
+          "AUTH_INVALID",
+          null
+        ],
+        [
+          "NAMESPACE_NOT_ACCESSIBLE",
+          null
+        ],
+        [
+          "ORG_MISMATCH",
+          null
+        ],
+        [
+          "UNKNOWN_ARGUMENT",
+          null
+        ],
+        [
+          "VALIDATION_FAILED",
+          null
+        ]
+      ]
+    },
+    {
+      "category": "input",
+      "next_step": "Your message is over 20,000 characters; send the relevant part.",
+      "outcome": "too_long",
+      "retryable": false,
+      "row": "too_long",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "question_too_long"
+        ]
+      ]
+    },
+    {
+      "category": "input",
+      "next_step": "The request names too many namespaces.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "namespaces",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "namespaces_over_limit"
+        ]
+      ]
+    },
+    {
+      "category": "configuration",
+      "next_step": "This namespace's default answer set is longer than the limit of {limit}; an admin must shorten it.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "default_namespaces",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "default_namespaces_over_limit"
+        ]
+      ]
+    },
+    {
+      "category": "input",
+      "next_step": "The request's turn key is invalid.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "turn_key",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "turn_key_invalid"
+        ]
+      ]
+    },
+    {
+      "category": "input",
+      "next_step": "The request carries an option Loom does not accept. Fix the named option and ask again.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "option",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "option_invalid"
+        ]
+      ]
+    },
+    {
+      "category": "input",
+      "next_step": "The request's history is not valid. Fix what the error names and ask again.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "history",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "history_invalid"
+        ]
+      ]
+    },
+    {
+      "category": null,
+      "next_step": "The assistant is unavailable right now; try again in a minute.",
+      "outcome": "error",
+      "retryable": null,
+      "row": "other",
+      "when": []
+    }
+  ],
+  "streams": {
+    "chart": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "insights.query",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 2,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "loom_chart",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Most freezes fall on a Friday.\n\n```sql\nSELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday\n```"
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 3,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 30,
+          "prompt_tokens": 300,
+          "total_tokens": 330
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "chart": {
+          "color": null,
+          "lower_bound": false,
+          "mark": "bar",
+          "points": 2,
+          "receipt": "sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/80",
+          "spec": {
+            "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+            "data": {
+              "values": [
+                {
+                  "x": "Friday",
+                  "y": 3
+                },
+                {
+                  "x": "Monday",
+                  "y": 1
+                }
+              ]
+            },
+            "encoding": {
+              "x": {
+                "field": "x",
+                "sort": null,
+                "title": "weekday",
+                "type": "ordinal"
+              },
+              "y": {
+                "field": "y",
+                "title": "n",
+                "type": "quantitative"
+              }
+            },
+            "mark": {
+              "type": "bar"
+            },
+            "title": "Freezes per weekday"
+          },
+          "title": "Freezes per weekday",
+          "x": "weekday",
+          "y": "n"
+        },
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.chart"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [
+          {
+            "anchor": "",
+            "authority": "",
+            "complete": false,
+            "created_at": "",
+            "date": "",
+            "date_kind": "",
+            "decision": null,
+            "discussion": "",
+            "doc_sets": [],
+            "fetched_at": null,
+            "kind": "sql",
+            "link": "",
+            "modified_at": "",
+            "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
+            "origin": null,
+            "parameter_digest": "",
+            "reason": "",
+            "ref": "",
+            "row_count": null,
+            "snippet": "",
+            "source": "",
+            "source_kind": "",
+            "sql_digest": "sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/80",
+            "status": "",
+            "synced_at": "",
+            "tags": [],
+            "text": "```sql\nSELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday\n```",
+            "title": "",
+            "topic": "",
+            "verified": true
+          }
+        ],
+        "coverage": null,
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [],
+        "object": "loom.citations",
+        "searched": [
+          "all sources"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "supported",
+        "unknown_names": [],
+        "wrapped_up": false
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "ok",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 3,
+          "tool_calls": 4,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 300,
+            "output": 30,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
+    "duplicate": {
+      "detail": {
+        "category": "input",
+        "code": "ANSWER_ALREADY_STARTED",
+        "message": "an answer with this turn key is running",
+        "next_step": "This question is already being answered; use that answer.",
+        "outcome": "duplicate",
+        "reason": "running",
+        "retryable": false,
+        "run_id": "<run_id>"
+      },
+      "headers": {
+        "X-Request-Id": "<request_id>"
+      },
+      "status": 409
+    },
+    "error": [
+      {
+        "error": {
+          "category": "dependency",
+          "code": "ASSISTANT_UPSTREAM_FAILED",
+          "message": "an assistant tool failed or was refused",
+          "next_step": "A search or the model failed; try again in a minute.",
+          "outcome": "error",
+          "reason": "tool_failed",
+          "retry_after_s": 5,
+          "retryable": true,
+          "status": 503
+        }
+      }
+    ],
+    "misconfigured": {
+      "detail": {
+        "category": "configuration",
+        "code": "AUTH_INSUFFICIENT",
+        "message": "the caller cannot read 'acme-handbook' in 'acme'",
+        "next_step": "The assistant is misconfigured; the team has been told.",
+        "outcome": "misconfigured",
+        "reason": "no_read",
+        "retryable": false
+      },
+      "headers": {
+        "X-Request-Id": "<request_id>"
+      },
+      "status": 403
+    },
+    "no_answer": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Nothing stored in Loom answers this."
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 100,
+          "total_tokens": 110
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [],
+        "coverage": {
+          "complete": false,
+          "legs": [
+            {
+              "hits": 0,
+              "leg": "memory",
+              "state": "searched"
+            },
+            {
+              "hits": 0,
+              "leg": "knowledge",
+              "namespaces": [
+                "acme-archive"
+              ],
+              "reason": "fanout_limit",
+              "state": "partial"
+            }
+          ],
+          "sources": [],
+          "sources_current": 1,
+          "summary": "Searched memory. Partly searched: documents (too many namespaces). An empty result is not evidence of absence.",
+          "trimmed": {},
+          "withheld": {}
+        },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [],
+        "object": "loom.citations",
+        "searched": [
+          "all sources"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "none",
+        "unknown_names": [],
+        "wrapped_up": false
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "no_answer",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 1,
+          "tool_calls": 2,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 100,
+            "output": 10,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
+    "ok": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "knowledge.search",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Deploys freeze from Friday noon [doc:handbook/deploys.md \u00a7 Deploys > Freeze]."
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 2,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 20,
+          "prompt_tokens": 200,
+          "total_tokens": 220
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [
+          {
+            "anchor": "",
+            "authority": "",
+            "complete": false,
+            "created_at": "",
+            "date": "2026-03-02T09:30:00+00:00",
+            "date_kind": "modified",
+            "decision": null,
+            "discussion": "",
+            "doc_sets": [],
+            "fetched_at": null,
+            "kind": "doc",
+            "link": "https://wiki.example.com/handbook/deploys",
+            "modified_at": "2026-03-02T09:30:00+00:00",
+            "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
+            "origin": null,
+            "parameter_digest": "",
+            "reason": "",
+            "ref": "handbook/deploys.md",
+            "row_count": null,
+            "snippet": "Deploys freeze from Friday noon until Monday morning.",
+            "source": "team-wiki",
+            "source_kind": "wiki",
+            "sql_digest": "",
+            "status": "",
+            "synced_at": "<time>",
+            "tags": [
+              "deploys"
+            ],
+            "text": "[doc:handbook/deploys.md \u00a7 Deploys > Freeze]",
+            "title": "Deploy handbook",
+            "topic": "",
+            "verified": true
+          }
+        ],
+        "coverage": {
+          "complete": true,
+          "legs": [
+            {
+              "hits": 0,
+              "leg": "memory",
+              "state": "searched"
+            },
+            {
+              "hits": 2,
+              "leg": "knowledge",
+              "state": "searched"
+            }
+          ],
+          "sources": [],
+          "sources_current": 1,
+          "summary": "Searched memory, documents.",
+          "trimmed": {},
+          "withheld": {}
+        },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [],
+        "object": "loom.citations",
+        "searched": [
+          "all sources",
+          "team-wiki"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "supported",
+        "unknown_names": [],
+        "wrapped_up": false
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "ok",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 2,
+          "tool_calls": 3,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 200,
+            "output": 20,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
+    "ok_partial": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "knowledge.search",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "memory.search",
+        "origin": "model_tool",
+        "outcome": "wrapped_up"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Wrapping up",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "wrapping_up"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.wrap_up",
+        "trigger": "tool_calls"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Wrapping up",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "wrapping_up"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Deploys freeze from Friday noon [doc:handbook/deploys.md \u00a7 Deploys > Freeze]."
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 2,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 20,
+          "prompt_tokens": 200,
+          "total_tokens": 220
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [
+          {
+            "anchor": "",
+            "authority": "",
+            "complete": false,
+            "created_at": "",
+            "date": "2026-03-02T09:30:00+00:00",
+            "date_kind": "modified",
+            "decision": null,
+            "discussion": "",
+            "doc_sets": [],
+            "fetched_at": null,
+            "kind": "doc",
+            "link": "https://wiki.example.com/handbook/deploys",
+            "modified_at": "2026-03-02T09:30:00+00:00",
+            "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
+            "origin": null,
+            "parameter_digest": "",
+            "reason": "",
+            "ref": "handbook/deploys.md",
+            "row_count": null,
+            "snippet": "Deploys freeze from Friday noon until Monday morning.",
+            "source": "team-wiki",
+            "source_kind": "wiki",
+            "sql_digest": "",
+            "status": "",
+            "synced_at": "<time>",
+            "tags": [
+              "deploys"
+            ],
+            "text": "[doc:handbook/deploys.md \u00a7 Deploys > Freeze]",
+            "title": "Deploy handbook",
+            "topic": "",
+            "verified": true
+          }
+        ],
+        "coverage": {
+          "complete": true,
+          "legs": [
+            {
+              "hits": 0,
+              "leg": "memory",
+              "state": "searched"
+            },
+            {
+              "hits": 2,
+              "leg": "knowledge",
+              "state": "searched"
+            }
+          ],
+          "sources": [],
+          "sources_current": 1,
+          "summary": "Searched memory, documents.",
+          "trimmed": {},
+          "withheld": {}
+        },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [
+          {
+            "label": "Searching memories",
+            "op": "memory.search"
+          }
+        ],
+        "object": "loom.citations",
+        "searched": [
+          "all sources",
+          "team-wiki"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Wrapping up",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "wrapping_up"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "supported",
+        "unknown_names": [],
+        "wrapped_up": true
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "ok_partial",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 2,
+          "tool_calls": 3,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 200,
+            "output": 20,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
+    "timeout": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "error": {
+          "category": "dependency",
+          "code": "ASSISTANT_UPSTREAM_FAILED",
+          "message": "the answer exceeded its total deadline",
+          "next_step": "This answer took too long; narrow the question or try again.",
+          "outcome": "timeout",
+          "reason": "deadline",
+          "retry_after_s": 5,
+          "retryable": true,
+          "status": 503
+        }
+      }
+    ],
+    "too_broad": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Wrapping up",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "wrapping_up"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.wrap_up",
+        "trigger": "steps"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "error": {
+          "category": "input",
+          "code": "ASSISTANT_UPSTREAM_FAILED",
+          "message": "the answer exhausted its model step budget",
+          "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+          "outcome": "too_broad",
+          "reason": "step_budget",
+          "retryable": false,
+          "status": 503
+        }
+      }
+    ]
+  }
+}

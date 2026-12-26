@@ -87,7 +87,7 @@ class NamespaceHealth:
 class _Entry(NamedTuple):
     """One namespace's cached answer. Past `due` it still serves until its replacement lands,
     for as long again or, for a kept answer, until it is twice the TTL old; then it is gone
-    and the pack waits for the audit."""
+    and the next caller starts the audit."""
 
     health: NamespaceHealth | None
     failure: str  # why `health` is None, or ""
@@ -114,7 +114,7 @@ async def _compute(org: str, namespace: str, window_seconds: int) -> NamespaceHe
     inp = NamespaceAuditInput(
         org=org, namespace=namespace, window_seconds=int(window_seconds), sample_limit=0
     )
-    audit = na.new_audit(inp)
+    audit = await na.new_audit(inp)
     await na.run_checks(audit, HEALTH_CHECKS, summary_steps=HEALTH_SUMMARY_STEPS)
     if audit.rules.skipped:
         # A check that could not run leaves the answer unknown; a "healthy"

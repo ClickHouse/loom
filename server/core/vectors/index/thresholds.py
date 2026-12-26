@@ -1,10 +1,11 @@
 """The method thresholds of each vector class: the rows of one scope past which a scan of
 it no longer meets the search latency bar.
 
-The scan threshold (`scan_rows`) is that of a codes-first scan, the exact threshold
-(`exact_rows`) that of a full-precision one. Every report of a class against its
-threshold reads these numbers, so a scope told to move at the threshold is measured at
-the same size. The levels the threshold watch's last pass found are kept here for the
+The scan threshold (`scan_rows`) is that of a codes-first scan of the coded copy, the
+exact threshold (`exact_rows`) that of a full-precision one. Clustering an `ivf` copy,
+the probe clamp of an `ivf` read and every report of a class against its threshold read
+these numbers, so a scope told to move at the threshold is clustered and measured at the
+same size. The levels the threshold watch's last pass found are kept here for the
 gauges.
 """
 
@@ -20,6 +21,11 @@ from server.settings import settings
 # Three of the threshold watch's intervals: a watch with no completed pass since reads as
 # stale, and a process whose passes stopped completing stops reporting its last levels.
 FRESH_S: Final = 900.0
+
+
+def setting(cls: VectorClass) -> str:
+    """The name of the setting that holds the scan threshold of `cls`."""
+    return f"vector_method_threshold_{cls}"
 
 
 def scan_rows(cls: VectorClass) -> int:

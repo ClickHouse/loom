@@ -38,13 +38,13 @@ class AdminRoutes:
         )
 
     async def bots_disable(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.disable` (platform_admin). Disable a bot: its proofs are refused and the tokens it holds revoked."""
+        """`POST /v1/admin/bots.disable` (platform_admin). Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.disable", json=body or {}
         )
 
     async def bots_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.list` (platform_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect URIs."""
+        """`POST /v1/admin/bots.list` (org_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.list", json=body or {}
         )
@@ -202,7 +202,7 @@ class AdminRoutes:
         )
 
     async def namespace_adopt(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/namespace.adopt` (org_admin). Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one."""
+        """`POST /v1/admin/namespace.adopt` (org_admin). Install a new admin on a namespace that has no remaining active admin grant: the recovery path for an orphaned one, a restricted one included, which an org admin of the org may adopt."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/namespace.adopt", json=body or {}
         )
@@ -214,19 +214,25 @@ class AdminRoutes:
         )
 
     async def ratelimit_set(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/ratelimit.set` (platform_admin). Install a per-(namespace|org) rate-limit override."""
+        """`POST /v1/admin/ratelimit.set` (platform_admin). Install a per-(namespace|org) rate-limit override, or a bot's own quota."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/ratelimit.set", json=body or {}
         )
 
+    async def request_alerts(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/requests.alerts` (org_admin). Current request alerts for a signed-in administrator's own organization."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/requests.alerts", json=body or {}
+        )
+
     async def revocations(self, params: dict[str, Any] | None = None) -> Any:
-        """`GET /v1/admin/revocations` (platform_admin). The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). `params` are its query parameters."""
+        """`GET /v1/admin/revocations` (platform_admin). The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its revocations and cutoffs in one org, org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). `params` are its query parameters."""
         return await self._agent.transport.request_json(
             "GET", "/v1/admin/revocations", params=params
         )
 
     async def revoke_subject(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/revoke_subject` (platform_admin). Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`)."""
+        """`POST /v1/admin/revoke_subject` (platform_admin). Revoke every token and sign-in session of a subject in `org`, for good, and list the tokens it made there revoked (see `loom revoke-token --subject`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/revoke_subject", json=body or {}
         )
@@ -237,6 +243,24 @@ class AdminRoutes:
             "GET", "/v1/admin/schema.status", params=params
         )
 
+    async def security_canary_remove(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.remove` (platform_admin). Disable the security canary's principal and erase and delete its namespaces."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.remove", json=body or {}
+        )
+
+    async def security_canary_results(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.results` (platform_admin). Read a security canary round: running, finished with each check, or unknown."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.results", json=body or {}
+        )
+
+    async def security_canary_run(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.run` (platform_admin). Start a security canary round, or attach to the one running in the deployment."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.run", json=body or {}
+        )
+
     async def settings_history(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/settings.history` (platform_admin). The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after."""
         return await self._agent.transport.request_json(
@@ -244,7 +268,7 @@ class AdminRoutes:
         )
 
     async def settings_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor."""
+        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/settings.list", json=body or {}
         )

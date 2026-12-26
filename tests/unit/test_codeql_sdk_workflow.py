@@ -30,7 +30,7 @@ _WORKFLOW = _ROOT / ".github/workflows/codeql.yml"
 _BOT = {"login": "github-actions[bot]"}
 # The size one source file may have in both checking steps of the SDK analysis job.
 # Each step runs below at the bound and one byte over it: a step with another bound fails.
-_PER_FILE_BOUND = 4 * 1024 * 1024
+_PER_FILE_BOUND = 6 * 1024 * 1024
 
 
 def _step_run(step: str) -> str:
@@ -245,13 +245,17 @@ class ExtractedSDKSource(unittest.TestCase):
                 "RUNNER_TEMP": directory,
                 "GITHUB_WORKSPACE": str(workspace),
                 "SDK_DATABASE": "go",
+                "SDK_BUNDLE_VERSION": "1.2.3",
                 "SDK_ANCHOR": name,
                 "GITHUB_STEP_SUMMARY": str(root / "summary"),
             }
             with patch.dict(os.environ, env, clear=True):
                 if success:
                     exec(compile(script, str(_WORKFLOW), "exec"), {})
-                    self.assertIn("1 matching production SDK", (root / "summary").read_text())
+                    self.assertIn(
+                        "CodeQL 1.2.3 extracted 1 matching production SDK",
+                        (root / "summary").read_text(),
+                    )
                 else:
                     with self.assertRaisesRegex(AssertionError, refusal):
                         exec(compile(script, str(_WORKFLOW), "exec"), {})

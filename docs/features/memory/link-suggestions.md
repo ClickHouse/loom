@@ -43,11 +43,19 @@ model sees nothing that token could not read. A memory labelled `high` is left o
 is a new memory scoped to its session and a stored memory scoped to another session,
 branch or person than the capture's.
 
-A suggestion's reason may draw on any memory of its prompt, and every reader of its two
-memories may read it. So a prompt holds only memories every reader of every new memory can
-read: a team memory's prompt takes stored memories of any user, while a user's memory gets
-candidates only from that user's own memories. A new memory whose readers differ from
-those of the capture's first memory is left out of the prompt.
+A suggestion's reason may draw on any memory of its prompt, and every reader of its
+memory, or of a link's two memories, may read it. So a prompt holds only memories every
+reader of every new memory can read: a team memory's prompt takes stored memories of any
+user, while a user's memory gets candidates only from that user's own memories. A new
+memory whose readers differ from those of the capture's first memory is left out of the
+prompt. For the same reason a suggestion is stored with the class of its prompt:
+`imported` or `external` when a memory of it was copied from outside Loom, else `derived`.
+`memory.suggestions` names, as `source_class`, the strictest copied class of that class
+and of its memory, or a link's two memories (`imported` over `external`): `""` for a
+suggestion stored `derived` whose memories were written in Loom, and `imported` for one
+stored with no class, as an older build writes it. Over MCP the excerpts, reason and quote
+of a suggestion that names a class are fenced as copied text
+([provenance](../provenance.md#copied-text-reaching-a-model)).
 
 ## What a suggestion says
 
@@ -100,7 +108,8 @@ The coding plugins offer the suggestions from a person's sessions, ended ones in
 and list them in the same "review Loom memories" flow as
 [capture review](../integrations/claude-code.md#suggestions), whether capture review is on
 or off. The dashboard lists them for every member on the Review queue's **Suggestions**
-tab, by workstream, then by memory, where a writer accepts or rejects them
+tab, under **Kinds and links Loom suggested**, by workstream, then by memory, where a
+writer accepts or rejects them
 ([the Review queue](../dashboard.md#the-review-queue)). Any client lists them with
 `memory.suggestions` and decides them with `memory.suggestion_decide`
 ([operations](../../reference/operations/memory.md)). `namespace.worklist` and
@@ -158,7 +167,7 @@ that effort. A deployment without that model's provider key makes no suggestions
 A typical call is about 3,650 input and 250 output tokens, about $0.01 on the default model.
 A reply cut at its output cap is asked once more with twice the cap, and the complete
 suggestions of a reply cut twice are kept. The calls are billed to the namespace as
-`worker.link_suggestions`, under the identity of the capture's writer.
+`worker.link_suggestions`, under the identity of the capture's writer and the capture's run.
 
 The pass is the namespace's lowest-priority spender. With a
 [daily spend cap](../observability/cost-and-usage.md#daily-spend-caps), it stops for the

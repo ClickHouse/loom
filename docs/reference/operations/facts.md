@@ -28,19 +28,22 @@ Tombstone graph-level triples emitted by a specific extractor (e.g. a buggy adap
 
 ## `facts.list`
 
-Subject-relation-object triples from the entity graph, filtered by subject / object / relation / entity; optional source keys.
+Facts from the entity graph; relation takes a registered name, alias or inverse, and a type filter includes subtypes.
 
 `POST /v1/facts.list` · MCP `loom_facts_list` · role `viewer` · read · stable
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `subject` | `str \| None` | `None` | Only triples with this subject, in any spelling a stored node can have for it (`repo` for `repos`); subject/object/relation AND together, and unfiltered returns top triples by co_occur. |
 | `object` | `str \| None` | `None` | Only triples with this object, in any spelling of it, as `subject`; ignored when `entity` is set. |
-| `relation` | `str \| None` | `None` | Only triples with this relation, normalised the way writes store it (`works_at` -> `work_at`). |
+| `relation` | `str \| None` | `None` | Only triples with this relation: a registered name, alias or inverse spelling, or any stored verb, normalised the way writes store it (`works_at` -> `work_at`). |
 | `entity` | `str \| None` | `None` | Triples with this subject or object, in any spelling of it, as `subject`. |
 | `limit` | `int` | `50` | At most this many triples; the server caps it at 500. |
 | `sort_by` | `Literal['co_occur', 'recency']` | `'co_occur'` | `co_occur` ranks by observation count, then recency; `recency` by `last_seen` first. |
@@ -49,6 +52,9 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 | `min_co_occur` | `int` | `1` | Drop triples observed fewer than this many times (summed over their rows). |
 | `as_of` | `datetime \| None` | `None` | Only triples whose interval holds this time: from `valid_from` up to, not including, `valid_to`. |
 | `provenance` | `list[Literal['extracted', 'inferred', 'facet']] \| None` | `None` | Provenance tiers to keep: any of "extracted", "inferred", "facet". |
+| `subject_type` | `str \| None` | `None` | Only facts whose subject's entity type is this type or a subtype; a name or an alias. |
+| `object_type` | `str \| None` | `None` | Only facts whose object's entity type is this type or a subtype; a name or an alias. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -66,8 +72,11 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entity_a` | `str` | required | One end of the path; canonicalised like the write path, and searched from every spelling a stored node can have for it (`repo` and `repos`). |
@@ -78,6 +87,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 | `as_of` | `datetime \| None` | `None` | Only edges valid at this time; `None` keeps the edges still valid now. |
 | `relations` | `list[str]` | *(computed)* | Typed graph (loom.entity_triples) instead of co-occurrence: `relations` restricts to those labels and ignores a blank entry, so a list of only blanks searches as no list does; `labeled=True` walks every typed edge. |
 | `labeled` | `bool` | `False` | True walks every typed edge (see `relations` above); False walks co-occurrence. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -94,19 +104,24 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 
 ## `facts.related`
 
-The entities that share a relation with `entity` in the namespace's fact graph, ranked by how often the two occur together.
+The entities that share a relation with entity, ranked by co-occurrence; neighbor_type takes a type name or alias and includes subtypes.
 
 `POST /v1/facts.related` · MCP `loom_facts_related` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entity` | `str` | required | The entity whose neighbours to list, matched as subject or object in any spelling a stored node can have for it: canonicalised like a write, as given lowered, or in the other number (`repo` for `repos`). |
 | `top_k` | `int` | `20` | At most this many neighbours; the server caps it at 200. |
 | `as_of` | `datetime \| None` | `None` | Only triples whose interval holds this time, as `facts.list` reads `as_of`; `None` keeps the triples a live memory states now. |
+| `neighbor_type` | `str \| None` | `None` | Only neighbours whose entity type is this type or a subtype; each neighbour then carries entity_type. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -114,6 +129,7 @@ The entities that share a relation with `entity` in the namespace's fact graph, 
 | `entity` | `str` | `entity` canonicalised like a write, or "" when it has no canonical form. |
 | `entity_type` | `str` | Its type among the namespace's accepted entity types: the one the most rows gave it, of at most 256 rows. "" when it has none. |
 | `related` | `list[_RelatedEntity]` | Neighbours of `entity` over any relation a live memory states, by summed `co_occur` descending. |
+| `truncated` | `bool` | True when neighbours naming a name a person hides, or of another type than neighbor_type, filled the list on its third read, at four times `top_k`, and when the type filter's label budget ran out (name a narrower type); omitted when false. |
 | `identity` | `list[IdentityEntry] \| None` | One entry for each asked name the namespace's identity widened to more stored names or hides; omitted when there is none. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
@@ -125,8 +141,11 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `seed_entity` | `str` | required | Entity to walk from; canonicalised like the write path (articles, possessives, plurals), and walked from every spelling a stored node can have for it (`repo` and `repos`). |
@@ -141,6 +160,8 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 | `hub_share` | `float \| None` | `None` | Relative hub rule: a reached node is a hub when the edge that reached it explains at most this share of the node's own degree — `via_co_occur / degree`, the probability of the parent given the node. |
 | `rank_by` | `Literal['co_occur', 'specificity', 'cosine'] \| None` | `None` | What the per-hop trim ranks by. |
 | `closure` | `Literal['out', 'in'] \| None` | `None` | Follow ONE transitive relation (relations=[name]) from the seed in one direction: "out" = what the seed reaches (everything it depends on), "in" = what reaches it (everything that depends on it). |
+| `node_types` | `list[str] \| None` | `None` | Only walk through nodes whose entity type is one of these or a subtype; the seed is exempt. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -148,7 +169,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 | `seed` | `str` | the first name of the seed's cluster with an edge, else its canonical form |
 | `seed_community_id` | `int \| None` | Community of the seed in the latest community pass; `None` when unclustered. |
 | `nodes` | `list[_TraversalNode]` | ordered by hop ASC, then cumulative_weight DESC |
-| `truncated` | `bool` | True when `max_nodes` cut the walk short. |
+| `truncated` | `bool` | True when `max_nodes` cut the walk short, and when the node_types filter's label budget ran out before a frontier was labelled (name narrower types). |
 | `hubs` | `list[str]` | Entities the hub policy reported but did not expand, in the order the walk met them; empty when the policy is off or no node crossed the threshold. |
 | `identity` | `list[IdentityEntry] \| None` | One entry for each asked name the namespace's identity widened to more stored names or hides; omitted when there is none. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |

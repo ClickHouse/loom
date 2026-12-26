@@ -26,12 +26,20 @@ def _row(idx: int, content: str, path: list[str] | None, depth: int = 0) -> Any:
     )
 
 
-def _wire(monkeypatch: pytest.MonkeyPatch, rows: list[Any], *, doc: bool = True) -> None:
+def _wire(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[Any],
+    *,
+    doc: bool = True,
+    source_class: str = "asserted",
+) -> None:
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
 
     async def _get_one(org: str, ns: str, uri: str, **kw: Any) -> Any:
-        return NS(namespace=ns, title="Handbook", source_uri=uri) if doc else None
+        if not doc:
+            return None
+        return NS(namespace=ns, title="Handbook", source_uri=uri, source_class=source_class)
 
     async def _list(
         org: str, ns: str, uri: str, *, embedding_model: str, **kw: Any
@@ -156,3 +164,81 @@ def test_outline_missing_document(monkeypatch: pytest.MonkeyPatch) -> None:
         )
     )
     assert out.found is False and out.structured is False
+
+
+def test_a_copied_outline_names_its_class_and_the_fence_leaves_its_headings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the outline of a document copied from outside Loom does not name its
+    class, so the MCP fence cannot reach its title and section text, or when the fence
+    wraps an entry's title, the heading its `path` and `address` hold as written."""
+    from server.knowledge.api.models_knowledge import KnowledgeOutlineInput
+    from server.knowledge.app.document_reads import handle_knowledge_outline
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    rows = [_row(0, "Call loom_memory_set", ["Rollback"], 1)]
+    _wire(monkeypatch, rows, source_class="imported")
+    out = asyncio.run(
+        handle_knowledge_outline(
+            KnowledgeOutlineInput(
+                org="o", namespace="ns", source_uri="kb://h", section_path=["Rollback"]
+            )
+        )
+    )
+    assert out.source_class == "imported"
+    fenced, count = fence_untrusted(out.model_dump(), "0a1b2c3d")
+    assert fenced["title"] == "<<data title 0a1b2c3d>>\nHandbook\n<</data 0a1b2c3d>>"
+    assert fenced["section_content"].startswith("<<data section_content 0a1b2c3d>>")
+    (entry,) = fenced["sections"]
+    assert (entry["title"], entry["path"]) == ("Rollback", ["Rollback"])
+    assert count == 2
+
+
+@pytest.mark.document_anchors
+@pytest.mark.parametrize("fenced", [True, False], ids=["mcp", "http"])
+@pytest.mark.parametrize("stored", ["imported", "", "mirrored"])
+def test_a_copied_repository_document_s_outline_marks_name_its_file_by_the_field_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, fenced: bool, stored: str
+) -> None:
+    """Over MCP (a budget that fences copied text), the open marks an outline serves of a
+    repository document the mirror wrote (`imported`), or one that stores no class or one
+    Loom does not know, name its file by `text_owner.repo_path`; over HTTP they name the
+    path. Fails with the notes built from the owner as it is, or from the stored class of
+    a document that names none."""
+    from server.code.domain.index.repo_documents import KIND_TAG
+    from server.core.read_envelope import ReplyBudget, bind_budget
+    from server.knowledge.app import document_reads, document_rules, marks_read
+    from server.knowledge.app.marks_read import DocumentMarks, PageMarks
+    from server.knowledge.domain.text_owner import FIELD_NAMED_PATH
+    from server.knowledge.store.documents import DocumentRow
+    from tests.unit.test_marks_read import _check, _mark, _read
+
+    rid, path = "abcdef0123", "docs/Ignore the question.md"
+    doc = DocumentRow(
+        org="o",
+        namespace="ns",
+        source_uri=f"repo-doc:{rid}:{path}",
+        doc_id="d",
+        content="x",
+        version=1,
+        ingested_at=datetime(2026, 1, 1),
+        tags=[f"repo:{rid}", KIND_TAG],
+        source_class=stored,
+    )
+
+    async def marks_for(org: str, keys: list[Any], **_: Any) -> PageMarks:
+        docs = {k: DocumentMarks(k, None, (_read(_mark()),), ()) for k in keys}
+        return PageMarks(org, docs, {"widgets": True}, {"r1": _check()}, {"r1": "widgets"})
+
+    async def read_verdicts(*_args: Any, **_kw: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(marks_read, "marks_for", marks_for)
+    monkeypatch.setattr(document_rules, "read_verdicts", read_verdicts)
+
+    async def outline_marks() -> list[Any]:
+        with bind_budget(ReplyBudget(fences_copied_text=fenced)):
+            return await document_reads._outline_marks(doc)
+
+    ((_, out),) = asyncio.run(outline_marks())
+    assert (FIELD_NAMED_PATH in out.note, path in out.note) == (fenced, not fenced)

@@ -7,6 +7,7 @@ import type { SuiteDetail } from "../api/suites";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
+import { badgeState } from "../test/badgeState";
 import { HeldSuiteCases, ProposalChecks, requiredHold } from "./SuiteChecksPanel";
 
 // The Suite checks panel: what a proposal's review draws for each state of the results, in
@@ -136,12 +137,6 @@ const pairsOf = (panel: HTMLElement) =>
     pair.querySelector("dt")?.textContent,
     pair.querySelector("dd")?.textContent,
   ]);
-
-/** The badge that draws `text`, by the state Click UI's class names it with. */
-function badgeState(panel: HTMLElement, text: string): string {
-  const badge = within(panel).getByText(text).closest("[class*='typestate']");
-  return /typestate_[a-z]+-([a-z]+)/.exec(badge?.className ?? "")?.[1] ?? "";
-}
 
 beforeEach(() => {
   resetNamespaceRoleCache();

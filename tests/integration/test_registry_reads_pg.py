@@ -65,6 +65,8 @@ pytestmark = pytest.mark.asyncio
 
 ORG = "registry-reads"
 OTHER = "registry-reads-other"
+# A grant with no expiry and no reason.
+_UNENDED = {"expires_at": None, "reason": ""}
 
 ROWS: list[dict[str, Any]] = [
     {
@@ -310,7 +312,10 @@ async def test_the_reads_beside_other_stores_answer_from_the_head(
 ) -> None:
     # The caller's grants are Postgres heads under the authority, as the registry is.
     await pg_grants.write(
-        [{"org": ORG, "namespace": n, "subject": "ann", "role": "viewer"} for n in ("alice", "bob")]
+        [
+            {"org": ORG, "namespace": n, "subject": "ann", "role": "viewer", **_UNENDED}
+            for n in ("alice", "bob")
+        ]
     )
     summary = await me_routes.me_sharing_summary(cast(Request, None))
     shown = cast(list[dict[str, Any]], summary["namespaces"])

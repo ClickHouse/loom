@@ -20,6 +20,7 @@ from server.memory import store as memory_repo
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.store import key_write_lock
+from tests.unit.memory_store import pair_read_from
 
 
 def test_home_namespace_prefers_the_callers_own() -> None:
@@ -108,6 +109,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     monkeypatch.setattr(key_write_lock.key_write_locks, "hold", _no_lease)
     # memory.delete_version's re-read after its tombstone: no write landed in between.
     monkeypatch.setattr(memory_repo, "versions_above", _no_later_write)
@@ -121,6 +123,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return None  # no delete of this version recorded a check
 
     monkeypatch.setattr(memory_repo, "find_delete_check", _no_check)
+
+    async def _own_counters(rows: list[Any], **_: Any) -> list[Any]:
+        return rows  # memory.get's totals read: the rows keep their own counters
+
+    monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", _own_counters)
     monkeypatch.setattr(hm, "get_client", lambda: state["ch"])
     monkeypatch.setattr(_stack_mod, "get_client", lambda: state["ch"])
     monkeypatch.setattr(_restore_mod, "get_client", lambda: state["ch"])
@@ -238,9 +245,9 @@ def test_a_versioned_delete_keeps_a_row_replaced_since_the_read(world, monkeypat
     assert _delete_at(world["row"].version).tombstoned is True
 
 
-def test_get_looks_namespace_wide_after_an_exact_miss_for_the_same_user(world) -> None:
-    """memory.get has the delete's fallback — the caller's own identity
-    first, then the namespace-wide `*` form; the wide row is accepted only
+def test_get_falls_back_to_the_namespace_wide_row_of_the_same_user(world) -> None:
+    """memory.get has the delete's fallback: the namespace-wide `*` form, read beside the
+    caller's own identity, answers when the own row is missing, and its row is accepted only
     when it belongs to the caller's user."""
     from server.memory.api.models_crud import MemoryGetInput
 
@@ -253,14 +260,14 @@ def test_get_looks_namespace_wide_after_an_exact_miss_for_the_same_user(world) -
     inp = MemoryGetInput(
         org="clickhouse", namespace="jdoe", agent="claude-code", memory_key="coffee_type"
     )
-    row = asyncio.run(hm._point_lookup(mine, inp, usage=True))
+    row = asyncio.run(hm._point_lookup(mine, inp, fallback_at_once=True))
     assert row is not None and row.value == '"espresso"'
-    assert [lk[0] for lk in world["lookups"]] == ["claude-code", "*"]
+    assert sorted(lk[0] for lk in world["lookups"]) == ["*", "claude-code"]
     world["lookups"].clear()
     wide = memory_repo.Identity(
         org="clickhouse", namespace="jdoe", agent="*", user_id="-", session_id="-"
     )
-    assert asyncio.run(hm._point_lookup(wide, inp, usage=True)) is not None
+    assert asyncio.run(hm._point_lookup(wide, inp, fallback_at_once=True)) is not None
     assert [lk[0] for lk in world["lookups"]] == ["*"], (
         "the wide form is not retried against itself"
     )
@@ -275,7 +282,7 @@ def test_get_looks_namespace_wide_after_an_exact_miss_for_the_same_user(world) -
         user_id="bob",
         memory_key="coffee_type",
     )
-    assert asyncio.run(hm._point_lookup(bob, bob_inp, usage=True)) is None
+    assert asyncio.run(hm._point_lookup(bob, bob_inp, fallback_at_once=True)) is None
 
 
 def test_delete_does_not_tombstone_another_users_row(world) -> None:
@@ -419,6 +426,7 @@ async def test_wildcard_deletion_keeps_the_requested_user_and_session_ceiling(
     )
     monkeypatch.setattr(hm, "request_scope", lambda: scope)
     monkeypatch.setattr(memory_repo, "get_by_key", read)
+    pair_read_from(monkeypatch, read)
     out = await hm.handle_memory_delete(
         MemoryDeleteInput(
             org="clickhouse",
@@ -429,11 +437,11 @@ async def test_wildcard_deletion_keeps_the_requested_user_and_session_ceiling(
         )
     )
     assert out.tombstoned
-    assert scopes == [
-        ReadFilters(
-            "own_session" if scope_name == "own_session" else "own_user", "alice", scope.session_id
-        )
-    ]
+    ceiling = ReadFilters(
+        "own_session" if scope_name == "own_session" else "own_user", "alice", scope.session_id
+    )
+    # The wildcard read, and the read again under the served version's own identity.
+    assert scopes == [ceiling, ceiling]
 
 
 @pytest.mark.asyncio
@@ -484,6 +492,7 @@ def held(monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]) -> list[Any]:
         return max(seen, key=lambda r: r.version) if seen else None
 
     monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     return rows
 
 

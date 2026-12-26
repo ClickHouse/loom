@@ -66,6 +66,7 @@ from server.core.schema import (
     partition_layout,
     preflight,
     table_rebuild,
+    upgrade_floor,
     vector_index_ddl,
     view_cutover,
 )
@@ -85,7 +86,7 @@ from server.core.schema.migrate_lease import (
     bootstrap_keeper_lock,
 )
 from server.core.schema.migrate_mutations import FileMutations
-from server.core.schema.prechecks import PRECHECKS
+from server.core.schema.prechecks import FILLS, PRECHECKS
 from server.core.schema.replicated_mergetree import (
     LedgerEngineError,
     ledger_uses_replicated_mergetree,
@@ -976,6 +977,8 @@ def _apply_pending(
     def apply(f: Path) -> None:
         if precheck := PRECHECKS.get(_unnumbered(f.name)):
             precheck(ch)
+        if fill := FILLS.get(_unnumbered(f.name)):
+            fill(ch, dry, width)
         if dry:
             _apply_file(
                 ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec
@@ -1172,6 +1175,30 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _ledger_refused(
+    args: argparse.Namespace,
+    mig_dir: Path,
+    applied: dict[str, str],
+    files: list[Path],
+    report: LedgerReport,
+) -> bool:
+    """Print the ledger report on a dry run or a stranded ledger; whether the ledger
+    refuses the run: files it is stranded on, or a deployment older than the release this
+    build upgrades from."""
+    if args.dry_run or report.stranded:
+        print_ledger_report(report, applied_count=len(applied), file_count=len(files))
+    if report.stranded:
+        # Fail closed: running the baseline would skip the replaced files this
+        # database lacks, and recording it would claim their schema.
+        return True
+    if mig_dir.resolve() == MIGRATIONS_DIR.resolve() and (
+        older := upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
+    ):
+        print(f"  ✗ {older}", file=sys.stderr)
+        return True
+    return False
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -1217,11 +1244,7 @@ def main(
         _print_status(files, applied, report)
         return 0 if (report.clean or not args.strict) else 1
 
-    if args.dry_run or report.stranded:
-        print_ledger_report(report, applied_count=len(applied), file_count=len(files))
-    if report.stranded:
-        # Fail closed: running the baseline would skip the replaced files this
-        # database lacks, and recording it would claim their schema.
+    if _ledger_refused(args, mig_dir, applied, files, report):
         return 1
 
     if _plain_install_refused(ch):

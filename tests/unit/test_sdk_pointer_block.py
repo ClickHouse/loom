@@ -528,6 +528,7 @@ def serve_deployment(monkeypatch: pytest.MonkeyPatch) -> Deployment:
         return 0.30, 0.22, 0.62
 
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "resolve_code_thresholds", uncalibrated)
     monkeypatch.setattr(embedding, "get_embedder", lambda: served.embedder)
     monkeypatch.setattr(llm_client, "get_llm_client", lambda *a, **k: served.llm)

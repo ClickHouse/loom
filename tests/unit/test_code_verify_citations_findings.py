@@ -298,7 +298,7 @@ def _run(
     async def go() -> Any:
         with (
             patch.object(h, "CodeRepo", return_value=repo),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
             patch("server.code.domain.index.repos.repo_for_namespace", return_value=_entry()),
             patch("server.code.domain.index.repos.configured_repos", return_value=[]),
@@ -589,6 +589,36 @@ def test_pr_number_falls_back_to_the_first_parent_log_and_unknown_pr_is_disclose
     assert out.at_commit == {}, "no merge commit: no at_commit leg"
     assert {c["in_pr_diff"] for c in out.citations} == {"unknown"}
     assert out.pr_diff["unknown"] == 2 and "neither the ledger nor the mirror" in out.note
+
+
+def test_only_a_full_sha_is_a_merge_commit() -> None:
+    """Fails when the first-parent log is split with `str.splitlines`, which also breaks on
+    separators a subject can hold: the piece after one would be read as a line, and its
+    first word, which is no commit, taken as the merge commit and handed to git. The
+    ledger's value is held to the same shape."""
+    other = "--not-a-commit"
+
+    class _Odd(_Git):
+        def __init__(self) -> None:
+            super().__init__()
+            self.args: list[str] = []
+
+        async def run(self, git_dir: str, *args: str, timeout_s: float = 0) -> str:
+            self.args += args
+            if args[0] == "log":
+                self.calls.append(("run", *args[:2]))
+                return f"{MERGE} Fix\u2028{other} tail (#74989)\n"
+            return await _Git.run(self, git_dir, *args)
+
+    git = _Odd()
+    out = _run(_repo(), "SSHPtyHandler.cpp:104", git=git, pr_number=74989, merge_facts=None)
+    assert out.pr_diff["merge_sha"] == MERGE and out.pr_diff["source"] == "mirror_log"
+    assert not [a for a in git.args if other in a]
+    out = _run(_repo(), "SSHPtyHandler.cpp:104", pr_number=74989, merge_facts={"merge_sha": other})
+    assert out.pr_diff["merge_sha"] == MERGE and out.pr_diff["source"] == "mirror_log"
+    # a log line whose first word is no full sha names no merge commit
+    out = _run(_repo(), "SSHPtyHandler.cpp:104", pr_number=80000, merge_facts=None)
+    assert out.pr_diff["merge_sha"] == "" and out.pr_diff["error"] == "pr_unknown"
 
 
 def test_explicit_at_commit_wins_over_the_merge_commit() -> None:

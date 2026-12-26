@@ -2,10 +2,11 @@
 in what order, and where it stops.
 
 The rules that live in SQL (which documents may lose their retired versions, what the
-deletes of chunks and of retirement rows match) run on clickhouse-local against the
-tables as schemas/schema.sql has them. The pass's own bounds run through a client that
-keeps the retired versions in a list and records every statement. The postings of the
-purged versions are in tests/unit/test_retired_purge_postings.py.
+deletes of chunks, of their vector copies and of retirement rows match) run on
+clickhouse-local against the tables as schemas/schema.sql has them. The pass's own
+bounds run through a client that keeps the retired versions in a list and records every
+statement. The postings of the purged versions are in
+tests/unit/test_retired_purge_postings.py.
 
 A defect these fail on: a purge of a document a caller wrote, of a version replaced
 inside the window, of a deleted document `knowledge.restore` can still bring back, or
@@ -13,16 +14,20 @@ of a version whose document has no row; a purge of the version a restore made li
 between the pass's two reads; a retirement row deleted while its chunks are
 readable; retirement rows a stopped pass left that no later pass removes; a delete
 that reaches a version stored under another embedding model; a delete sent while a
-mutation of the table is unfinished; more than 16 lists of versions deleted in one
+mutation of the table is unfinished; a copy delete that does not record the clusters
+its rows held, for their re-centre; more than 16 lists of versions deleted in one
 pass; a window under an hour accepted, or a chunk statement sent with the window at 0;
-and a pass that starts its walk over instead of at its cursor.
+a pass that starts its walk over instead of at its cursor; and a delete from a content
+table that a leg of the pass sends outside the pass's journal path.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
-from collections.abc import Iterator, Sequence
+import uuid
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -30,9 +35,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core import governance_journal
+from server.core.governance_journal import GovernanceBypass
 from server.core.past_time import record_bound_ns
 from server.knowledge.app import legal_holds
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.store import document_purge, vector_recentre
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key
 from server.knowledge.workers import retired_purge as worker
@@ -86,7 +94,8 @@ def _document(
 def _version(
     namespace: str, uri: str, version: int, *, retired: str | None, model: str = M1
 ) -> list[str]:
-    """Two chunk rows of one version, and its retirement row when it is retired."""
+    """Two chunk rows of one version and their vector copies, and its retirement row when
+    it is retired."""
     out = [
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, tags,"
         " embedding_model, doc_version, embedding) VALUES "
@@ -94,7 +103,13 @@ def _version(
             f"('{ORG}', '{namespace}', '{uri}', {i}, 'v{version} c{i}', [], '{model}',"
             f" {version}, {_VECTOR})"
             for i in range(2)
-        )
+        ),
+        "INSERT INTO loom.chunk_ivf (org, namespace, source_uri, chunk_idx, embedding_model,"
+        " doc_version, embedding) VALUES "
+        + ", ".join(
+            f"('{ORG}', '{namespace}', '{uri}', {i}, '{model}', {version}, {_VECTOR})"
+            for i in range(2)
+        ),
     ]
     if retired:
         out.append(
@@ -110,6 +125,7 @@ def _database(path: Path, *rows: str) -> KeptCH:
         path,
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
+        ddl("chunk_ivf"),
         ddl("chunk_supersessions"),
         ddl("chunk_terms"),  # no view fills it: these versions have no postings
         ddl("documents"),
@@ -273,11 +289,47 @@ def test_chunks_are_deleted_before_their_supersession_rows(tmp_path: Path) -> No
     ch = _Watched(_replaced_twice(tmp_path), "ns")
     asyncio.run(worker.purge(ch, now=NOW, window_s=WINDOW_S))
     # The namespace holds no posting, so none is deleted.
-    assert ch.deleted_from == ["loom.chunks", "loom.chunk_supersessions"]
-    # After each of the two deletes a reader sees the live version alone: the other
-    # order shows versions 1 and 2 as live between them.
-    assert ch.live_after == [{(M1, "doc://d", 3)}] * 2
+    assert ch.deleted_from == ["loom.chunks", "loom.chunk_ivf", "loom.chunk_supersessions"]
+    # After each of the deletes a reader sees the live version alone: the other order
+    # shows versions 1 and 2 as live between them.
+    assert ch.live_after == [{(M1, "doc://d", 3)}] * 3
     assert asyncio.run(_stored(ch, "ns")) == ({(M1, "doc://d", 3)}, set())
+    # The vector copies of the purged versions went with their chunks.
+    copies = asyncio.run(ch.query_all("SELECT DISTINCT doc_version AS v FROM loom.chunk_ivf"))
+    assert copies == [{"v": 3}]
+
+
+@needs_clickhouse
+def test_the_copies_delete_records_the_clusters_its_rows_held_before_and_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy row in a cluster leaves that cluster's centroid a mean with its vector, so
+    the delete records the clusters of its rows (of its model and versions alone), for
+    their re-centre, before it is sent and again after it."""
+    ch = _replaced_twice(tmp_path)
+    clustered = ", ".join(
+        f"('{ORG}', 'ns', 'doc://d', {i}, '{model}', {version}, {cid}, {_VECTOR})"
+        for i, model, version, cid in ((0, M1, 1, 3), (1, M1, 2, 4), (0, M1, 3, 5), (0, M2, 1, 6))
+    )
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.chunk_ivf (org, namespace, source_uri, chunk_idx, "
+            f"embedding_model, doc_version, cid, embedding) VALUES {clustered}"
+        )
+    )
+    recorded: list[tuple[str, str, set[int], int]] = []
+    purged = f"embedding_model = '{M1}' AND doc_version < 3"
+
+    async def record(org: str, namespace: str, cids: Any) -> None:
+        left = await ch.query_one(f"SELECT count() AS n FROM loom.chunk_ivf WHERE {purged}")
+        recorded.append((org, namespace, set(cids), int(left["n"])))
+
+    monkeypatch.setattr(vector_recentre, "_record", record)
+    asyncio.run(store.delete_copies(ch, ORG, "ns", [(M1, "doc://d", 1), (M1, "doc://d", 2)]))
+
+    assert recorded == [(ORG, "ns", {3, 4}, 6), (ORG, "ns", {3, 4}, 0)]
+    left = asyncio.run(ch.query_all("SELECT cid FROM loom.chunk_ivf WHERE cid != 0"))
+    assert sorted(r["cid"] for r in left) == [5, 6]
 
 
 @needs_clickhouse
@@ -425,6 +477,8 @@ class _Table:
             maps = self.turn_map_mutations if "discussion_turns" in named else 0
             postings = self.postings_mutations if "chunk_terms" in named else 0
             return {"n": self.mutations + maps + postings}
+        if sql.startswith("SELECT groupUniqArray(cid)"):
+            return {"cids": []}  # the clusters the copies' rows hold: these hold none
         assert sql.startswith("SELECT arrayMap(")  # the versions' ids, read from no table
         return {"ids": list(range(len(params["rows"])))}
 
@@ -745,3 +799,136 @@ async def test_the_draft_expiry_goes_on_from_the_org_after_the_last_one_finished
     assert (rest, expired, cursor.value) == (2, ["a", "b", "c"], {})
     await worker.expire_drafts(object(), now=NOW, until=time.monotonic() + 0.01)
     assert expired[-1] == "a"
+
+
+# ------------------------------------------------- the pass's journal path
+
+EDGE = uuid.UUID("1d2c3a4e-1b2c-4d5e-8f90-123456789abc")
+DRAFT = "6f1c8a52-0b7e-4c1d-9a3e-5d2f7b8c9e10"
+# The content tables a pass with work for every leg deletes from, in its order: a turn
+# map, the chunks and postings of a retired version, a key under an old tombstone in each
+# document-derived table, a draft. `loom.chunk_supersessions` holds no content.
+_CONTENT_DELETES = (
+    "loom.discussion_turns",
+    "loom.chunks",
+    "loom.chunk_ivf",
+    "loom.chunk_terms",
+    *document_purge.DOCUMENT_KEYS,
+    "loom.document_drafts",
+)
+# The tables a case watches alone: those of the turn-map, tombstone and draft legs. The
+# chunk leg's three are held by the whole-census case, which pins the scope of each delete.
+_CHUNK_LEG = ("loom.chunks", "loom.chunk_ivf", "loom.chunk_terms")
+_WATCHED_ALONE = tuple(t for t in _CONTENT_DELETES if t not in _CHUNK_LEG)
+
+
+def _tombstoned(table: str) -> dict[str, Any]:
+    """A key of `table` and its version: a value of each sort-key column's type, an enum
+    column's first word."""
+    by_type = {"String": "k", "UInt64": 7, "UUID": EDGE}
+    key = {c: by_type.get(t) or t.split("'")[1] for c, t in document_purge.DOCUMENT_KEYS[table]}
+    return key | {"org": ORG, "version": 1}
+
+
+class _Legs(_Table):
+    """A `_Table` with work for every leg of a pass: a retired version whose document
+    holds a turn map of a revision it no longer serves, a key under an old tombstone in
+    each document-derived table, and a draft past its keep window."""
+
+    def __init__(self) -> None:
+        super().__init__(_keys(1))
+        self.maps = {("ns", "doc://0000", 1)}
+        self.heads = {("ns", "doc://0000"): (2, False)}
+        # Each delete's table and the journal scope it was sent in.
+        self.scopes: list[tuple[str, frozenset[str]]] = []
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if sql.startswith("DELETE FROM"):
+            self.scopes.append((sql.split()[2], governance_journal.scope_tables()))
+        await super().execute(sql, params, **kw)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        side_table = next((t for t in document_purge.DOCUMENT_KEYS if f"FROM {t} " in sql), "")
+        if sql.startswith("SELECT DISTINCT org FROM"):  # the tombstone leg's, the drafts'
+            rows: list[dict[str, Any]] = [{"org": ORG}]
+        elif "FROM loom.document_drafts" in sql:  # decided long ago; none stored open
+            rows = [{"draft_id": DRAFT}] if "state != 'open'" in sql else []
+        elif side_table:
+            rows = [_tombstoned(side_table)]
+        else:
+            return await super().query_all(sql, params, **kw)
+        self.calls.append((sql, dict(params or {})))
+        return rows
+
+
+def _legs(monkeypatch: pytest.MonkeyPatch, observed: Callable[[Any], None]) -> _Legs:
+    """A `_Legs` client whose statements the governance guard sees; the legs' cursors are
+    kept in memory."""
+    table = _Legs()
+    observed(table)
+    monkeypatch.setattr(worker, "_DRAFTS_CURSOR", _HeldCursor())
+    monkeypatch.setattr(worker, "_tombstone_cursor", lambda t, org: _HeldCursor())
+    return table
+
+
+async def _legs_outside_a_pass(table: _Legs) -> None:
+    await worker.purge(table, now=NOW, window_s=WINDOW_S)
+    await worker.purge_document_tombstones(table, until=float("inf"))
+    await worker.expire_drafts(table, now=NOW, until=float("inf"))
+
+
+@pytest.mark.parametrize("watched", [None, *_WATCHED_ALONE])
+def test_a_pass_deletes_inside_its_journal_path(
+    watched: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+) -> None:
+    """A pass with work for every leg sends each of its deletes while the guard refuses a
+    delete outside a journal path that holds its table: over the whole census, and over
+    each table of the turn-map, tombstone and draft legs alone, so that a refused delete
+    hides none after it. The tombstone leg's table is a loop variable no static scan
+    follows."""
+    table = _legs(monkeypatch, census_guard)
+    assert set(_CONTENT_DELETES) <= governance_journal.census()
+    if watched:
+        monkeypatch.setattr(governance_journal, "_census", frozenset({watched}))
+    monkeypatch.setattr(settings, SETTING, 3600)
+    pass_context.begin(worker.WORKER)
+    try:
+        outcome = asyncio.run(_supervised(table))
+    finally:
+        pass_context.clear()
+
+    deleted = [sql.split()[2] for sql, _ in table.calls if sql.startswith("DELETE FROM")]
+    turn_maps, chunks, copies, postings, *rest = _CONTENT_DELETES
+    assert deleted == [
+        turn_maps,
+        chunks,
+        copies,
+        postings,
+        postings,
+        "loom.chunk_supersessions",
+        *rest,
+    ]
+    # Each one in the pass's own scope: the static scan maps the turn-map delete and the
+    # postings delete to the paths of their other callers.
+    path = governance_journal.REMOVAL_PATHS["knowledge.retired_purge"]
+    assert table.scopes == [(name, path.tables) for name in deleted]
+    assert outcome == {
+        "read": 1,
+        "purged": 1,
+        "kept": 0,
+        "postings_kept": 0,
+        "deletes": 2,
+        "stopped": "",
+        "swept": True,
+        "tombstones": len(document_purge.DOCUMENT_KEYS),
+        "drafts": 1,
+        "turn_maps_purged": 1,
+    }
+    # Outside the pass the guard refuses the first delete from a watched table.
+    refused = re.escape(f"{watched or turn_maps} written outside its governed path")
+    with pytest.raises(GovernanceBypass, match=refused):
+        asyncio.run(_legs_outside_a_pass(_legs(monkeypatch, census_guard)))

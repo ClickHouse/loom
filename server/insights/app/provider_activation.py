@@ -11,7 +11,11 @@ from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_keys import KEY_NAMES, environment_provider_key
 from server.embedding.embedder import provider_for
 from server.insights.api.models_provider_setup import ProviderSaveResult, ProviderSetupInput
-from server.insights.app.provider_credentials import open_configuration, seal_configuration
+from server.insights.app.provider_credentials import (
+    open_configuration,
+    seal_configuration,
+    unopened_refusal,
+)
 from server.insights.app.provider_runtime import (
     apply_configuration,
     environment_embedding,
@@ -70,9 +74,7 @@ def _open_active(envelope: str) -> ProviderSetupInput:
     try:
         return open_configuration(envelope)
     except ValueError:
-        raise HTTPException(
-            409, "Saved model settings cannot be decrypted; restore the original signing secret"
-        ) from None
+        raise HTTPException(409, unopened_refusal()) from None
 
 
 async def embedding_change_refusal() -> str:
@@ -140,12 +142,7 @@ async def _save_locked(setup: ProviderSetupInput) -> ProviderSaveResult:
             saved.embedding.base_url,
             saved.embedding.send_dimensions,
         )
-    try:
-        envelope = seal_configuration(setup, saved_keys)
-    except ValueError:
-        raise HTTPException(
-            409, "Set a unique LOOM_JWT_SECRET of at least 32 characters before saving keys"
-        ) from None
+    envelope = seal_configuration(setup, saved_keys)
     embedding_changes = (
         setup.embedding.provider,
         setup.embedding.model,

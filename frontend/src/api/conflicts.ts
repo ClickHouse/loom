@@ -21,14 +21,15 @@ export function countReview(
 
 export async function listConflicts(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { limit?: number; before_version?: number } & RequestOpts = {},
-): Promise<{ rows: ConflictRow[]; next_before_version: number | null }> {
+  opts: { limit?: number; before_version?: number | string; fresh?: boolean } & RequestOpts = {},
+): Promise<{ rows: ConflictRow[]; next_before_version: number | null; next_version_cursor?: string | null }> {
   const body: Record<string, unknown> = {
     org: id.org,
     namespace: id.namespace,
     limit: opts.limit || 50,
   };
   if (opts.before_version) body["before_version"] = opts.before_version;
+  if (opts.fresh) body["fresh"] = true;
   return post("/v1/conflicts.list", body, opts.signal);
 }
 

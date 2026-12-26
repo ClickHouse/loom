@@ -11,6 +11,8 @@ from typing import Any
 from server.tracker.domain.catalogue import RISK_SNAPSHOT
 from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_FIXES, REL_REFERENCES
 from server.tracker.domain.current import CurrentRead, rule_needs
+from server.tracker.domain.namespaces import REFS_READ
+from server.tracker.domain.store_loom import EDGE_TYPE, ItemBound, located_sql
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import (
     ISSUE_COLS,
@@ -102,8 +104,32 @@ _BOARD_COUNTS = {
 }
 
 
+# What a linked issue answers with in `duplicates_of`, read by its ref over Loom's store.
+_DUPLICATE_COLS = (
+    "url",
+    "title",
+    "severity_level",
+    "primary_component",
+    "created_at",
+    "closed_at",
+    "state_reason",
+)
+
+
 class ItemReads(SourceBase):
     """Readers of the item tables, the edge graph and the nightly snapshots."""
+
+    async def located(self, addresses: list[str]) -> list[dict[str, Any]]:
+        """Over Loom's store, the live documents at `addresses` in the read namespaces this
+        caller reads, under its label condition (`store_loom.located_sql`): one keyed
+        read."""
+        scope = await self.read_scope()
+        return await self._rows(
+            "located",
+            located_sql(scope),
+            {"lg_located": addresses},
+            cache_key=["located", addresses],
+        )
 
     async def item_counts(self, org: str, ns: str) -> dict[str, Any]:
         """How much the source holds and how fresh it is, under the
@@ -137,12 +163,26 @@ class ItemReads(SourceBase):
     ) -> dict[int, dict[str, Any]]:
         """Issue and PR rows keyed by number (≤ 64), across the namespace's
         repositories. A number is repository-global for one repository; with
-        several repositories the first match wins."""
+        several repositories the first match wins (`items_by_ref` reads each)."""
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:64]
-        repos = self.repos()
-        if not nums or not repos:
+        if not nums or not (repos := await self.repos()):
             return {}
-        refs = [f"{repo}#{n}" for repo in repos for n in nums]
+        out: dict[int, dict[str, Any]] = {}
+        for row in await self._items_at([f"{repo}#{n}" for repo in repos for n in nums]):
+            out.setdefault(row["number"], row)
+        return out
+
+    async def items_by_ref(self, org: str, ns: str, refs: list[str]) -> dict[str, dict[str, Any]]:
+        """Issue and PR rows keyed by their `repo#number` ref (≤ REFS_READ, the lowest
+        kept), in the namespace's repositories: refs of one number in two repositories are
+        two rows."""
+        wanted = sorted({str(r) for r in refs if r})[:REFS_READ]
+        if not wanted:
+            return {}
+        return {f"{row['repo']}#{row['number']}": row for row in await self._items_at(wanted)}
+
+    async def _items_at(self, refs: list[str]) -> list[dict[str, Any]]:
+        """The issue rows, then the PR rows, the namespace reads at `refs`."""
         priv = self._item_scope()
         # two key reads side by side: the issue and PR column lists differ in
         # width, so one UNION ALL is refused (verified live)
@@ -154,6 +194,7 @@ class ItemReads(SourceBase):
                     WHERE {priv}source_id IN {{refs:Array(String)}}""",
                 {"refs": refs},
                 cache_key=refs,
+                bound=ItemBound(refs=tuple(refs)),
             ),
             self._rows(
                 "items_prs",
@@ -162,20 +203,16 @@ class ItemReads(SourceBase):
                     WHERE {priv}source_id IN {{refs:Array(String)}}""",
                 {"refs": refs},
                 cache_key=refs,
+                bound=ItemBound(refs=tuple(refs)),
             ),
         )
-        out: dict[int, dict[str, Any]] = {}
-        for r in [*issues, *prs]:
-            row = issue_row(r) if r.get("kind") == "issue" else pr_row(r)
-            if row["number"] > 0 and row["number"] not in out:
-                out[row["number"]] = row
-        return out
+        rows = [*map(issue_row, issues), *map(pr_row, prs)]
+        return [row for row in rows if row["number"] > 0]
 
     async def issue_text(self, org: str, ns: str, number: int, *, chars: int = 6000) -> str:
         """Title and the head of the body of one issue — the text the bisect
         derives its greppable patterns from. One keyed read."""
-        repos = self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0 or not (repos := await self.repos()):
             return ""
         refs = [f"{repo}#{int(number)}" for repo in repos]
         sql = f"""
@@ -189,6 +226,7 @@ class ItemReads(SourceBase):
             sql,
             {"refs": refs, "chars": max(200, min(int(chars), 20000))},
             cache_key=[refs, chars],
+            bound=ItemBound(refs=tuple(refs)),
         )
         if not rows:
             return ""
@@ -215,6 +253,10 @@ class ItemReads(SourceBase):
         wanted = sorted({str(r) for r in refs if r})[:64]
         if not wanted:
             return []
+        if await self.reads_loom():
+            return await self._loom_edges(
+                wanted, sorted({str(r) for r in rel_types or [] if r}) or None
+            )
         spellings, relations = await self._relation_arrays(*{str(r) for r in rel_types or [] if r})
         if not spellings:
             return []
@@ -301,9 +343,11 @@ class ItemReads(SourceBase):
         referenced by or from the issue or PR `number` (either direction), with
         their state — the "already reported" answer a triager wants first.
         `rel_type` is the relation name (`duplicate_of` or `references`)."""
-        repos = self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0 or not (repos := await self.repos()):
             return []
+        if self.on_loom:
+            refs = [f"{repo}#{int(number)}" for repo in repos]
+            return await self._loom_duplicates(refs, max(1, min(int(limit), 50)))
         spellings, relations = await self._relation_arrays(REL_DUPLICATE_OF, REL_REFERENCES)
         if not spellings:
             return []
@@ -370,6 +414,107 @@ class ItemReads(SourceBase):
             for r in rows
         ]
 
+    async def _loom_duplicates(self, refs: list[str], limit: int) -> list[dict[str, Any]]:
+        """`duplicates_of` over Loom's store: the issues the items `refs` names are linked
+        with by `duplicate_of` or `references`, from their own links (`_loom_edges`),
+        each read by its ref; duplicates first, then newest, one row per (relation,
+        direction, issue)."""
+        edges = [
+            e
+            for e in await self._loom_edges(refs, [REL_DUPLICATE_OF, REL_REFERENCES])
+            if e["dst_kind"] == EDGE_TYPE["issue"]
+        ]
+        far = sorted({e["dst_ref"] for e in edges})
+        if not far:
+            return []
+        rows = await self._item_rows(
+            "duplicates",
+            far,
+            tables=("github_issues",),
+            cols=_DUPLICATE_COLS,
+            budget_ms=self._text_budget(),
+        )
+        by_ref = {str(r["source_id"]): r for r in rows}
+        found: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for e in edges:
+            r = by_ref.get(e["dst_ref"])
+            if r is not None:
+                found.setdefault((e["rel_type"], e["direction"], e["dst_ref"]), {**r, **e})
+        # newest first, then duplicates before references (a stable sort)
+        ordered = sorted(
+            found.values(), key=lambda r: upstream_dt(r.get("created_at")) or _NEVER, reverse=True
+        )
+        ordered.sort(key=lambda r: r["rel_type"] != REL_DUPLICATE_OF)
+        return [
+            {
+                **doc_row(r, "github_issue"),
+                "rel_type": str(r["rel_type"]),
+                "direction": str(r["direction"]),
+                "state_reason": str(r.get("state_reason") or ""),
+            }
+            for r in ordered[:limit]
+        ]
+
+    async def _blocker_fixes(self, ids: list[str]) -> list[dict[str, Any]]:
+        """`release_blockers_with_fixes`' fixing PRs on an external source: the `fixes`
+        edges to the blockers' `ids` joined to the PRs under every form an edge end names
+        each by, whose ids are not in their sort key: a scan of two narrow columns, under
+        the text budget as `fix_prs_of_issues`. [] when the registry spells no `fixes`."""
+        spellings = await self._spellings(REL_FIXES) if ids else []
+        if not spellings:
+            return []
+        fixes = (
+            f"SELECT DISTINCT to_id, from_id FROM {self.db}.edges"
+            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}"
+        )
+        return await self._rows(
+            "blocker_fixes",
+            f"""SELECT e.to_id AS to_id, p.source_id AS source_id,
+                       p.is_merged AS is_merged, p.minor_version AS minor_version
+                FROM ({fixes}) AS e
+                INNER JOIN (
+                    SELECT f AS end_id, source_id, is_merged, minor_version
+                    FROM {self.db}.github_prs FINAL
+                    ARRAY JOIN {self._end_forms("github_prs")} AS f
+                    WHERE {self._item_scope()}f IN (SELECT from_id FROM ({fixes}))
+                ) AS p ON p.end_id = e.from_id
+                LIMIT 1000""",
+            {"fixes": spellings, "ids": ids},
+            cache_key=[ids, spellings],
+            budget_ms=self._text_budget(),
+        )
+
+    async def _loom_blocker_fixes(self, sids: list[str]) -> list[dict[str, Any]]:
+        """`release_blockers_with_fixes`' fixing changes over Loom's store, from the
+        blockers' own `fixes` links (`_loom_edges`), each change read by its ref: rows of
+        the blocker's ref (`to_id`), the change's ref, its merge flag and release."""
+        pairs = [
+            (e["src_ref"], e["dst_ref"])
+            for e in await self._loom_edges(sids, [REL_FIXES])
+            if e["direction"] == "in" and e["dst_kind"] == EDGE_TYPE["change"]
+        ]
+        refs = sorted({pr for _, pr in pairs})
+        if not refs:
+            return []
+        rows = await self._item_rows(
+            "blocker_fixes",
+            refs,
+            tables=("github_prs",),
+            cols=("is_merged", "minor_version"),
+            budget_ms=self._text_budget(),
+        )
+        by_ref = {str(r["source_id"]): r for r in rows}
+        return [
+            {
+                "to_id": sid,
+                "source_id": pr,
+                "is_merged": by_ref[pr].get("is_merged"),
+                "minor_version": by_ref[pr].get("minor_version"),
+            }
+            for sid, pr in dict.fromkeys(pairs)
+            if pr in by_ref
+        ]
+
     async def component_risk_latest(
         self, org: str, ns: str, components: list[str], *, unknown_lacks: bool = False
     ) -> dict[str, dict[str, Any]]:
@@ -428,7 +573,7 @@ class ItemReads(SourceBase):
         """Blocker rows of one release version for the namespace's repositories, plus its
         current health snapshot as an `item_kind = health` row with what the read counted;
         a release without one in the window has a health row of what was counted alone."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         # The health row reads an optional table; a source without it, not
@@ -460,7 +605,13 @@ class ItemReads(SourceBase):
             FROM {self.db}.release_items FINAL
             WHERE release_version = {{v:String}} AND issue_repo IN {{repos:Array(String)}}{health}
         """
-        rows = await self._rows("release", sql, params, cache_key=[version, repos])
+        rows = await self._rows(
+            "release",
+            sql,
+            params,
+            cache_key=[version, repos],
+            bound=ItemBound(facet=("release_version", (version,))),
+        )
         if cur is not None:
             # the health row says what it counted; without a current snapshot, a health
             # row says only that
@@ -479,7 +630,7 @@ class ItemReads(SourceBase):
         the "blocked but already fixed" list, with assignees. The fixes are a
         part: a source whose PRs carry no merge flag gets the blockers alone, as
         `rows` beside `not_provided` naming the flag."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         lim = max(1, min(int(limit), 100))
@@ -492,15 +643,13 @@ class ItemReads(SourceBase):
                 LIMIT {{limit:UInt32}}""",
             {"v": version, "repos": repos, "limit": lim},
             cache_key=[version, repos, lim],
+            bound=ItemBound(facet=("release_version", (version,))),
         )
         sids = sorted({str(b.get("sid") or "") for b in blockers if b.get("sid")})
         if not sids:
             return []
         lacking = await self._parts_lacking("release_blockers")
-        # the blockers' issue rows by key, which give every id an edge may name each by;
-        # then their `fixes` edges joined to the fixing PRs under every form an edge end
-        # names each by, whose ids are not in their sort key: a scan of two narrow columns,
-        # under the text budget as `fix_prs_of_issues`
+        # the blockers' issue rows by key, which give every id an edge may name each by
         issues = await self._item_rows(
             "blocker_issues",
             sids,
@@ -508,33 +657,15 @@ class ItemReads(SourceBase):
             cols=("url", "title", "severity_level", "primary_component", "assignees"),
         )
         ours = self._forms_of(issues)
-        ids = sorted(ours)
         # a lacking `fixes` part reads no edges, nor the registry that spells them
-        fix_spellings = [] if lacking or not ids else await self._spellings(REL_FIXES)
-        fixes = (
-            f"SELECT DISTINCT to_id, from_id FROM {self.db}.edges"
-            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}"
-        )
-        fixed = (
-            await self._rows(
-                "blocker_fixes",
-                f"""SELECT e.to_id AS to_id, p.source_id AS source_id,
-                           p.is_merged AS is_merged, p.minor_version AS minor_version
-                    FROM ({fixes}) AS e
-                    INNER JOIN (
-                        SELECT f AS end_id, source_id, is_merged, minor_version
-                        FROM {self.db}.github_prs FINAL
-                        ARRAY JOIN {self._end_forms("github_prs")} AS f
-                        WHERE {self._item_scope()}f IN (SELECT from_id FROM ({fixes}))
-                    ) AS p ON p.end_id = e.from_id
-                    LIMIT 1000""",
-                {"fixes": fix_spellings, "ids": ids},
-                cache_key=[ids, fix_spellings],
-                budget_ms=self._text_budget(),
-            )
-            if fix_spellings
-            else []
-        )
+        if lacking:
+            fixed: list[dict[str, Any]] = []
+        elif self.on_loom:
+            # the blockers' own `fixes` links, keyed by the ref an edge row answers
+            ours = {sid: sid for sid in sids}
+            fixed = await self._loom_blocker_fixes(sids)
+        else:
+            fixed = await self._blocker_fixes(sorted(ours))
         merged: dict[str, list[str]] = {}
         open_: dict[str, list[str]] = {}
         releases: dict[str, list[str]] = {}
@@ -590,7 +721,7 @@ class ItemReads(SourceBase):
         names are normalised here and the column stays index-served — and
         lifts the ceiling from 50 to `CELL_LIMIT`, so a cell lists every
         issue it counts (the largest live cell is 236)."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         sevs = normalise_severities(severities)
@@ -615,6 +746,7 @@ class ItemReads(SourceBase):
             sql,
             params,
             cache_key=[component, repos, lim, sevs],
+            bound=ItemBound(facet=("primary_component", (component,))),
         )
         return [issue_row(r) for r in rows]
 
@@ -637,7 +769,7 @@ class ItemReads(SourceBase):
         flaky-test issues; `bisected` the ones the triage bot bisected. A count
         whose column the source lacks or defaults is None in every cell, and the
         cells come back as `rows` beside `not_provided` naming it."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         # a count over a default is no count (a default `has_test` is NULL on every
@@ -690,9 +822,8 @@ class ItemReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Flaky-test issues whose title carries every token of `test_name`
         (the upstream title text index), newest first."""
-        repos = self.repos()
         toks = text_tokens(test_name)
-        if not repos or not toks:
+        if not toks or not (repos := await self.repos()):
             return []
         lim = max(1, min(int(limit), 50))
         params: dict[str, Any] = {"limit": lim}
@@ -714,10 +845,10 @@ class ItemReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Open issues whose text carries any of `tokens` (function names the
         upstream body index tokenises), most severe first, then newest — "a
-        bug is already reported in the function you are changing"."""
-        repos = self.repos()
+        bug is already reported in the function you are changing". [] over Loom's
+        store, where it would scan every issue's body."""
         toks = sorted({t for t in tokens if t})
-        if not repos or not toks:
+        if not toks or await self._bound_on_loom() or not (repos := await self.repos()):
             return []
         lim = max(1, min(int(limit), 20))
         params: dict[str, Any] = {"limit": lim}

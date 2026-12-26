@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
@@ -25,6 +26,7 @@ from server.knowledge.app import speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import card_tags
 from server.knowledge.domain.speaker_text import PLACEHOLDER
+from server.knowledge.domain.unfurl import Sections, append
 from server.knowledge.store.pg_documents import HeadMoved
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import BEN, DEMO, NS, ORG, SHIP
@@ -100,6 +102,16 @@ async def test_the_rewrite_is_unguarded_checked_against_the_version_read_and_aud
     assert URI not in str(row)
 
 
+async def test_a_meeting_stored_at_a_card_address_is_rewritten(funnel: Funnel) -> None:
+    """Fails when the rewrite's write refuses an address of the `catalog://` scheme, which
+    a document an earlier release stored may hold: its removed turns would stay."""
+    uri = f"catalog://{NS}/planning"
+    r = await _rewrite(sw.meeting(uri, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    assert (r.written, r.turns_removed) == (True, 1)
+    [(body, _)] = funnel.calls
+    assert body.source_uri == uri and SHIP not in body.content
+
+
 async def test_a_silent_attendee_alone_is_stored_with_the_reduced_map(funnel: Funnel) -> None:
     d = sw.meeting(URI, [("Ben Ode", DEMO)])
     r = await _rewrite(d)
@@ -132,6 +144,48 @@ async def test_a_committed_write_whose_publication_is_pending_is_counted(
     r = await _rewrite(sw.meeting(URI, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], revision=4))
     assert (r.written, r.revision) == (True, 5)
     assert len(funnel.audited) == 1
+
+
+PLAN = "https://plans.example.com/export"
+AGENDA = "https://plans.example.com/demo"
+
+
+async def test_a_page_only_the_erased_turn_linked_is_cut_with_its_url(funnel: Funnel) -> None:
+    """Fails when the rewrite stores a page quoted for a link only the person's turn
+    stated, or that link, in its text or in the sections it hands the write, or loses the
+    page another speaker's turn links."""
+    d = sw.meeting(URI, [("Ana Ruiz", f"{SHIP} {PLAN}"), ("Ben Ode", f"{DEMO} {AGENDA}")])
+    fetched = [(PLAN, sw.WHEN, "The export plan."), (AGENDA, sw.WHEN, "The demo agenda.")]
+    content, sections = append(d.text, fetched, item_sha256="item", skipped={})
+    row = d.row.model_copy(
+        update={"content": content, "unfurl_json": sections.json(row_sha256="row")}
+    )
+    r = await _rewrite(dataclasses.replace(d, row=row, text=content))
+    assert r.written and not r.leaked
+    [(body, kw)] = funnel.calls
+    assert PLAN not in body.content and "The export plan." not in body.content
+    stored = kw["unfurled"]
+    assert isinstance(stored, Sections) and [s.url for s in stored.sections] == [AGENDA]
+    (s,) = stored.sections
+    assert body.content[s.start : s.end] == content[sections.sections[1].start :]
+    assert stored.content_sha256 == sha256_text(body.content)
+
+
+async def test_words_of_a_page_a_kept_turn_links_are_no_leak(funnel: Funnel) -> None:
+    """Fails when the leak check reads the pages the rewrite keeps: a removed turn that
+    quoted a page another speaker's turn still links would refuse the rewrite on every
+    run, though the words left are the page's, not the person's."""
+    page = "The demo agenda covers the export review and the launch checklist in order"
+    d = sw.meeting(URI, [("Ana Ruiz", f"{SHIP}. {page}"), ("Ben Ode", f"{DEMO} {AGENDA}")])
+    content, sections = append(d.text, [(AGENDA, sw.WHEN, page)], item_sha256="i", skipped={})
+    row = d.row.model_copy(
+        update={"content": content, "unfurl_json": sections.json(row_sha256="row")}
+    )
+    r = await _rewrite(dataclasses.replace(d, row=row, text=content))
+    assert r.written and not r.leaked
+    [(body, kw)] = funnel.calls
+    assert SHIP not in body.content and body.content.endswith(f"> {page}")
+    assert [s.url for s in kw["unfurled"].sections] == [AGENDA]
 
 
 async def test_a_title_holding_the_removed_words_is_never_written(funnel: Funnel) -> None:

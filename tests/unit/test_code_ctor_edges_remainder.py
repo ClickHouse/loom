@@ -503,11 +503,11 @@ def _convert(tmp_path: Path) -> dict:
             "_ctor_overloads",
             lambda data, pb, skips: {
                 "DB::Widget": [
-                    "(scip:49f6e7a06ebc5aa8)",
-                    "(scip:d4f767463ce0a6b3)",
-                    "(scip:e8b05e15c683b320)",
+                    ("DB::Widget::Widget", "(scip:49f6e7a06ebc5aa8)"),
+                    ("DB::Widget::Widget", "(scip:d4f767463ce0a6b3)"),
+                    ("DB::Widget::Widget", "(scip:e8b05e15c683b320)"),
                 ],
-                "DB::One": ["(scip:49f6e7a06ebc5aa8)"],
+                "DB::One": [("DB::One::One", "(scip:49f6e7a06ebc5aa8)")],
             },
         ),
     ):

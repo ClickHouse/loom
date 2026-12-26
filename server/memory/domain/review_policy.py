@@ -1,9 +1,9 @@
-"""A namespace's review rule and which writes it covers.
+"""A namespace's review rules and which writes they cover.
 
-With the rule on, new shared content from a writer who is not a person is refused at
-the commit boundary of each storage authority. Nothing here reads a store: the commit
-function reads the rule before its commit section and hands it in
-(`server/memory/store/review_gate.py`)."""
+Each storage authority checks new shared content against the rule for the requesting
+writer. The commit function reads the namespace settings and checks the caller's role
+before its commit section (`server/memory/store/review_gate.py`).
+"""
 
 from __future__ import annotations
 
@@ -11,20 +11,36 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple, TypeGuard
 
 from server.core.errors import AuthInsufficientError, OverloadedError
+from server.core.naming import is_shadow
 from server.memory.domain import trust
 from server.memory.domain.proposal_review import (
+    other_name,
     permitted,
     row_field,
     row_identity,
+    rule_scope,
     served_sha256,
 )
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 OFF = "off"
 INDEPENDENT = "independent"
+WRITER_PROPOSALS = "required"
+MEMBER_REQUIRED = (
+    "Writers submit shared memories for review here. Propose a new fact with "
+    "memory.set or ask an admin to review a correction."
+)
+MEMBER_ADVISORY = (
+    "review_required: Your memory is a proposal. An admin must accept it "
+    "before it appears in team recall."
+)
+MEMBER_OVER_FACT = (
+    "This key already holds a shared fact. Submit a correction with "
+    "knowledge.corrections.open for an admin to review."
+)
 # The migration that adds `loom.namespaces.review_policy`: the rule is turned on only
 # once every live replica runs it, since an older build stores what the rule refuses.
 REVIEW_POLICY_MIGRATION = 188
@@ -32,7 +48,19 @@ REVIEW_POLICY_MIGRATION = 188
 # (org, namespace) -> the stored rule of the namespace, '' for a namespace with no row.
 Rules = Mapping[tuple[str, str], str]
 
-RULE_UNREAD = "the namespace's review rule could not be read; nothing was written"
+
+class NamespaceRules(NamedTuple):
+    """The stored rules of a namespace, each empty for a namespace with no row."""
+
+    review: str = ""
+    protection: str = ""
+    writer_proposals: str = ""
+
+
+# (org, namespace) -> what one read of the namespace's row answers for all three rules.
+ReadRules = Mapping[tuple[str, str], NamespaceRules]
+
+RULE_UNREAD = "the namespace's rules could not be read; nothing was written"
 # The reason of a `conflicts.bulk_accept` item whose rule could not be read. The call
 # answers its other items, so the item carries the 503's text and what to do about it.
 ITEM_RULE_UNREAD = f"{RULE_UNREAD}. Send the item again."
@@ -41,7 +69,15 @@ REVIEW_REQUIRED = (
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
     "person make the change."
 )
+# The refusal of a write derived from other namespaces that would be held for review: it
+# is stored apart from the namespace, where none of its reviewers may read it.
+HELD_APART = (
+    "This write is derived from namespaces the reviewers of this namespace may not read, so "
+    "it cannot be held as a proposal for them: send it without proposed, into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
+GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
 
 # What `memory.set` answers a covered write it stores as a proposal: a line of
@@ -56,10 +92,12 @@ SET_OVER_FACT = (
     "Prepare a correction (`knowledge.corrections.open`) for an admin to accept."
 )
 
-_known: ContextVar[Rules | None] = ContextVar("review_policy_known", default=None)
+_known: ContextVar[dict[tuple[str, str], NamespaceRules] | None] = ContextVar(
+    "review_policy_known", default=None
+)
 _restoring: ContextVar[bool] = ContextVar("review_policy_restoring", default=False)
 _judging: ContextVar[bool] = ContextVar("review_policy_judging", default=False)
-_replacing: ContextVar[bool] = ContextVar("review_policy_replacing", default=False)
+_must_publish: ContextVar[bool] = ContextVar("review_policy_must_publish", default=False)
 
 
 def stored(word: str) -> str:
@@ -83,7 +121,8 @@ def is_person(actor: str) -> bool:
     return actor.startswith(trust.HUMAN_PREFIX)
 
 
-def _served(row: Any) -> bool:
+def is_served(row: Any) -> bool:
+    """Whether keyed reads serve the row: undeleted, `active` or `conflicted`."""
     return (
         row is not None
         and row_field(row, "status") in SERVED_STATUSES
@@ -101,25 +140,34 @@ def shared_scope(row: Any) -> bool:
 
 def candidate(row: Any) -> bool:
     """Whether the rule judges the row: one the whole namespace is served."""
-    return shared_scope(row) and _served(row)
+    return shared_scope(row) and is_served(row)
 
 
-def applies(writer: str, user_id: str, session_id: str) -> bool:
-    """Whether a write by `writer` into the scope is one the rule covers."""
-    return not is_person(writer) and user_id == "-" and session_id == "-" and not restoring_now()
+def applies(user_id: str, session_id: str) -> bool:
+    """Whether this write needs the namespace's review rules."""
+    return user_id == "-" and session_id == "-" and not restoring_now()
 
 
 @contextmanager
-def known(rules: Rules) -> Iterator[None]:
-    """Hand the rules an operation already read to the commit check of its writes."""
-    token = _known.set({**known_rules(), **rules})
+def known(rules: ReadRules | None = None) -> Iterator[None]:
+    """One pass of an operation, which reads a namespace's rules once: the ones it already
+    read (`rules`) and the ones a step of it reads (`keep`) are handed to the commit check of
+    its writes."""
+    token = _known.set({**known_rules(), **(rules or {})})
     try:
         yield
     finally:
         _known.reset(token)
 
 
-def known_rules() -> Rules:
+def keep(rules: ReadRules) -> None:
+    """Hold rules just read until the pass ends (`known`); outside one, nothing holds them."""
+    held = _known.get()
+    if held is not None:
+        held.update(rules)
+
+
+def known_rules() -> ReadRules:
     return _known.get() or {}
 
 
@@ -154,38 +202,42 @@ def judging_now() -> bool:
 
 
 @contextmanager
-def replacing() -> Iterator[None]:
-    """A write inside takes the place of a served row its caller retires next
-    (`memory.move`). It is served or refused, never stored as a proposal, which would
-    serve nothing in the retired row's place: the commit check judges it."""
-    token = _replacing.set(True)
+def require_publication() -> Iterator[None]:
+    """Leave publication to the commit check. A move retires its source and a
+    correction records its item as applied. Neither may do that for a proposal
+    still waiting for review."""
+    token = _must_publish.set(True)
     try:
         yield
     finally:
-        _replacing.reset(token)
+        _must_publish.reset(token)
 
 
-def replacing_now() -> bool:
-    return _replacing.get()
-
-
-def decides(writer: str, user_id: str, session_id: str, *, dry_run: bool) -> bool:
+def decides(user_id: str, session_id: str, *, dry_run: bool) -> bool:
     """Whether the rule decides what a `memory.set` stores: a covered write
-    (`applies`), but for a dry run inside the judging permit and a write that
-    replaces a row (`replacing`)."""
-    if replacing_now() or (dry_run and judging_now()):
+    (`applies`) except a dry run of a correction plan and a write whose caller
+    requires publication."""
+    if _must_publish.get() or (dry_run and judging_now()):
         return False
-    return applies(writer, user_id, session_id)
+    return applies(user_id, session_id)
 
 
-def _held(row: Any) -> bool:
+def holds_fact(row: Any) -> bool:
     """A live row its key holds as an accepted fact (`reads.keys_holding_facts`): one it
     serves, or one marked a duplicate of another row, which serves nothing."""
-    return _served(row) or (
+    return is_served(row) or (
         row is not None
         and row_field(row, "status") == "duplicate"
         and row_field(row, "tombstoned_at") is None
     )
+
+
+def set_advisory(rule: str) -> str:
+    return MEMBER_ADVISORY if rule == WRITER_PROPOSALS else SET_ADVISORY
+
+
+def over_fact(rule: str) -> str:
+    return MEMBER_OVER_FACT if rule == WRITER_PROPOSALS else SET_OVER_FACT
 
 
 def proposes(rule: Any, existing: Any, restated: bool) -> bool:
@@ -193,39 +245,54 @@ def proposes(rule: Any, existing: Any, restated: bool) -> bool:
     every write but a restatement of the fact its key holds under this identity, which
     adds no content and which a proposal could not land on. A restatement of a pending
     proposal stays a proposal."""
-    return rule_on(rule) and not (restated and _held(existing))
+    return rule_on(rule) and not (restated and holds_fact(existing))
+
+
+def compared(row: Any, rules: Rules) -> bool:
+    """Whether `enforce_policy` compares `row` with its target's head too: a covered row
+    stored in a derived shadow, whose text the target may serve already."""
+    return (
+        is_shadow(str(row_field(row, "namespace")))
+        and candidate(row)
+        and rule_on(rules.get(rule_scope(row)))
+    )
 
 
 def enforce_policy(
     rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any], *, writer: str, rules: Rules
 ) -> None:
-    """Refuse the batch when a writer who is not a person brings new served content into
-    the shared scope of a namespace whose rule is on. `current` holds the heads read for
-    the rows' identity keys. A rewrite that keeps what its key serves passes (a pin, a
-    usage counter, an expiry, a lock, a `conflicted` mark), as does a row that serves
+    """Refuse new served content from a writer subject to either review rule. `current`
+    holds the heads read for the rows' identity keys and for the target's keys of
+    `compared` ones. A rewrite that keeps what its key serves passes (a pin, a
+    usage counter, an expiry, a lock, a `conflicted` mark), and so does a row of a derived
+    shadow that says what the target serves, as does a row that serves
     nothing (a supersession, a deletion, a proposal) and a write the review handler
     granted its exact permit. A candidate whose namespace `rules` does not name
     refuses with 503: an unread rule stores nothing."""
-    if is_person(writer) or restoring_now():
+    if restoring_now():
         return
     heads = {row_identity(head): head for head in current.values() if head is not None}
     for row in rows:
         if not candidate(row):
             continue
-        scope = (str(row_field(row, "org")), str(row_field(row, "namespace")))
+        scope = rule_scope(row)
         if scope not in rules:
             raise OverloadedError(RULE_UNREAD, retry_after_s=1)
+        if is_person(writer) and rules[scope] != WRITER_PROPOSALS:
+            continue
         if not rule_on(rules[scope]):
             continue
         head = heads.get(row_identity(row))
-        if _served(head) and served_sha256(head) == served_sha256(row):
+        target = heads.get(other_name(row_identity(row))) if compared(row, rules) else None
+        if any(is_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
             continue
         if permitted(head, row):
             continue
-        raise AuthInsufficientError(REVIEW_REQUIRED, reason="review_required")
+        message = MEMBER_REQUIRED if rules[scope] == WRITER_PROPOSALS else REVIEW_REQUIRED
+        raise AuthInsufficientError(message, reason="review_required")
 
 
-def refused(e: BaseException) -> bool:
+def refused(e: BaseException) -> TypeGuard[AuthInsufficientError]:
     """Whether `e` is the rule's refusal, and no other 403."""
     return isinstance(e, AuthInsufficientError) and e.extra.get("reason") == "review_required"
 
@@ -317,6 +384,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.cross_promote",
             "memory.dedup_resolve",
             "memory.move",
+            "memory.move_to_team",
             "memory.resolve_orphan_duplicates",
             "memory.restore",
             "memory.update",
@@ -405,6 +473,12 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         PERSON_ONLY,
+        ("memory.change_request_decide",),
+        "accepts an agent's text for a pinned or protected memory: taken only on a person's "
+        "own call, whose revision it is, and judged again at its commit",
+    ),
+    Route(
+        PERSON_ONLY,
         ("knowledge.corrections.apply", "memory.proposal_decide"),
         "accepts a proposal or a correction plan: taken only from a signed-in person, but for "
         "a session memory its writer keeps where the namespace is its own, which the rule "
@@ -413,8 +487,8 @@ ROUTES: tuple[Route, ...] = (
 )
 
 OTHER_RECORD = (
-    "writes a record this rule does not cover: a document, a run, a report, a correction, "
-    "a task, code, identity or configuration"
+    "writes a record this rule does not cover, such as a document, a link or a link audit's "
+    "samples and labels, a run, a report, a correction, a task, code, identity or configuration"
 )
 OWN_REVIEW = "a record with its own review path"
 NOT_SERVED = "stores a candidate or a draft that no recall serves"
@@ -438,10 +512,17 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         READS,
         (
             "admin.users",
+            "assistant.feedback.list",
+            "compliance.export",
+            "credentials.list",
             "curator.status",
+            "delegation.admin_consent.list",
+            "deployment.status",
+            "entity.suggestions",
             "erasure.speaker_preview",
             "erasure.suppressions_list",
             "grants.list_invites",
+            "grants.resolve",
             "inbox.principals",
             "instance.transfer.get",
             "instance.transfer.list",
@@ -453,6 +534,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.legal_hold.get",
             "knowledge.legal_hold.list",
             "knowledge.query_history.list",
+            "knowledge.source.list_org",
+            "knowledge.source.locate",
             "knowledge.source.push_status",
             "knowledge.source.worker_assign_preview",
             "knowledge.source.worker_preview",
@@ -470,6 +553,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.domain.add",
             "org.domain.list",
             "org.get",
+            "org.identity_source",
             "org.issuers.get",
             "org.list",
             "org.model_calls",
@@ -483,13 +567,20 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
     (
         OWN_REVIEW,
         (
+            # A person's own decision, confirmed by the hash of its dry run: it keeps each
+            # row's text, pin and attestation and narrows its label.
+            "governance.declassify",
             "memory_schema.approve",
             "memory_schema.propose",
             "memory_schema.register",
+            "knowledge.composite.approve",
+            "knowledge.composite.remove",
+            "knowledge.composite.set",
             "knowledge.draft_decide",
             "skill.decide",
             "skill.delete",
             "skill.fork",
+            "skill.review",
             "skill.save",
         ),
     ),
@@ -501,18 +592,21 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
             "memory.copy_rule.run",
+            "memory.suggest_change",
         ),
     ),
     (
         OTHER_RECORD,
         (
             "assistant.ask",
+            "assistant.feedback.submit",
             "blacklist.remove",
             "code.calibrate",
             "code.coverage.unwatch",
             "code.coverage.watch",
             "code.hook_events",
             "code.outcome",
+            "code.paths_ingest",
             "code.refresh",
             "code.reindex",
             "code.repo.add",
@@ -547,6 +641,11 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "conversation.update",
             "cost.record_turns",
             "curator.opinions_request",
+            "delegation.admin_consent.revoke",
+            "delegation.admin_consent.set",
+            "delegation.consent_link",
+            "delegation.grant",
+            "delegation.revoke",
             "entity.decide",
             "erasure.export",
             "erasure.request",
@@ -563,6 +662,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "grants.unshare_agent",
             "inbox.policy_set",
             "inbox.register",
+            "instance.absorb",
             "instance.bundle.get_part",
             "instance.bundle.put_part",
             "instance.export",
@@ -580,9 +680,12 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.delete",
             "knowledge.ingest",
             "knowledge.ingest_cancel",
+            "knowledge.ingest_retry",
             "knowledge.legal_hold.place",
             "knowledge.legal_hold.release",
             "knowledge.legal_hold.update",
+            "knowledge.links.audit",
+            "knowledge.links.confirm",
             "knowledge.move",
             "knowledge.query_history.add",
             "knowledge.query_history.remove",
@@ -609,6 +712,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
+            "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
             "knowledge.source.worker_approve",
@@ -618,12 +723,14 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.worker_link",
             "knowledge.source.worker_register",
             "knowledge.source.worker_unlink",
+            "knowledge.suites.decision_sample",
             "knowledge.suites.publish",
             "knowledge.suites.submit_results",
             "knowledge.synthesize",
             "knowledge.update_metadata",
             "knowledge.upsert",
             "knowledge.vector_search_set",
+            "live.catalogue.confirm",
             "live.source.add",
             "live.source.approve",
             "live.source.check",
@@ -639,6 +746,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory.user_corrections.dismiss",
             "memory.user_corrections.undecline",
             "namespace.cancel_request",
+            "namespace.confirm_ontology",
             "namespace.delete",
             "namespace.join",
             "namespace.leave",
@@ -646,6 +754,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "namespace.register",
             "namespace.register_category",
             "namespace.register_ontology",
+            "namespace.remove_category",
+            "namespace.set_inherited_ontology",
             "namespace.snapshot",
             "ops.projection_failures.resolve",
             "ops.projection_failures.retry",
@@ -659,6 +769,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.issuers.set",
             "org.scim.issue",
             "org.scim.revoke",
+            "org.set_identity_source",
             "org.set_model_calls",
             "org.set_retention",
             "org.sso.delete",

@@ -22,7 +22,9 @@ from server.code.api.models_grep import (
     RelatedGrepEvidence,
 )
 from server.code.app.common import (
+    AsOfAcross,
     answer_args,
+    as_of_watch,
     index_as_of,
     new_trace_run_id,
     require_code_intel,
@@ -36,11 +38,13 @@ from server.code.app.grep_source import (
     CompleteContexts,
     ContextSource,
     collect_contexts,
+    marked_fragment,
     match_revisions,
     match_window_source,
     page_contexts,
     recover_page_context,
     recover_source_chunks,
+    recover_split_lines,
     verify_complete_contexts,
 )
 from server.code.app.search.shared import (
@@ -58,12 +62,13 @@ from server.code.app.spans import (
 )
 from server.code.domain import deadline as code_deadline
 from server.code.domain.extract.chunker import continuation_prefixes
-from server.code.domain.index.grep_plan import ascii_lower
-from server.code.domain.search_scope import SearchScope
+from server.code.domain.focus import PathFocus
+from server.code.domain.search_scope import SearchScope, check_regex
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import estimate_json_tokens
 from server.code.store.index import CodeRepo
 from server.core import request_work
+from server.core.ascii_case import ascii_lower
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import caller_shaped, class_timeout_s
 from server.core.errors import ValidationError
@@ -142,13 +147,7 @@ async def _code_grep(
         )
         return not_covered
     repo = CodeRepo()
-
-    # RE2, as ClickHouse's match() reads it, and case-folded the way the SQL step's `(?i)` is
-    line_re = (
-        compile_caller_regex(pattern, case_sensitive=input.case_sensitive)
-        if input.regex and isinstance(pattern, str)
-        else None
-    )
+    line_re = _line_matcher(input)
 
     # rg -g / -t style file filters; unset = no SQL added
     scope = _scope_of(input)
@@ -195,6 +194,21 @@ async def _code_grep(
         offset=offset,
         page_limit=page_limit,
     )
+
+
+def _line_matcher(input: CodeGrepInput) -> Any:
+    """The compiled regex each line of mode matches is searched with; None for a literal.
+    Files, message and a continuation search no line with it, so they take the kept verdict
+    (`check_regex`), which a presence call asks once for each namespace. A continuation
+    whose pool row is gone runs the grep again without its cursor, and compiles there."""
+    pattern = input.pattern
+    if not (input.regex and isinstance(pattern, str)):
+        return None
+    if input.mode != "matches" or input.cursor:
+        check_regex(pattern, input.case_sensitive)
+        return None
+    # RE2, as ClickHouse's match() reads it, and case-folded the way the SQL step's `(?i)` is
+    return compile_caller_regex(pattern, case_sensitive=input.case_sensitive)
 
 
 async def _fetch_grep_chunks(
@@ -280,13 +294,6 @@ async def _bounded_scan(
     if code_deadline.broke(time.monotonic() - t0, limit_s):
         budget.drop("scan stopped at the deadline; hits are those read so far")
     return out
-
-
-def _as_of_early(repo: CodeRepo, org: str, ns: str) -> asyncio.Future[dict[str, Any]]:
-    """The freshness block starts with the grep, not after it — it depends on neither the
-    chunks nor the spans. `index_as_of` is cached 30 s per namespace and fail-open (never
-    raises), so a request that errors before awaiting it leaves no failed task behind."""
-    return asyncio.ensure_future(index_as_of(repo, org, ns))
 
 
 @dataclass
@@ -553,7 +560,7 @@ async def _grep_lines(
     """mode=matches: matching lines with the enclosing unit's span."""
     limit = input.effective_limit
     served_limit = page_limit or limit
-    as_of = _as_of_early(repo, org, ns)  # Beside the reads
+    as_of = await as_of_watch(repo, org, ns, beside=True)  # across the reads
     # The scan's notes are the pool's, which later pages name again; this page's own
     # reads (context, definitions, neighbours) note only on this page.
     with degradations.unit():
@@ -608,11 +615,8 @@ async def _grep_lines(
         )
         coverage.update(extra_coverage)
         if extra_related is not None:
-            route += (
-                "+related_batch_argument"
-                if isinstance(input.pattern, list)
-                else "+related_call_prefix"
-            )
+            batch = isinstance(input.pattern, list)
+            route += "+related_batch_argument" if batch else "+related_call_prefix"
     related, note = _label_related(
         related_pattern, matches, bodies, context, scan, extra_related, note
     )
@@ -652,10 +656,12 @@ async def _grep_lines(
             match_commits=scan.match_commits,
             scope=scope,
             degraded=scan_noted,
+            shipment=as_of.applied,
         )
-    lead = await _grep_lead(org, ns, input, bodies, started, page_budget, offset, related_pattern)
-    # one entry per matched FILE (ids and paths alike — grep has no unit ids,
-    # so the outcome fold skips this op; the paths still feed opened_file)
+    lead = await _grep_lead(
+        org, ns, input, bodies, started, page_budget, offset, related_pattern, as_of
+    )
+    # one entry per matched FILE: grep has no unit ids, and the paths feed opened_file
     returned = matches + (extra_related.matches if extra_related is not None else [])
     dependencies = related.dependencies if related else []
     files = list(dict.fromkeys([*(m["path"] for m in returned), *(d.path for d in dependencies)]))
@@ -724,7 +730,7 @@ async def _grep_lines(
         has_more=bool(next_cursor),
         chunks_matched=0 if related_pattern else scan.chunks_matched,
         truncated=scan.truncated and not related_pattern,
-        as_of=await as_of,
+        as_of=await as_of.after(),
         note=note,
         trace_run_id=trace_run_id,
         neighbours=neighbours,
@@ -747,6 +753,7 @@ async def _grep_lead(
     budget: code_deadline.Budget | None,
     offset: int,
     related_pattern: str,
+    across: AsOfAcross | None = None,
 ) -> list[dict[str, Any]]:
     """The `lead` block (`server.code.app.lead`) of a first page's enclosing definitions,
     read once the page's other reads are done, within what the op's `lead` budget and the
@@ -756,7 +763,8 @@ async def _grep_lead(
     related answer (`related_pattern`), a page without bodies, `lead: false`, when no leg
     started, or when the wall leaves no time to place `at_commit` (noted as
     `lead_at_commit_deadline`); an `at_commit` that does not resolve raises. The call is
-    priced by the `lead` shape only when a leg ran (`Block.ran`)."""
+    priced by the `lead` shape only when a leg ran (`Block.ran`). `across`: the page's
+    block, which confirms `at_commit` after the legs."""
     definitions = bodies.get("definitions") or []
     if not (input.lead and definitions) or offset or related_pattern:
         return []
@@ -792,6 +800,7 @@ async def _grep_lead(
             cap_s=left() / 1000.0 - reserve,
             reserve=reserve,
             pin=pin,
+            across=across,
         )
     if block.ran:
         note_budget_shape(code_lead.LEAD_SHAPE)
@@ -1001,7 +1010,11 @@ async def _read_line_matches(
     chunks = await recover_source_chunks(
         repo, org, ns, chunks, max_chars=_LINE_SCAN_MAX_CHARS, budget=budget
     )
-    spans = await _unit_spans(repo, org, ns, chunks)
+    # Combining fragments drops the headers and repeated rows that identify a split unit.
+    spans = await _unit_spans(repo, org, ns, chunks, budget=budget)
+    chunks = await recover_split_lines(
+        repo, org, ns, chunks, max_chars=_LINE_SCAN_MAX_CHARS, budget=budget
+    )
     # Scanning the chunk pool must not stall other requests on this worker.
     commits: dict[tuple[str, int], str] = {}
     priority_until = budget.until if priority_limit and budget is not None else None
@@ -1241,7 +1254,7 @@ async def _grep_neighbours(
 # LOOM_CODE_CHUNK_MAX_CHARS (6000) is 1.2 MB, so 2 MB leaves room for older, larger
 # chunks and still bounds the work one request can ask of a worker.
 _LINE_SCAN_MAX_CHARS = 2_000_000
-_GREP_LINE_MAPPING_VERSION = 2
+_GREP_LINE_MAPPING_VERSION = 3
 
 
 def _promote_pattern_hits(
@@ -1287,6 +1300,14 @@ def _matching_source_lines(
             yield offset, line, hay, with_ending
 
 
+def _focused_chunks(chunks: list[dict[str, Any]], input: CodeGrepInput) -> list[dict[str, Any]]:
+    # Stable within each class. Batch coverage keeps its own first-page order.
+    if input.focus_paths and input.mode == "matches" and isinstance(input.pattern, str):
+        focus = PathFocus(input.focus_paths)
+        return sorted(chunks, key=lambda row: focus.priority(str(row["path"])))
+    return chunks
+
+
 def _matching_lines(
     chunks: list[dict[str, Any]],
     spans: dict[tuple[str, str], tuple[int, int]],
@@ -1321,7 +1342,7 @@ def _matching_lines(
     matches: list[dict[str, Any]] = []
     seen: dict[tuple[str, int], str] = {}
     scanned = 0
-    for c in chunks:
+    for c in _focused_chunks(chunks, input):
         if pending and priority_until is not None and time.monotonic() >= priority_until:
             pending.clear()
         if len(matches) > keep and not pending:
@@ -1441,6 +1462,8 @@ def _grep_params_hash(input: CodeGrepInput) -> str:
         "path_prefix": input.path_prefix,
         "mode": input.mode,
     }
+    if input.focus_paths:
+        parts["focus_paths"] = sorted(set(input.focus_paths))
     if input.context_lines:
         parts["context_lines"] = input.context_lines
     # Ordering is stored in the pool so either server version can read a live page.
@@ -1475,11 +1498,15 @@ def _issue_grep_cursor(
     match_commits: dict[tuple[str, int], str],
     scope: SearchScope,
     degraded: Sequence[str] = (),
+    shipment: str | None = None,
 ) -> str:
     """Store every extracted line (served ones included, so offsets are
     pool positions) and return the cursor for the page after `served`;
     "" when nothing was extracted past it or the tier is off. `degraded`: the
-    scan's notes, which each later page names again."""
+    scan's notes, which each later page names again. `shipment`: the shipment an entry
+    another Loom instance indexes had applied last before the scan, which a later page
+    compares with the one applied by then (`AsOfAcross.applied`); None for any other
+    entry, whose pool carries none."""
     from server.code.app import search_cursor as paging
 
     if not paging.enabled() or len(matches) <= served:
@@ -1503,6 +1530,7 @@ def _issue_grep_cursor(
             "partial": partial,
             "partial_reason": partial_reason,
             "degraded": list(degraded),
+            **({"shipment": shipment} if shipment is not None else {}),
             **({"context_source": context_source} if context_source else {}),
             **({"complete_contexts": sorted(complete_contexts)} if complete_contexts else {}),
         },
@@ -1587,6 +1615,7 @@ async def _serve_grep_page(
     files = list(dict.fromkeys(m["path"] for m in page))
     context: dict[str, Any] = {}
     budget = code_deadline.start(input.deadline_ms, started=started)
+    across = await as_of_watch(repo, org, ns)  # before the page's own reads
     if input.context_lines:
         complete_contexts = (
             frozenset(
@@ -1671,7 +1700,13 @@ async def _serve_grep_page(
             chunks_matched=int(payload.get("chunks_matched") or 0),
             truncated=bool(payload.get("truncated")) or has_more,
             as_of=paging.disclose(
-                await index_as_of(repo, org, ns), page_commit="", offset=offset, fallback=""
+                await across.after(),
+                page_commit="",
+                offset=offset,
+                fallback="",
+                # by the state the block was made from, after the page's own reads; a pool
+                # an earlier build stored carries no shipment and is not judged by it
+                applied_since=payload.get("shipment", across.applied_after) != across.applied_after,
             ),
             trace_run_id=trace_run_id,
             partial=bool(payload.get("partial") or context_budget.get("partial")),
@@ -1718,7 +1753,12 @@ async def _grep_page_by_rerun(
 
 
 async def _unit_spans(
-    repo: CodeRepo, org: str, ns: str, chunks: list[dict[str, Any]]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    chunks: list[dict[str, Any]],
+    *,
+    budget: code_deadline.Budget | None = None,
 ) -> dict[tuple[str, str], tuple[int, int]]:
     """(path, scope) -> (start_line, end_line) of the enclosing unit for the
     matched chunks, so a grep hit can say how big the function around it is
@@ -1726,7 +1766,7 @@ async def _unit_spans(
 
     A chunk normally IS the unit, so its own span answers. Oversized units
     are indexed as several windows, each carrying only its own span: those
-    are detected (continuation prefix, or two windows of one scope in the
+    are detected (a continuation marker or two windows of one scope in the
     result) and resolved to the symbol row's full span in one batched
     lookup — only then, so the common grep pays no extra query. Should the
     symbol lookup miss, the union of the fetched windows stands in."""
@@ -1745,14 +1785,30 @@ async def _unit_spans(
         else:
             spans[key] = (min(prev[0], start) if start else prev[0], max(prev[1], end))
             windowed.add(key)
-        if str(c.get("content") or "").startswith(continuation_prefixes()):
+        if marked_fragment(c) or str(c.get("content") or "").startswith(continuation_prefixes()):
             windowed.add(key)
         sym_ids.setdefault(key, []).extend(str(s) for s in (c.get("symbol_ids") or []) if s)
     ids = list(dict.fromkeys(s for key in windowed for s in sym_ids.get(key, [])))
     if not ids:
         return spans
-    # The span columns in one round trip
-    by_id = {str(r.get("symbol_id")): r for r in await repo.symbol_spans_by_ids(org, ns, ids)}
+    # Missing extent information must not cost the hits already fetched.
+    remaining = budget.left_ms() if budget is not None else None
+    if budget is not None and not remaining:
+        budget.drop("symbol spans skipped")
+        return spans
+    try:
+        async with asyncio.timeout(None if remaining is None else remaining / 1000):
+            rows = await repo.symbol_spans_by_ids(org, ns, ids)
+    except TimeoutError as exc:
+        if budget is None:
+            degradations.partial("code_index", "symbol_spans_timed_out", exc)
+        else:
+            budget.drop("symbol spans timed out")
+        return spans
+    except Exception as exc:  # noqa: BLE001 — a failed optional read must preserve exact hits
+        degradations.partial("code_index", "declaration_extents_unread", exc)
+        return spans
+    by_id = {str(r.get("symbol_id")): r for r in rows}
     for key in windowed:
         for sid in dict.fromkeys(sym_ids.get(key, [])):
             row = by_id.get(sid)
@@ -1762,7 +1818,9 @@ async def _unit_spans(
             # a single-line symbol row (compiler saw a declaration) is no
             # extent: the union of the fetched windows is the better answer
             if start and end > start and str(row.get("path") or key[0]) == key[0]:
-                spans[key] = (start, end)
+                # Python owns decorators above the parser's definition span.
+                first, last = spans[key]
+                spans[key] = (min(first, start) if first else start, max(last, end))
                 break
     return spans
 
@@ -1784,7 +1842,7 @@ async def _grep_files(
     from server.code.app import message_grep as mg
 
     limit = input.effective_limit
-    as_of = _as_of_early(repo, org, ns)  # Beside the reads
+    as_of = await as_of_watch(repo, org, ns, beside=True)  # across the reads
     note = ""
     kw: dict[str, Any] = {"scope": scope} if scope is not None and scope.has_path_filters else {}
     kw.update(case_sensitive=input.case_sensitive, path_prefix=input.path_prefix, limit=limit)
@@ -1796,7 +1854,7 @@ async def _grep_files(
         # a regex-shaped literal that names no file: once more as a regex; a non-empty literal
         # answer is untouched
         if not files and not input.regex and isinstance(pattern, str) and mg.regex_shaped(pattern):
-            if mg.compile_fallback(pattern, case_sensitive=input.case_sensitive) is None:
+            if not mg.reads_as_regex(pattern, case_sensitive=input.case_sensitive):
                 note = mg.REGEX_INVALID_NOTE
             elif _second_scan_allowed(budget, "regex retry"):
                 files, total = await _bounded_scan(
@@ -1846,7 +1904,7 @@ async def _grep_files(
         files_total=total,
         chunks_matched=sum(int(f.get("chunks") or 0) for f in files),
         truncated=total > len(files),
-        as_of=await as_of,
+        as_of=await as_of.after(),
         note=note,
         trace_run_id=trace_run_id,
         **_partial_fields(budget),
@@ -1876,7 +1934,7 @@ async def _grep_message(
     from server.code.app import message_grep as mg
 
     limit = input.effective_limit
-    as_of = _as_of_early(repo, org, ns)  # Beside the reads
+    as_of = await as_of_watch(repo, org, ns, beside=True)  # across the reads
     pattern = input.pattern
     assert isinstance(pattern, str)  # Validated in _code_grep.
     parsed = mg.split_message(pattern)
@@ -1908,8 +1966,14 @@ async def _grep_message(
         literal = await _message_literal_fallback(
             repo, org, ns, input, route=route, started=started, scope=scope, budget=budget
         )
+    unit_spans = (
+        await _unit_spans(repo, org, ns, chunks, budget=budget)
+        if ranked and not (literal is not None and literal.matches)
+        else {}
+    )
     coverage = await asyncio.to_thread(_line_coverage_fields, chunks, budget, previous=literal)
     if literal is not None and literal.matches:
+        as_of.end_window()  # the literal answer made its own block
         return literal.model_copy(
             update={
                 **verdict_fields,
@@ -1917,7 +1981,6 @@ async def _grep_message(
                 **coverage,
             }
         )
-    unit_spans = await _unit_spans(repo, org, ns, chunks) if ranked else {}
     matches = _statement_matches(ranked[:limit], unit_spans)
     if literal is not None:
         # the literal read traced this call and found no line either
@@ -1925,7 +1988,7 @@ async def _grep_message(
             matches=matches,
             chunks_matched=len(chunks),
             truncated=len(ranked) > limit,
-            as_of=await as_of,
+            as_of=await as_of.after(),
             note=_notes(note, "the text as a literal matched no line either"),
             trace_run_id=literal.trace_run_id,
             fallback="literal",
@@ -1973,7 +2036,7 @@ async def _grep_message(
         matches=matches,
         chunks_matched=len(chunks),
         truncated=len(ranked) > limit,
-        as_of=await as_of,
+        as_of=await as_of.after(),
         note=note.strip().rstrip(";"),
         trace_run_id=trace_run_id,
         **verdict_fields,

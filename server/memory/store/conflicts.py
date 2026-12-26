@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, pg, pg_registry
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
@@ -80,7 +81,7 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, conflict_with, sensitivity,
+               pinned, created_at, valid_at, conflict_with, sensitivity,
                {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
@@ -91,20 +92,20 @@ async def list_conflicted(
     )
     if not located:
         return []
-    if scope.narrowed:
-        # A peer outside the scope is not named, not even by its id; that one was left out
-        # is said, so a reader does not take the list for the row's whole conflict.
-        visible = await ids_in_scope(
-            ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
-        )
-        located = [
-            {
-                **r,
-                "conflict_with": [p for p in r["conflict_with"] if str(p) in visible],
-                "conflict_with_hidden": any(str(p) not in visible for p in r["conflict_with"]),
-            }
-            for r in located
-        ]
+    # A peer outside the read scope or the label scope is not named, not even by its id;
+    # that one was left out is said, so a reader does not take the list for the row's whole
+    # conflict.
+    visible = await ids_in_scope(
+        ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
+    )
+    located = [
+        {
+            **r,
+            "conflict_with": [p for p in r["conflict_with"] if str(p) in visible],
+            "conflict_with_hidden": any(str(p) not in visible for p in r["conflict_with"]),
+        }
+        for r in located
+    ]
     # A high row is listed for review, but its value is read by key only.
     pairs = [
         (str(r["memory_id"]), int(r["version"])) for r in located if r["sensitivity"] != "high"
@@ -137,20 +138,28 @@ async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
-    the namespace's label scope admits. A row's `conflict_with` has no cap, so the ids are
-    bound a slice at a time; no id, no statement."""
-    if not memory_ids:
+    the namespace's label scope admits: every id given, with no statement, while neither
+    scope leaves a row of the namespace out. A row's `conflict_with` has no cap, so the ids
+    are bound a slice at a time; no id, no statement."""
+    ids = set(memory_ids)
+    if not ids:
         return set()
-    params: dict[str, Any] = {"org": org, "ids": sorted(set(memory_ids))}
     label = await label_scope.scope(org, [namespace])
-    sql = f"""
-        SELECT toString(memory_id) AS mid, {label_scope.NEWEST_LABEL}
+    if not (scope.narrowed or label.narrows):
+        return ids
+    params: dict[str, Any] = {"org": org, "ids": sorted(ids)}
+    sql = label_scope.fill(
+        f"""
+        SELECT toString(memory_id) AS mid/*newest_label*/
         FROM loom.memory
-        PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+        PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
         GROUP BY namespace, memory_id
-        HAVING {label_scope.namespaces_sql(label, params)}
-        """
+        HAVING /*label*/
+        """,
+        label,
+        params,
+    )
     return {str(r["mid"]) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
@@ -177,7 +186,7 @@ async def count_review(
     proposals, which have no links, share one group that counts them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     proposed = "status = 'proposed'"
     if visible_to is not None:
         proposed += f" AND {VISIBLE_PROPOSAL_SQL}"
@@ -195,7 +204,7 @@ async def count_review(
                 SELECT memory_id, status = 'conflicted' AS is_conflicted,
                        if(is_conflicted, conflict_with, []) AS links
                 FROM loom.memory FINAL
-                WHERE org = {{org:String}} AND {names}
+                WHERE org = {{org:String}} AND {in_label}
                   AND status IN ('conflicted', 'proposed')
                   AND (status = 'conflicted' OR ({proposed}))
                   AND tombstoned_at IS NULL{scope_and(scope, params)}
@@ -221,6 +230,7 @@ async def count_conflict_backlog(
     namespace: str,
     *,
     scope: ReadFilters,
+    label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, int]]:
     """Count conflicted rows by resolver mark and conservative source evidence.
@@ -233,10 +243,13 @@ async def count_conflict_backlog(
     Without a current embedding mark, an unresolved memory still needs review. Both sides
     read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
     Only the rows the namespace's label scope admits count; a mark joins to such a row.
+    The scope is `label` when given (`mentor.brief`'s, resolved for the reach its caller's
+    profile is counted under), else the request's.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    label = await label_scope.scope(org, [namespace])
+    if label is None:
+        label = await label_scope.scope(org, [namespace])
     scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
     conflicted = f"""
                 FROM loom.memory FINAL
@@ -318,12 +331,12 @@ async def conflicted_keys(
     column too (49.5 MB for 2.3 kB of answer on a namespace of large values)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"""
         SELECT memory_key
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names}
+        WHERE org = {{org:String}} AND {in_label}
           AND status = 'conflicted' AND tombstoned_at IS NULL{scope_and(scope, params)}
         ORDER BY version DESC
         LIMIT {{limit:UInt32}}
@@ -366,12 +379,12 @@ async def lookup_target(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     r = await ch.query_one(
         f"""
         SELECT memory_id, conflict_with, status
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names} AND memory_id = {{mid:UUID}}
+        WHERE org = {{org:String}} AND {in_label} AND memory_id = {{mid:UUID}}
           AND tombstoned_at IS NULL
         LIMIT 1
         """,
@@ -448,7 +461,7 @@ async def settle(
                 # retired.
                 raise ValueError(f"memory {mid} is on neither side of the write")
             version = version_over(row)
-            superseded.append(memory_change(row, version))
+            superseded.append(memory_change(row, version) | {"tags": row.tags})
             return {**superseded_behind(superseded_by, when), **_note(row), "version": version}
 
         # `write_versions_by_ids` mirrors the status onto memory_embeddings, so the losing

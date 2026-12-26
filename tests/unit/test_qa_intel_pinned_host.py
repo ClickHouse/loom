@@ -12,6 +12,7 @@ import pytest
 
 import server.tracker.domain.sources as qs
 import server.tracker.store.source.qa_intel as qi
+from server.core import remote_ch
 from server.settings import settings
 from tests.unit._hosts import resolves
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
@@ -62,9 +63,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["built"].append(kw)
         return _Client()
 
-    import clickhouse_connect
-
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _client)
+    monkeypatch.setattr(remote_ch, "driver_client", _client)
     yield state
     qi.reset_for_tests()
 
@@ -116,12 +115,14 @@ async def test_a_rebind_to_a_private_address_after_registration_is_refused(wired
 
 
 @pytest.mark.asyncio
-async def test_a_rebuilt_client_re_resolves(wired) -> None:
+async def test_a_rebuilt_client_re_resolves(wired, monkeypatch) -> None:
     await qi.query_rows("SELECT 1")
     wired["answer"] = ["::ffff:10.0.0.1"]
     await qi.query_rows("SELECT 1")  # the pooled client keeps its vetted address
     assert len(wired["built"]) == 1
-    await qi.forget(qi.CREDENTIAL)  # rotation rebuilds the client
+    # A rotation: the next read builds the client again.
+    rotated = tracker_credentials_json(password="pw2")
+    monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
     with pytest.raises(qi.QaIntelUnavailable, match="host refused"):
         await qi.query_rows("SELECT 1")
     assert wired["lookups"] == 2
@@ -143,13 +144,11 @@ async def test_concurrent_first_reads_share_one_client(wired, monkeypatch) -> No
     (every extra one was dropped unclosed)."""
     import asyncio
 
-    import clickhouse_connect
-
     async def _slow_client(**kw: Any) -> Any:
         wired["built"].append(kw)
         await asyncio.sleep(0.01)
         return _Client()
 
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _slow_client)
+    monkeypatch.setattr(remote_ch, "driver_client", _slow_client)
     await asyncio.gather(*(qi.query_rows("SELECT 1") for _ in range(8)))
     assert len(wired["built"]) == 1

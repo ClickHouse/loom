@@ -17,6 +17,8 @@ _OBJECTS = [
     "llm_max_tokens_overrides",
     "ratelimit_class_fractions",
     "rerank_endpoints_json",
+    "rerank_endpoint_tokens_json",
+    "rerank_endpoint_options_json",
     "model_endpoint_insecure_allowed",
     "document_extractors_json",
     "document_extractor_tokens_json",
@@ -33,6 +35,7 @@ _OBJECTS = [
     "process_cache_entries",
     "router_identity_lookup_keys",
     "code_shard_group_namespaces",
+    "search_fusion_weights",
 ]
 # An object whose entries the field also checks needs a sample with real entries.
 _OBJECT_SAMPLES = {
@@ -40,6 +43,8 @@ _OBJECT_SAMPLES = {
     "llm_max_tokens_overrides": ' {"hyde": 64} ',
     "latency_budget_overrides": ' {"memory.search": "2x"} ',
     "rerank_endpoints_json": ' {"gw": "https://rerank.example/v1"} ',
+    "rerank_endpoint_tokens_json": ' {"https://rerank.example/v1": "token"} ',
+    "rerank_endpoint_options_json": ' {"gw": {"shape": "common", "timeout_s": 2}} ',
     "model_endpoint_insecure_allowed": ' {"emb.internal": "lab model server"} ',
     "document_extractors_json": ' {"pdf": "http://pdf-extractor:8790"} ',
     "document_extractor_tokens_json": ' {"http://extractor:8790": "token"} ',
@@ -48,13 +53,21 @@ _OBJECT_SAMPLES = {
     "inference_identity_refusals_json": ' {"wait": [{"status": 503, "type": "api_error"}]} ',
     "process_cache_entries": ' {"auth.grants": 50000} ',
     "router_identity_lookup_keys": ' {"1": "' + "k" * 32 + '"} ',
+    "search_fusion_weights": ' {"lexical": 1.2} ',
 }
 # What a sample needs beside it to load.
 _COMPANIONS = {
     "inference_identity_headers_json": {"inference_gateway_hosts": "gateway.example"},
     "document_extractor_tokens_json": {"document_extractor_url": "http://extractor:8790"},
 }
-_ARRAYS = ["code_repos_json", "code_test_gate_run_templates"]
+_ARRAYS = [
+    "code_repos_json",
+    "code_test_gate_run_templates",
+    "sealing_kms_command",
+    "security_canary_namespaces",
+]
+# An array field whose own check takes only some arrays: one it takes.
+_ARRAY_SAMPLES = {"security_canary_namespaces": '["probe-x", "probe-y"]'}
 _CANARY = "s3cr3t-canary"
 
 
@@ -84,7 +97,8 @@ def test_an_object_field_takes_empty_or_an_object(field: str) -> None:
 
 @pytest.mark.parametrize("field", _ARRAYS)
 def test_an_array_field_takes_empty_or_an_array(field: str) -> None:
-    assert getattr(_load(**{field: '[{"a": 1}]'}), field) == '[{"a": 1}]'
+    sample = _ARRAY_SAMPLES.get(field, '[{"a": 1}]')
+    assert getattr(_load(**{field: sample}), field) == sample
     with pytest.raises(ValidationError, match="must be a JSON array"):
         _load(**{field: '{"a": 1}'})
 

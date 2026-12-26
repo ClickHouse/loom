@@ -23,6 +23,7 @@ from server.memory.store import code_links as store
 from server.memory.store import event_refs as refs_store
 from server.memory.store.key_write_lock import LeaseBusy, LeaseLost
 from server.settings import settings
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 ORGS = [f"org{i:03}" for i in range(300)]
 UPDATED = datetime(2026, 1, 2, 3, 4, 5)
@@ -44,8 +45,8 @@ def _head(org: str, mid: str, *, key: str = "k", namespace: str = "n", **row: An
         "memory_id": uuid.UUID(mid),
         "version": 1,
         "content_sha256": row.pop("sha", "s" * 64),
-        "row": {"value": "v", "updated_at": UPDATED.isoformat(), **row},
-        "content_key": None,
+        "row": sealed({"value": "v", "updated_at": UPDATED.isoformat(), **row}),
+        "content_key": CONTENT_KEY,
     }
 
 

@@ -1,5 +1,6 @@
 """Concrete backend/runner sequencing with mocked database effects, not Docker E2E."""
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from server.insights.app import provider_rebuild_backend as storage
 from server.insights.app import provider_rebuild_runner as runner
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS
 
 
@@ -41,7 +43,8 @@ def setup(monkeypatch):
         "snapshot_rebuild_manifest": AsyncMock(return_value=manifest),
         "rebuild_snapshot_page": AsyncMock(return_value=runner.BatchCheckpoint(0, 0, True)),
         "verify_reembedded_target": AsyncMock(return_value=2),
-        "verify_staged_cache": AsyncMock(return_value=0),
+        "verify_empty_twin": AsyncMock(return_value=0),
+        "verify_copy_twin": AsyncMock(return_value=2),
         "verify_staged_prefixes": AsyncMock(return_value=0),
         "prepare_live_table": AsyncMock(side_effect=lambda *args, **kwargs: uuid4()),
         "publish_prepared_table": AsyncMock(),
@@ -63,6 +66,10 @@ def setup(monkeypatch):
         "request_reset_every_index",
         effects["request_reset_every_index"],
     )
+    effects["clear_slots"] = AsyncMock()
+    monkeypatch.setattr(storage.index_state, "clear_slots", effects["clear_slots"])
+    effects["recount"] = AsyncMock(return_value={})
+    monkeypatch.setattr(storage.vector_copy_state, "recount", effects["recount"])
     writes = []
     monkeypatch.setattr(
         runner, "write_configuration", AsyncMock(side_effect=lambda row: writes.append(row))
@@ -85,6 +92,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     backend, manifest, effects, barrier, writes, current = setup
 
     async def publish(names, original, prepared, **kwargs):
+        # every copy is whole on both sides of the swap: no row is cleared before it
+        assert effects["clear_slots"].await_args_list == []
         checkpoint = json.loads(writes[-1]["progress"])
         assert checkpoint["phase"] == "publish"
         saved = RebuildManifest.from_dict(checkpoint["manifest"])
@@ -99,7 +108,9 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
             break
     assert current["state"] == "active"
     assert effects["rebuild_snapshot_page"].await_count == len(REBUILD_TABLES)
-    assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 2
+    # The cache and the centroids are published empty, the vector copy holds a row for
+    # each new vector of the chunks; the prefixes are derived.
+    assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 4
     # A raw-passage table is verified with its text column, so a row it staged empty whose
     # text reads as high is accepted; every other table without one.
     text_column = {
@@ -109,7 +120,11 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert text_column["memory_chunks"] == "content"
     assert text_column["conversation_embeddings"] == "content_excerpt"
     assert text_column["memory_embeddings"] is None
-    effects["verify_staged_cache"].assert_awaited_once()
+    assert {c.args[0].table for c in effects["verify_empty_twin"].await_args_list} == {
+        "embedding_cache",
+        "vector_centroids",
+    }
+    assert [c.args[0].table for c in effects["verify_copy_twin"].await_args_list] == ["chunk_ivf"]
     effects["verify_staged_prefixes"].assert_awaited_once()
     assert effects["prepare_live_table"].await_count == len(REBUILD_TABLES)
     assert effects["publish_prepared_table"].await_count == len(REBUILD_TABLES)
@@ -119,8 +134,50 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert [c.args for c in effects["request_reset_every_index"].await_args_list] == [
         (spec, "reembed") for spec in INDEX_SPECS
     ]
+    # no read routes by a generation, or bounds a copy by a count, of the old model, and
+    # no upkeep row names a cluster of the old copy; the new model's rows are counted
+    assert [(c.args, c.kwargs) for c in effects["clear_slots"].await_args_list] == [
+        (
+            (DOCUMENT_INDEX, ("generation", "copy/documents", "maintenance", "recentre")),
+            {"actor": "process:embedding-rebuild", "ch": None},
+        )
+    ]
+    effects["recount"].assert_awaited_once_with(backend.target.model_name)
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", ["slow", "failed"])
+async def test_the_count_comes_last_and_never_holds_or_fails_a_publication(
+    setup, monkeypatch, count
+):
+    """Writers stay drained until the rebuild ends: the count of the new model's rows runs
+    after every other effect of the publication, is cut at RECOUNT_SECONDS, and a count
+    that fails or is cut leaves the publication published."""
+    backend, _, effects, _, _, current = setup
+    order = []
+    effects["request_reset_every_index"].side_effect = lambda *a, **k: order.append("reset")
+    monkeypatch.setattr(
+        storage,
+        "rebind_rebuild_views",
+        AsyncMock(side_effect=lambda *a, **k: order.append("views")),
+    )
+
+    async def recount(model):
+        order.append("count")
+        if count == "failed":
+            raise RuntimeError("count not read")
+        await asyncio.sleep(3600)
+
+    effects["recount"].side_effect = recount
+    monkeypatch.setattr(storage, "RECOUNT_SECONDS", 0.01)
+    for _ in range(len(REBUILD_TABLES) + 10):
+        current = await runner.run_rebuild_step(current, backend)
+        if current["state"] == "active":
+            break
+    assert current["state"] == "active"
+    assert order == ["reset"] * len(INDEX_SPECS) + ["views", "count"]
 
 
 @pytest.mark.asyncio
@@ -155,7 +212,7 @@ async def test_backend_cannot_operate_on_another_job(setup):
 
 
 @pytest.mark.asyncio
-async def test_failed_cache_verification_never_publishes(setup):
+async def test_failed_twin_verification_never_publishes(setup):
     backend, manifest, effects, _, writes, current = setup
     current.update(
         state="validating",
@@ -163,7 +220,7 @@ async def test_failed_cache_verification_never_publishes(setup):
             {"phase": "verify", "table_index": len(REBUILD_TABLES), "manifest": manifest.to_dict()}
         ),
     )
-    effects["verify_staged_cache"].side_effect = ValueError("not empty")
+    effects["verify_empty_twin"].side_effect = ValueError("not empty")
     failed = await runner.run_rebuild_step(current, backend)
     assert failed["state"] == "failed"
     assert failed["error_code"] == "rebuild_verify_failed"
@@ -182,7 +239,7 @@ async def test_an_unread_switch_leaves_the_step_to_run_again_not_failed(setup):
             {"phase": "verify", "table_index": len(REBUILD_TABLES), "manifest": manifest.to_dict()}
         ),
     )
-    effects["verify_staged_cache"].side_effect = customer.SwitchUnread("stale")
+    effects["verify_empty_twin"].side_effect = customer.SwitchUnread("stale")
     assert await runner.run_rebuild_step(current, backend) == current
     assert writes == []  # no checkpoint: the job stays where it was
 
@@ -349,7 +406,7 @@ async def test_a_raw_identity_hold_survives_a_worker_change_and_recovers(setup, 
         return count
 
     effects["verify_reembedded_target"].side_effect = verify
-    backend.target = RebuildEmbedder("target", 2, fetch, FakeNGramEmbedder(dim=2))
+    backend.target = RebuildEmbedder("target", 2, fetch, fetch, FakeNGramEmbedder(dim=2))
     held = await runner.run_rebuild_step(current, backend)
     progress = json.loads(held["progress"])
     assert held["state"] == "rebuilding" and held["error_code"] == ""
@@ -366,7 +423,7 @@ async def test_a_raw_identity_hold_survives_a_worker_change_and_recovers(setup, 
     fresh = storage.ClickHouseRebuildBackend(
         manifest.job_id,
         manifest.embedding_fingerprint,
-        RebuildEmbedder("target", 2, fetch, FakeNGramEmbedder(dim=2)),
+        RebuildEmbedder("target", 2, fetch, fetch, FakeNGramEmbedder(dim=2)),
         prefix_dimensions=(),
         barrier=barrier,
     )

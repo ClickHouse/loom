@@ -1,4 +1,5 @@
-"""Document retrieval quality of `knowledge.search` on a small labelled corpus.
+"""Document retrieval quality of `knowledge.search`, or of the knowledge section of
+`search.query` (`--op`), on a small labelled corpus.
 
 The fixture (`bench/fixtures/knowledge_retrieval/`) is synthetic: handbooks of
 four fictional products that share one heading layout, runbooks keyed by error
@@ -26,13 +27,34 @@ run's own fresh namespace (`knowledge-retrieval-run-…`) cannot be named. A
 run records the server's embedding model and build (`instrument`) and refuses a
 fake embedder.
 
+`--setting NAME` records the value in force of a runtime setting in the report's
+`settings`, read with an admin token before the searches: the evidence that a run
+changed only by `loom settings set` ran its arm (`bench/retrieval_gate.py
+--arm-setting`).
+
 `--param KEY=VALUE` (JSON value, or a plain string) sets one of the ranking
 knobs of `knowledge.search` (`SEARCH_FIELDS`), so two arms differ by one flag;
-the depth, scope, filters and order the harness fixes (`FIXED_FIELDS`) and any
-other key are refused, and a search over a namespace that does not hold exactly the
-fixture's documents fails the run. An arm that names no reranker runs with
-`rerank="none"`, whatever the deployment default, and an arm whose reranker did
-not run as it says fails (`check_reranked`).
+the depth, scope, filters, order and reply shape the harness fixes (`FIXED_FIELDS`)
+and any other key are refused, and a search over a namespace that does not hold exactly
+the fixture's documents fails the run, as does an answer that names a field the arm
+sent in `ignored_args`, or in `applied` as served otherwise. An arm on
+`knowledge.search` that leaves `rerank` out runs with `rerank="none"`, whatever the
+deployment default, and an arm whose reranker did not run as it says fails
+(`check_arm_reranked`).
+
+`--op search.query` asks `search.query` for its knowledge section alone and scores that
+section's hits, as an agent gets them: under the similarity floor and with `literal` at
+that op's default unless the arm sets it. Its arms set the knobs `search.query` takes
+(`QUERY_FIELDS`), the floor `min_similarity` and `rerank` among them. An arm that leaves
+`rerank` out reranks its section as the deployment does by default, which the report
+counts in `reranked` and records in `settings` (`knowledge_search_rerank_default`, read
+with an admin token as `--setting` reads), and fails when its answers disagree with that
+default; an arm that names a reranker, or `none`, fails when it did not run as it says,
+as on `knowledge.search`. A reranker pair on this op names `rerank` in both arms, `none`
+or the reranker in force on its baseline: a baseline that leaves `rerank` out runs at
+the default, which may be the treatment's reranker. On either op, `literal_ran` counts
+the queries whose literal passes ran (the knowledge leg's `literal` in `coverage`), and
+a query whose passes failed (`dropped`) fails the run.
 
 Reports recall@1/5/10 (a query counts when any relevant passage is in the top k,
 so a query listing two accepted passages counts either), MRR, all-gold recall@10
@@ -59,7 +81,7 @@ fixture's: the queries whose results move together, one question asked of each
 product and the queries that share a gold chunk), and how many treatment scores
 are below the baseline's. The lower bound is what a change ships on. Reports pair
 by query `id`, only when their `instrument` names the same corpus, queries, chunk
-count and embedder (`PAIRED_BY`).
+count, embedder and op (`PAIRED_BY`).
 """
 
 from __future__ import annotations
@@ -71,9 +93,9 @@ import math
 import os
 import secrets
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple, get_args
 
 import httpx
 
@@ -87,11 +109,17 @@ from bench.bench_namespaces import (
 )
 from bench.bootstrap import paired_bootstrap
 from bench.quality import run_metadata
+from bench.retrieval_gate import QUERY_RERANK_SETTING, served_default_reranker
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.memory.api.models_loom_search import SearchInput
 
 FIXTURE = Path(__file__).parent / "fixtures" / "knowledge_retrieval"
 KS = (1, 5, 10)
 TOP_K = max(KS)
+# The ops a run searches through: `knowledge.search`, or `search.query` asked for its
+# knowledge section alone.
+Op = Literal["knowledge.search", "search.query"]
+OPS: tuple[Op, ...] = get_args(Op)
 
 
 def digest(value: object) -> str:
@@ -164,7 +192,11 @@ def mean_by_kind(rows: list[dict]) -> dict[str, dict[str, float]]:
 # adds the passages an original hid, which no agent's search reads. `include_turns` lists
 # a meeting hit's turns, which changes no ranking, and `coverage` how much the answer's
 # coverage block lists. `page` reads a later page and `reply_chars` cuts the reply, so a
-# run scores the first page whole.
+# run scores the first page whole. `snippet_chars` cuts each hit's text, `fields` keeps
+# some of its fields and `format` lays the hits out as a table: they shape the hits a
+# run reads, never which hits rank where. `sources` and `kinds` keep the documents of
+# some sources, and `date` picks the date `since` and `until` compare: more filters.
+# `exclude` leaves out hits a caller has seen, which no query of a run has.
 FIXED_FIELDS = (
     "top_k",
     "org",
@@ -182,18 +214,35 @@ FIXED_FIELDS = (
     "since_seconds",
     "since",
     "until",
+    "date",
+    "sources",
+    "kinds",
     "session_ids",
     "source_classes",
     "formats",
     "block_types",
     "known_as_of",
     "live_sources",
+    # `linked_to`, `not_linked` and `facets` keep documents by their links or facet
+    # values before ranking: filters.
+    "linked_to",
+    "not_linked",
+    "facets",
     # The fixture promotes no definition, so `glossary` would add nothing to measure.
     "glossary",
     "glossary_namespaces",
     # The run's namespace archives nothing, so `lifecycle` would change no hit; its
     # `exclude_archived` is one more filter.
     "lifecycle",
+    # The fixture's documents name no author kind, so `machine_authored` would move no hit.
+    "machine_authored",
+    # The fixture is upserted, not mirrored from a source, so `include_per_item`, which
+    # scopes mirrored copies, would move no hit, and `recheck_permissions`, which rechecks
+    # a mirrored copy's access at its source, would recheck none.
+    "include_per_item",
+    "recheck_permissions",
+    # `audience` serves only what a named reader may also read: one more filter.
+    "audience",
     "order",
     "cursor",
     "include_hidden",
@@ -201,6 +250,16 @@ FIXED_FIELDS = (
     "coverage",
     "page",
     "reply_chars",
+    "snippet_chars",
+    "fields",
+    "format",
+    "exclude",
+    # `expand` adds each hit's links after ranking, `facet_counts` counts facet values over
+    # the filtered items and `facet_values` caps the values each lists: reply shape, which
+    # moves no hit.
+    "expand",
+    "facet_counts",
+    "facet_values",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.
@@ -210,15 +269,28 @@ SEARCH_FIELDS = frozenset(
         "lexical_weight",
         "narrow_spans",
         "collapse_sections",
+        "collapse_documents",
+        "dedupe",
         "rerank",
         "brute_force",
         "literal",
+        "prefer",
+        "rewrite",
     )
 )
+# The knobs a `search.query` arm may set: those of `knowledge.search` it takes, and its
+# similarity floor.
+QUERY_FIELDS = frozenset({*(SEARCH_FIELDS & set(SearchInput.model_fields)), "min_similarity"})
 
 
-def parse_params(pairs: list[str]) -> dict:
-    """`KEY=VALUE` pairs as search fields; a key outside SEARCH_FIELDS is refused."""
+def parse_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
+    """`KEY=VALUE` pairs as search fields; a key outside the knobs `op` takes
+    (SEARCH_FIELDS, or QUERY_FIELDS for `search.query`) is refused. A `rerank` is
+    stripped, as the server reads it, and refused when it is no string or is empty once
+    stripped: the server reads an empty one as its default, which an arm on
+    `knowledge.search` never runs with (`sent_params`), so on either op an arm names a
+    reranker or `none`, or leaves `rerank` out."""
+    knobs = QUERY_FIELDS if op == "search.query" else SEARCH_FIELDS
     out = {}
     for pair in pairs:
         if "=" not in pair:
@@ -226,15 +298,44 @@ def parse_params(pairs: list[str]) -> dict:
         key, _, raw = pair.partition("=")
         if key in FIXED_FIELDS:
             raise SystemExit(
-                f"--param {key} is refused: the harness fixes depth, scope, filters and order"
+                f"--param {key} is refused: the harness fixes depth, scope, filters, order"
+                " and reply shape"
             )
-        if key not in SEARCH_FIELDS:
-            raise SystemExit(f"--param {key} is refused: not a ranking knob an arm may set")
+        if key not in knobs:
+            raise SystemExit(f"--param {key} is refused: not a ranking knob an arm may set on {op}")
         try:
             out[key] = json.loads(raw)
         except json.JSONDecodeError:
             out[key] = raw
+    if "rerank" in out:
+        rerank = out["rerank"]
+        if not isinstance(rerank, str) or not rerank.strip():
+            raise SystemExit("--param rerank is refused: name a reranker or none, or leave it out")
+        out["rerank"] = rerank.strip()
     return out
+
+
+def read_settings(post: SyncPost, names: list[str]) -> dict[str, Any]:
+    """The value in force of each runtime setting `names` holds, as the server lists it
+    (`/v1/admin/settings.list`, an admin read): what a report records (`--setting`) so
+    the gate of a setting arm can tell its two runs apart (`retrieval_gate.py
+    --arm-setting`). A name the server has no setting of is refused."""
+    out: dict[str, Any] = {}
+    for name in names:
+        rows = post("/v1/admin/settings.list", {"prefix": name})["settings"]
+        found = [row["value"] for row in rows if row["name"] == name]
+        if not found:
+            raise SystemExit(f"--setting {name}: the server has no such setting")
+        out[name] = found[0]
+    return out
+
+
+def settings_to_record(names: list[str], op: Op) -> list[str]:
+    """The runtime settings a report records, each once: the `--setting` names, and on
+    `search.query` the default reranker, which ranks an arm that leaves `rerank` out, so
+    the gate refuses a pair whose reranker changed between the arms."""
+    rerank = [QUERY_RERANK_SETTING] if op == "search.query" else []
+    return list(dict.fromkeys([*names, *rerank]))
 
 
 # Every namespace the harness writes starts with this; a named one must too, so the
@@ -321,41 +422,152 @@ def check_corpus(
     return sum(int(row.get("chunk_count") or 0) for row in rows)
 
 
-def check_reranked(rerank: str, reranked: int) -> None:
-    """Fail an arm whose reranker did not run as it says: `rerank="none"` with an answer
-    naming a reranker (a deployment default reached the baseline), or a named reranker
-    no answer names. A reranker that keeps the fused order names none, so a rerank arm
-    needs one reranked answer, not every one."""
+def check_reranked(
+    rerank: str, in_force: Counter[str], reranked: int, named_by: str = "the arm"
+) -> None:
+    """Fail an arm whose reranker did not run as `named_by` names it, given the answers
+    under each reranker in force (`in_force`, "" for none) and the answers a reranker was
+    applied to (`reranked`): `none` with a reranked answer; a named reranker applied to no
+    answer, such as one not in force (`builtin:openai` on a read that may call no model, a
+    recorded default the server refused) or one skipped on every query; an answer under
+    another reranker or under none, such as one from a replica that has not yet read a
+    change of the default. A reranker skipped on a query (too few hits, a timeout) leaves
+    `reranked_by` empty, so a rerank arm needs one reranked answer, not every one. The
+    refusals quote a reranker's name and write `none` bare, which a recorded empty default
+    also names."""
+    named = _reranker_named(rerank)
     if rerank == "none" and reranked:
-        raise SystemExit(f"{reranked} answers name a reranker, though the arm names none")
+        raise SystemExit(
+            f"a reranker was applied to {reranked} of the answers, though {named_by} names none"
+        )
     if rerank != "none" and not reranked:
-        raise SystemExit("no answer names a reranker: the rerank arm did not run")
+        raise SystemExit(
+            f"{named_by} names {named}, which was applied to no answer: it did not run"
+        )
+    want = "" if rerank == "none" else rerank
+    if others := sorted((name, n) for name, n in in_force.items() if name != want):
+        counts = ", ".join(f"{_reranker_named(name)} ({n})" for name, n in others)
+        raise SystemExit(f"answers ran under {counts}, though {named_by} names {named}")
 
 
-def search(post: SyncPost, org: str, namespace: str, queries: list[dict], params: dict) -> dict:
+def _reranker_named(name: str) -> str:
+    """A reranker as a refusal names it: its name quoted, or `none` bare for no reranker
+    (`""` in force, `none` named)."""
+    return "none" if name in ("", "none") else repr(name)
+
+
+def check_arm_reranked(
+    sent: dict, in_force: Counter[str], reranked: int, default: str | None
+) -> None:
+    """Hold an arm to the reranker it names: the `rerank` it sent, or, for a
+    `search.query` arm that leaves it out, the default its report records
+    (`QUERY_RERANK_SETTING`) when there is one, as the server serves it
+    (`served_default_reranker`)."""
+    if "rerank" in sent:
+        check_reranked(sent["rerank"], in_force, reranked)
+    elif default is not None:
+        named = served_default_reranker(default)
+        check_reranked(named, in_force, reranked, QUERY_RERANK_SETTING)
+
+
+def sent_params(op: Op, params: dict) -> dict:
+    """The knobs an arm sends through `op`: `params`, and on `knowledge.search` the
+    reranker it names, `none` when it leaves `rerank` out, whatever the deployment default.
+    On `search.query` an arm that leaves `rerank` out runs at the deployment's default
+    reranker, none unless one is set."""
+    if op == "search.query":
+        return dict(params)
+    return {**params, "rerank": params.get("rerank", "none")}
+
+
+class Hits(NamedTuple):
+    """One search's hits, best first, the reranker in force ("" when none), whether it was
+    applied to them and whether the search's literal passes ran."""
+
+    hits: list[dict]
+    reranker: str
+    reranked: bool
+    literal_ran: bool
+
+
+def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
+    """The `Hits` of the search `body` asks through `op`: the answer's own on
+    `knowledge.search`, the knowledge section's on a `search.query` asked for that section
+    alone. The passes ran when the knowledge leg of the answer's coverage reads `literal`
+    `first` or `none`; none run under `literal: "off"` or for a query that names no
+    identifier. The reranker in force is the endpoint of that leg's `rerank`, which the
+    leg carries whether the reranker was applied or skipped, and leaves out when none was
+    in force. A reranked answer whose leg names no reranker fails the run: that server does
+    not report what the harness checks. An answer that ignored an argument or served one it
+    was sent otherwise (`applied`, such as `rewrite` on a deployment that turned it off), a
+    section that failed, was cut off or was skipped, and literal passes that failed
+    (`dropped`) fail the run: the arm did not run as sent."""
+    if op == "search.query":
+        body = {**body, "sections": ["knowledge"]}
+    # The full view: the summary one may cut the leg to its state, `literal` with it.
+    out = post(f"/v1/{op}", {**body, "coverage": "full"})
+    if out.get("ignored_args"):
+        raise SystemExit(f"{op} ignored {out['ignored_args']}: the arm did not run")
+    if served_otherwise := [a for a in out.get("applied") or () if a.get("field") in body]:
+        raise SystemExit(f"{op} served {served_otherwise} otherwise than sent: the arm did not run")
+    answer = out["knowledge"] if op == "search.query" else out
+    if unsearched := answer.get("error") or answer.get("cut_off") or answer.get("skipped"):
+        raise SystemExit(f"the knowledge section was not searched: {unsearched}")
+    legs = (out.get("coverage") or {}).get("legs", ())
+    leg = next((one for one in legs if one["leg"] == "knowledge"), {})
+    literal = leg.get("literal")
+    if literal == "dropped":
+        raise SystemExit("the literal passes failed on a query: the arm did not run as sent")
+    reranker = (leg.get("rerank") or {}).get("endpoint", "")
+    if answer.get("reranked_by") and not reranker:
+        raise SystemExit(
+            f"an answer was reranked by {answer['reranked_by']!r}, though the knowledge leg of"
+            " its coverage names no reranker in force: the harness needs a server that"
+            " reports it there"
+        )
+    return Hits(
+        answer["results"],
+        reranker,
+        bool(answer.get("reranked_by")),
+        literal in ("first", "none"),
+    )
+
+
+def search(
+    post: SyncPost,
+    org: str,
+    namespace: str,
+    queries: list[dict],
+    params: dict,
+    op: Op = "knowledge.search",
+    *,
+    rerank_default: str | None = None,
+) -> dict:
+    """The report of `params` over `queries`. `rerank_default`, the default reranker the
+    run recorded, holds a `search.query` arm that leaves `rerank` out to it."""
     rows, top_answerable, top_unanswerable = [], [], []
     any_hits = False
     lexical_fired = 0  # queries with a hit the lexical leg scored
-    reranked = 0
-    # An arm that names no reranker runs without one, whatever the deployment default.
-    rerank = params.get("rerank") or "none"
+    literal_ran = 0  # queries whose literal passes ran
+    in_force: Counter[str] = Counter()  # answers by the reranker in force, "" for none
+    reranked = 0  # answers a reranker was applied to
+    sent = sent_params(op, params)
     no_hits = {"answerable": 0, "unanswerable": 0}
     for q in queries:
         body = {
-            **params,
-            "rerank": rerank,
+            **sent,
             "org": org,
             "namespace": namespace,
             "namespace_scope": "this",
             "query": q["query"],
             "top_k": TOP_K,
         }
-        out = post("/v1/knowledge.search", body)
-        if out.get("ignored_args"):
-            raise SystemExit(f"knowledge.search ignored {out['ignored_args']}: the arm did not run")
-        hits = out["results"]
+        found = search_hits(post, op, body)
+        hits = found.hits
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in hits)
-        reranked += bool(out.get("reranked_by"))
+        literal_ran += found.literal_ran
+        in_force[found.reranker] += 1
+        reranked += found.reranked
         if not hits:
             no_hits["answerable" if q["gold"] else "unanswerable"] += 1
         elif q["gold"]:
@@ -373,9 +585,9 @@ def search(post: SyncPost, org: str, namespace: str, queries: list[dict], params
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    check_reranked(rerank, reranked)
+    check_arm_reranked(sent, in_force, reranked, rerank_default)
     return {
-        "params": {**params, "rerank": rerank},
+        "params": sent,
         "metrics": mean_by_kind(rows),
         # The gap between the two is the room a similarity floor has to abstain.
         # Means over the queries that returned a hit; `no_hits` counts the others of each
@@ -386,14 +598,23 @@ def search(post: SyncPost, org: str, namespace: str, queries: list[dict], params
             "no_hits": no_hits,
         },
         "lexical_fired": lexical_fired,
+        "literal_ran": literal_ran,
+        "reranked": reranked,
         "misses@5": [r["id"] for r in rows if not r["metrics"]["recall@5"]],
         "queries": rows,
     }
 
 
-# What makes two reports one measurement: the corpus, the query set, the chunking and
-# the embedder.
-PAIRED_BY = ("fixture", "queries", "chunks", "embedding_model", "embedding_dim")
+# What makes two reports one measurement: the corpus, the query set, the chunking, the
+# embedder and the op searched.
+PAIRED_BY = ("fixture", "queries", "chunks", "embedding_model", "embedding_dim", "op")
+
+
+def _paired_by(report: dict) -> dict[str, Any]:
+    """The `PAIRED_BY` fields of `report`; one written before the op was recorded
+    searched `knowledge.search`."""
+    instrument = {"op": "knowledge.search", **report["instrument"]}
+    return {k: instrument[k] for k in PAIRED_BY}
 
 
 def compare(baseline: dict, treatments: list[dict]) -> dict[str, dict]:
@@ -404,8 +625,9 @@ def compare(baseline: dict, treatments: list[dict]) -> dict[str, dict]:
     under the baseline's (a query that drops in one treatment and gains in another
     shows there, not in the mean). Reports that differ on a `PAIRED_BY` field are
     refused; those that agree scored the same queries."""
+    paired = _paired_by(baseline)
     for treatment in treatments:
-        differ = [k for k in PAIRED_BY if treatment["instrument"][k] != baseline["instrument"][k]]
+        differ = [k for k, value in _paired_by(treatment).items() if value != paired[k]]
         if differ:
             raise SystemExit(f"the reports are not one measurement: they differ on {differ}")
     # By id: the bootstrap draws clusters by position, so its bounds follow the order of
@@ -465,7 +687,21 @@ def main() -> int:
         "(default: a fresh one per run, erased at its end)",
     )
     ap.add_argument("--phase", choices=("ingest", "search", "both"), default="both")
+    ap.add_argument(
+        "--op",
+        choices=OPS,
+        default="knowledge.search",
+        help="the op searched: knowledge.search, or search.query's knowledge section",
+    )
     ap.add_argument("--param", action="append", default=[], help="ranking knob KEY=VALUE")
+    ap.add_argument(
+        "--setting",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="record the value in force of runtime setting NAME in the report (needs an "
+        "admin token), the arm `retrieval_gate.py --arm-setting` compares",
+    )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
     ap.add_argument(
         "--compare",
@@ -482,7 +718,7 @@ def main() -> int:
     if args.phase != "both" and not args.namespace:
         ap.error(f"--phase {args.phase} needs a --namespace (one ingest, many searches)")
 
-    params = parse_params(args.param)
+    params = parse_params(args.param, args.op)
     namespace, keep = run_namespace(args.namespace)
     docs, queries = load_fixture(FIXTURE)
     headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
@@ -500,14 +736,25 @@ def main() -> int:
         # Two reports pair only when they scored one corpus, one query set and one chunking.
         instrument["fixture"] = fixture_tag(docs)
         instrument["queries"] = digest(queries)
+        # `retrieval_gate.py` judges two reports only when they searched one op.
+        instrument["op"] = args.op
         with erase_on_exit_sync(post, org=args.org, keep=keep):
             if args.phase in ("ingest", "both"):
                 ingest(post, args.org, namespace, docs, keep)
             if args.phase == "ingest":
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs)
-            report = search(post, args.org, namespace, queries, params)
-    report = {"instrument": instrument, **report}
+            recorded = read_settings(post, settings_to_record(args.setting, args.op))
+            report = search(
+                post,
+                args.org,
+                namespace,
+                queries,
+                params,
+                args.op,
+                rerank_default=recorded.get(QUERY_RERANK_SETTING),
+            )
+    report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:
         args.out.write_text(json.dumps(report, indent=1) + "\n")
     summary = {k: v for k, v in report.items() if k != "queries"}

@@ -8,12 +8,14 @@ import json
 import time
 import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import runtime, tools
 from server.auth.jwt import AuthInfo
 from server.core.errors import (
@@ -24,11 +26,14 @@ from server.core.errors import (
     RateLimitedError,
     ValidationError,
 )
+from server.identity.app import answer_defaults
 from server.observability import cost_accumulator
 from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.ledger import current_trace_id
 from server.observability.run_context import current_ledger_run
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._assistant_script import unlabelled
 
 ORG, NS = "acme", "acme-handbook"
 QUESTION = [{"role": "user", "content": "How many memories?"}]
@@ -49,8 +54,19 @@ def world(monkeypatch):
         classified=[],
         source_queries=0,
         mirror_sources=[],
+        mirror_reads=[],
         tool_requests=[],
+        # Requested namespaces the delegation leaves out, and the claims it minted.
+        undelegable=set(),
+        minted=None,
+        # Each namespace's default answer set; None: the sets cannot be read.
+        defaults={},
     )
+
+    async def stored(org, namespace):
+        if w.defaults is None:
+            raise ConnectionError("unreadable")
+        return list(w.defaults.get(namespace, ()))
 
     async def authorized(auth, role, org, ns):
         if w.denied:
@@ -65,12 +81,16 @@ def world(monkeypatch):
             raise ConnectionError("unreadable")
         return w.over_cap
 
-    async def mirrored(org, namespace):
+    async def mirrored(org, namespaces):
         w.source_queries += 1
+        w.mirror_reads.append(list(namespaces))
         return bool(w.mirror_sources)
 
+    @dataclass(frozen=True)
     class Delegated:
-        creator = "alice"
+        namespaces: list
+        creator: str
+        aud_principal: str = ""
 
         def mint(
             self,
@@ -79,18 +99,24 @@ def world(monkeypatch):
             consumer,
             jti,
             reads_as_creator=False,
+            live_accounts=False,
+            reads_as_bot=False,
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
         ):
             w.delegated["minted"] = (subject, consumer)
+            w.delegated["live_accounts"] = live_accounts
             w.delegated["answer_mirrors"] = answer_mirrors
             w.delegated["traffic_class"] = traffic_class
+            w.minted = self
             return "answer-token"
 
     async def delegate(parent, **kw):
         w.delegated.update(kw)
-        return Delegated()
+        requested = [ns for ns in kw["requested"] if ns not in w.undelegable]
+        # As `delegation.delegate`: the parent's creator, or its subject with none.
+        return Delegated(requested, parent.creator or parent.subject)
 
     class Gate:
         def __init__(self, *args):
@@ -119,7 +145,8 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)
     monkeypatch.setattr(runtime, "_running", {})
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
+    monkeypatch.setattr(answer_defaults, "stored", stored)
     return w
 
 
@@ -137,17 +164,31 @@ def _caller(**kw: Any) -> AuthInfo:
     return AuthInfo(**{**base, **kw})
 
 
+async def _token(auth: AuthInfo, org: str, namespace: str) -> str:
+    """The answer token of an answer that reads `namespace` alone."""
+    token, _ = await runtime.answer_token(auth, org, (namespace,), [namespace])
+    return token
+
+
 def _answer(
     auth: AuthInfo, messages: list[dict[str, str]]
 ) -> tuple[runtime.Answer, list[bytes], Any]:
     async def run() -> tuple[runtime.Answer, list[bytes], Any]:
         acc = cost_accumulator.begin_op()
         ticket = await runtime.open_answer(auth, ORG, NS)
-        answer = runtime.Answer()
+        answer = runtime.Answer(ticket.answer_set)
         chunks = [c async for c in runtime.stream(ticket, messages, answer)]
         return answer, chunks, (acc, current_ledger_run())
 
     return asyncio.run(run())
+
+
+def _row() -> Any:
+    """The route's ledger row of an answer alice asks, with a call root that traces nothing."""
+    from server.assistant.app import routes
+    from server.observability import invocation
+
+    return routes._Row(_caller(), ORG, NS, "rid-1", invocation.OpenCall(None, None, {}))
 
 
 def _org_slot(org: str) -> Any:
@@ -180,12 +221,90 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "ttl_seconds": settings.assistant_answer_ttl_s,
         "is_service_account": False,
         "ends_with_session": True,
+        # A namespace it cannot carry is left out of the set and counted.
+        "skip_refused": True,
         # The answer's writes follow its asker's label rules.
         "credential_kind": "person",
         "minted": ("alice", "loom-assistant"),
+        "live_accounts": False,
         "answer_mirrors": False,
         "traffic_class": None,
     }
+
+
+def _opened(world: _World, declared: list[str], monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`open_answer` over `declared` as alice, whose gate admits every name but
+    `docs-restricted`, set as the request's auth."""
+    from server.auth import authz
+    from server.auth.context import set_current_auth
+
+    async def gate(_auth: Any, _role: Any, org: str, namespace: str, **_: Any) -> None:
+        if namespace == "docs-restricted":
+            raise PermissionError("denied")
+
+    monkeypatch.setattr(authz, "check_authorized", gate)
+
+    async def run() -> Any:
+        set_current_auth(_caller())
+        return await runtime.open_answer(_caller(), ORG, NS, declared=declared)
+
+    return asyncio.run(run())
+
+
+def test_the_answer_reads_the_names_its_gate_and_delegation_admit(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.undelegable = {"docs-guides"}
+    declared = ["docs-public", "docs-restricted", "docs-guides"]
+    ticket = _opened(world, declared, monkeypatch)
+    ticket.release()
+    assert ticket.members == (NS, "docs-public")
+    assert ticket.answer_set.unread_count == 2
+    # Viewer on each readable name, home first; the delegation leaves out what it cannot
+    # carry instead of refusing it.
+    assert world.delegated["requested"] == dict.fromkeys(
+        [NS, "docs-public", "docs-guides"], "viewer"
+    )
+    assert world.delegated["skip_refused"] is True
+    # Mirror admission runs once, over every readable name: never fewer than the set.
+    assert world.mirror_reads == [[NS, "docs-public", "docs-guides"]]
+    assert runtime._running == {}
+
+
+def test_a_home_the_delegation_cannot_carry_is_refused_as_unread(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.undelegable = {NS}
+    with pytest.raises(AuthInsufficientError) as refused:
+        _opened(world, ["docs-public"], monkeypatch)
+    assert refused.value.extra["reason"] == "no_read"
+    assert "docs-public" not in refused.value.message
+    assert runtime._running == {} and "minted" not in world.delegated
+
+
+def test_too_many_names_are_refused_before_any_spend_or_slot(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ValidationError) as over:
+        _opened(world, [f"ns-{i}" for i in range(16)], monkeypatch)
+    assert over.value.extra["reason"] == "namespaces_over_limit"
+    assert (over.value.extra["count"], over.value.extra["limit"]) == (17, 16)
+    assert world.cap_asked == {} and world.source_queries == 0
+    assert world.delegated == {} and runtime._running == {}
+
+
+def test_the_single_users_answer_token_is_viewer_on_exactly_the_set(
+    auth_off: SimpleNamespace,
+) -> None:
+    from server.auth.jwt import verify_token
+
+    you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
+    candidates = (NS, "docs-public", "no-such-namespace")
+    token, answer_set = asyncio.run(runtime.answer_token(you, ORG, candidates, [NS, "docs-public"]))
+    answer = verify_token(token)
+    assert set(answer.ns_roles) == {(NS, "viewer"), ("docs-public", "viewer")}
+    assert answer.namespaces == (NS, "docs-public") and not answer.aud_principal
+    assert (answer_set.namespaces, answer_set.unread_count) == ((NS, "docs-public"), 1)
 
 
 def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:
@@ -262,9 +381,9 @@ def test_only_the_callers_text_turns_reach_the_agent() -> None:
         ]
     )
     assert kept == [
-        {"role": "user", "content": "a"},
-        {"role": "assistant", "content": "b"},
-        {"role": "user", "content": "d"},
+        {"role": "user", "content": "a", "name": "", "speaker": "asker"},
+        {"role": "assistant", "content": "b", "name": "", "speaker": "assistant"},
+        {"role": "user", "content": "d", "name": "", "speaker": "asker"},
     ]
     # What to send instead, in plain words.
     for messages in ([{"role": "assistant", "content": "no question"}], [], [{"role": "user"}]):
@@ -293,6 +412,7 @@ def client(
         return None
 
     def emit(**kw: Any) -> None:
+        from server.observability.ledger import turn_identity
         from server.observability.traffic_class import current_traffic_class
 
         acc = cost_accumulator.current()
@@ -302,6 +422,10 @@ def client(
                 "cost": acc.cost_usd if acc else 0.0,
                 "run": current_ledger_run(),
                 "traffic_class": current_traffic_class(),
+                # The bot and audience columns `emit_agent_event` reads.
+                "turn": turn_identity(),
+                # What `emit_agent_event` files as the row's trace id.
+                "trace_id": current_trace_id(),
             }
         )
 
@@ -399,6 +523,40 @@ def test_an_answer_over_its_orgs_rate_is_refused_before_its_namespace_is_read(
     assert org.tokens == pytest.approx(5, abs=0.01)
 
 
+def test_a_bot_at_its_daily_cost_quota_is_refused_before_the_answer_opens(
+    client: Any, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat route serves `assistant.ask` outside the op dispatcher, so it checks the
+    bot's daily cost as the op's transports do, once the caller is authorized."""
+    from server.assistant.app import routes
+    from server.core import ratelimit
+    from server.core.bot_quota import BotQuota
+    from server.observability import budget
+
+    async def spent(org: str, bot: str) -> float:
+        assert (org, bot) == (ORG, "b1")
+        return 20.0
+
+    http, rows = client
+    ratelimit.get_limiter().set_bot_quota(ORG, "b1", BotQuota(daily_cost_usd=20.0))
+    monkeypatch.setattr(budget, "bot_spend", spent)
+    bot = _caller(subject="sa:b1", is_service_account=True)
+    monkeypatch.setattr(
+        routes, "verify_bearer_header", AsyncMock(side_effect=lambda *_a, **_k: bot)
+    )
+    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
+    assert r.status_code == 429, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["bot"]) == (
+        "RATE_LIMITED",
+        "bot_daily_cost",
+        "b1",
+    )
+    assert "minted" not in world.delegated and runtime._running == {}
+    (row,) = rows
+    assert row["error_code"] == "RATE_LIMITED"
+
+
 def test_a_refused_on_behalf_of_header_is_a_403(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -459,9 +617,7 @@ def test_a_client_that_went_away_is_its_own_failure(monkeypatch: pytest.MonkeyPa
     rows: list[dict[str, Any]] = []
     monkeypatch.setattr(routes, "emit_agent_event", lambda **kw: rows.append(kw))
     # In a copy of the context: the row binds a cost accumulator for this test alone.
-    contextvars.copy_context().run(
-        lambda: routes._Row(_caller(), ORG, NS, "rid-1").write(asyncio.CancelledError())
-    )
+    contextvars.copy_context().run(lambda: _row().write(asyncio.CancelledError()))
     (row,) = rows
     assert row["error_code"] == "HTTP_499"
     assert status_class(False, row["error_code"], row["error"]) == "client"
@@ -535,7 +691,7 @@ def test_the_ask_op_admits_its_scans_before_any_spend(monkeypatch: pytest.Monkey
 
     async def ask() -> None:
         with tenant_slots.hold(ORG), pytest.raises(RateLimitedError):
-            await runtime.ask(_caller(), ORG, NS, QUESTION)
+            await runtime.ask(_caller(), ORG, NS, QUESTION, options=AskOptions(namespaces=[]))
 
     asyncio.run(ask())
 
@@ -560,7 +716,7 @@ def test_an_answer_opened_on_room_stays_admitted_when_the_share_fills(
     async def answer() -> None:
         with tenant_slots.hold(ORG):
             with pytest.raises(_Opened):
-                await runtime.open_answer(_caller(), ORG, NS)
+                await runtime.open_answer(_caller(), ORG, NS, declared=[])
             tenant_slots._VECTOR_SCANS[ORG] = 1  # other requests fill the share
             with tenant_slots.vector_scan(ORG):  # the answer's tool call
                 assert tenant_slots._VECTOR_SCANS[ORG] == 2
@@ -631,7 +787,7 @@ def test_an_admission_cancelled_after_the_org_slot_frees_it_and_writes_its_row(
     _, rows = client
     held: list[int] = []
 
-    async def cancelled(*_: Any) -> runtime.Ticket:
+    async def cancelled(*_: Any, **__: Any) -> runtime.Ticket:
         held.append(tenant_slots._HELD.get(ORG, 0))  # the org slot is taken by now
         raise asyncio.CancelledError
 
@@ -680,7 +836,7 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
 
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)
-        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG))
+        held = routes._Held(ticket, _row(), _org_slot(ORG), [])
         response = routes._AnswerStream(body(), held)
 
         async def send(message: dict[str, Any]) -> None:
@@ -876,8 +1032,8 @@ def auth_off(world: _World, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         async def trunk_of(self, org: str, namespace: str) -> str:
             return ""  # no branch takes a trunk's readers
 
-        def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-            return ()
+        def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+            return {}
 
     async def restricted(org: str, namespace: str) -> bool:
         return namespace in state.restricted
@@ -939,7 +1095,7 @@ def test_with_auth_off_the_answer_token_stays_a_viewer_where_the_user_holds_admi
 
     auth_off.grants = {NS: "admin"}
     you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
-    token = asyncio.run(runtime.answer_token(you, ORG, NS))
+    token = asyncio.run(_token(you, ORG, NS))
     answer = verify_token(token)
     asyncio.run(authz.check_authorized(answer, Role.VIEWER, ORG, NS))
     with pytest.raises(PermissionError):
@@ -961,7 +1117,7 @@ def test_with_auth_off_the_answers_tool_calls_run_in_the_answers_class(
 
     async def tool_call_class(cls: str) -> tuple[str, str]:
         set_current_traffic_class(cls, SOURCE_HINT)
-        answer = verify_token(await runtime.answer_token(you, ORG, NS))
+        answer = verify_token(await _token(you, ORG, NS))
         target = gates.authz_target(op, org=ORG, namespace=NS, auth=answer)
         return await gates.traffic_class(op, answer, target, {})
 
@@ -986,7 +1142,7 @@ def test_a_tool_call_under_an_auth_off_answer_token_provisions_nothing(
 
     monkeypatch.setattr(personal_namespace, "ensure_personal_namespace_cached", provision)
     you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
-    answer = verify_token(asyncio.run(runtime.answer_token(you, "other-org", NS)))
+    answer = verify_token(asyncio.run(_token(you, "other-org", NS)))
     op = OPERATIONS_BY_NAME["memory.search"]
     target = gates.authz_target(op, org="other-org", namespace=NS, auth=answer)
     asyncio.run(gates.authorize(op, answer, target, transport="mcp"))
@@ -1021,11 +1177,36 @@ def test_with_auth_off_the_chat_route_answers_in_a_restricted_namespace_the_user
     assert [row["error_code"] for row in rows][-1] == "AUTH_INSUFFICIENT"
 
 
+def test_with_auth_off_a_named_namespace_is_read_only_where_the_answer_token_is_admitted(
+    client: Any, auth_off: SimpleNamespace, native_model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The single user reaches every namespace without a token, but its answer's tool
+    calls present one: a named restricted namespace it holds no grant in is left out, as
+    the home namespace would be refused."""
+    from server.assistant.app import routes
+    from server.auth import authz
+
+    monkeypatch.setattr(routes, "verify_bearer_header", AsyncMock(return_value=None))
+    monkeypatch.setattr(routes, "check_acted_for", authz.check_acted_for)
+    auth_off.restricted = {"docs-held", "docs-closed"}
+    auth_off.grants = {"docs-held": "viewer"}
+    http, _ = client
+    body = {"messages": QUESTION, "loom": {"namespaces": ["docs-closed", "docs-held"]}}
+    r = http.post(ROUTE, headers={"X-Loom-Namespace": NS}, json=body)
+    assert r.status_code == 200, r.text
+    (claims,) = auth_off.minted
+    assert claims["namespaces"] == [NS, "docs-held"]
+    assert (r.json()["namespaces_read"], r.json()["namespaces_unread_count"]) == (
+        [NS, "docs-held"],
+        1,
+    )
+
+
 def test_with_auth_off_a_presented_token_keeps_the_delegation_path(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    asyncio.run(runtime.answer_token(_caller(), ORG, NS))
+    asyncio.run(_token(_caller(), ORG, NS))
     assert world.delegated["minted"] == ("alice", "loom-assistant")
 
 
@@ -1039,6 +1220,7 @@ def test_with_auth_off_the_asker_line_says_auth_is_off(monkeypatch: pytest.Monke
 @pytest.fixture
 def native_model(monkeypatch):
     from server.llm import agent as models
+    from server.llm.billing import Usage
 
     calls = []
 
@@ -1046,7 +1228,7 @@ def native_model(monkeypatch):
         async def stream(self, messages, descriptors, maximum, turn):
             calls.append("stream")
             turn.sent = turn.usage_complete = True
-            turn.usage = models.Usage(1000, 100)
+            turn.usage = Usage(1000, 100)
             turn.stop, turn.text = "stop", "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -1113,7 +1295,7 @@ def test_an_answer_runs_under_the_callers_request_id(
         seen["tag"] = current_query_tag()
         return "interactive", "namespace"
 
-    monkeypatch.setattr(tools.Tools, "_request", tool)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(tool))
     monkeypatch.setattr(routes, "classify", classified)
     http, rows = client
     headers = {**HEADERS, "X-Request-Id": "abc-1"}
@@ -1211,6 +1393,24 @@ def test_a_mirrored_answer_reads_its_mirrors_only_under_session_protection(world
     assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
 
 
+def test_the_ticket_names_who_the_answer_reads_as(world):
+    """The digest keys the catalogue a process keeps for the answer's reads: another
+    subject, or the same one acting for someone, reads as another reader."""
+    from server.auth.context import principal_of
+    from server.core import request_work
+
+    async def opened(auth: AuthInfo) -> str:
+        request_work.begin()
+        ticket = await runtime.open_answer(auth, ORG, NS)
+        ticket.release()
+        return ticket.reader_digest
+
+    alice, bob, acting = _caller(), _caller(subject="bob"), _caller(impersonated_by="bot")
+    digests = [asyncio.run(opened(auth)) for auth in (alice, bob, acting)]
+    assert digests == [principal_of(alice), principal_of(bob), principal_of(acting)]
+    assert len(set(digests)) == 3
+
+
 @pytest.mark.parametrize("failure", [False, True])
 def test_marked_stream_commits_real_ledger_delivery_before_done(
     world, native_model, monkeypatch, failure
@@ -1243,9 +1443,9 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
     async def run():
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS, "rid-1")
+            row = _row()
             ticket = await runtime.open_answer(_caller(), ORG, NS)
-            held = routes._Held(ticket, row, _org_slot(ORG))
+            held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(
                 routes._streamed(runtime.stream(ticket, QUESTION, held.answer), held), held
             )
@@ -1331,9 +1531,9 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
         monkeypatch.setattr(events, "write_marked_request_event", commit)
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS, "rid-1")
+            row = _row()
             ticket = await runtime.open_answer(_caller(), ORG, NS)
-            held = routes._Held(ticket, row, _org_slot(ORG))
+            held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(
                 routes._streamed(runtime.stream(ticket, QUESTION, held.answer), held), held
             )

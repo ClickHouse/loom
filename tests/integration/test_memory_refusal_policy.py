@@ -1,4 +1,6 @@
-"""Deletion refuses later intake while preserving unrelated identities and values."""
+"""Deletion refuses later intake while preserving unrelated identities and values. A
+withdrawal (`memory.delete_version` with `withdraw_version`) removes a version and refuses
+nothing."""
 
 from __future__ import annotations
 
@@ -136,6 +138,68 @@ async def test_deleted_content_cannot_return_through_another_intake(
 
 
 @pytest.mark.asyncio
+async def test_a_withdrawn_version_refuses_no_text_and_comes_back(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A withdrawn version leaves no refusal: `memory.restore` brings it back, and the
+    same text is written again under the same key and by another agent. The same op
+    without the field still refuses the text it removes."""
+    org = unique_org("withdraw")
+    ns = "facts"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    identity = {"org": org, "namespace": ns, "agent": "mirror"}
+    mark = uuid.uuid4().hex
+    copied = f"The harbour pilot boards at the outer buoy {mark}"
+    deleted = f"The night ferry leaves from the east pier {mark}"
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=120
+    ) as client:
+
+        async def call(op: str, expect: int = 200, **fields):
+            answer = await client.post(f"/v1/{op}", json={**identity, **fields})
+            assert answer.status_code == expect, answer.text
+            return answer.json()
+
+        async def head(key: str) -> dict:
+            return await call("memory.get", memory_key=key)
+
+        async def withdraw(key: str) -> None:
+            version = (await head(key))["version"]
+            out = await call(
+                "memory.delete_version", memory_key=key, version=version, withdraw_version=True
+            )
+            assert out["tombstoned"] is True and "ignored_args" not in out, out
+            assert (await head(key))["found"] is False
+
+        await call("memory.set", memory_key="copy", value=copied, memory_type="episodic")
+        await withdraw("copy")
+        restored = await call("memory.restore", memory_key="copy")
+        assert restored["restored"] is True, restored
+        assert (await head("copy"))["value"] == copied
+
+        await withdraw("copy")
+        again = await call("memory.set", memory_key="copy", value=copied, memory_type="episodic")
+        assert again["memory_key"] == "copy", again
+        assert (await head("copy"))["value"] == copied
+        other = await call(
+            "memory.set", agent="local", memory_key="copy", value=copied, memory_type="episodic"
+        )
+        assert other["memory_key"] == "copy", other
+
+        await call("memory.set", memory_key="plain", value=deleted, memory_type="episodic")
+        version = (await head("plain"))["version"]
+        out = await call("memory.delete_version", memory_key="plain", version=version)
+        assert out["tombstoned"] is True, out
+        for refused in (
+            await call(
+                "memory.set", 422, memory_key="plain", value=deleted, memory_type="episodic"
+            ),
+            await call("memory.restore", 422, memory_key="plain"),
+        ):
+            assert refused["detail"]["reason"] == "forgotten", refused
+
+
+@pytest.mark.asyncio
 async def test_a_long_deleted_value_is_refused_inside_later_text(
     control_plane_url: str, mint_test_token
 ) -> None:
@@ -162,6 +226,61 @@ async def test_a_long_deleted_value_is_refused_inside_later_text(
         anchor_only = " ".join(value.split()[:8]) + " on Sundays only"
         kept = await call("memory.set", memory_key="kept", value=anchor_only)
         assert kept.status_code == 200, kept.text
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_of_a_deleted_value_answers_the_refusal_of_the_write(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A dry run inserts no row, so no commit checks its value: it asks the commit's
+    check itself. `memory.set` and `memory.import` answer a deleted text the same 422 with
+    `dry_run` as without, for an embedded type and a type that is not, and store nothing;
+    a dry run of another text still answers."""
+    org = unique_org("refusal-dry-run")
+    token = mint_test_token(org=org, namespaces=["facts"], roles=["writer"])
+    identity = {"org": org, "namespace": "facts", "agent": "writer", "user_id": "subject"}
+    value = f"The lighthouse keeper rows out at dusk {uuid.uuid4().hex}"
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=120
+    ) as client:
+
+        async def call(op: str, **fields):
+            return await client.post(f"/v1/{op}", json={**identity, **fields})
+
+        def refusal(answer: httpx.Response) -> tuple[int, str, str]:
+            detail = answer.json()["detail"]
+            return answer.status_code, detail["code"], detail["reason"]
+
+        wrote = await call("memory.set", memory_key="source", value=value)
+        assert wrote.status_code == 200, wrote.text
+        deleted = await call("memory.delete", memory_key="source")
+        assert deleted.status_code == 200 and deleted.json()["tombstoned"], deleted.text
+
+        forgotten = (422, "VALIDATION_FAILED", "forgotten")
+        for memory_type in ("semantic", "episodic"):
+            for dry_run in (True, False):
+                refused = await call(
+                    "memory.set",
+                    memory_key="returned",
+                    value=f"Reminder: {value}",
+                    memory_type=memory_type,
+                    dry_run=dry_run,
+                )
+                assert refusal(refused) == forgotten, (memory_type, dry_run, refused.text)
+        for dry_run in (True, False):
+            refused = await call("memory.import", entries=[{"value": value}], dry_run=dry_run)
+            assert refusal(refused) == forgotten, (dry_run, refused.text)
+
+        other = await call(
+            "memory.set", memory_key="returned", value="A separate current fact", dry_run=True
+        )
+        assert other.status_code == 200, other.text
+        answer = other.json()
+        assert (answer["dry_run"], answer["noop"], answer["version"]) == (True, True, 0), answer
+        # No call above stored a row: the deleted key is the scope's only one, and it is gone.
+        listed = await call("memory.list")
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["entries"] == [], listed.text
 
 
 @pytest.mark.asyncio

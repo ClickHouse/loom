@@ -68,7 +68,7 @@ describe("privacy filters, a failed read", () => {
   it("says the read failed, with Retry, never that there are no patterns", async () => {
     useStore.setState({
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "a@x", org: "dev", roles: ["ADMIN"], namespaces: ["ns"] },
+      whoami: { authenticated: true, subject: "a@x", org: "dev", roles: ["ADMIN"], namespaces: ["*"], reads_org: true },
     });
     let answer: (r: { rows: BlacklistRow[] }) => void = () => {};
     listBlacklist
@@ -110,7 +110,7 @@ describe("the add form's pattern type", () => {
   beforeEach(() => {
     useStore.setState({
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "a@x", org: "dev", roles: ["ADMIN"], namespaces: ["ns"] },
+      whoami: { authenticated: true, subject: "a@x", org: "dev", roles: ["ADMIN"], namespaces: ["*"], reads_org: true },
     });
     listBlacklist.mockResolvedValue({ rows: [] });
     addBlacklist.mockResolvedValue({ pattern_id: "p9", created_at: "2025-01-01T00:00:00Z" });

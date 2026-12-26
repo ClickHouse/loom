@@ -1,14 +1,16 @@
 """A bot's flags (`server/auth/bot_flags.py`): read from its row, copied into its tokens,
 read back from them, and refused where this build cannot enforce them.
 
-This build enforces `read_only`, `grants_only` and `acting_for`: a grants-only bot's grant
-ops pass to their own checks, a content read is refused in a missing namespace's words and
-every other op 403 `grants_only`, and a token with any other flag, or one it cannot read,
-is refused 503 `bot_flags_pending` with a 30-second retry. Row-only attributes never enter
-a token and are read through `for_subject`. A replace names each flag it would drop."""
+This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`: a
+grants-only bot's grant ops pass to their own checks, a content read is refused in a missing
+namespace's words and every other op 403 `grants_only`, and a token with any other narrowing
+flag, or one it cannot read, is refused 503 `bot_flags_pending` with a 30-second retry. The
+run record's flags travel in a token and narrow nothing. Row-only attributes never enter a
+token and are read through `for_subject`. A replace names each flag it would drop."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,7 +24,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.clock_fake import ManualClock
 
-# Each narrowing flag on its own, as a row stores it and as a token carries it.
+# Each flag a token carries on its own, as a row stores it and as the token carries it.
 _EACH = [
     (BotFlags(read_only=True), {"read_only": 1}, {"read_only": True}),
     (
@@ -37,6 +39,13 @@ _EACH = [
     ),
     (BotFlags(acting_for="strict"), {"acting_for": "strict"}, {"acting_for": "strict"}),
     (BotFlags(require_audience=True), {"require_audience": 1}, {"require_audience": True}),
+    (BotFlags(companion_writer="w"), {"companion_writer": "w"}, {"companion_writer": "w"}),
+    (
+        BotFlags(declares_derivation=True),
+        {"declares_derivation": 1},
+        {"declares_derivation": True},
+    ),
+    (BotFlags(isolates_contexts=True), {"isolates_contexts": 1}, {"isolates_contexts": True}),
 ]
 
 
@@ -91,6 +100,34 @@ def test_each_flag_reads_the_same_from_its_row_and_its_token(
     assert flags.any_set()
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        NO_FLAGS,
+        *(flags for flags, _, _ in _EACH),
+        BotFlags(
+            delegation="consented",
+            public_client=True,
+            client_id_url="https://bot.example.com/client.json",
+            redirect_uris=("https://bot.example.com/back",),
+            reads_as=("support",),
+            audience_groups=("ops",),
+        ),
+    ],
+)
+def test_the_row_a_writer_stores_reads_back_as_the_same_flags(flags: BotFlags) -> None:
+    """Fails when a writer of a bot's row stores a flag in words its readers do not read
+    back, or leaves out a column the stores write."""
+    row = bot_flags.to_row(flags)
+    assert set(row) == set(bot_flags.COLUMNS)
+    assert bot_flags.from_row(row) == flags
+
+
+def test_a_row_stores_each_words_default_as_empty() -> None:
+    row = bot_flags.to_row(NO_FLAGS)
+    assert (row["grants_only_max_role"], row["acting_for"]) == ("", "")
+
+
 def test_a_false_in_a_claim_reads_as_unset() -> None:
     claim = {"read_only": False, "grants_only": False, "require_audience": False}
     assert bot_flags.from_claim(claim) == NO_FLAGS
@@ -137,10 +174,8 @@ def test_a_claim_that_is_no_object_is_an_invalid_token(claim: object) -> None:
 @pytest.mark.parametrize(
     "flags",
     [
-        BotFlags(require_audience=True),
-        BotFlags(read_only=True, require_audience=True),
-        BotFlags(acting_for="strict", require_audience=True),
         BotFlags(unknown=("later",)),
+        BotFlags(require_audience=True, unknown=("later",)),
         BotFlags(grants_only=True, unknown=("grants_only",)),
     ],
 )
@@ -160,11 +195,30 @@ def test_a_flag_this_build_does_not_enforce_is_refused_with_a_retry(flags: BotFl
         BotFlags(read_only=True),
         BotFlags(acting_for="strict"),
         BotFlags(read_only=True, acting_for="strict"),
+        BotFlags(require_audience=True),
+        BotFlags(read_only=True, acting_for="strict", require_audience=True),
         BotFlags(reads_as=("support",)),
+        # The run record's flags narrow nothing: a token with them is served.
+        BotFlags(companion_writer="w", declares_derivation=True),
+        BotFlags(read_only=True, companion_writer="w"),
     ],
 )
 def test_a_token_whose_flags_this_build_enforces_is_served(flags: BotFlags) -> None:
     bot_flags.check_enforced(_bot(flags))
+
+
+def test_this_build_enforces_and_sets_require_audience() -> None:
+    """Fails when a bot that requires an audience is refused 503 by this build, which
+    refuses its calls that answer content and name none, or when `bots.create` cannot set
+    the flag."""
+    assert "require_audience" in bot_flags.ENFORCED
+    assert bot_flags.unenforced(BotFlags(require_audience=True)) == frozenset()
+    assert "require_audience" in bot_flags.SETTABLE
+    # The flag waits for the fleet at its own file, not at the earlier flags' gate.
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    gate = f"{bot_flags.REQUIRE_AUDIENCE_MIGRATION}_require_audience_gate.sql"
+    assert (migrations / gate).is_file()
+    assert bot_flags.REQUIRE_AUDIENCE_MIGRATION > bot_flags.BOT_FLAGS_MIGRATION
 
 
 @pytest.mark.parametrize(
@@ -224,8 +278,12 @@ def test_a_grants_only_read_is_refused_as_a_namespace_that_does_not_exist(op: st
     auth = _bot(BotFlags(grants_only=True))
     refused = bot_flags.refusal(auth, operation, "acme", "team")
     assert isinstance(refused, BotFlagRefusal)
-    # The gate's words for `team` had it no repository entry, grant row or memory.
-    assert str(refused) == authz._unnamed_message(auth, operation.required_role, "acme", "team")
+    # The gate's words for `nope`, which does not exist and which the claim does not name,
+    # though the claim holds `team` at admin.
+    missing = authz._scoped_refusal(
+        auth, operation.required_role, "acme", "nope", None, cap=None, member_write=False
+    )
+    assert str(refused) == str(missing).replace("nope", "team")
     assert refused.reason == refused.ledger_refusal == "grants_only_read"
     assert bot_flags.said_reason(refused) is None
     unnamed = bot_flags.refusal(auth, operation, "acme", None)
@@ -253,6 +311,28 @@ def test_a_grants_only_bots_other_op_is_refused_with_its_reason(op: str) -> None
     assert str(refused) == f"{op} is not open to a grants-only bot"
 
 
+@pytest.mark.parametrize("method", ["prompts/get", "resources/read"])
+async def test_a_grants_only_bots_prompt_or_resource_is_refused_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Fails when a grants-only bot reads an MCP prompt or resource, which serve memory
+    routing and the caller's profile, or is refused without its reason or uncounted."""
+    from server.transport import mcp
+
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        bot_flags,
+        "record_auth_refusal",
+        lambda e, *, transport, surface: counted.append((e.reason, transport)),
+    )
+    request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+    out = await mcp._dispatch_request(request, _bot(BotFlags(grants_only=True)))
+    assert out is not None
+    data = out["error"]["data"]
+    assert (data["code"], data["reason"]) == ("AUTH_INSUFFICIENT", "grants_only")
+    assert counted == [("grants_only", "mcp")]
+
+
 @pytest.mark.parametrize("op", sorted(bot_flags.PERSON_ERASURE_OPS))
 @pytest.mark.parametrize("namespace", ["team", "nope", None])
 def test_the_person_erasure_is_refused_alike_whatever_it_names(
@@ -276,9 +356,57 @@ def test_a_grants_only_bots_grant_ops_pass_to_their_own_checks(op: str) -> None:
     assert bot_flags.refusal(auth, OPERATIONS_BY_NAME[op], "acme", "team") is None
 
 
+def test_a_grants_only_bot_is_refused_every_op_but_the_grant_ops() -> None:
+    """Fails when the op gate serves a grants-only bot an op beyond the grant ops, or
+    refuses it one of them, or when the refusal the gate words disagrees with the one the
+    MCP screen reads."""
+    auth = _bot(BotFlags(grants_only=True))
+    served = {n for n, op in OPERATIONS_BY_NAME.items() if not bot_flags.refuses_op(auth, op)}
+    assert served == bot_flags.GRANT_OPS
+    for op in OPERATIONS_BY_NAME.values():
+        refused = bot_flags.refusal(auth, op, "acme", "team")
+        assert (refused is not None) == bot_flags.refuses_op(auth, op), op.name
+
+
+@pytest.mark.parametrize("most", [Role.VIEWER, Role.WRITER])
+def test_a_grants_only_bot_refuses_routes_at_either_maximum(most: Role) -> None:
+    flags = BotFlags(grants_only=True, grants_only_max_role=most)
+    assert bot_flags.refuses(_bot(flags))
+
+
+@pytest.mark.parametrize(("op", "screened"), [("grants.list", True), ("memory.search", False)])
+async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_alone(
+    monkeypatch: pytest.MonkeyPatch, op: str, screened: bool
+) -> None:
+    """Fails when the MCP namespace screen skips a grants-only bot's grant op, which the
+    op gate serves, or reads a namespace for its content read, which the op gate refuses
+    whatever it names."""
+    from server.transport import mcp_auth
+    from server.transport.mcp_op import TOOLS_BY_NAME
+
+    seen: list[str] = []
+
+    async def screen(*args: Any, **_: Any) -> None:
+        seen.append(str(args[1]))
+
+    monkeypatch.setattr(mcp_auth, "_screen_namespace", screen)
+    tool = next(name for name, o in TOOLS_BY_NAME.items() if o.name == op)
+    params = {"name": tool, "arguments": {"org": "acme", "namespace": "team"}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    assert await mcp_auth._screen_tool_call(call, _bot(BotFlags(grants_only=True))) is None
+    assert seen == ([tool] if screened else [])
+
+
 def test_any_other_token_has_no_bot_flag_refusal() -> None:
-    for flags in (NO_FLAGS, BotFlags(reads_as=("support",)), BotFlags(read_only=True)):
+    for flags in (
+        NO_FLAGS,
+        BotFlags(reads_as=("support",)),
+        BotFlags(read_only=True),
+        BotFlags(acting_for="strict"),
+    ):
+        assert not bot_flags.refuses(_bot(flags))
         for op in ("code.search", "grants.create"):
+            assert not bot_flags.refuses_op(_bot(flags), OPERATIONS_BY_NAME[op])
             assert bot_flags.refusal(_bot(flags), OPERATIONS_BY_NAME[op], "acme", "team") is None
     assert bot_flags.said_reason(PermissionError("no")) is None
 
@@ -293,6 +421,7 @@ def test_the_wire_shape_holds_every_key_and_the_row_alone_its_delegation() -> No
         "require_audience": False,
         "companion_writer": "",
         "declares_derivation": False,
+        "isolates_contexts": False,
         "unknown": [],
     }
     assert bot_flags.flags_out(NO_FLAGS, row=True) == {**token, "delegation": ""}
@@ -309,6 +438,15 @@ def test_one_wording_names_every_flag() -> None:
     writer = BotFlags(grants_only=True, grants_only_max_role=Role.WRITER, reads_as=("support",))
     assert bot_flags.label(writer) == "grants only (max writer)"
     assert bot_flags.label(BotFlags(delegation="consented")) == "reads as consenting people"
+    runs = BotFlags(read_only=True, companion_writer="scribe", declares_derivation=True)
+    assert bot_flags.label(runs) == "read-only, writes through scribe, declares derivation"
+    assert bot_flags.label(BotFlags(isolates_contexts=True)) == "keeps contexts apart"
+
+
+def test_a_replace_without_the_context_flag_names_it() -> None:
+    old = BotFlags(isolates_contexts=True)
+    assert bot_flags.dropped(old, NO_FLAGS) == ("--isolates-contexts",)
+    assert bot_flags.dropped(old, old) == ()
 
 
 @pytest.mark.parametrize(("fleet", "said"), [(True, "enforced"), (False, "pending")])
@@ -343,7 +481,7 @@ async def test_an_unread_fleet_is_pending_and_kept_for_no_later_call(
         return answer
 
     monkeypatch.setattr(instances, "read_live", read_live)
-    monkeypatch.setattr(machines, "get_client", lambda: None)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
     assert await bot_flags.state() == "pending"
     assert await bot_flags.state() == "enforced"
 
@@ -482,8 +620,8 @@ def test_a_replace_names_each_flag_it_would_drop_as_it_is_passed() -> None:
         "--delegation consented",
         "--redirect-uri https://a.example/cb",
         "--redirect-uri https://b.example/cb",
-        f"--reads-as support {_LATER}",
-        f"--audience-groups group:eng {_LATER}",
+        "--reads-as support",
+        "--audience-groups group:eng",
     )
     assert bot_flags.dropped(old, old) == ()
     other = BotFlags(
@@ -508,7 +646,7 @@ def test_every_other_flag_a_replace_would_drop_is_named() -> None:
     )
     assert bot_flags.dropped(old, NO_FLAGS) == (
         "--read-only",
-        f"--require-audience {_LATER}",
+        "--require-audience",
         f"--public-client --client-id-url https://bot.example.com/client.json {_LATER}",
         f"acting_for {_LATER}",
     )
@@ -580,29 +718,41 @@ async def test_an_unread_row_refuses(rows: _Rows) -> None:
     assert (await bot_flags.for_subject("acme", "triage")).reads_as == ("support",)
 
 
-async def test_the_tenancy_check_answers_another_orgs_call_first(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_call_into_another_org_gets_the_tenancy_refusal() -> None:
     """Fails when a grants-only bot's call into another org is answered by its flags rather
-    than by the tenancy check that runs before them."""
+    than by the tenancy check: its read would be answered as a missing namespace of an org
+    the token cannot act in."""
     from server.transport import gates
 
-    reached: list[str] = []
-
-    async def another_org(org: str | None, auth: Any) -> None:
-        raise PermissionError("the token is for another org")
-
-    def flags_gate(*_: Any, **__: Any) -> None:
-        reached.append("bot_flags")
-
-    monkeypatch.setattr(gates.tenancy, "acted_for_and_held", another_org)
-    monkeypatch.setattr(gates, "bot_flags_gate", flags_gate)
     target = gates.Target("globex", "team", "team", "team")
-    with pytest.raises(PermissionError, match="another org"):
+    with pytest.raises(PermissionError) as refused:
         await gates.authorize(
             OPERATIONS_BY_NAME["code.search"],
             _bot(BotFlags(grants_only=True)),
             target,
             transport="http",
         )
-    assert reached == []
+    assert not isinstance(refused.value, BotFlagRefusal)
+    assert "token is for another org" in str(refused.value)
+
+
+def test_the_flag_columns_migration_is_the_file_that_adds_them() -> None:
+    """Fails when the migration the governance journal files a bot's flag columns from is
+    not the one that adds them, as after a renumbered migration."""
+    from pathlib import Path
+
+    from server.core.governance_fields import BOT_FLAG_COLUMNS_MIGRATION
+
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [path] = migrations.glob("*_bot_flags.sql")
+    assert int(path.name.split("_", 1)[0]) == BOT_FLAG_COLUMNS_MIGRATION
+
+
+def test_the_gate_migration_is_the_file_that_raises_the_schema_version() -> None:
+    """Fails when the migration every replica must run before a flag is set is not the
+    bot flag gate's file, as after a renumbered migration."""
+    from pathlib import Path
+
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [path] = migrations.glob("*_bot_flags_gate.sql")
+    assert int(path.name.split("_", 1)[0]) == bot_flags.BOT_FLAGS_MIGRATION

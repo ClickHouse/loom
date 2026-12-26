@@ -26,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from scripts.gates.helm_metadata_egress import CHART, REQUIRED, sets
+from scripts.gates.helm_metadata_egress import CHART, required, sets
 
 EKS = ("-f", str(CHART / "values-eks.yaml"))
 CLOUD = (*EKS, "-f", str(CHART / "values-clickhouse-cloud.yaml"))
@@ -40,7 +40,7 @@ FORMING = "LOOM_CODE_SHARD_FORMING_S"
 
 
 def template(*args: str, chart: Path = CHART) -> subprocess.CompletedProcess[str]:
-    cmd = ["helm", "template", "loom", str(chart), *sets(*REQUIRED), *args]
+    cmd = ["helm", "template", "loom", str(chart), *required(*args), *args]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
 
@@ -351,8 +351,19 @@ def check_groups() -> None:
                 refused("through workers.groups", *overlays, *groups(heavy), *where)
 
 
+def check_sandboxed_pods_reap() -> None:
+    """A pod set up for the repository-job sandbox has an init that reaps: the server as
+    PID 1 would keep a zombie `bwrap`, and its user namespace, for every job."""
+    for args, want in ((WORKERS, None), ((*WORKERS, *sets("sandbox.hostUsers=false")), True)):
+        found = objects(render(*args))
+        for name in ("Deployment/loom", "StatefulSet/loom-workers"):
+            got = found[name]["spec"]["template"]["spec"].get("shareProcessNamespace")
+            assert got is want, f"{name} with {args}: shareProcessNamespace is {got}"
+
+
 def main() -> None:
     check_statefulset(render(*WORKERS))
+    check_sandboxed_pods_reap()
     for what, args in (
         ("defaults", WORKERS),
         ("kind", (*KIND, *WORKERS)),

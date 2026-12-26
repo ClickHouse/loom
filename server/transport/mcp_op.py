@@ -16,8 +16,9 @@ ledger. `loom_op {op: "help", query}` (or an unknown op) answers a compact
 catalog: op names, required and optional args and one line of
 purpose. Ops hidden from MCP (`is_hidden`) stay hidden: they are not in
 the catalog and the rewritten call meets the same "not available" refusal a
-direct call does. A connection whose resolved toolset is `readonly` routes
-read ops only.
+direct call does. A connection whose resolved toolset is read-only in every part
+(`readonly`, `context`) routes read ops only, and on `context` a direct call of any
+other op is refused as `loom_op` refuses it (`context_write_refusal`).
 
 The module also holds the renderer every listing-facing text goes through
 (`name_ops_for_listing`, `keep_first_marks`): tool and field descriptions, the
@@ -29,8 +30,7 @@ from __future__ import annotations
 import difflib
 import re
 import textwrap
-from collections.abc import Mapping, Set
-from types import MappingProxyType
+from collections.abc import Set
 from typing import Any
 
 from server.core.invisible_chars import json_literal
@@ -46,14 +46,23 @@ from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
 from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
-from server.operations.toolsets import hidden_from_mcp, resolve_toolset
+from server.operations.toolsets import (
+    CONTEXT_TOOLSET,
+    READ_ONLY_TOOLSETS,
+    hidden_from_mcp,
+    resolve_toolset,
+    toolset_parts,
+)
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
+from server.transport.mcp_descriptions import EMPTY_RESULT_RULE, HELP_ONLY_ARGS, TOOL_DESCRIPTIONS
 from server.transport.mcp_ledger import emit_token_refusal
+from server.transport.mcp_runs import CLAIM_RUN_OPS
 
 LOOM_OP_TOOL_NAME = "loom_op"
 # The code for a name no op (or tool) answers to, direct or through loom_op.
 UNKNOWN_OP = "UNKNOWN_OP"
-_HELP = {"", "help", "ops", "list", "catalog", "?"}
+# The `op` values a `loom_op` call reads as a help call, which runs no op.
+LOOM_OP_HELP_NAMES: frozenset[str] = frozenset({"", "help", "ops", "list", "catalog", "?"})
 # The keys each kind of `loom_op` call reads. Any other is an argument in the wrong place:
 # dropped, the op would run on its defaults and answer for a scope nobody named.
 _HELP_KEYS = frozenset({"op", "query"})
@@ -72,8 +81,6 @@ def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
 def _purpose(op: Any) -> str:
     """The catalog's line for an op: the first sentence of its MCP description, which is
     written for an agent, else of its input model's docstring, else of its handler's."""
-    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
-
     text = TOOL_DESCRIPTIONS.get(op.name, "")
     if not text:
         for doc in (op.input_model.__doc__, op.handler.__doc__):
@@ -89,36 +96,45 @@ def _purpose(op: Any) -> str:
     return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)
 
 
-def _required(op: Any) -> list[str]:
-    from server.transport.arg_feedback import required_args
-
-    return required_args(op)
-
-
 def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     """One catalog row: the op, its required AND optional args, and a line of purpose.
     The row names every arg the listed schema has, then the hidden ones
-    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
-    from server.transport.arg_feedback import optional_args, shaped
-    from server.transport.mcp_descriptions import HELP_ONLY_ARGS
+    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help. A run id
+    the connection can claim (`CLAIM_RUN_OPS`) is optional, as in that schema."""
+    from server.transport.arg_feedback import optional_args, required_args, shaped
 
     model = op.input_model
-    row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
-    named = (*optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
+    claimed = ("run_id",) if op.name in CLAIM_RUN_OPS else ()
+    required = [shaped(model, n) for n in required_args(op) if n not in claimed]
+    row: dict[str, Any] = {"op": op.name, "required": required}
+    named = (*claimed, *optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
     optional = [shaped(model, n) for n in named]
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
+    # A pinned op names its contract: the number rises only with a breaking change.
+    if op.contract >= 1:
+        row["contract"] = op.contract
     return row
 
 
-def routes_writes(toolset: str | None) -> bool:
-    """Whether `loom_op` on this connection's ``?toolset=`` routes a write op
-    (a read-only connection routes read ops only). Resolved as the listing is,
-    so a deployment whose default is `readonly` routes reads only too."""
+def _resolved_parts(toolset: str | None) -> tuple[str, ...]:
+    """The parts of the toolset a connection's ``?toolset=`` resolves to, as the listing
+    resolves it: a deployment default of `readonly` or `context` counts too."""
     from server.settings import settings
 
-    return resolve_toolset(toolset, settings.mcp_toolset) != "readonly"
+    return toolset_parts(resolve_toolset(toolset, settings.mcp_toolset))
+
+
+def _reads_only(parts: tuple[str, ...]) -> bool:
+    return all(part in READ_ONLY_TOOLSETS for part in parts)
+
+
+def routes_writes(toolset: str | None) -> bool:
+    """Whether `loom_op` on this connection's ``?toolset=`` routes a write op: not when
+    every part of the resolved toolset is read-only (`readonly`, `context`), so
+    `core+context` routes writes by role and `context` alone does not."""
+    return not _reads_only(_resolved_parts(toolset))
 
 
 def is_hidden(name: str) -> bool:
@@ -146,18 +162,9 @@ def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> boo
     return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
 
 
-# A tool's former name → the op that now serves it under another. A call to the former
-# name runs as the op's tool, and no listing names it, so a client listed by a replica
-# that still lists the old name keeps working while both builds serve (rule 457 of
-# docs/architecture/rolling-upgrades.md). The release after the rename removes it.
-RENAMED_TOOLS: Mapping[str, str] = MappingProxyType({"loom_knowledge_get": "knowledge.get"})
-
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
-# tool is read back to its op. A former name resolves too; listings read the registry.
-TOOLS_BY_NAME: dict[str, Operation] = {
-    **{old: OPERATIONS_BY_NAME[op] for old, op in RENAMED_TOOLS.items()},
-    **{op.mcp_tool_name: op for op in ALL_OPERATIONS},
-}
+# tool is read back to its op. Listings read the registry.
+TOOLS_BY_NAME: dict[str, Operation] = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
 # A dotted op name as prose spells it (`memory.set`, `knowledge.source.add`).
 OP_MENTION = r"[a-z_]+(?:\.[a-z_]+){1,2}"
 # What may follow a name before its marker: a closing backtick, a possessive.
@@ -232,16 +239,31 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 )
 
 
-def loom_op_description(listed: Set[str], *, writes: bool) -> str:
+def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
-    `routes_writes` is ``writes``."""
+    `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
+    the text routes counts of documents matching text to `insights.query` document sets
+    and facet breakdowns to `knowledge.query`, says issues and releases are read with the
+    typed tools, names the help call and gives a catalogue read as its example, with no
+    memory example and no namespace sentence; the empty-result rule follows the example.
+    It names no write op on either listing."""
+    kind = "op" if writes else "read op"  # a read-only connection routes reads only
+    if read_surface:
+        # compact keeps about the first 280 characters: the routing, the help call and the
+        # example, which a first line past 224 characters pushes out
+        return (
+            f"Run a Loom {kind} by its dotted name. Count text matches with insights.query "
+            "doc_sets, facet values with knowledge.query. Read issues and releases with "
+            'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
+            'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
+            f"one fits. {EMPTY_RESULT_RULE}"
+        )
     shown = []
     for name, what in _EXAMPLES:
         op = OPERATIONS_BY_NAME[name]
         if op.mcp_tool_name not in listed and _routed(op, writes):
             shown.append(f"{what} ({name})")
     such_as = f" Also: {'; '.join(shown)}." if shown else ""
-    kind = "op" if writes else "read op"  # a read-only connection routes reads only
     # compact keeps about the first 280 chars, so the help call, the example call and
     # what this connection routes come first.
     return (
@@ -336,13 +358,14 @@ def _names_no_op(command: str) -> str:
     return command
 
 
-def person_decision(place: str, command: str = "") -> str:
+def person_decision(place: str, command: str = "", *, shows: str = "") -> str:
     """The refusal of an op only a person decides: the dashboard place, then the command,
-    its dedicated one or "the CLI's `loom call` with this operation". No command for an op
-    only a page in the person's browser finishes."""
-    if not command:
-        return f"{PERSON_DECISION}: {place}. {_TELL_THE_USER}"
-    return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
+    its dedicated one or "the CLI's `loom call` with this operation", then `shows`, a
+    sentence on where its result is shown, if any. No command for an op only a page in
+    the person's browser finishes."""
+    where = f"{place}, or {_names_no_op(command)}" if command else place
+    shown = f" {shows}." if shows else ""
+    return f"{PERSON_DECISION}: {where}.{shown} {_TELL_THE_USER}"
 
 
 def operator_read(place: str, command: str) -> str:
@@ -353,6 +376,37 @@ def operator_read(place: str, command: str) -> str:
 # One text for the three tracker ops: the Trackers list takes the credential.
 _TRACKER_CREDENTIAL = _credential_instead(
     "the user enters it under Trackers on the dashboard's Repositories page"
+)
+
+
+def _org_admin_change(what: str) -> str:
+    """The refusal of a change to an org's administration that no dashboard page makes:
+    the org admin who does `what` makes it over HTTP, an SDK or the CLI."""
+    return person_decision(
+        f"over HTTP or an SDK, where an org admin {what}",
+        "the CLI's `loom call` with this operation",
+    )
+
+
+# One text for the reads of what an org trusts that no dashboard page shows: its sign-in
+# connections, token issuers and mail domains.
+_ORG_TRUST_READ = operator_read("over HTTP or an SDK", "the CLI's `loom call` with this operation")
+# One text for both alias changes: the Users page makes them.
+_ALIAS_CHANGE = person_decision(
+    "in the dashboard, where an org admin opens Users → a person → Aliases",
+    "the CLI's `loom call` with this operation",
+)
+# One text for both changes to the extraction rules: the Guardrails page makes them.
+_EXTRACTION_RULES = person_decision(
+    "on the dashboard's Guardrails page, where an org admin sets or removes the extraction "
+    "rules of the org or of a namespace",
+    "`loom guardrails rules set` or `loom guardrails rules clear`, each a dry run until "
+    "`--apply` (the SDK CLI)",
+)
+# One text for both changes to a projection failure: the Health page makes them.
+_PROJECTION_REPAIR = person_decision(
+    "on the dashboard's Health page, where an org admin retries or dismisses a projection failure",
+    "the CLI's `loom call` with this operation",
 )
 
 # What an agent does instead of an op hidden from MCP. A model that reaches
@@ -413,20 +467,39 @@ _INSTEAD: dict[str, str] = {
         "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
         "(the SDK CLI)",
     ),
+    "governance.declassify": person_decision(
+        "on the dashboard's Review queue → Labelled outputs → Declassify, which shows the dry "
+        "run first",
+        "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
+    ),
+    "governance.labelled_list": operator_read(
+        "on the dashboard's Review queue → Labelled outputs",
+        "the CLI's `loom call` with this operation",
+    ),
     "knowledge.source.held": person_decision(
         "on the dashboard's Document sources page, where a source's Held link lists each "
         "held value masked",
         "`loom sources held` with the source's namespace and name (the SDK CLI)",
     ),
     "knowledge.source.import_archive": person_decision(
-        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
-        "import or cancels one",
-        "the CLI's `loom call` with this operation",
+        "in the dashboard's Library → Sources, the source's Jobs section, where a namespace "
+        "admin follows, cancels or undoes an import",
+        "`loom knowledge source import-archive`, which imports a chat source's workspace "
+        "export and confirms the import",
+    ),
+    "knowledge.links.confirm": person_decision(
+        "in the Library document view's Links section → Confirm, which a namespace admin uses",
+        "the CLI's `loom call` with this operation, the finding's address and the item's address",
     ),
     # The proof is the person's sign-in with the alias, from a form their browser posts.
     "person.alias_confirm": person_decision(
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
+    ),
+    # The org's identity source is trusted by every source declaring org group evidence.
+    "org.set_identity_source": person_decision(
+        "in the dashboard's Settings → Identity, Org identity source",
+        "the CLI's `loom call` with this operation",
     ),
     # Only the person approves a bot reading as them, signed in on the page the link opens.
     "delegation.grant": person_decision(
@@ -435,13 +508,87 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation and the link's state, from the person's own "
         "sign-in",
     ),
+    # Only an org admin lets a bot read as a group's members, or ends it, on the page that
+    # names the bot and the group: an agent holding an admin's token must not do it.
+    "delegation.admin_consent.set": person_decision(
+        "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
+        "the CLI's `loom call` with this operation, the bot, the group and the expiry",
+    ),
+    "delegation.admin_consent.revoke": person_decision(
+        "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
+        "the CLI's `loom call` with this operation, the bot and the group",
+    ),
+    "assistant.feedback.submit": person_decision(
+        "over HTTP or an SDK, where the person who read an answer labels its run with "
+        "their own credential",
+        "the CLI's `loom call` with this operation, the answer's run id and the label",
+    ),
+    "assistant.feedback.close": person_decision(
+        "on the dashboard's Review queue → Reports → Answers → Close, which a namespace admin uses",
+        "the CLI's `loom call` with this operation, the run id and the labeler",
+    ),
+    "assistant.feedback.list": operator_read(
+        "over HTTP or an SDK, where a namespace admin lists the labels people gave its "
+        "assistant answers",
+        "the CLI's `loom call` with this operation and the namespace",
+    ),
+    "knowledge.suites.decision_label": person_decision(
+        "over HTTP or an SDK, where a writer of the namespace claims sampled items of its "
+        "decision sample and labels them with their own credential",
+        "the CLI's `loom call` with this operation, the namespace and the action",
+    ),
+    "knowledge.suites.decision_sample": operator_read(
+        "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
+        "sample of the namespace",
+        "the CLI's `loom call` with this operation, the namespace and the action",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
-    "erasure.suppressions_remove": (
-        "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
-        "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
-        "remove`: tell the user"
+    "knowledge.source.list_org": operator_read(
+        "on the dashboard's Health → Sources page", "the CLI's `loom call` with this operation"
+    ),
+    "credentials.list": operator_read(
+        "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
+    ),
+    "audit.reads": operator_read(
+        "on the dashboard's Audit log → Reads tab", "the CLI's `loom call` with this operation"
+    ),
+    "compliance.export": operator_read(
+        "on the dashboard's Audit log → Evidence pack tab",
+        "`loom compliance export --from <date> --to <date>`",
+    ),
+    # Each erases the namespace it removes, and no call here starts an erasure wider than
+    # one session: the row names where its admin does it.
+    "collection.delete": person_decision(
+        "on the dashboard's Documents page, where an admin of the collection picks Delete "
+        "collection in its menu",
+        "the CLI's `loom call` with this operation",
+    ),
+    "code.repo.remove": person_decision(
+        "on the dashboard's Repositories page, where a maintainer picks Remove branch on a "
+        "branch or Retire… on the Access tab",
+        "the CLI's `loom call` with this operation",
+    ),
+    "deployment.status": operator_read(
+        "on the dashboard's Stores and moves page", "`loom deployment status`"
+    ),
+    # The source's passwords and sealing root: an absorb's credentials never pass a chat.
+    "instance.absorb": _credential_instead(
+        "a platform admin enters them in Absorb a deployment on the dashboard's Instance "
+        "transfers page, or runs `loom instance absorb`, which reads the passwords from "
+        "LOOM_ABSORB_CH_PASSWORD and LOOM_ABSORB_PG_PASSWORD and the sealing root from "
+        "--source-secret-file"
+    ),
+    "erasure.suppressions_remove": person_decision(
+        "on the Erasures tab of Holds and erasures, under Words kept out after erasures, "
+        "where a namespace admin removes an entry or lets one document back in",
+        "`loom erasure suppressions remove` (`--address` for one document)",
+    ),
+    "erasure.speaker_preview": person_decision(
+        "on the Erasures tab of Holds and erasures in the dashboard, where a person previews "
+        "and erases a person's words and items across sources",
+        "`loom erasure speaker preview`, then `loom erasure speaker erase`",
     ),
     # Where the user sets each credential: no row names an op an agent could try instead.
     "knowledge.source.add": _credential_instead(
@@ -464,23 +611,40 @@ _INSTEAD: dict[str, str] = {
         "page, or with `loom knowledge query-history add`, which reads the password from "
         "standard input or from the variable --password-env names"
     ),
-    # `loom call --data -` reads the body, credential included, from standard input, so
-    # the credential is never an argument.
+    # The command reads the credential from a file, standard input or a variable, never
+    # from an argument.
     "live.source.add": _credential_instead(
-        "a namespace admin registers the source through the API, an SDK or the CLI's "
-        "`loom call` with this operation and `--data -`, which reads the body from standard "
-        "input"
+        "a namespace admin registers the source with Add on the dashboard's Live tab under "
+        "Library → Sources, or with `loom live source add --namespace <namespace> --name "
+        "<name>` with --credential-file (a path, or - for standard input) or --credential-env"
     ),
     "live.source.rotate": _credential_instead(
-        "a namespace admin replaces it through the API, an SDK or the CLI's `loom call` "
-        "with this operation and `--data -`, which reads the body from standard input"
+        "a namespace admin replaces it with Rotate on the source in the dashboard's Live tab "
+        "under Library → Sources, or with `loom live source rotate --namespace <namespace> "
+        "--name <name>` with --credential-file (a path, or - for standard input) or "
+        "--credential-env"
     ),
     "live.source.remove": person_decision(
-        "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
-        "credential",
-        "the CLI's `loom call` with this operation",
+        "the dashboard's Live tab under Library → Sources, where a namespace admin removes a "
+        "live source and its stored credential",
+        "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "live.catalogue.confirm": person_decision(
+        "a namespace admin confirms a held catalogue partition in the dashboard (Library → "
+        "Sources → Live → Confirm)",
+        "with the CLI's `loom live catalogue confirm`",
+    ),
+    "knowledge.composite.approve": person_decision(
+        "on the dashboard's Library → Sources → Catalogue → Approve, which shows the "
+        "composite's parts, its lint findings and the digest first",
+        "the CLI's `loom call` with this operation, the composite's name and its digest",
+    ),
+    "knowledge.source.worker_approve": person_decision(
+        "a namespace admin approves a source worker profile by its digest under Worker "
+        "profiles in the Sources section of the dashboard's Documents page, over HTTP or an SDK",
+        "with `loom knowledge source worker-approve`",
+    ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
@@ -492,6 +656,39 @@ _INSTEAD: dict[str, str] = {
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
+    "org.sso.get": _ORG_TRUST_READ,
+    "org.sso.delete": _org_admin_change("removes the org's sign-in connection"),
+    "org.issuers.get": _ORG_TRUST_READ,
+    "org.issuers.set": _org_admin_change("registers the org's token issuers"),
+    "org.issuers.delete": _org_admin_change("removes the org's token issuers"),
+    "org.identity_source": operator_read(
+        "in the dashboard's Settings → Identity, Org identity source",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.domain.add": _org_admin_change("verifies the org's mail domain"),
+    "org.domain.verify": _org_admin_change("verifies the org's mail domain"),
+    "org.domain.list": _ORG_TRUST_READ,
+    "org.domain.remove": _org_admin_change("releases the org's mail domain"),
+    "org.set_retention": _org_admin_change("sets the org's default retention"),
+    "person.alias_add": _ALIAS_CHANGE,
+    "person.alias_remove": _ALIAS_CHANGE,
+    "extraction_policy.set": _EXTRACTION_RULES,
+    "extraction_policy.clear": _EXTRACTION_RULES,
+    "org.set_model_calls": person_decision(
+        "on the dashboard's Guardrails page, where an org admin switches the org's model "
+        "calls off or on",
+        "the CLI's `loom call` with this operation",
+    ),
+    "admin.users": (
+        f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "
+        f"operation; to read who reaches one namespace, call grants.list. {_TELL_THE_USER}"
+    ),
+    "ops.projection_failures.list": operator_read(
+        "on the dashboard's Health page, under Projection failures",
+        "the CLI's `loom call` with this operation",
+    ),
+    "ops.projection_failures.resolve": _PROJECTION_REPAIR,
+    "ops.projection_failures.retry": _PROJECTION_REPAIR,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
@@ -513,7 +710,7 @@ _INSTEAD: dict[str, str] = {
     "code.hook_events": "the code hook posts what it checked; nothing to call",
     "code.agent_use": "a person's report of how coding agents use the code index; nothing to call",
     "code.agent_sessions": (
-        "a person's list of the coding-agent sessions on the code index; nothing to call"
+        "a person's list of coding-agent sessions in the repositories they read; nothing to call"
     ),
     "code.session_timeline": "a person's replay of one coding-agent session; nothing to call",
     "code.coverage.watch": (
@@ -523,6 +720,10 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    "code.paths_ingest": "an indexer instance ships the index; nothing to call",
+    "code.paths_status": (
+        "an indexer instance ships the index and polls its batch; nothing to call"
+    ),
     "code.repo_group.set": _REPO_GROUP_EDIT,
     "code.repo_group.delete": _REPO_GROUP_EDIT,
     # The answers an agent is graded against stay out of its context.
@@ -533,6 +734,15 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    "session.list": operator_read(
+        "over HTTP or an SDK, where a person reads their own coding sessions too",
+        "the CLI's `loom call` with this operation",
+    ),
+    "session.receipt": operator_read(
+        "on the session timeline a run opens on the dashboard's Runs page, where a person reads "
+        "their own coding sessions too",
+        "the CLI's `loom call` with this operation",
+    ),
     "knowledge.vector_search_report": operator_read(
         "on the Index methods tab of the dashboard's Health page",
         "`loom knowledge vector-search report`",
@@ -540,11 +750,23 @@ _INSTEAD: dict[str, str] = {
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),
+    "entity.suggestions": operator_read(
+        "in the dashboard's Review queue (Entity suggestions tab)",
+        "the CLI's `loom call` with this operation",
+    ),
     # The dashboard places, as the op's HTTP role refusal names them.
     "entity.decide": (
         f"this needs the user. {OPERATIONS_BY_NAME['entity.decide'].refused_instead} Tell "
         "the user which names and what you believe is wrong, such as 'not the same as …'. "
         f"{_NO_WORKAROUND}"
+    ),
+    # The op's own role refusal, so this answer and the HTTP one cannot drift, then the
+    # page that shows an extractor's serving state.
+    "knowledge.links.audit": person_decision(
+        OPERATIONS_BY_NAME["knowledge.links.audit"].refused_instead.removesuffix("."),
+        "the CLI's `loom call` with this operation",
+        shows="Each extractor's serving state shows under Library → Sources → a source's "
+        "details → Content",
     ),
 }
 
@@ -590,10 +812,55 @@ _SECRET_POLICY = (
     "knowledge.source.update org=<org> namespace=<ns> name=<source> secret_policy=hold` "
     f"(the SDK CLI). Tell the user which policy or patterns to set. {_NO_WORKAROUND}"
 )
+_EXCLUDE_AUTHORS = (
+    "A namespace admin sets the authors a chat source leaves out, in the dashboard "
+    "(Documents → the source → Privacy and retention…) or with `loom call "
+    "knowledge.source.update org=<org> namespace=<ns> name=<source> "
+    "exclude_authors=answer_app exclude_authors=<id>` (the SDK CLI): the list replaces the "
+    "stored one, so it names `answer_app` to keep the posts marked `loom_answer` out. Tell "
+    f"the user which authors to leave out. {_NO_WORKAROUND}"
+)
+_BOT_THREADS = (
+    "A namespace admin sets whether a chat source leaves out the threads no person wrote "
+    "in, with `loom call knowledge.source.update org=<org> namespace=<ns> name=<source> "
+    '\'bot_threads:={"exclude": true, "keep_channels": ["<channel id>"]}\'` (the SDK '
+    "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
+    f"keep. {_NO_WORKAROUND}"
+)
+_PUBLIC_GRANT = (
+    "A collection admin who is also an org admin, or a platform admin, grants a collection "
+    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
+    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
+    "org=<org> namespace=<collection> subject=public role=viewer dry_run=true` prints what "
+    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
+    "in place of `dry_run=true` grants it. Tell the user which collection to open. "
+    f"{_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
+    "exclude_authors": _EXCLUDE_AUTHORS,
+    "bot_threads": _BOT_THREADS,
+    "reads_as": (
+        "A namespace admin maps a bot's identity labels to source principals on their own "
+        "sign-in with the SDK CLI: `loom call knowledge.source.update org=<org> "
+        'namespace=<ns> name=<source> reads_as:=\'{"<label>": ["group:<name>"]}\' '
+        "dry_run:=true` answers in reads_as_preview the items each target admits, then the "
+        "same call with `preview_sha256=<hash>` in place of `dry_run:=true` stores it. Tell "
+        f"the user which labels and principals to map. {_NO_WORKAROUND}"
+    ),
+    "tier_override_reason": (
+        "A namespace admin records a tier override, in the dashboard (the source's Tier) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> --tier <tier> "
+        "--tier-override-reason <why>`. Tell the user the tiers differ. "
+        f"{_NO_WORKAROUND}"
+    ),
+    "unfurl": (
+        "A namespace admin sets which hosts a source unfurls links from, in the dashboard "
+        "(the source's details → Unfurl links) or with `loom knowledge source update "
+        f"--namespace <ns> --name <source> --unfurl-host <host>`. {_NO_WORKAROUND}"
+    ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
@@ -609,6 +876,33 @@ _PERSON_FIELD_INSTEAD = {
         "flags and `--members-notified`. Show the person the notice the same "
         f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
     ),
+    "audience_attested": (
+        "A person states that a namespace's readers are its private channels' intended "
+        "audience, in the dashboard (Add a source, Private channels) or with `loom knowledge "
+        "source add --namespace <ns> --name <source> --private-channels namespace "
+        f"--audience-attested`. {_NO_WORKAROUND}"
+    ),
+    "private_repositories_attested": (
+        "A person attests that the namespace's readers may read the source's private "
+        "repositories with `loom knowledge source add` (or `update`) `--namespace <ns> "
+        f"--name <source> --private-repositories-attested`. {_NO_WORKAROUND}"
+    ),
+    "private_teams_attested": (
+        "A person attests that every reader of the namespace may read the tracker's private "
+        "teams, in the dashboard (Add a source, Private teams) or with `loom knowledge source "
+        f"add --namespace <ns> --name <source> --private-teams-attested`. {_NO_WORKAROUND}"
+    ),
+    "classification": (
+        "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
+        f"classification=restricted --apply`. {_NO_WORKAROUND}"
+    ),
+    "participants_notified": (
+        "A person confirms that the people whose meetings a recording source reads were told, "
+        "by running `loom knowledge source update --namespace <ns> --name <source> --config "
+        "<file> --participants-notified` (or `add` with the same flags). Send the call without "
+        "participants_notified: its notice_required refusal carries the notice in "
+        f"detail.notice. Show the person that notice and ask them. {_NO_WORKAROUND}"
+    ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
         "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "
@@ -622,6 +916,29 @@ _PERSON_FIELD_INSTEAD = {
         "<hash>` (the SDK CLI). The same call without mode is served: it excludes the "
         f"document restorably. {_NO_WORKAROUND}"
     ),
+    "scope": (
+        "An org admin adds a never-save pattern for the whole org, and a platform admin one "
+        "for the deployment: in the dashboard (Settings → Memory → Never save, with the "
+        'scope Org or Global) or with `loom guardrails never-save add "<pattern>" '
+        "--namespace <ns> --scope org` or `--scope global` (the SDK CLI). The same call "
+        "without scope is served: "
+        f"its pattern refuses the writes of this namespace that match it. {_NO_WORKAROUND}"
+    ),
+    "group_evidence": (
+        "A namespace admin decides where a source's group entries find their members, "
+        "previewed and confirmed, with `loom call knowledge.source.update org=<org> namespace=<ns> "
+        'name=<source> group_evidence:=\'{"mode": "org"}\' dry_run:=true`, then the same '
+        "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
+        f"user which evidence to set. {_NO_WORKAROUND}"
+    ),
+    "profile_digest": (
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
+    ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
         "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
@@ -630,17 +947,44 @@ _PERSON_FIELD_INSTEAD = {
         "CLI). The same call without delete_documents is served: it retires the source and "
         f"keeps a namespace source's documents. {_NO_WORKAROUND}"
     ),
+    "scope_type": (
+        "A person asks for an erasure wider than one session, an org admin for a user id, "
+        "several namespaces or one person's words across several namespaces, and a "
+        "namespace's admin for that namespace or one person's words in it: in the dashboard "
+        "(Holds and erasures → Erasures → Erase data, for a namespace, a user id or a "
+        "person's words) or with `loom erasure request --user-id <id>`, `loom erasure "
+        "request --namespace <ns>` (repeated for several namespaces), or `loom erasure "
+        "speaker preview --namespace <ns> --email <email> --save <file>` then `loom erasure "
+        "speaker erase --preview-file <file>` (the SDK CLI). The same call with scope_type "
+        "session is served: it erases one session's raw turns in one namespace. "
+        f"{_NO_WORKAROUND}"
+    ),
+}
+# The texts of a field whose refusal says something else on one op, by (op, field): an
+# export's `scope_type` is refused only for a person's words and items, and a grant's
+# `subject` only for `public`.
+_OP_FIELD_INSTEAD = {
+    ("grants.create", "subject"): _PUBLIC_GRANT,
+    ("erasure.export", "scope_type"): (
+        "Only the speaker scope is refused here: a person previews a person's words and "
+        "items and exports them on the Erasures tab of Holds and erasures in the dashboard "
+        "(Export person data on the preview), or with `loom erasure speaker export "
+        "--preview-file <file>`, the file saved by `loom erasure speaker preview --save "
+        "<file>`. The user_id, namespace and namespace_list scopes stay callable through "
+        f"loom_op. {_NO_WORKAROUND}"
+    ),
 }
 
 
 def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
     """The refusal of a call to `name` that gives `fields`, which only a person may give:
     the op stays on MCP without them."""
+    instead = _OP_FIELD_INSTEAD.get((name, fields[0])) or _PERSON_FIELD_INSTEAD[fields[0]]
     return {
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": _PERSON_FIELD_INSTEAD[fields[0]],
+        "instead": instead,
     }
 
 
@@ -666,6 +1010,53 @@ def hidden_refusal(
         "code": "OP_NOT_ON_MCP",
         "instead": instead,
     }
+
+
+# Where a write a read-only connection refuses is served instead.
+_WRITES_ELSEWHERE = "a connection on ?toolset=core+context routes writes by role"
+
+
+def unreachable_body(name: str, op: Operation | None, writes: bool) -> dict[str, Any]:
+    """The refusal of a call naming `name` on a connection whose `routes_writes` is
+    `writes`, when no op `loom_op` routes there answers to it: `op` is the op it names, a
+    write on a connection that routes reads only, or None for a name no op answers to.
+    `did_you_mean` and `ops` hold the routed ops closest to the name, searched only for
+    a name the answer can repeat (`shown_name`), with their arguments, so the retry
+    needs no help call."""
+    routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
+    # The search is linear in the name: it runs only on a name the answer can repeat.
+    near = (
+        difflib.get_close_matches(name, routed, n=5, cutoff=0.6)
+        if shown_name(name) is not None
+        else []
+    )
+    where = f" on a read-only connection; {_WRITES_ELSEWHERE}" if op is not None else ""
+    return {
+        "error": f"no op {quoted_name(name)} reachable here{where}",
+        "code": UNKNOWN_OP,
+        "did_you_mean": near,
+        "ops": [_row(OPERATIONS_BY_NAME[n]) for n in near[:3]],
+        "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
+    }
+
+
+def context_write_refusal(
+    req_id: Any, op: Operation | None, toolset: str | None, auth: Any
+) -> dict[str, Any] | None:
+    """The answer to a direct `tools/call` of ``op`` on a connection whose toolset has a
+    `context` part and routes reads only, when ``op`` is not a read (every write, and
+    `assistant.ask`, which is not idempotent): the refusal `loom_op` answers there,
+    ledgered as its refusal is. None otherwise: for a call that names no op or a hidden
+    one, which `_call_tool` answers; on `readonly` alone, which keeps its rule that every
+    op not hidden is callable by tool name; and on a union with a part that writes, which
+    serves by role. ``auth`` is the verified token (None in open mode)."""
+    if op is None or op.read_only or is_hidden(op.name):
+        return None
+    parts = _resolved_parts(toolset)
+    if CONTEXT_TOOLSET not in parts or not _reads_only(parts):
+        return None
+    emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
+    return _result(req_id, unreachable_body(op.mcp_tool_name, op, writes=False), error=True)
 
 
 def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
@@ -794,13 +1185,18 @@ def route(
     `tools/call` for a real op; or `(req, response)` for help, and for the refusal of a
     hidden, unknown or unrouted op, a key the call's kind does not read
     (`_envelope_refusal`), a help query that cannot be listed or a non-object `arguments`.
-    `auth` is the verified token (None in open mode) a refusal is ledgered as.
-    ``toolset`` and ``schema_profile`` are the URL's selectors."""
+    A direct call of a tool whose op `loom_op` would not route on a `context` connection
+    gets the same refusal (`context_write_refusal`), so both come before the call's
+    namespace screen. `auth` is the verified token (None in open mode) a refusal is
+    ledgered as. ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
         return req, None
     params = req.get("params")
-    if not isinstance(params, dict) or params.get("name") != LOOM_OP_TOOL_NAME:
+    if not isinstance(params, dict):
         return req, None
+    if params.get("name") != LOOM_OP_TOOL_NAME:
+        op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
+        return req, context_write_refusal(req.get("id"), op, toolset, auth)
     args = params.get("arguments") or {}
     if not isinstance(args, dict):
         return req, None  # `_call_tool` answers INVALID_PARAMS
@@ -809,7 +1205,7 @@ def route(
     if assistant_connection(toolset):
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
-    if name.lower() in _HELP:
+    if name.lower() in LOOM_OP_HELP_NAMES:
         hint = 'call {"op": "help", "query": "<words>"}'
         if stray := _stray(args, _HELP_KEYS):
             body = _envelope_refusal(stray, "loom_op help reads only op and query", hint)
@@ -831,21 +1227,7 @@ def route(
     if op is None or not _routed(op, writes):
         if op is not None:  # a write on a read-only connection
             emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
-        routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
-        # The search is linear in the name: it runs only on a name the answer can repeat.
-        searched = shown_name(name) is not None
-        near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6) if searched else []
-        body = {
-            "error": f"no op {quoted_name(name)} reachable here"
-            + (" on a read-only connection" if op is not None else ""),
-            "code": UNKNOWN_OP,
-            "did_you_mean": near,
-            # The near ops' args ride the refusal, so the retry needs no help
-            # call.
-            "ops": [_row(OPERATIONS_BY_NAME[n]) for n in near[:3]],
-            "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
-        }
-        return req, _result(req.get("id"), body, error=True)
+        return req, _result(req.get("id"), unreachable_body(name, op, writes), error=True)
     raw = args.get("arguments") or {}  # an empty value is no arguments, as for a listed tool
     stray = _stray(args, _OP_KEYS)
     if stray or not isinstance(raw, dict):

@@ -15,12 +15,17 @@ from server.core.vectors import codes_state, patch_parts
 from server.memory.app import scan_ceiling
 from server.memory.app.retrieval.search import vector_search
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, bytes_read
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    EMBEDDINGS,
+    FACT_READ,
+    RecordedCH,
+    bytes_read,
+)
 from tests.unit.test_memory_search_service import _q
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-_FACT = "{internal_limit:UInt32}"  # the fact read's LIMIT: no other statement binds it
 _IN_WHERE = "OR value_distance < 0.6) ORDER BY value_distance ASC LIMIT"
 _OF_THE_NEAREST = "cosineDistance(e.embedding, query_vector) AS value_distance FROM"
 
@@ -43,19 +48,6 @@ def _rows(
     )
 
 
-class _Recorded(LocalCH):
-    """What each statement answered, beside the answer."""
-
-    def __init__(self, *setup: str) -> None:
-        super().__init__(*EMBEDDINGS, *setup)
-        self.answers: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        rows = await super().query_all(sql, params, **kw)
-        self.answers.append((sql, dict(params or {}), rows))
-        return rows
-
-
 async def _fact_read(
     monkeypatch: pytest.MonkeyPatch, vector_rows: int, *setup: str, **narrowed: Any
 ) -> tuple[str, dict[str, Any], list[str], str]:
@@ -65,7 +57,7 @@ async def _fact_read(
     unless `narrowed` names a filter."""
     monkeypatch.setattr(settings, "memory_search_bm25_codes_min_rows", 10)
     scan_ceiling._keep(("clickhouse", "ns"), vector_rows)
-    ch = _Recorded(*setup)
+    ch = RecordedCH(*EMBEDDINGS, *setup)
     q = _q(
         query_vec=[0.1] * 3072,
         agent="*",
@@ -75,7 +67,7 @@ async def _fact_read(
         **narrowed,
     )
     await vector_search(q, ch=ch)
-    sql, params, rows = next(a for a in ch.answers if _FACT in a[0])
+    sql, params, rows = next(a for a in ch.answers if FACT_READ in a[0])
     lines = [ln for ln in sql.splitlines() if not ln.lstrip().startswith("--")]
     return sql, params, [r["memory_key"] for r in rows], " ".join(" ".join(lines).split())
 

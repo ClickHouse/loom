@@ -34,6 +34,7 @@ async def test_a_plural_entity_meets_its_singular_filter(ch_client) -> None:
             memory_key="billing-owner",
             value="the invoices team owns the billing services rollout",
             entities=["Billing Services"],
+            wait_for_verdict=True,  # the search below reads it
         )
     )
     out = await handle_memory_search(
@@ -74,6 +75,7 @@ async def test_a_timeline_entity_matches_canonical_and_older_lowercase_rows(ch_c
                 memory_key=key,
                 value=f"the widgets {key}",
                 entities=["widgets"],
+                wait_for_verdict=True,
             )
         )
     # `older` as rows written before entities were canonical: its mirror holds "widgets"
@@ -110,6 +112,7 @@ async def test_a_touch_keeps_entities_and_their_boost(ch_client) -> None:
             **ident,
             value="api responses carry a next cursor",
             entities=["API Responses", "sql databases"],
+            wait_for_verdict=True,
         )
     )
     await handle_memory_touch(MemoryTouchInput(**ident, ttl_seconds=3600))
@@ -141,7 +144,13 @@ async def test_healing_a_legacy_pair_converges(ch_client) -> None:
     ns = f"agent-entcanon-{os.urandom(3).hex()}"
     await handle_memory_set(
         MemorySetInput(
-            org=ORG, namespace=ns, agent="a", memory_key="legacy", value="billing", entities=["x"]
+            org=ORG,
+            namespace=ns,
+            agent="a",
+            memory_key="legacy",
+            value="billing",
+            entities=["x"],
+            wait_for_verdict=True,
         )
     )
     p = {"org": ORG, "ns": ns}
@@ -182,6 +191,7 @@ async def test_distinct_acronyms_stay_distinct(ch_client) -> None:
             memory_key="proto",
             value="the proxy speaks HTTP to the app and HTTPS to clients",
             entities=["HTTP", "HTTPS"],
+            wait_for_verdict=True,
         )
     )
     for table in ("loom.memory", "loom.memory_embeddings"):
@@ -212,6 +222,7 @@ async def test_a_dotted_name_given_in_canonical_form_keeps_its_boost(ch_client, 
             memory_key="flags",
             value="re.S lets the dot match newlines",
             entities=[canonical_entity_text(raw)],
+            wait_for_verdict=True,
         )
     )
     out = await handle_memory_search(
@@ -236,7 +247,13 @@ async def test_a_huge_entity_neither_slows_a_write_nor_a_search(ch_client) -> No
     started = time.perf_counter()
     await handle_memory_set(
         MemorySetInput(
-            org=ORG, namespace=ns, agent="a", memory_key="huge", value="flags", entities=[huge]
+            org=ORG,
+            namespace=ns,
+            agent="a",
+            memory_key="huge",
+            value="flags",
+            entities=[huge],
+            wait_for_verdict=True,
         )
     )
     await handle_memory_search(
@@ -273,6 +290,7 @@ async def test_long_and_unicode_names_keep_their_identity_and_boost(ch_client, n
             memory_key="names",
             value="two long names",
             entities=[canonical_entity_text(n) for n in names],
+            wait_for_verdict=True,
         )
     )
     stored = ch_client.query(
@@ -313,6 +331,7 @@ async def test_a_name_whose_article_hides_a_dot_keeps_its_boost_and_graph_path(
                 memory_key=key,
                 value=".NET services add latency under load",
                 entities=entities,
+                wait_for_verdict=True,
             )
         )
     out = await handle_memory_search(
@@ -351,6 +370,7 @@ async def test_a_name_too_long_to_bind_is_dropped_on_write_and_search(ch_client)
             memory_key="huge",
             value=f"{huge} met Bob Lane",
             entities=[huge, "Bob Lane"],
+            wait_for_verdict=True,
         )
     )
     stored = ch_client.query(

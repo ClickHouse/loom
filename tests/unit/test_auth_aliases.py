@@ -270,6 +270,250 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
     ch.query_all.assert_not_awaited()
 
 
+# The Postgres statement of a list's ties (`aliases._ties_in_postgres`), whole: the
+# accounts of the handles found that were not asked.
+_LIST_TIES = (
+    "SELECT k.tie_key, t.owner_email, t.contact_email, false AS alias"
+    " FROM unnest($2::text[]) AS k(tie_key)"
+    " CROSS JOIN LATERAL (SELECT DISTINCT n.owner_email, n.contact_email"
+    " FROM loom.namespaces AS n WHERE n.org = $1 AND n.active AND n.contact_email <> ''"
+    " AND (n.password_hash = '' OR EXISTS (SELECT 1 FROM loom.sso_links AS l"
+    " WHERE l.org = n.org AND l.namespace = n.namespace"
+    " AND l.email = n.contact_email AND l.linked))"
+    ' AND ((loom.email_key(lower(n.owner_email COLLATE "C")) = loom.email_key(k.tie_key)'
+    ' AND lower(n.owner_email COLLATE "C") = k.tie_key)'
+    ' OR (loom.email_key(lower(n.contact_email COLLATE "C")) = loom.email_key(k.tie_key)'
+    ' AND lower(n.contact_email COLLATE "C") = k.tie_key)) LIMIT 8) AS t'
+)
+# The list's own statement: its accounts and the verified aliases at its addresses.
+_LIST_TIES_AND_ALIASES = (
+    f"{_LIST_TIES} UNION ALL SELECT d.address AS tie_key, a.person AS owner_email,"
+    " a.address AS contact_email, true AS alias"
+    " FROM unnest($3::text[]) AS d(address)"
+    " CROSS JOIN LATERAL (SELECT person, address FROM loom.person_aliases"
+    " WHERE org = $1 AND state = 'verified' AND address = d.address LIMIT 8) AS a"
+)
+
+
+def _head(
+    rows: list[dict[str, str]],
+    asked: list[tuple[str, tuple[Any, ...]]],
+    held: tuple[dict[str, str], ...] = (),
+) -> Any:
+    """A Postgres head holding the accounts `rows` and the verified aliases `held` that
+    answers `_LIST_TIES` and `_LIST_TIES_AND_ALIASES`: each key asked with the rows whose
+    handle or address it folds, and each address asked with its aliases."""
+
+    async def fetch(sql: str, org: str, keys: list[str], *addresses: list[str]) -> Any:
+        asked.append((" ".join(sql.split()), (org, keys, *addresses)))
+        folds = [(r, {al.tie_key(r["owner_email"]), al.tie_key(r["contact_email"])}) for r in rows]
+        found = [
+            {"tie_key": k, **r, "alias": False} for k in keys for r, keyed in folds if k in keyed
+        ]
+        at = addresses[0] if addresses else []
+        return found + [
+            {
+                "tie_key": a["address"],
+                "owner_email": a["person"],
+                "contact_email": a["address"],
+                "alias": True,
+            }
+            for a in held
+            if a["address"] in at
+        ]
+
+    return fetch
+
+
+@pytest.fixture
+def pg_head(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """The Postgres authority, its aliases' copy passed, and the ClickHouse client every
+    read must leave alone."""
+    from server.auth import pg_alias_rows
+    from server.core import mode_steps, pg
+
+    ch = _ch([])
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_alias_rows.STEP})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    return ch
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_lists_ties_are_one_head_statement(
+    monkeypatch: pytest.MonkeyPatch, pg_head: AsyncMock
+) -> None:
+    """`verified_ties` asks the registry head once for a whole list, its aliases with it:
+    each subject that can have aliases, folded as the head folds it and sent once, at most
+    `TIE_ROWS` rows a subject. Every spelling of a subject in any case gets the account's
+    tie, and a subject no account is, a service account and text Postgres cannot store get
+    none."""
+    from server.core import pg
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+    monkeypatch.setattr(
+        pg, "fetch", _head([{"owner_email": "jdoe", "contact_email": "Avery@Example.com"}], asked)
+    )
+    subjects = ["Avery@example.com", "avery@example.com", "JDoe", "nobody", "sa:bot", "x\x00"]
+    assert await al.verified_ties("acme", subjects) == {
+        "Avery@example.com": ["Avery@example.com", "jdoe"],
+        "avery@example.com": ["avery@example.com", "jdoe"],
+        "JDoe": ["JDoe", "Avery@Example.com"],
+    }
+    keys = ["avery@example.com", "jdoe", "nobody"]
+    # An alias is an email address: only those are looked for among the aliases.
+    assert asked == [(_LIST_TIES_AND_ALIASES, ("acme", keys, ["avery@example.com"]))]
+    asked.clear()
+    assert await al.verified_ties("acme", ["JDoe"]) == {"JDoe": ["JDoe", "Avery@Example.com"]}
+    assert asked == [(_LIST_TIES, ("acme", ["jdoe"]))]
+    pg_head.query_all.assert_not_awaited()
+    asked.clear()
+    assert await al.verified_ties("acme", ["sa:bot", ""]) == {}
+    assert asked == []
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_an_email_reaches_its_accounts_other_verified_emails(
+    monkeypatch: pytest.MonkeyPatch, pg_head: AsyncMock
+) -> None:
+    """An email's account may hold the person's other verified emails: the handles found
+    that were not asked are read in one more statement, and each email gets them all."""
+    from server.core import pg
+
+    rows = [
+        {"owner_email": "jdoe", "contact_email": "avery@example.com"},
+        {"owner_email": "jdoe", "contact_email": "a.doe@example.com"},
+        {"owner_email": "kim", "contact_email": "kim@example.com"},
+    ]
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+    monkeypatch.setattr(pg, "fetch", _head(rows, asked))
+    subjects = ["Avery@example.com", "kim@example.com", "kim"]
+    assert await al.verified_ties("acme", subjects) == {
+        "Avery@example.com": ["Avery@example.com", "jdoe", "a.doe@example.com"],
+        "kim@example.com": ["kim@example.com", "kim"],
+        "kim": ["kim", "kim@example.com"],
+    }
+    # kim was asked already: only jdoe's other emails take the second statement.
+    keys = ["avery@example.com", "kim@example.com", "kim"]
+    assert asked == [
+        (_LIST_TIES_AND_ALIASES, ("acme", keys, ["avery@example.com", "kim@example.com"])),
+        (_LIST_TIES, ("acme", ["jdoe"])),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_verified_alias_names_its_persons_account_spellings(
+    monkeypatch: pytest.MonkeyPatch, pg_head: AsyncMock
+) -> None:
+    """An address no account ties but a verified alias of an active person names that
+    person, as `verified_tie` reads it: the person's handle and verified emails, read in
+    the statement for the handles not asked, and never the alias's own address. An alias
+    the admission drops (its person deactivated, its address another account's) names
+    nobody."""
+    from server.auth import alias_rows
+    from server.core import pg
+
+    rows = [{"owner_email": "jdoe", "contact_email": "avery@example.com"}]
+    held = (
+        {"person": "jdoe", "address": "avery@chat.example"},
+        {"person": "gone", "address": "gone@chat.example"},
+    )
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+    monkeypatch.setattr(pg, "fetch", _head(rows, asked, held))
+    admitted: list[list[tuple[str, str]]] = []
+
+    async def admit(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+        admitted.append(list(pairs))
+        return {p: "jdoe" for p in pairs if p[0] == "jdoe"}
+
+    monkeypatch.setattr(alias_rows, "admitted", admit)
+    subjects = ["Avery@Chat.example", "gone@chat.example"]
+    assert await al.verified_ties("acme", subjects) == {
+        "Avery@Chat.example": ["jdoe", "avery@example.com"]
+    }
+    assert admitted == [[("jdoe", "avery@chat.example"), ("gone", "gone@chat.example")]]
+    keys = ["avery@chat.example", "gone@chat.example"]
+    assert asked == [
+        (_LIST_TIES_AND_ALIASES, ("acme", keys, keys)),
+        (_LIST_TIES, ("acme", ["jdoe"])),
+    ]
+    pg_head.query_all.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_subject_two_accounts_hold_names_neither(
+    monkeypatch: pytest.MonkeyPatch, pg_head: AsyncMock
+) -> None:
+    """An address two accounts verified, a login handle another account verified as its
+    email, and an address two persons hold as a verified alias may each be either person,
+    as `login_handle` reads them: each is left out. Another subject of either account
+    keeps that account's spellings alone, never the other's."""
+    from server.auth import alias_rows
+    from server.core import pg
+
+    rows = [
+        {"owner_email": "jdoe", "contact_email": "desk@example.com"},
+        {"owner_email": "jdoe", "contact_email": "avery@example.com"},
+        {"owner_email": "kim", "contact_email": "desk@example.com"},
+        {"owner_email": "lee@example.com", "contact_email": "lee.k@example.com"},
+        {"owner_email": "max", "contact_email": "lee@example.com"},
+    ]
+    held = (
+        {"person": "jdoe", "address": "help@chat.example"},
+        {"person": "kim", "address": "help@chat.example"},
+    )
+    monkeypatch.setattr(pg, "fetch", _head(rows, [], held))
+
+    async def admit(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+        return {p: p[0] for p in pairs}
+
+    monkeypatch.setattr(alias_rows, "admitted", admit)
+    ambiguous = ["desk@example.com", "lee@example.com", "help@chat.example"]
+    subjects = [*ambiguous, "avery@example.com", "kim", "lee.k@example.com"]
+    assert await al.verified_ties("acme", subjects) == {
+        "avery@example.com": ["avery@example.com", "jdoe", "desk@example.com"],
+        "kim": ["kim", "desk@example.com"],
+        "lee.k@example.com": ["lee.k@example.com", "lee@example.com"],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_verified_tie_reads_a_deactivated_account_only_when_asked(
+    monkeypatch, authority: str
+) -> None:
+    """The tie keeps to active accounts, as before, unless the caller keys a departed
+    person: then the same statement leaves the active condition out, in either store."""
+    from server.core import pg
+
+    sent: list[str] = []
+    row = {"owner_email": "u-frank", "contact_email": "frank@example.com"}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(" ".join(sql.split()))
+        return [row]
+
+    ch = AsyncMock()
+
+    async def query_all(sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        sent.append(" ".join(sql.split()))
+        return [row]
+
+    ch.query_all.side_effect = query_all
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "fetch", fetch)
+    active = "AND n.active" if authority == "postgres" else "AND ifNull(active, true) = true"
+    tied = (["frank@example.com", "u-frank"], True)
+    assert await al.verified_tie("acme", "frank@example.com", ch=ch, with_aliases=False) == tied
+    assert (
+        await al.verified_tie(
+            "acme", "frank@example.com", ch=ch, with_aliases=False, include_inactive=True
+        )
+        == tied
+    )
+    assert [active in sql for sql in sent] == [True, False]
+
+
 # ---- every grant read the dashboard and the MCP identity make ----------------
 
 

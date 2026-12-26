@@ -20,11 +20,13 @@ from server.code.domain.anchor_state import definition_state, fingerprint
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.extract.lang_rust import module_scope_rust
+from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
 from server.code.domain.extract.treesitter import lang_for_path
-from server.code.domain.markdown_code import TICKED
 from server.code.domain.python_names import import_forms
 
 _TICKS = re.compile(r"`([^`\n]{3,160})`")
+# a Markdown code span on one line
+_TICKED = re.compile(r"`([^`\n]+)`")
 # One code name as written: `Name`, `A::b`, `a.b`, `~Dtor`.
 IDENT = re.compile(r"~?[A-Za-z_]\w*(?:(?:::|\.)~?[A-Za-z_]\w*)*")
 _PYTEST_NODE_ID = re.compile(
@@ -37,6 +39,9 @@ _EMPTY_CALL = re.compile(r"\b[A-Za-z_]\w{3,}(?=\(\))")
 _CAMEL = re.compile(r"\b(?:[a-z]+[A-Z]|[A-Z][a-z0-9]+[A-Z])[A-Za-z0-9]*\b")
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*_[a-z0-9_]{2,}\b")
 _MIN_BARE = 4
+# The names a top-level file's module or Go package can give the top level: a build that
+# names the top level `root` wrote `root.app::run` and `root.main::Run`
+_TOP_LEVEL_NAMES = (TOP_LEVEL_SCOPE, "root")
 
 
 class Shape(NamedTuple):
@@ -74,8 +79,9 @@ class Definition:
     # what the judge reads of it: every declaration its fingerprint covers, each under the
     # conditions that select it (`Prints.shown`)
     shown: str = ""
-    # the prints of its heads, of its text but docstrings, and of its own statements with
-    # each member as a placeholder ('' for a leaf): `Prints.signature`, `doc_blind`, `own`
+    # the prints of its heads, of its text with each first-statement docstring's text left
+    # empty, and of its own statements with each member as a placeholder ('' for a leaf):
+    # `Prints.signature`, `doc_blind`, `own`
     sig_hash: str = ""
     doc_blind_hash: str = ""
     own_hash: str = ""
@@ -86,6 +92,13 @@ class Definition:
     members_sig: str = ""
     # the line naming each of those members, stripped: what a reviewer reads of them
     member_lines: tuple[str, ...] = ()
+    # the print of its heads as a vocabulary ref compares them (`Prints.head`): `sig_hash`
+    # but for a Go type, whose `sig_hash` covers the fields or methods it lists
+    head_hash: str = ""
+    # the print of its own statements as a vocabulary ref compares them
+    # (`Prints.docless_own`): `own_hash` with a Python class's string statements (such as
+    # its docstring, an attribute docstring or a string after a method) left out
+    docless_own_hash: str = ""
 
 
 @dataclass(frozen=True)
@@ -241,10 +254,9 @@ class Span(NamedTuple):
 
 
 # what quotes code and names none: a fenced block (an unclosed one runs to the end), a
-# URL, a quoted string (an apostrophe inside a word opens none). The fence is not
-# `markdown_code`'s, which reads "```a``` b" as a code span and closes a longer fence
-# only on as long a line: a change to what this parse yields raises
-# `anchor_grammar.PARSE_VERSION` and the `code_rename_edits` rule's version.
+# URL, a quoted string (an apostrophe inside a word opens none). A change to what this
+# parse yields raises `anchor_grammar.PARSE_VERSION` and the `code_rename_edits` rule's
+# version.
 _FENCED = re.compile(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", re.M | re.S)
 _URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s`]+")
 _QUOTED = re.compile(r"\"[^\"\n]*\"|(?<!\w)'[^'\n]+'(?!\w)")
@@ -290,7 +302,7 @@ def code_spans(text: str) -> tuple[list[Span], list[tuple[int, int]]]:
     masked = _mask_pytest_nodes(text or "")
     for rx in (_FENCED, _URL, _QUOTED):
         masked = rx.sub(blank, masked)
-    masked = TICKED.sub(ticked, masked)
+    masked = _TICKED.sub(ticked, masked)
     for rx in (_QUALIFIED, _DOTTED_CALL, _EMPTY_CALL):
         found.extend(
             _span(m.start(), m[0]) for m in rx.finditer(masked) if not _joined(masked, *m.span())
@@ -364,7 +376,7 @@ def language(path: str) -> str:
     return lang_for_path(path) or detect_by_extension(path)
 
 
-def _pathless(path: str) -> bool:
+def pathless(path: str) -> bool:
     """A C or C++ file: its names never carry the path, so a namespace named like its file
     is still a namespace."""
     return language(path) == "cpp"
@@ -375,13 +387,11 @@ def local_name(qualified_name: str, path: str) -> str:
     Go the package (its directory and name: a file has one package clause, and a move
     may rename it); for Rust the crate and module path; whole for C and C++."""
     file, ext = path.rsplit("/", 1)[-1], extension(path)
-    if _pathless(path):
+    if pathless(path):
         return qualified_name.replace("::", ".")
-    if ext == ".go":
-        scope = go_dir_scope(path.rsplit("/", 1)[0] if "/" in path else "") + "."
-        if qualified_name.startswith(scope):
-            rest = qualified_name[len(scope) :]
-            return (rest.partition("::")[2] or rest).replace("::", ".")
+    if ext == ".go" and (scope := _go_package_scope(qualified_name, path)):
+        rest = qualified_name[len(scope) :]
+        return (rest.partition("::")[2] or rest).replace("::", ".")
     if ext == ".rs":
         scope = module_scope_rust(path) + "::"
         if qualified_name.startswith(scope):
@@ -389,11 +399,36 @@ def local_name(qualified_name: str, path: str) -> str:
     q = qualified_name.replace("::", ".")
     stem = path[: path.rfind(".")] if "." in file else path
     directory = path.rsplit("/", 1)[0] if "/" in path else ""
+    if not directory and (own := _top_level_local(qualified_name, stem)):
+        return own
     for prefix in (stem, directory):
         p = prefix.replace("/", ".")
         if p and q.startswith(p + "."):
             return q[len(p) + 1 :]
     return q
+
+
+def _go_package_scope(qualified_name: str, path: str) -> str:
+    """The scope of the Go file `path`'s directory as `qualified_name` starts with it, with
+    its `.` (`svc.handler.` for `svc/handler/h.go`); '' when it does not. At the top level
+    either name of the top level counts, as in `_top_level_local`: a link to a top-level
+    package written as `root.main::Run` finds `/.main::Run` again by its local name."""
+    directory = path.rsplit("/", 1)[0] if "/" in path else ""
+    scopes = (go_dir_scope(directory),) if directory else _TOP_LEVEL_NAMES
+    return next((f"{s}." for s in scopes if qualified_name.startswith(f"{s}.")), "")
+
+
+def _top_level_local(qualified_name: str, stem: str) -> str:
+    """The local name of a top-level file's definition in a lane that scopes by file, whose
+    module is the top level's name and the file's stem (`/.app::run` of `app.rb` is `run`,
+    `lane_units.dotted_scope`); '' for another shape. A link keeps the name it was last read
+    under, which a build that names the top level `root` may have written (`root.app::run`),
+    and finds its definition again by the local name both give."""
+    scope, sep, rest = qualified_name.partition("::")
+    top, dot, own = scope.partition(".")
+    if sep and dot and top in _TOP_LEVEL_NAMES and own == stem:
+        return rest.replace("::", ".")
+    return ""
 
 
 def cited_names(found: Sequence[Mention]) -> list[str]:
@@ -451,7 +486,7 @@ def locate(
     if renamed is not None:
         return renamed
     paths = {d.path: d for d in elsewhere if d.qualified_name == link.qualified_name}
-    if len(paths) == 1 and not _pathless(link.read_path):
+    if len(paths) == 1 and not pathless(link.read_path):
         return next(iter(paths.values()))
     # moved, unchanged, into another module: the one with its name and its text
     texts = {link.body_hash, link.checked_hash} - {""}
@@ -475,6 +510,7 @@ def recheck(
     carried: bool = False,
     cited: str = "",
     head: str,
+    since: str = "",
 ) -> Link:
     """The link once its code is read at `head`, where its file is `path_now` ('' when
     deleted) defining `here`: found (`locate`), or `unresolved` when `uncertain`, else
@@ -482,16 +518,18 @@ def recheck(
     it again. A file link's code is the lines its memory cites, `cited` their
     fingerprint at `head` (`cited_fingerprint`): it reads `changed` while they are not
     the ones it was written against, and one written against none takes the first it
-    finds as its baseline."""
+    finds as its baseline. `since` is the commit that changed or removed the code, '' for
+    `head`."""
+    since = since or head
     if not link.qualified_name:
         if not path_now:
-            return _in_state(link, "missing", head)
+            return _in_state(link, "missing", since)
         if link.body_hash and cited != link.body_hash:
             state = "changed"
         else:
             state = "moved" if link.moved_from_anchor(path_now, "") else "fresh"
         return replace(
-            _in_state(link, state, head),
+            _in_state(link, state, since),
             path=path_now,
             body_hash=link.body_hash or cited,
             checked_hash=cited,
@@ -499,7 +537,7 @@ def recheck(
         )
     d = locate(link, path_now, here, renamed=renamed, elsewhere=elsewhere)
     if d is None:
-        lost = _in_state(link, "unresolved" if uncertain else "missing", head)
+        lost = _in_state(link, "unresolved" if uncertain else "missing", since)
         path = path_now or link.path
         return replace(
             lost,
@@ -519,7 +557,7 @@ def recheck(
         carried=link.carried,
     )
     return replace(
-        _in_state(link, state, head),
+        _in_state(link, state, since),
         path=d.path,
         checked_path="",
         qualified_name=d.qualified_name,
@@ -543,9 +581,11 @@ _UNPRINTED: dict[str, Any] = {
 }
 
 
-def _in_state(link: Link, state: str, head: str) -> Link:
-    """`link` in `state`; `changed_since` is the commit it entered that state at."""
+def _in_state(link: Link, state: str, since: str) -> Link:
+    """`link` in `state`; `changed_since` is the commit it entered that state at: `since`,
+    unless it is in that state already."""
     if state in ("fresh", "moved"):
         return replace(link, state=state, changed_since="")
-    since = link.changed_since if link.state == state else head
+    if link.state == state:
+        since = link.changed_since
     return replace(link, state=state, changed_since=since)

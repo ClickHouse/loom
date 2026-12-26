@@ -7,9 +7,9 @@ bounded bullets for context.pack and future search/evidence surfaces.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Final
 
 from server.memory.domain import code_change, served_label, session_change
 from server.memory.domain.context_layout import (
@@ -83,12 +83,23 @@ class EvidenceItem:
     # that item in the list, and is printed only when that item is. "" for an item
     # that is ordered by its own score.
     follows: str = ""
+    # For an item that follows another: `text` is its whole line, which its caller
+    # fitted and rendered (another claim of a list of rows, `listed_disputes`). The
+    # line is printed as given, an item of its own with each continuation line
+    # indented, and the list ends it with no `DISPUTE_READ`. It is printed beside an
+    # ordered item of its citation too: a row of a narrower scope stored under the
+    # claim's key is another memory.
+    as_given: bool = False
     # For a disputed definition, the other claims of its own dispute object: of the
     # items that share a citation, the one printed speaks for its own. None otherwise.
     others: OtherDefinitions | None = None
     # The one parenthetical the line carries (`served_label.label`, such as
     # "(undecided)"), printed before the text, so a cut never takes it; "" for none.
     served_label: str = ""
+    # What the line says of a replaced decision its memory names (`replaced_names.lead`),
+    # printed between the label and the text, so a cut never takes it; "" for none. The
+    # list's budget is not charged for it (`names_room`).
+    names_lead: str = ""
     # For a passage of a meeting or chat: who speaks in it, when and where its first
     # turn starts and the link that opens it (` speaker=… at=… offset=… link=…`); for a
     # decision whose document is gone, ` source_gone=true`. Printed in the bracket after
@@ -98,6 +109,11 @@ class EvidenceItem:
     # transcript passage's low-confidence words). Measured with the line: a cut shortens
     # the text, and an item whose share holds them and no text is left out whole.
     after: tuple[str, ...] = ()
+    # The line prints copied text: its own is of a class copied from outside Loom or read
+    # live (`UNTRUSTED_CLASSES`), or one of `after` is a check line, which quotes a
+    # meeting's words and keeps no class (`check_flags.check_lines`). The pack fences the
+    # section that prints it (`context_layout.fence_section`). Never printed.
+    copied: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,6 +126,8 @@ class PackedEvidence:
     # The item printed for each of `citations`, in their order: of the items that share a
     # citation one is printed.
     kept: list[EvidenceItem] = field(default_factory=list)
+    # What `rendered` holds past the budget, as its section stores it (`names_room`).
+    names_chars: int = 0
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
@@ -135,11 +153,13 @@ def _state(item: EvidenceItem) -> str:
 
 
 def _line(item: EvidenceItem) -> str:
-    """The item's line, `- [<citation><labels>] <served label> <text>`, then its `after`
-    lines. A label is printed only where it tells the reader something to act on: the
+    """The item's line, `- [<citation><labels>] <served label> <names lead><text>`, then its
+    `after` lines. A label is printed only where it tells the reader something to act on: the
     source unless it is a plain fact, a meeting's or chat's speakers, time, offset and
     link where it has them, and the code state with its commit and day unless the link
-    is fresh (`_state`)."""
+    is fresh (`_state`). An item given as its whole line (`as_given`) is that line."""
+    if item.as_given:
+        return one_item(item.text)
     marker = " conflict=true" if item.conflict else ""
     date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
     code = ""
@@ -151,7 +171,7 @@ def _line(item: EvidenceItem) -> str:
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{item.discussion_labels}{marker}{code}"
     rest = cut_mark(item.rest_call) if item.rest_call else ""
-    lead = served_label.lead(item.served_label)
+    lead = served_label.lead(item.served_label) + item.names_lead
     body = f"- [{label_part(item.citation)}{labels}] {lead}{item.text}{rest}"
     return one_item("\n".join([body, *item.after]))
 
@@ -161,7 +181,7 @@ def _opening(states: list[str], changed: bool, kept: Sequence[EvidenceItem] = ()
     serves, what `changed_in` means when a line carries it, and the legend of the labels
     the `kept` lines carry (with the writer clause when a labelled line names its writer)."""
     legend = served_label.legend(
-        [i.served_label for i in kept] + [i.discussion_labels for i in kept],
+        [f"{i.served_label}{i.names_lead}{i.discussion_labels}" for i in kept],
         writer_shown=any(i.author and i.served_label for i in kept),
     )
     said = [code_change.compared(states), f"{session_change.NOTE}." if changed else "", legend]
@@ -172,6 +192,19 @@ def _stored(text: str) -> int:
     """The length of `text` as its section stores it (`escape_data`): a `<` or `>` in a
     text or a label is three characters longer there."""
     return len(escape_data(text))
+
+
+# The part of the legend that explains what a line says of a replaced decision, with what
+# joins it.
+NAMES_LEGEND_CHARS: Final = len(served_label.REPLACED_PART) + len("; ")
+
+
+def names_room(leads: Iterable[str]) -> int:
+    """The characters, as a section stores them, of what its lines say of a replaced decision:
+    each of `leads` (`replaced_names.lead`), and `NAMES_LEGEND_CHARS`. A section holds them past
+    its budget, so that a mark cuts no text and pushes no line out."""
+    said = [_stored(lead) for lead in leads if lead]
+    return sum(said) + NAMES_LEGEND_CHARS if said else 0
 
 
 def _stored_prefix(text: str, room: int) -> int:
@@ -203,10 +236,12 @@ def cut_to_fit(
     `calls`, the one that reads its whole record, or with the bare mark where that call
     is "" or its mark leaves the share no text: the label names the record. A line inside
     its share gains no mark. An item whose share holds no text beside its label and the
-    bare mark has an empty text, which `pack_evidence` leaves out."""
+    bare mark has an empty text, which `pack_evidence` leaves out. What a line says of a
+    replaced decision (`names_lead`) takes no room, so its text is cut where it is without."""
+    leads = [item.names_lead for item in items]
     # A line break that ends a line prints nothing (`one_item`), so the texts are
     # measured without the space they end with.
-    items = [replace(item, text=item.text.rstrip()) for item in items]
+    items = [replace(item, text=item.text.rstrip(), names_lead="") for item in items]
     said = _opening([_state(item) for item in items], any(item.changed_in for item in items), items)
     needs = [_stored(_line(item)) for item in items]
     # Each opening sentence and each line but the last ends with the newline that joins it.
@@ -228,7 +263,7 @@ def cut_to_fit(
             if text:
                 break
         fitted.append(replace(marked, text=text + bare if text else ""))
-    return fitted
+    return [replace(item, names_lead=lead) for item, lead in zip(fitted, leads, strict=True)]
 
 
 def _in_print_order(
@@ -238,7 +273,8 @@ def _in_print_order(
     `max_per_group` ahead of the rest; and, by the citation they follow, the items
     printed after another's line (`EvidenceItem.follows`), one a citation too. Of the
     items that share a citation one is printed, and only the items given after that
-    one follow it: another row of its key has its own dispute."""
+    one follow it: another row of its key has its own dispute. An item its caller
+    rendered (`as_given`) follows whatever its citation, since its caller chose it."""
     deduped: list[EvidenceItem] = []
     seen_citations: set[str] = set()
     for item in sorted(items, key=lambda i: -float(i.score or 0.0)):
@@ -259,7 +295,7 @@ def _in_print_order(
             and id(after) in printed
             and after.citation == item.follows
             and item.text.strip()
-            and item.citation not in seen_citations
+            and (item.as_given or item.citation not in seen_citations)
         ):
             seen_citations.add(item.citation)
             followers.setdefault(item.follows, []).append(item)
@@ -307,8 +343,10 @@ class _Lines:
         """Keep the item's line when the list then fits, measured as its section stores
         it (`_stored`): with the sentences it opens with, the room of each
         `DISPUTE_UNSHOWN` it would owe, and the room of `DISPUTE_READ` while it owes
-        one and no line names that read. The first following item kept names it."""
-        names_read = bool(item.follows) and not self.read_named
+        one and no line names that read, but without what the lines say of a replaced
+        decision (`names_room`). The first following item kept names the read, unless
+        its caller rendered its line (`as_given`)."""
+        names_read = bool(item.follows) and not item.as_given and not self.read_named
         line = _line(item) + (DISPUTE_READ if names_read else "")
         said = _opening(
             [*self.served, _state(item)],
@@ -317,6 +355,7 @@ class _Lines:
         )
         owed = sum(_unshown([*self.kept, item], self.printed | {item.citation}))
         size = _stored("\n".join([*said, *self.lines, line])) + owed * len(DISPUTE_UNSHOWN)
+        size -= names_room(i.names_lead for i in (*self.kept, item))
         if owed and not (self.read_named or names_read):
             size += len(DISPUTE_READ)
         if size > self.char_budget:
@@ -357,17 +396,19 @@ def pack_evidence(
     as it was before its session's change, with what that label means
     (`session_change.NOTE`), both inside the budget. The budget is of the list as its
     section stores it, with `<` and `>` escaped (`escape_data`); `rendered` is not
-    escaped.
+    escaped. What the lines say of a replaced decision is past the budget
+    (`PackedEvidence.names_chars`), so the list holds the lines it has without it.
 
     An item that `follows` another is outside the sort and the group cap: it is printed
     directly after that item's line when that line was kept, inside the budget, and one
     that does not fit is skipped without ending the list. The first one printed ends
-    with `DISPUTE_READ`. An ordered item marked `skip_if_unfit` that does not fit is
-    skipped too; any other ends the list. A kept definition that carries its other claims
-    (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is not printed
-    or its dispute object is incomplete, and the first such line names the read before
-    the note when no following item was printed. The room of the note and of that read
-    is counted from when the line is fitted.
+    with `DISPUTE_READ`, unless its caller rendered its line (`EvidenceItem.as_given`)
+    and so named that read itself. An ordered item marked `skip_if_unfit` that does not
+    fit is skipped too; any other ends the list. A kept definition that carries its
+    other claims (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is
+    not printed or its dispute object is incomplete, and the first such line names the
+    read before the note when no following item was printed. The room of the note and
+    of that read is counted from when the line is fitted.
     """
 
     if char_budget <= 0 or not items:
@@ -389,7 +430,8 @@ def pack_evidence(
             if not fitted.add(other):
                 truncated = True
 
-    rendered, trim_truncated = _trim(fitted.rendered(), char_budget)
+    names_chars = names_room(item.names_lead for item in fitted.kept)
+    rendered, trim_truncated = _trim(fitted.rendered(), char_budget + names_chars)
     return PackedEvidence(
         rendered=rendered,
         citations=[item.citation for item in fitted.kept],
@@ -397,4 +439,5 @@ def pack_evidence(
         truncated=truncated or trim_truncated,
         groups=groups,
         kept=fitted.kept,
+        names_chars=names_chars,
     )

@@ -24,8 +24,8 @@ tests:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: "Reads of bots that can write are refused: their run record cannot be stored"
-              description: "For 10 minutes Loom refused writing bots' reads (run_label_unavailable). loom doctor's run_reads_durability line names the store shape; the reason attribute says store_unavailable, label_state, served_unknown or store."
+              summary: "Content calls are refused: their run record cannot be stored"
+              description: "For 10 minutes Loom refused content calls or run.begin calls (run_label_unavailable): a bot's before it runs or once it read, a person's whose run could not be read or marked. loom doctor's run_reads_durability line names the store shape; the reason attribute says store_unavailable, label_state, served_unknown, fleet_unread or store."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrunlabelunavailable
   - name: no refusals fire nothing
     interval: 1m
@@ -35,4 +35,41 @@ tests:
     alert_rule_test:
       - eval_time: 25m
         alertname: LoomRunLabelUnavailable
+        exp_alerts: []
+  - name: answers too large to record fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_run_label_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",reason="answer_too_large"}
+        values: 0+3x30
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomRunLabelUnavailable
+        exp_alerts: []
+  - name: a labelled output waiting 8 days for 2 hours fires
+    interval: 1m
+    input_series:
+      - series: loom_governance_labelled_awaiting_review_oldest_s_seconds{job="loom/loom.loom",instance="loom-worker-1:12"}
+        values: 691200+60x120
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomLabelledReviewBacklog
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LoomLabelledReviewBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A labelled output has waited for review for more than 7 days"
+              description: "The oldest labelled_output item has waited 8d 1h 30m 0s; nobody has declassified its rows or marked its run reviewed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomlabelledreviewbacklog
+  - name: a labelled output waiting 6 days fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_governance_labelled_awaiting_review_oldest_s_seconds{job="loom/loom.loom",instance="loom-worker-1:12"}
+        values: 518400+60x120
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: LoomLabelledReviewBacklog
         exp_alerts: []

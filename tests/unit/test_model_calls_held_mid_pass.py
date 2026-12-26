@@ -55,6 +55,8 @@ def test_the_entity_extractor_leaves_a_held_row_without_a_failure(monkeypatch, e
         "memory_key": "k1",
         "memory_type": "semantic",
         "value": "User works with Alice at ClickHouse on the staging cluster.",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
     applied: list[Any] = []
 
@@ -71,7 +73,7 @@ def test_the_entity_extractor_leaves_a_held_row_without_a_failure(monkeypatch, e
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", find)
     monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_extract", _raise(error))
     result = asyncio.run(ee.run_pass(ee.EntityExtractorConfig()))
     assert result.failures == [] and result.skipped_switched_off == 1 and applied == []
@@ -211,7 +213,8 @@ def test_no_card_task_outlives_a_held_file(error, paths, queued) -> None:
 def test_a_summary_card_whose_embed_is_held_is_a_stub_with_no_warning(error, caplog) -> None:
     from server.code.workers import summary as w
 
-    embedder = SimpleNamespace(embed=_raise(error), model_name="m", dim=3)
+    # A card is stored as a document: the hold comes from its document embed.
+    embedder = SimpleNamespace(embed_many=_raise(error), model_name="m", dim=3)
     live = {"org": "acme", "namespace": "code-a", "scope_type": "file", "scope_path": "a.py"}
     row = asyncio.run(w._card_row(embedder, live, "what a.py does", "llm", "h"))
     assert row["summary"] == "what a.py does" and not row.get("embedding")
@@ -226,7 +229,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
         async def upstream_embeddings_populated(self, org: str, ns: str) -> bool:
             return False
 
-    namespaces = [SimpleNamespace(org="acme", namespace="t-a")]
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a", store="external")]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -248,7 +251,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
 def test_tracker_links_record_no_error_for_a_held_namespace(monkeypatch, error) -> None:
     from server.tracker.workers import links as w
 
-    namespaces = [SimpleNamespace(org="acme", namespace="t-a", restricted=False)]
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a", restricted=False, store="external")]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -793,7 +796,7 @@ def test_a_held_reconcile_heal_records_no_reconcile(monkeypatch, error) -> None:
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
     monkeypatch.setattr(reconcile, "find_stale_paths", stale)
-    monkeypatch.setattr(ip, "_scope_of", scope)
+    monkeypatch.setattr(ip, "scope_at", scope)
     cfg = SimpleNamespace(
         org="acme", namespace="code-a", git_dir="/g", label="r", embed_reuse_from=""
     )

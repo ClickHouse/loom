@@ -6,7 +6,8 @@
 // mid-session (memories, decisions, procedures — the session primer already
 // carried working memory, profile and the memory stack), gated on memory's
 // own abstain and confidence, whole records chosen under a character cap, and
-// never the same citation twice in a session. A record is cut only when it is
+// never a citation this agent context was already shown since the session's
+// last compaction (lib/shown-records.mjs). A record is cut only when it is
 // the one record there is to give: a block's only record that the server cut,
 // or the first record when none fits the cap. It then ends at a sentence, with
 // a mark that it is cut and the key to read it whole by (cutRecord). Per
@@ -19,6 +20,11 @@
 // server leaves out a row of a namespace whose own search abstains, so the
 // section is not gated on the home memories' verdict, nor on their confidence
 // bar: the pack carries no confidence for it.
+//
+// The same search finds the person's own private notes about the namespace, which no
+// teammate can read: a section of their own, with its own verdict and a first line that
+// says whose they are, each note labelled `(private)`. They share the places of the
+// memories (PLACES).
 //
 // The hook is the reader that holds the checkout, so it is where a record is
 // compared with it: the pack lists each record that states code as it was
@@ -34,6 +40,9 @@
 // is the file hook's to give, at a read of that file (loom-file-context): the
 // prompt gets the whole record only when it names that code (leftToFileHook),
 // and otherwise one line with the record's key and its file (filePointer).
+//
+// With LOOM_PROMPT_RECALL_FORMAT=pointers each record is one line instead: its
+// labels and its first sentence (pointerLine).
 //
 // Active retrieval as a hook: the model gets what memory knows about the
 // prompt without having to ask, as one data block under a short header, with
@@ -65,13 +74,27 @@ export const RECALL_SECTIONS = [...MEMORY_SECTIONS, "conversations"];
 // The section the memories' search writes for the namespaces the user took up
 // (`namespace_scope: taken_up`): asked for with `memories`, never by name.
 export const TAKEN_UP_SECTION = "taken_up_memories";
+// The section it writes for the person's private notes: asked for with `memories` too, never
+// by name, which an older server refuses.
+export const PRIVATE_SECTION = "private_notes";
 // The sections rendered as records.
-const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION];
+const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION, PRIVATE_SECTION];
+// The records of the memories and the private notes together, where both have one to give:
+// the notes get the places that the memories leave, and one at least. Where no note fits,
+// the memories keep every place.
+const PLACES = 3;
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
 export const DEFAULT_MAX_CHARS = 1600;
 // The most of a recall's search text the hooks send.
 const QUERY_CHARS = 2000;
+
+/** The text the server receives of `text` as a recall's `query`: redacted, then cut to
+ *  QUERY_CHARS. The vocabulary is matched over the same text on both sides, so a term
+ *  past the cut, or in a span the redaction masks, is matched by neither. */
+export function sentQuery(text) {
+  return redactHead(text || "", QUERY_CHARS).slice(0, QUERY_CHARS);
+}
 
 /** The recall's bounds, for a prompt and for a subagent's task alike. */
 export function recallSettings(env = process.env) {
@@ -80,6 +103,7 @@ export function recallSettings(env = process.env) {
     topK: Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5, env })),
     budget: Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000, env })),
     maxChars: Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200, env })),
+    format: /^\s*pointers\s*$/i.test(env.LOOM_PROMPT_RECALL_FORMAT) ? "pointers" : "full",
   };
 }
 
@@ -326,11 +350,12 @@ export function blockId(text, key = recallKey === undefined ? (recallKey = loadR
  *  tags carry an id derived from the text under a secret (blockId), and the note
  *  says only the close tag with that id ends the block: stored text cannot know
  *  it, so it cannot write the block's end. The tag name inside the text is also
- *  rewritten (neutraliseTagName). `shared: false`: the note names no shared namespace. */
-export function recalledDataBlock(text, { shared = true } = {}) {
+ *  rewritten (neutraliseTagName). `shared: false`: the note names no shared namespace;
+ *  `note`: this line of guard in place of the default one. */
+export function recalledDataBlock(text, { shared = true, note = recalledNote(shared) } = {}) {
   const body = neutraliseTagName(text);
   const id = blockId(body);
-  return `<${RECALLED_TAG} id="${id}">\n${recalledNote(shared)}\n${body}\n</${RECALLED_TAG} id="${id}">`;
+  return `<${RECALLED_TAG} id="${id}">\n${note}\n${body}\n</${RECALLED_TAG} id="${id}">`;
 }
 
 /** The sections of a pack the prompt gets, each with text. The memory planes follow
@@ -342,22 +367,24 @@ export function recalledDataBlock(text, { shared = true } = {}) {
  *  the pack counts a turn that matched (`lexical_hits`), which an older server does
  *  not send. The taken-up namespaces' rows come with their text, whatever
  *  `minConfidence`: the server prints none of a namespace whose own search abstains,
- *  and the pack carries no confidence for them. */
+ *  and the pack carries no confidence for them. The private notes follow the same rule as
+ *  the memories, on the verdict of their own search. */
 export function acceptedSections(res, minConfidence = 0.5) {
   const accepted = new Set();
   if (!res || !Array.isArray(res.blocks)) return accepted;
-  const { memories, decisions } = res.section_meta || {};
+  const { memories, decisions, [PRIVATE_SECTION]: notes } = res.section_meta || {};
+  const trusted = (verdict) =>
+    !verdict?.citations?.length || (!verdict.abstain && Number(verdict.retrieval_confidence ?? 0) >= minConfidence);
   // Both entries carry the verdict of the one search behind them. The decisions entry
   // has it also when the memories entry is absent or holds only the not-an-entity
   // lines; an older server's has none.
-  const verdict = decisions?.abstain !== undefined ? decisions : memories;
-  const memoryTrusted =
-    !verdict?.citations?.length || (!verdict.abstain && Number(verdict.retrieval_confidence ?? 0) >= minConfidence);
+  const memoryTrusted = trusted(decisions?.abstain !== undefined ? decisions : memories);
   const turnsMatched = Number(res.section_meta?.conversations?.lexical_hits) > 0;
   for (const b of res.blocks) {
     if (!String(b.rendered || "").trim()) continue;
     if (memoryTrusted && MEMORY_SECTIONS.includes(b.section)) accepted.add(b.section);
     if (b.section === TAKEN_UP_SECTION) accepted.add(b.section);
+    if (b.section === PRIVATE_SECTION && trusted(notes)) accepted.add(b.section);
     if (turnsMatched && b.section === "conversations") accepted.add(b.section);
   }
   return accepted;
@@ -465,7 +492,7 @@ export function blockItems(b) {
  *  whose commit the checkout holds is the pack's `fixed` text for it in one
  *  line, under the line's own labels. `later`: the record states code before
  *  a change the checkout is not known to hold, so it follows the rest. */
-function promptRecord(item, change, holds) {
+export function promptRecord(item, change, holds) {
   const commit = change && COMMIT_ID.test(String(change.commit || "")) ? change.commit : "";
   if (!commit || !holds(commit)) return { ...item, later: Boolean(change) };
   const fixed = String(change.fixed || "")
@@ -515,6 +542,9 @@ const EXPLAINED = {
   "offset=": / offset=/,
   // A kept decision whose document was removed: a bracket label.
   "source_gone=": / source_gone=true\b/,
+  // The sentence that names a replaced decision before the text: words that a record's own
+  // text can hold too, so it is read only where the server prints it.
+  "a decision about": { test: namesReplaced },
 };
 // The words above whose label is looked for in the whole line, not in its brackets.
 const WHOLE_LINE_WORDS = new Set([
@@ -527,9 +557,10 @@ const WHOLE_LINE_WORDS = new Set([
   "set aside",
   "unconfirmed",
   "unverified PR author",
+  "a decision about",
 ]);
 const EXPLAINED_WORDS =
-  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed|unverified PR author)\b|\b(?:speaker|at|offset|source_gone)=/g;
+  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed|unverified PR author|a decision about)\b|\b(?:speaker|at|offset|source_gone)=/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text
@@ -544,7 +575,7 @@ const LABELS = /^- \[[^\]]*\](?: \d{4}-\d\d-\d\d)?(?: \(code_state=[^)]*\))?/;
  *  node) is no label. Every block that prints a label opens with its own legend,
  *  so a part already in `printed` (the parts the reply's earlier blocks printed)
  *  is left out, and the parts kept here are added to it. */
-function leadFor(lead, lines, printed) {
+export function leadFor(lead, lines, printed) {
   const labels = lines.map((line) => (line.match(LABELS) || [""])[0]);
   const carries = (w) => (WHOLE_LINE_WORDS.has(w) ? lines : labels).some((text) => EXPLAINED[w].test(text));
   const applies = (part) => {
@@ -571,7 +602,10 @@ const OWN_WRITE = "A memory shown with no by= is your own write.";
 /** Whether `line`, a record's line, names no writer among its labels. The server
  *  escapes `=` and brackets in a key and a name, so the record's own text cannot
  *  write the label. */
-const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
+export const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
+
+/** The key a cut record or a pointer is read whole by: its citation, else its label's. */
+const keyOf = ({ cite, text }) => cite || text.slice(3).split(/[\s\]]/, 1)[0];
 
 /** The planes' records as the block holds them, each plane's inside its tag. Memories
  *  that answer alone are their lines alone: a memory's citation names its plane
@@ -606,36 +640,40 @@ const callValue = (value) =>
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 
-/** The server's mark that ends `text`, as [the line before it, its call], when the call
- *  opens with the namespace and key of the row `key` cites (`memory:<namespace>/<key>`,
- *  or `memory:<namespace>/<key>#<resource>` for a row with a source resource), as the
- *  server's does; null otherwise: a mark that names another row, or no call, is the
- *  record's own text (a quoted line). A key can hold a `#`, so each cut at one is tried. */
+/** The keys `row` can name, what follows the namespace in a citation: a source resource can
+ *  follow the key at a `#` (`<key>#<resource>`), and a key can hold a `#` of its own. */
+export const rowKeys = (row) => [row, ...[...row.matchAll(/#/g)].map((found) => row.slice(0, found.index))];
+
+/** The server's mark that ends `text`, as [the line before it, its call, the key the call
+ *  names], when the call opens with the namespace and key of the row `key` cites
+ *  (`memory:<namespace>/<key>`, or `memory:<namespace>/<key>#<resource>` for a row with a
+ *  source resource), as the server's does; null otherwise: a mark that names another row,
+ *  or no call, is the record's own text (a quoted line). */
 function serverRest(text, key) {
   const rest = text.match(SERVER_REST);
   const row = String(key).match(/^memory:([^/]*)\/(.+)$/s);
   if (!rest || !row) return null;
-  const keys = [row[2], ...[...row[2].matchAll(/#/g)].map((found) => row[2].slice(0, found.index))];
-  const named = keys.some((k) => {
+  const named = rowKeys(row[2]).find((k) => {
     const head = `memory.get(namespace=${callValue(row[1])}, memory_key=${callValue(k)}`;
     return rest[2] === `${head})` || rest[2].startsWith(`${head}, `);
   });
-  return named ? [rest[1], rest[2]] : null;
+  return named ? [rest[1], rest[2], named] : null;
 }
 
 /** `text`, one record's line, in at most `max` characters, as a record that is
  *  cut: its text up to the end of the last sentence, step or line that fits
  *  (the last word when it holds no such end), then a mark that says it is cut
  *  and names `key`, under which the whole record is read, or the call the
- *  server's own mark on the line names (serverRest). null when `max` leaves no
- *  room for the line's labels and some of its text: a citation cut short names
- *  no record. */
-function cutRecord(text, max, key) {
+ *  server's own mark on the line names (serverRest). What the server says
+ *  before the text (textAt) is never cut. null when `max` leaves no room for it
+ *  and some of the text: a citation cut short names no record. */
+export function cutRecord(text, max, key) {
   const [line, call] = serverRest(text, key) || [text, ""];
   const mark = ` ...[cut here: ${call ? `${call} reads the whole record` : `the whole record is under ${key}`}]`;
-  const labels = line.indexOf("] ") + 2;
+  const labels = textAt(line);
   const body = line.slice(labels, Math.max(0, max - mark.length)).trimEnd();
-  if (labels < 2 || !body) return null;
+  // What opens a JSON value is no text yet.
+  if (!labels || /^[[{]*"?$/.test(body)) return null;
   let end = 0;
   for (const found of body.matchAll(SENTENCE_END)) end = found.index + found[0].length;
   const kept = body.slice(0, end || body.lastIndexOf(" ") + 1 || body.length).trimEnd();
@@ -644,22 +682,33 @@ function cutRecord(text, max, key) {
 
 // The label the server prints before a record's text, `(undecided, said=assistant) `,
 // `(out of date: …) `, `(contradicted by the user on …) `, `(refuted by …) `,
-// `(set aside: …) `, `(upstream changed: …) ` or where a scoped row applies
+// `(set aside: …) `, `(upstream changed: …) `, `(unconfirmed meeting) `, a mined
+// procedure's `(unproven) ` or where a scoped row applies
 // (`(this session only) `, `(applies to: …) `, `(branch feat/x only) `,
-// `(session ended) `): no part of the stored text. A label
+// `(session ended) `), which ends in `private` for a private note (`(private) ` where it
+// applies everywhere): no part of the stored text. A label
 // never holds a parenthesis (`served_label.label_text`).
 const LABEL_LEAD =
-  /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|this session only|applies to|branch |session ended)[^()]*\) /;
+  /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|unconfirmed |unproven|this session only|applies to|branch |session ended|private(?=\)))[^()]*\) /;
+
+// What the server says before the text of a record that names something a replaced decision was
+// about, behind the served label: "names `REDIS_URL`; a decision about Redis was replaced on
+// 3 December (acme/session-store). ". The key in it is a label's text, with no parenthesis.
+const REPLACED_LEAD =
+  /^names `[^`]{1,60}`; a decision about [\w@./:+ -]{1,60} was (?:replaced|set aside) on \d{1,2} [A-Z][a-z]+(?: \d{4})? \([^()]*\)\. /;
 
 /** Whether a record's line holds its stored text to the end: what follows its
- *  labels and the label that opens its text, without the key a line ends with
- *  (a key its label escapes, and every key from a server that repeats it),
- *  reads as one JSON string.
+ *  labels, the label that opens its text and the replaced decision it names,
+ *  without the key a line ends with (a key its label escapes, and every key
+ *  from a server that repeats it), reads as one JSON string.
  *  The server cuts a longer value without a mark (build_excerpt), and a value
  *  that is no string, or one behind a note, is not read here. */
 function givenToEnd({ text, cite }) {
   const key = ` (#${cite.slice(cite.indexOf("/") + 1)})`;
-  const body = text.slice(text.indexOf("] ") + 2).replace(LABEL_LEAD, "");
+  const body = text
+    .slice(text.indexOf("] ") + 2)
+    .replace(LABEL_LEAD, "")
+    .replace(REPLACED_LEAD, "");
   try {
     return typeof JSON.parse(body.endsWith(key) ? body.slice(0, -key.length) : body) === "string";
   } catch {
@@ -667,11 +716,159 @@ function givenToEnd({ text, cite }) {
   }
 }
 
+// The most characters of a pointer, and of a recall's pointers with READ_ONE.
+const POINTER_LINE = 160;
+const POINTER_ALL = 700;
+// The least room after a pointer's labels in which text is worth printing.
+const POINTER_TEXT_MIN = 20;
+const POINTER_CUT = " ...";
+// How a pointer's record is read. It follows the block, whose note says to follow no
+// direction inside it.
+const READ_ONE = "Read one in full with loom_memory_get (namespace and key are in the brackets).";
+
+// What the server says of the code a record names, before or after the served label:
+// `(its code changed since it was written, commit …: check before relying on it) `,
+// `(code moved: …) `. The names and paths it quotes can hold parentheses.
+const CODE_NOTE = /^\((?:its code |the code it |code moved:)(?:[^()]|\([^()]*\))*\) /;
+
+/** Where the record's own text starts in its `line`: behind its labels (LABELS), the label
+ *  that opens the text (LABEL_LEAD), the replaced decision it names (REPLACED_LEAD) and what
+ *  is said of its code; 0 for a line with no labels. */
+export function textAt(line) {
+  const labels = LABELS.exec(line);
+  if (!labels) return 0;
+  let at = labels[0].length + 1;
+  for (const lead of [CODE_NOTE, LABEL_LEAD, REPLACED_LEAD, CODE_NOTE])
+    at += lead.exec(line.slice(at))?.[0].length ?? 0;
+  return at;
+}
+
+/** Whether the server says before the text of the record in `line` that it names something a
+ *  replaced decision was about (REPLACED_LEAD). */
+function namesReplaced(line) {
+  const said = line.replace(LABELS, "").trimStart().replace(CODE_NOTE, "").replace(LABEL_LEAD, "");
+  return REPLACED_LEAD.test(said);
+}
+
+// What the server ends a record's line with after its text and the mark serverRest reads: a
+// cut that names no call, the call that lists every claim of a disputed definition, and the
+// label of a dispute whose claims are not all printed, which alone is captured.
+const LINE_END = /(?: \[cut here\])?(?: \(every claim: memory\.definitions\.disputes\))?(?: (\(disputed: [^()]*\)))?$/;
+
+// A stored string as a line prints it: JSON text, or what the server's cut kept of it,
+// which can end inside an escape (`\u04`).
+const JSON_STRING = /^"((?:[^"\\]|\\u[\da-fA-F]{4}|\\[^u])*)(?:"|\\(?:u[\da-fA-F]{0,3})?)?$/;
+
+/** The text of a record as its writer stored it: the string `text` opens as JSON, else
+ *  `text` itself (an object, a decision's words). */
+export function storedText(text) {
+  const found = text.match(JSON_STRING);
+  try {
+    return found ? JSON.parse(`"${found[1]}"`) : text;
+  } catch {
+    return text;
+  }
+}
+
+/** The stored key of the record `line` prints, as the block writes it: the row its citation
+ *  `key` names. A `#` in a memory's row can be the key's own or open a source resource, so there
+ *  the key is the one the server ends the text with: in the call of its mark, or as ` (#<key>)`,
+ *  on the text's last line, which a meeting decision's words to check can follow. "" when that
+ *  names none, for a turn or a procedure, and for a row with a line break, since the rest of it
+ *  would stand as a line of its own. */
+function storedKey(line, key) {
+  const [, plane, cited] = key.match(/^(memory|decision):[^/]*\/(.+)$/) || [];
+  // The server writes `<` and `>` this way in all of a block's text, not in a citation.
+  const inBlock = (text) => text.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const row = inBlock(cited || "");
+  if (plane !== "memory" || !row.includes("#")) return row;
+  const keys = rowKeys(row);
+  const named = line.split("\n").map((said) => {
+    const text = said.slice(0, said.match(LINE_END).index);
+    const called = serverRest(text, key)?.[2];
+    return called ? inBlock(called) : keys.find((k) => text.endsWith(` (#${k})`));
+  });
+  return named.findLast(Boolean) || "";
+}
+
+/** `text`, a record's after its labels, as [the text without the key it can end with, that
+ *  key as ` (#<key>)` when the brackets `cited` show it only escaped, else ""]: a read takes
+ *  the key as stored (storedKey, "" when it is not known). */
+function splitKey(text, stored, cited) {
+  if (!stored) return [text, ""];
+  const named = ` (#${stored})`;
+  // To its end: the escape of a last `%` is `%25`, which opens with the key as stored.
+  const shown = [" ", "]", "#"].some((end) => cited.includes(`/${stored}${end}`));
+  return [text.endsWith(named) ? text.slice(0, -named.length) : text, shown ? "" : named];
+}
+
+/** The first sentence of `text`, on one line. The number that opens a list (`1. `) ends no
+ *  sentence, and a decision's runs on to its outcome, which the server prints behind the
+ *  scenario: ` → decided: …` in a decision's line (`decision`), `<scenario>. Decided …` in
+ *  the statement its memory holds. A question runs on to what follows it: the server prints
+ *  an undecided decision's statement without its verb. */
+function firstSentence(text, decision) {
+  const from = Math.max(
+    text.match(/^\d+\.\s/)?.[0].length ?? 0,
+    text.search(/(?<=[.!?] )(?:Decided|Proposed) /),
+    decision ? text.lastIndexOf(" → ") : 0,
+  );
+  const ends = [...text.matchAll(SENTENCE_END)].map((found) => found.index + found[0].length);
+  const end = ends.find((at) => at > from && !text.slice(0, at).trimEnd().endsWith("?"));
+  return text.slice(0, end).replace(/\s+/g, " ");
+}
+
+/** `sentence` in at most `room` characters: whole, or cut with POINTER_CUT, at a word unless
+ *  that leaves over half of the room empty (a URL, a language written without spaces). */
+function cutSentence(sentence, room) {
+  // The server's cut and this one can leave the first half of a surrogate pair.
+  const wellFormed = (text) => text.replace(/[\ud800-\udbff]$/, "");
+  if (sentence.length <= room) return wellFormed(sentence);
+  const most = room - POINTER_CUT.length;
+  const word = sentence.lastIndexOf(" ", most);
+  return `${wellFormed(sentence.slice(0, word > most / 2 ? word : most))}${POINTER_CUT}`;
+}
+
+/** `line`, a record's or a turn's, as its pointer: its labels and the first sentence of
+ *  its text, in POINTER_LINE characters. No label is cut or left out, the dispute that ends
+ *  a definition's line and the replaced decision the record names among them: labels that
+ *  leave the text no room stand alone, however long. The note on the record's code goes:
+ *  its `code_state` label and the record itself say it. So do the lines after the record's
+ *  first, such as a meeting decision's words to check, which the full record has. `key` is
+ *  the record's citation. No sentence explains the labels here, so the reader's own write
+ *  says `by=you`, and a procedure's line, which names it by its title, takes the citation
+ *  it is read by. "" for a line the server cut inside its brackets: a citation cut short
+ *  names no record. */
+function pointerLine(line, key) {
+  const decision = key.startsWith("decision:");
+  // A decision's scenario can hold line breaks: the server indents what follows one.
+  const [opening] = line.split(decision ? /\n(?! {2})/ : "\n", 1);
+  const { index, 1: disputed } = opening.match(LINE_END);
+  const unmarked = opening.slice(0, index);
+  const [first] = serverRest(unmarked, key) || [unmarked];
+  const [labels] = first.match(LABELS) || [];
+  if (!labels) return "";
+  const rest = first.slice(labels.length).trimStart().replace(CODE_NOTE, "");
+  const [served] = rest.match(LABEL_LEAD) || [""];
+  const [replaced] = rest.slice(served.length).match(REPLACED_LEAD) || [""];
+  const mine = key.startsWith("memory:") && namesNoWriter(first);
+  const cited = labels.replace(/^- \[[^\]\s]+/, (cite) => {
+    if (key.startsWith("procedure:")) return `- [${key}`;
+    return mine ? `${cite} by=you` : cite;
+  });
+  const own = rest.slice(served.length + replaced.length).replace(CODE_NOTE, "");
+  const [text, named] = splitKey(own, storedKey(line, key), cited);
+  const head = `${cited} ${served}${disputed ? `${disputed} ` : ""}${replaced}`;
+  const room = POINTER_LINE - head.length - named.length;
+  const said = room < POINTER_TEXT_MIN ? "" : cutSentence(firstSentence(storedText(text).trim(), decision), room);
+  return `${`${head}${said}`.trimEnd()}${named}`;
+}
+
 /** The past-session turns of the pack's `conversations` block as one part of the
- *  recall: the block's header line, then its turn lines in the pack's order, each
- *  whole, while `fits(part)` holds. A turn whose ref the session has seen is left
- *  out. null when no turn line fits; otherwise the part and the refs it shows. */
-function turnsPart(block, seen, fits) {
+ *  recall: the block's header line, then its turn lines in the pack's order, each as
+ *  `lineOf(item)` writes it, while `fits(part)` holds. A turn whose ref is in `seen` is
+ *  left out. null when no turn line fits; otherwise the part and the refs it shows. */
+function turnsPart(block, seen, fits, lineOf) {
   const { lead, items } = blockItems(block);
   // The header is the part's first line, not its lead, so it prints as the server wrote it.
   const part = { tag: block.label || block.section, memories: false, lead: [], lines: [...lead], own: false };
@@ -679,8 +876,9 @@ function turnsPart(block, seen, fits) {
   let turnLines = 0;
   for (const item of items) {
     if (item.cut || seen.has(item.cite)) continue;
-    if (!fits({ ...part, lines: [...part.lines, item.text] })) break;
-    part.lines.push(item.text);
+    const line = lineOf(item);
+    if (!fits({ ...part, lines: [...part.lines, line] })) break;
+    part.lines.push(line);
     turnLines += 1;
     if (item.cite) refs.push(item.cite);
   }
@@ -688,8 +886,9 @@ function turnsPart(block, seen, fits) {
 }
 
 /**
- * Render the recall records the session has not seen, in pack order (the
- * taken-up namespaces' rows after the home planes, under their own tag), inside the
+ * Render the recall records that are not in `seen`, in pack order (the
+ * taken-up namespaces' rows after the home planes, under their own tag; the private notes
+ * after the memories, whose PLACES they share), inside the
  * recalled-data block under one header line: each plane under its plane
  * label unless memories answer alone, the memories under what a
  * line with no writer means when one shows the reader's own write (partText), and whole
@@ -710,11 +909,18 @@ function turnsPart(block, seen, fits) {
  * block with no record, the line for each name of the prompt a person marked
  * not an entity, opens the text as the server wrote it when it fits the room
  * the records leave.
- * Returns {text, seen, whole}; "" when nothing is new, or the room is too
+ * `format` "pointers" adds each record and turn as one line (pointerLine), the
+ * same ones in the same order, while those lines and the closing one that says
+ * how to read a record in full stay within POINTER_ALL characters. The
+ * sentences that explain labels are left out (the line that says whose the
+ * private notes are stays), `defer` is not asked, and a record that does not
+ * fit is left out, the first too.
+ * Returns {text, seen, whole, printed}; "" when nothing is new, or the room is too
  * small for the first one's labels. `whole` are the citations of the records
- * added with all of their text (givenToEnd): not one that is cut, left to the
- * file hook or restated as a fix. The file hook does not print those again
- * (holdPromptRecords).
+ * added with all of their text (givenToEnd): not one that is cut, a pointer,
+ * left to the file hook or restated as a fix. The file hook does not print
+ * those again (holdPromptRecords). `printed` are the records whose own words it adds,
+ * {cite, text, section} each, `text` as added: no line of filePointer's.
  */
 export function renderRecall(
   res,
@@ -723,12 +929,15 @@ export function renderRecall(
     maxChars = DEFAULT_MAX_CHARS,
     holds = () => false,
     defer = () => "",
-    accepted = new Set([...RECALL_SECTIONS, TAKEN_UP_SECTION]),
+    accepted = new Set([...RECALL_SECTIONS, TAKEN_UP_SECTION, PRIVATE_SECTION]),
+    format = "full",
   } = {},
 ) {
+  const pointers = format === "pointers";
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
   const whole = [];
+  const printed = [];
   const shown = (cites) => {
     for (const c of cites) {
       if (seenSet.has(c)) continue;
@@ -736,7 +945,16 @@ export function renderRecall(
       next.push(c);
     }
   };
+  let closing = pointers ? `\n${READ_ONE}` : "";
   const room = maxChars - RECALL_HEADER.length - 1 - recalledDataBlock("").length;
+  // Of a part's lines only a record's or a turn's opens with "- ".
+  const pointerChars = (all) =>
+    all
+      .flatMap((p) => p.lines)
+      .filter((line) => line.startsWith("- "))
+      .join("\n").length + closing.length;
+  const fits = (all) =>
+    partText(all).length + closing.length <= room && (!pointers || pointerChars(all) <= POINTER_ALL);
   const changes = res.section_meta?.memories?.session_changes || {};
   const held = new Map();
   const holdsOnce = (commit) => held.get(commit) ?? held.set(commit, Boolean(holds(commit))).get(commit);
@@ -747,6 +965,14 @@ export function renderRecall(
   // home planes leave instead, so a team row never takes a home decision's place.
   const blocks = res.blocks || [];
   const home = blocks.filter((b) => b.section !== TAKEN_UP_SECTION);
+  const newNote =
+    accepted.has(PRIVATE_SECTION) &&
+    blocks.some((b) => b.section === PRIVATE_SECTION && b.citations?.some((cite) => !seenSet.has(cite)));
+  /** The records that `section`, with `ready` of them, may print (PLACES). */
+  const placesOf = (section, ready) => {
+    if (section === PRIVATE_SECTION) return Math.max(1, PLACES - (parts.find((p) => p.memories)?.lines.length ?? 0));
+    return section === "memories" && newNote ? Math.max(PLACES, ready) - 1 : ready;
+  };
   for (const b of [...home, ...blocks.filter((b) => b.section === TAKEN_UP_SECTION)]) {
     if (!RECORD_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
     const { lead, cites, items } = blockItems(b);
@@ -763,6 +989,9 @@ export function renderRecall(
       .filter((item) => (item.cite ? !seenSet.has(item.cite) : !seenBlock))
       .map((item) => {
         const record = promptRecord(item, memories ? changes[item.cite] : null, holdsOnce);
+        if (pointers) {
+          return record && { ...record, text: pointerLine(record.text, keyOf(record)), cut: false, pointer: true };
+        }
         const file = memories && item.cite && record?.text === item.text ? defer(item.cite) : "";
         const pointer = file ? filePointer(item.cite, file) : "";
         // A record no longer than the line that stands for it is added whole.
@@ -772,42 +1001,58 @@ export function renderRecall(
         return record && { ...record, whole: record.text === item.text && !record.cut && givenToEnd(item) };
       })
       .filter(Boolean);
-    const part = { tag: b.label || b.section, memories, lead, lines: [], own: false };
+    // Pointers come without the sentences on labels. The first line of the private notes is none:
+    // it says whose they are, and not to repeat them.
+    const opening = pointers ? lead.slice(0, b.section === PRIVATE_SECTION ? 1 : 0) : lead;
+    const part = { tag: b.label || b.section, memories, lead: opening, lines: [], own: false };
+    const places = placesOf(b.section, records.length);
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
+      if (part.lines.length === places) break;
       const own = record.cite ? [record.cite] : cites;
-      // The key a cut record is read whole by: its citation, else its label's.
-      const key = record.cite || record.text.slice(3).split(/[\s\]]/, 1)[0];
+      const key = keyOf(record);
       // The reader's own write: a memory that shows its text and names no writer.
       const mine = memories && !record.pointer && namesNoWriter(record.text);
-      first ??= { ...part, own: mine, text: record.text, cites: own, key };
+      first ??= { ...part, own: mine, record, section: b.section, cites: own, key };
       const line = record.cut ? cutRecord(record.text, Infinity, key) : record.text;
       const grown = { ...part, own: part.own || mine, lines: [...part.lines, line] };
-      if (!line || partText([...parts, grown]).length > room) continue;
+      if (!line || !fits([...parts, grown])) continue;
       part.lines.push(line);
       part.own = grown.own;
       shown(own);
       if (record.whole && record.cite) whole.push(record.cite);
+      if (pointers || !record.pointer) printed.push({ cite: record.cite, text: line, section: b.section });
     }
     if (part.lines.length) parts.push(part);
   }
-  if (!parts.length && first) {
-    const { text, cites, key, ...part } = first;
+  if (!parts.length && first && !pointers) {
+    const { record, section, cites, key, ...part } = first;
+    const { text, cite } = record;
     const line = cutRecord(text, text.length - (partText([{ ...part, lines: [text] }]).length - room), key);
     if (line) {
       parts.push({ ...part, lines: [line] });
       shown(cites);
+      printed.push({ cite, text: line, section });
     }
   }
-  if (notes && partText([notes, ...parts]).length <= room) parts.unshift(notes);
+  // No note fitted: the memories take back the place they gave up for it.
+  if (newNote && !printed.some((record) => record.section === PRIVATE_SECTION)) {
+    const rest = new Set([...accepted].filter((section) => section !== PRIVATE_SECTION));
+    return renderRecall(res, seen, { maxChars, holds, defer, accepted: rest, format });
+  }
+  // No record to read in full: the turns get the room of the line that says how.
+  if (!parts.length) closing = "";
+  if (notes && fits([notes, ...parts])) parts.unshift(notes);
   const turnsBlock = accepted.has("conversations") && (res.blocks || []).find((b) => b.section === "conversations");
-  const turns = turnsBlock && turnsPart(turnsBlock, seenSet, (part) => partText([...parts, part]).length <= room);
+  const lineOf = ({ text, cite }) => (pointers ? pointerLine(text, cite) : text);
+  const turns = turnsBlock && turnsPart(turnsBlock, seenSet, (part) => fits([...parts, part]), lineOf);
   if (turns) {
     parts.push(turns.part);
     shown(turns.refs);
   }
   while (next.length > SEEN_CAP) next.shift();
-  if (!parts.length) return { text: "", seen: next, whole };
-  return { text: `${RECALL_HEADER}\n${recalledDataBlock(partText(parts))}`, seen: next, whole };
+  if (!parts.length) return { text: "", seen: next, whole, printed };
+  const block = recalledDataBlock(partText(parts));
+  return { text: `${RECALL_HEADER}\n${block}${closing}`, seen: next, whole, printed };
 }
 
 /** Body for the per-prompt context.pack. Carries the session id and the
@@ -819,7 +1064,10 @@ export function renderRecall(
  * section of their own of at most 300 tokens beside `token_budget`. `query` is the
  * search text, the prompt unless the caller gives another (the hook drops a history
  * cue's phrases). With `historyCue` the server needs one rare word of it in a turn
- * instead of two. */
+ * instead of two. `includeVocabulary` asks for the server's team vocabulary decision
+ * (lib/vocabulary.mjs), less the terms `vocabularySeen` holds, matched over
+ * `vocabularyQuery` when the search text is not the prompt. `takenUp: false`: the home
+ * namespace alone. */
 export function recallBody(
   scope,
   payload,
@@ -832,6 +1080,10 @@ export function recallBody(
     sections = MEMORY_SECTIONS,
     historyCue = false,
     query = prompt,
+    includeVocabulary = false,
+    vocabularySeen = [],
+    vocabularyQuery,
+    takenUp = true,
   } = {},
 ) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
@@ -840,13 +1092,13 @@ export function recallBody(
     namespace: scope.namespace,
     agent: scope.agent,
     // Redacted like every text the plugin sends (search_trace_log may keep it).
-    query: redactHead(query || "", QUERY_CHARS).slice(0, QUERY_CHARS),
+    query: sentQuery(query),
     mode: "task",
     token_budget: budget,
     top_k: topK,
     only_sections: sections,
   };
-  if (sections.includes("memories")) body.namespace_scope = "taken_up";
+  if (takenUp && sections.includes("memories")) body.namespace_scope = "taken_up";
   if (sections.includes("conversations")) {
     body.include_conversations = true;
     body.history_cue = historyCue;
@@ -860,6 +1112,11 @@ export function recallBody(
   // How long the hook waits: the server answers with the sections that finished
   // by three quarters of it, where a slower pack would be dropped whole.
   if (deadlineMs > 0) body.deadline_ms = deadlineMs;
+  if (includeVocabulary) {
+    body.include_vocabulary = true;
+    if (vocabularySeen.length) body.vocabulary_seen = vocabularySeen;
+    if (vocabularyQuery !== undefined) body.vocabulary_query = sentQuery(vocabularyQuery);
+  }
   return body;
 }
 
@@ -872,13 +1129,12 @@ export function recallPayload(text, event = "UserPromptSubmit") {
   };
 }
 
-/** The search text of a subagent's recall: the prompts of the parent's Agent
- *  (or Task) calls of `agentType` that have no result yet, in the parent
- *  transcript's `objs`. The host starts a subagent after its call is written
- *  and writes the result after the start. Calls started together share the
- *  query, each redacted and cut to an equal part of the QUERY_CHARS
- *  characters the recall sends: the event does not say which call the subagent runs. "" for none. */
-export function subagentQuery(objs, agentType) {
+/** The tasks that a starting subagent of `agentType` can have: the prompts of
+ *  the parent's Agent (or Task) calls of that type that have no result yet, in
+ *  the parent transcript's `objs`. The host starts a subagent after its call is
+ *  written and writes the result after the start. More than one for calls started
+ *  together: the event does not say which of them the subagent runs. */
+export function pendingTasks(objs, agentType) {
   const pending = new Map();
   for (const obj of objs) {
     const content = obj?.message?.content;
@@ -889,7 +1145,13 @@ export function subagentQuery(objs, agentType) {
       } else if (b?.type === "tool_result") pending.delete(b.tool_use_id);
     }
   }
+  return [...pending.values()];
+}
+
+/** The search text of a subagent's recall: its `tasks` (pendingTasks), each redacted
+ *  and cut to an equal part of the QUERY_CHARS characters the recall sends. "" for none. */
+export function subagentQuery(tasks) {
   // Redacted before the cut, so a secret the cut splits is still matched whole.
-  const each = Math.floor((QUERY_CHARS - Math.max(0, pending.size - 1)) / Math.max(1, pending.size));
-  return [...pending.values()].map((prompt) => redactHead(prompt, each).slice(0, each)).join("\n");
+  const each = Math.floor((QUERY_CHARS - Math.max(0, tasks.length - 1)) / Math.max(1, tasks.length));
+  return tasks.map((task) => redactHead(task, each).slice(0, each)).join("\n");
 }

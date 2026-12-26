@@ -1,19 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { Label } from "@clickhouse/click-ui/Label";
 import { IconButton as ClickIconButton } from "@clickhouse/click-ui/IconButton";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { manageLine } from "../lib/callReason";
 import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
+import { MenuChoice } from "../components/MenuChoice";
+import { MenuTrigger } from "../components/ui/Menu";
 import { SubjectHelp } from "../components/SubjectHelp";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
@@ -22,13 +26,61 @@ import { humanizeError } from "../lib/errorWords";
 import { oneOf } from "../lib/oneOf";
 import { isCollectionName, roleWord as kindRoleWord } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
-import { andList, fmtInt } from "../lib/format";
+import { andList, fmtInt, momentAhead } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
-import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
+import { grantSpellings, mySpellings, namesMe } from "../lib/grantSubject";
+import { isAgentSubject, subjectLabel } from "../lib/subjectLabel";
 import { PlaceLink } from "../components/ui/PlaceLink";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
 import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
+import { PublicGrant } from "./PublicGrant";
+import { unknownToServer } from "../lib/notApplied";
+import { placeTitles, rowsWords } from "../lib/withheldPlaces";
+import { PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
+import { publicGrantAllowed } from "../lib/publicGrantGate";
+
+/** The field classes a member reads unmasked, one choice each, for a manager to change; an
+ *  admin reads every class, so an admin's row has none. A class the member holds that the
+ *  deployment no longer defines is listed too, so it can be cleared. Classes are set here,
+ *  on a grant that exists, not when a member is added: adding a person by email may make an
+ *  invitation, which holds no grant to list them, and a new member reads no class. */
+function FieldClassesMenu({
+  who,
+  held,
+  defined,
+  disabled,
+  onChange,
+}: {
+  who: string;
+  held: readonly string[];
+  defined: readonly string[];
+  disabled: boolean;
+  onChange: (classes: string[]) => void;
+}) {
+  const label = `Field classes ${who} reads unmasked`;
+  return (
+    <Dropdown modal={false}>
+      <MenuTrigger disabled={disabled}>
+        <IconButton icon="eye" size="sm" label={label} tooltip={label} disabled={disabled} />
+      </MenuTrigger>
+      <Dropdown.Content align="end" aria-label={label}>
+        {[...new Set([...defined, ...held])].map((c) => {
+          const on = held.includes(c);
+          return (
+            <MenuChoice
+              key={c}
+              checked={on}
+              onSelect={() => onChange(on ? held.filter((x) => x !== c) : [...held, c].sort())}
+            >
+              {c}
+            </MenuChoice>
+          );
+        })}
+      </Dropdown.Content>
+    </Dropdown>
+  );
+}
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
  *  every request, so it says only that the grant is revoked. */
@@ -51,7 +103,16 @@ function removeConfirm(o: {
   /** A person's grant where a connected source is listed, or the sources are not known:
    *  the server stops a connected source whose owner no longer holds writer there. */
   sourceMayStop: boolean;
+  /** The grant to the public, which opens this collection alone. */
+  toPublic?: boolean;
 }): { title: string; message: string } {
+  if (o.toPublic) {
+    const revoked = "The grant here is revoked.";
+    return {
+      title: `Stop making ${o.name} readable outside the org?`,
+      message: o.everyoneHere ? `${revoked} Everyone in ${o.org} can still see it.` : revoked,
+    };
+  }
   if (o.toEveryone) {
     const title = `Stop sharing ${o.name} with everyone in ${o.org}?`;
     const revoked = "The grant here is revoked.";
@@ -86,44 +147,75 @@ function removeConfirm(o: {
   return { title, message: revoked + stops };
 }
 
+/** The classes the person of row `r` still reads unmasked in `rows`, the grants read back
+ *  after a write that listed `classes`, beyond those. */
+function keptClasses(rows: readonly GrantEntry[], r: GrantEntry, classes: readonly string[]): string[] {
+  const theirs = grantSpellings(r);
+  const now = rows.find((x) => grantSpellings(x).some((s) => theirs.includes(s)));
+  return (now?.field_classes ?? []).filter((c) => !classes.includes(c));
+}
+
+/** What a class change says: `who` reads `what` unmasked, and `kept`, the classes their
+ *  grant under another spelling (`also`) still lists; null when those are not known. */
+function sayClasses(who: string, what: string, also: string, kept: readonly string[] | null) {
+  if (kept === null) {
+    toast(`${who}'s grant lists ${what}; their grant as ${also} may list more`, "info");
+  } else if (kept.length) {
+    const them = kept.length > 1 ? "them" : "it";
+    toast(
+      `${who} still reads ${andList(kept)} unmasked: their grant as ${also} lists ${them}. Remove ${who} and add them again to clear ${them}.`,
+      "info",
+      { stays: true },
+    );
+  } else {
+    toast(`${who} reads ${what} unmasked`, "ok");
+  }
+}
+
+/** A change that says what the next read of the grants shows, made on namespace `key`. */
+interface ReadBack {
+  key: string;
+  say: (rows: GrantEntry[] | null) => void;
+}
+
+/** Answers each change waiting in `waiting` with `rows`, the grants read on `key`; one made
+ *  on another namespace with null. */
+function answerReadBacks(waiting: ReadBack[], key: string, rows: GrantEntry[] | null): void {
+  for (const w of waiting.splice(0)) w.say(w.key === key ? rows : null);
+}
+
 /** What a revoke of everyone or the public withholds: each place the caller reads whose rows
  *  were written from here, by title, with its estimated rows and whether all of them were
  *  counted, and whether more places were cut. */
 type Withheld = { places: { title: string; rows: number; counted: boolean }[]; truncated: boolean };
 
-/** The revoke's dry run, or null when it failed: the revoke is still allowed, since it only
- *  narrows who reads. */
-async function previewWithheld(org: string, namespace: string, subject: string): Promise<Withheld | null> {
+/** The revoke's dry run; "unsupported" from a server a release behind, which cannot count it
+ *  yet and refuses the dry run with nothing revoked; null when it failed. Either way the
+ *  revoke is still allowed, since it only narrows who reads. */
+async function previewWithheld(
+  org: string,
+  namespace: string,
+  subject: string,
+): Promise<Withheld | "unsupported" | null> {
   try {
     const reply = await revokeGrant({ org, namespace }, subject, { dryRun: true });
     const listed = reply.withheld ?? [];
-    let title = (ns: string) => ns;
-    if (listed.length) {
-      // Loaded on demand, as the boot loads it: titles only when there is a place to name.
-      const places = await import("../lib/collectionPlaces");
-      const page = await places.sharedCollections(org).catch(() => null);
-      title = (ns) => places.collectionTitleOf(ns, page?.collections ?? null, null);
-    }
+    const title = await placeTitles(
+      org,
+      listed.map((w) => w.namespace),
+    );
     return {
       places: listed.map((w) => ({ title: title(w.namespace), rows: w.rows, counted: w.counted !== false })),
       truncated: !!reply.withheld_truncated,
     };
-  } catch {
-    return null;
+  } catch (e) {
+    return unknownToServer(e, "dry_run") ? "unsupported" : null;
   }
 }
 
-/** How many rows of a place the confirm names: its estimate, a lower bound while one of the
- *  place's entries is not counted yet, or none at all before any count. The noun is "row" for
- *  one row either way, and the sentence after it is singular too. */
-function rowsWords(p: Withheld["places"][number]): string {
-  const noun = p.rows === 1 ? "row" : "rows";
-  if (p.counted) return `About ${fmtInt(p.rows)} ${noun}`;
-  return p.rows ? `At least ${fmtInt(p.rows)} ${noun}` : "Some rows";
-}
-
 /** The sentences Remove's confirm adds for what a revoke withholds, each after a space. */
-function withheldWords(w: Withheld | null, name: string): string {
+function withheldWords(w: Withheld | "unsupported" | null, name: string): string {
+  if (w === "unsupported") return " This server cannot count the rows this hides yet.";
   if (w === null) return " The rows this hides could not be counted.";
   const lines = w.places.map((p) => {
     const [verb, pronoun] = p.rows === 1 ? ["was", "it"] : ["were", "them"];
@@ -211,7 +303,9 @@ interface Props {
    *  */
   pendingElsewhere?: Record<string, { namespace: string; label: string }[]>;
   /** Fires after the dialog changes who holds a grant: an add, a role change, a removal, an
-   *  approval or a rejection. Withdrawing one's own request changes no live grant. */
+   *  approval or a rejection. Withdrawing one's own request changes no live grant. A grant to
+   *  the public fires it after its dry run and its confirm, answered or refused, since either
+   *  may find such a grant another admin made. */
   onChanged?: () => void;
   /** Whether the caller may change the members, when the page knows it: a collection's role
    *  from `collection.list`, the gate's own answer (it reaches through parents and groups,
@@ -239,9 +333,19 @@ const COLLECTION_ROLES: Array<{ value: GrantRole; label: string; desc: string }>
   },
 ];
 
+// The longest reason grants.create takes.
+const GRANT_REASON_MAX = 500;
+
 // The add field's error and help, which its description names.
 const ADD_ERROR_ID = "add-member-error";
 const ADD_HELP_ID = "add-member-help";
+const EXPIRES_ID = "add-member-expires";
+const EXPIRES_HELP_ID = "add-member-expires-help";
+
+/** Tomorrow in UTC, as a date input holds it: the first day a new grant can end on. */
+function tomorrowUtc(): string {
+  return new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+}
 
 const ROLES: Array<{ value: GrantRole; label: string; desc: string }> = [
   { value: "viewer", label: "Viewer", desc: "Read only" },
@@ -264,8 +368,10 @@ export function MembersDialog({
   startAdding = false,
 }: Props) {
   const whoami = useStore((s) => s.whoami);
-  // A scoped or delegated token's own role here, which the grant list does not carry.
-  const held = useNamespaceRoleRead(namespace).role;
+  // The role the token holds here by its claim, which the grant list does not carry: a scoped
+  // or delegated token's own, or a flat admin claim's where no grant row caps it.
+  const roleRead = useNamespaceRoleRead(namespace);
+  const held = roleRead.role;
   const isCode = kind === "code";
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
   const isCollection = isCollectionName(namespace);
@@ -282,6 +388,8 @@ export function MembersDialog({
       : ROLES;
   const roleValues = roles.map((r) => r.value);
   const [rows, setRows] = useState<GrantEntry[] | null>(null);
+  // The field classes a grant may list, which the grant list names.
+  const [defined, setDefined] = useState<string[]>([]);
   // More members followed than the pages read.
   const [cut, setCut] = useState(false);
   const [adding, setAdding] = useState(startAdding);
@@ -298,6 +406,9 @@ export function MembersDialog({
   // A role as this namespace names it: a repository's are reader and maintainer.
   const roleWord = (role: string) => kindRoleWord(kind, role);
   const [newRole, setNewRole] = useState<GrantRole>(defaultRole);
+  // The day the new grant ends ("" for never) and why it is given.
+  const [newExpires, setNewExpires] = useState("");
+  const [newReason, setNewReason] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -305,6 +416,9 @@ export function MembersDialog({
   // response for a namespace the dialog has left is dropped instead of shown.
   const [reloadSeq, setReloadSeq] = useState(0);
   const load = () => setReloadSeq((n) => n + 1);
+  // The changes waiting on the next read of the grants to say what it shows. A read that
+  // fails, or none as the dialog closes, answers them null.
+  const readBacks = useRef<ReadBack[]>([]);
   // The re-read after a change keeps the members on screen, marked busy, and so does a
   // failed one; a failed first read is said as one, with Retry, never as "no members".
   // Another namespace resets during render, so its members (and their actions) never
@@ -321,7 +435,10 @@ export function MembersDialog({
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      answerReadBacks(readBacks.current, "", null);
+      return;
+    }
     let live = true;
     // A read of many pages stops when the dialog closes, moves or reads again.
     const ctl = new AbortController();
@@ -332,9 +449,13 @@ export function MembersDialog({
         if (!live) return;
         setRows(r.rows);
         setCut(!!r.cut);
+        setDefined(r.defined ?? []);
+        answerReadBacks(readBacks.current, `${org}/${namespace}`, r.rows);
       })
       .catch((e) => {
-        if (live) setLoadError(e);
+        if (!live) return;
+        setLoadError(e);
+        answerReadBacks(readBacks.current, "", null);
       })
       .finally(() => {
         if (live) setRefreshing(false);
@@ -347,13 +468,8 @@ export function MembersDialog({
 
   // The person under every spelling a grant here or on a parent ties to whoami's.
   const me = mySpellings(whoami?.subject || "", [...(rows ?? []), ...(inherited ?? []).flatMap((p) => p.rows ?? [])]);
-  const canManage =
-    manage ??
-    holdsAdminGrant(
-      whoami,
-      rows?.find((r) => namesMe(r, me)),
-      held,
-    );
+  const myRow = rows?.find((r) => namesMe(r, me));
+  const canManage = manage ?? holdsAdminGrant(whoami, myRow, held);
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one.
   const copies = useImportedCopies(org, namespace, open && canManage);
@@ -361,30 +477,34 @@ export function MembersDialog({
   // by its address.
   const name = label ?? namespace;
   // A scoped token with no grant here may be an admin the client cannot see; a grant of its own caps it.
+  // A flat admin claim that no grant row caps is told why its role here is unknown, while it is.
   const manageReason =
     canManage || rows === null
       ? null
       : manage === false
         ? needsRole("admin", name, whoami)
-        : manageLine(
-            whoami,
-            rows.some((r) => namesMe(r, me)),
-            isCode,
-            name,
-            held,
-          );
+        : (claimGap(whoami, myRow, roleRead, namespace, name, isCode ? "a maintainer" : undefined) ??
+          manageLine(whoami, !!myRow, isCode, name, held));
 
   const onAdd = async () => {
     const subj = newSubject.trim();
     // Enter while an add is in flight would make a second invitation and email.
     if (!subj || busy === "__add__") return;
+    // A grant to the public takes its dry run first, which its own control runs.
+    if (isCollection && subj.toLowerCase() === PUBLIC_SUBJECT) {
+      setErr(PUBLIC_TYPED);
+      return;
+    }
     setBusy("__add__");
     setErr(null);
     try {
       // A person by handle or email goes through grants.invite, which grants at once or
-      // answers a link. Any other principal is granted as typed.
+      // answers a link; a link carries no expiry or reason, so the server refuses one sent
+      // with them. Any other principal is granted as typed.
+      const expiresAt = newExpires ? `${newExpires}T00:00:00Z` : null;
+      const reason = newReason.trim();
       if (isPersonSpelling(subj)) {
-        const out = await invite({ org, namespace }, subj, newRole);
+        const out = await invite({ org, namespace }, subj, newRole, { expiresAt, reason });
         if (out.outcome === "invited") {
           // The link stays on screen to copy, and the add field open for the next person.
           setSent((s) => [{ key: rowsKey, email: subj, result: out }, ...s]);
@@ -395,11 +515,13 @@ export function MembersDialog({
         const told = out.emailed ? ", and emailed them" : "";
         toast(`Added ${subjectLabel(out.subject, org)} as ${roleWord(newRole)}${told}`, "ok");
       } else {
-        await createGrant({ org, namespace }, subj, newRole);
+        await createGrant({ org, namespace }, subj, newRole, { expiresAt, reason });
         toast(`Added ${subjectLabel(subj, org)} as ${roleWord(newRole)}`, "ok");
       }
       setNewSubject("");
       setNewRole(defaultRole);
+      setNewExpires("");
+      setNewReason("");
       setAdding(false);
       load();
       onChanged?.();
@@ -410,13 +532,56 @@ export function MembersDialog({
     }
   };
 
-  const onChangeRole = async (subject: string, role: GrantRole) => {
+  const onChangeRole = async ({ subject, expires_at, reason }: GrantEntry, role: GrantRole) => {
     setBusy(subject);
     try {
       // The role Select is the one deliberate "lower this member" control;
-      // it says so to the server. onAdd never does.
-      await createGrant({ org, namespace }, subject, role, { replace: true });
+      // it says so to the server. onAdd never does. The grant keeps its end and reason.
+      await createGrant({ org, namespace }, subject, role, { replace: true, expiresAt: expires_at, reason });
       toast(`${subjectLabel(subject, org)} → ${roleWord(role)}`, "ok");
+      load();
+      onChanged?.();
+    } catch (e) {
+      toastError("Update failed", e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onSetClasses = async (r: GrantEntry, classes: string[]) => {
+    setBusy(r.subject);
+    try {
+      // The same role again: only the classes change, on the grant under `r.subject`.
+      await createGrant({ org, namespace }, r.subject, r.role, { fieldClasses: classes });
+      const who = subjectLabel(r.subject, org);
+      const what = classes.length ? andList(classes) : "no classed field";
+      const also = andList(r.also ?? []);
+      // The row lists the classes of each spelling's grant, and the write changes one: a
+      // class that a grant under another spelling lists stays, which the grants read back
+      // next show.
+      if (r.also?.length) {
+        readBacks.current.push({
+          key: rowsKey,
+          say: (back) => sayClasses(who, what, also, back && keptClasses(back, r, classes)),
+        });
+      } else {
+        sayClasses(who, what, also, []);
+      }
+      load();
+      onChanged?.();
+    } catch (e) {
+      toastError("Update failed", e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // `replace` writes the grant as sent: with no expiry, it lasts until it is revoked.
+  const onKeepAccess = async ({ subject, role, reason }: GrantEntry) => {
+    setBusy(subject);
+    try {
+      await createGrant({ org, namespace }, subject, role, { replace: true, reason });
+      toast(`${subjectLabel(subject, org)} keeps ${roleWord(role)} access with no end date`, "ok");
       load();
       onChanged?.();
     } catch (e) {
@@ -444,10 +609,11 @@ export function MembersDialog({
     const who = subjectLabel(subject, org);
     // The grant to everyone is no member: removing it narrows the collection to who is named.
     const toEveryone = subject === "everyone";
+    const toPublic = subject === PUBLIC_SUBJECT;
     // A revoke of everyone or the public hides, in place, what was written from here into
     // places they read: a dry run counts it first, with the row busy so a second click starts
     // no second count. Sign-in off serves every request.
-    const previews = (toEveryone || subject === "public") && !signInOff;
+    const previews = (toEveryone || toPublic) && !signInOff;
     if (previews) setBusy(subject);
     const withheld = previews ? await previewWithheld(org, namespace, subject) : undefined;
     const confirm = removeConfirm({
@@ -461,6 +627,7 @@ export function MembersDialog({
       unknownAbove,
       noParents: inherited !== null && inherited.length === 0,
       collection: isCollection,
+      toPublic,
       // Only a signed-in person owns a connected source, never a group, an agent or a
       // service account; the grant to everyone has its own words.
       sourceMayStop: !subject.startsWith("group:") && !isAgentSubject(subject) && connectedSourceMayStop(copies),
@@ -469,7 +636,7 @@ export function MembersDialog({
       !(await confirmAction({
         title: confirm.title,
         message: withheld === undefined ? confirm.message : confirm.message + withheldWords(withheld, name),
-        confirmLabel: toEveryone ? "Stop sharing" : "Remove",
+        confirmLabel: toEveryone || toPublic ? "Stop sharing" : "Remove",
         danger: true,
       }))
     ) {
@@ -479,7 +646,14 @@ export function MembersDialog({
     setBusy(subject);
     try {
       await revokeGrant({ org, namespace }, subject);
-      toast(toEveryone ? `Stopped sharing with everyone in ${org}` : `Removed ${who}`, "ok");
+      toast(
+        toEveryone
+          ? `Stopped sharing with everyone in ${org}`
+          : toPublic
+            ? `Stopped making ${name} readable outside the org`
+            : `Removed ${who}`,
+        "ok",
+      );
       load();
       onChanged?.();
     } catch (e) {
@@ -733,6 +907,9 @@ export function MembersDialog({
                       ) : (
                         <>
                           Granted <ListTime time={r.granted_at} quiet /> by {r.granted_by}
+                          {r.role !== "admin" && !!r.field_classes?.length && (
+                            <> · reads {andList(r.field_classes)} unmasked</>
+                          )}
                           {r.pending_role && (
                             <>
                               {" "}
@@ -742,22 +919,51 @@ export function MembersDialog({
                           )}
                         </>
                       )}
+                      {r.expires_at && <> · ends {momentAhead(r.expires_at)}</>}
                     </div>
+                    {r.reason && <div className="truncate text-xs text-text-muted">{r.reason}</div>}
                   </div>
                   {canManage && !namesMe(r, me) ? (
                     <>
-                      <div className="w-36 shrink-0">
-                        <Select
-                          triggerProps={{ "aria-label": `Role for ${subjectLabel(r.subject, org)}` }}
-                          value={r.role}
+                      {r.subject !== PUBLIC_SUBJECT && r.role !== "admin" && defined.length > 0 && (
+                        // The public reads no field class unmasked: the server refuses a public
+                        // grant that lists one.
+                        <FieldClassesMenu
+                          who={subjectLabel(r.subject, org)}
+                          held={r.field_classes ?? []}
+                          defined={defined}
                           disabled={busy === r.subject}
-                          onSelect={(value) => {
-                            const role = oneOf(roleValues, value);
-                            if (role !== null && role !== r.role) onChangeRole(r.subject, role);
-                          }}
-                          options={roles.map((opt) => ({ value: opt.value, label: opt.label }))}
+                          onChange={(classes) => onSetClasses(r, classes)}
                         />
-                      </div>
+                      )}
+                      {r.expires_at && r.subject !== PUBLIC_SUBJECT && (
+                        // A grant to the public changes only through its own dry run and
+                        // confirm: a write without the dry run's hash is answered as one.
+                        <IconButton
+                          icon="calendar"
+                          size="sm"
+                          label={`Remove the end date of ${subjectLabel(r.subject, org)}'s access`}
+                          onClick={() => onKeepAccess(r)}
+                          disabled={busy === r.subject}
+                        />
+                      )}
+                      {r.subject === PUBLIC_SUBJECT ? (
+                        // The public holds viewer only, granted after a dry run of its own.
+                        <span className="px-2 text-xs capitalize text-text-muted">{roleWord(r.role)}</span>
+                      ) : (
+                        <div className="w-36 shrink-0">
+                          <Select
+                            triggerProps={{ "aria-label": `Role for ${subjectLabel(r.subject, org)}` }}
+                            value={r.role}
+                            disabled={busy === r.subject}
+                            onSelect={(value) => {
+                              const role = oneOf(roleValues, value);
+                              if (role !== null && role !== r.role) onChangeRole(r, role);
+                            }}
+                            options={roles.map((opt) => ({ value: opt.value, label: opt.label }))}
+                          />
+                        </div>
+                      )}
                       <IconButton
                         icon="trash"
                         type="danger"
@@ -795,6 +1001,19 @@ export function MembersDialog({
           inherited.map((p) => <InheritedSection key={p.namespace} access={p} me={me} org={org} />)
         )}
       </div>
+
+      {isCollection && rows !== null && !rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active") && (
+        <PublicGrant
+          org={org}
+          namespace={namespace}
+          allowed={publicGrantAllowed(whoami, canManage)}
+          cut={cut}
+          reread={() => {
+            load();
+            onChanged?.();
+          }}
+        />
+      )}
 
       {/* Under the rows and above the add controls, so nothing above it moves when it arrives. */}
       {canManage && (
@@ -839,6 +1058,33 @@ export function MembersDialog({
           </div>
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
           <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
+          <div className="flex items-start gap-2">
+            <div className="shrink-0">
+              <Label htmlFor={EXPIRES_ID} className="mb-1 block">
+                Expires (optional)
+              </Label>
+              <input
+                id={EXPIRES_ID}
+                type="date"
+                min={tomorrowUtc()}
+                value={newExpires}
+                aria-describedby={EXPIRES_HELP_ID}
+                onChange={(e) => setNewExpires(e.target.value)}
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <TextField
+                label="Reason (optional)"
+                value={newReason}
+                onChange={(value) => setNewReason(value)}
+                maxLength={GRANT_REASON_MAX}
+                placeholder="Why this access is given"
+              />
+            </div>
+          </div>
+          <p id={EXPIRES_HELP_ID} className="text-xs text-text-muted">
+            The access ends at the start of that day in UTC.
+          </p>
         </div>
       )}
       {/* Outside the add field, which a grant or Cancel closes: an earlier link stays to copy. */}
@@ -863,6 +1109,8 @@ export function MembersDialog({
                 onClick={() => {
                   setAdding(false);
                   setNewSubject("");
+                  setNewExpires("");
+                  setNewReason("");
                   setErr(null);
                 }}
               >

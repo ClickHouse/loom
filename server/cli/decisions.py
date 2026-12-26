@@ -89,7 +89,9 @@ def register_decisions_cli(sub: Any) -> None:
         "longer states and tags a pinned or attested row source-changed instead: pinning or "
         "attesting freezes a row against re-extraction. Dry run by default (still calls the "
         "model); --apply writes. Exits 1 when it could not run on the document (no "
-        "document, no chunks, no usable model, model calls held for the org, which stops "
+        "document, a copy of a rolling source, whose copies are derived again within a "
+        "window, a copy of a Slack channel whose members were not told that a model reads "
+        "it, no chunks, no usable model, model calls held for the org, which stops "
         "the run with nothing more written and nothing retired, an unknown --repo or a "
         "namespace it may not use, --into without --repo or source on another repository's "
         "namespace, a --repo with no remote to tag rows with, the dashboard's repositories "
@@ -264,11 +266,12 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
 
 
 def exit_code(report: ExtractReport) -> int:
-    """1 when the run could not go ahead (no document, no chunks, no usable model, model
-    calls held for the org, which stops the run where it is and retires nothing, an
-    unknown --repo or a namespace it may not use, --into without --repo or source on another
-    repository's namespace, a --repo with no remote to tag rows with, the dashboard's
-    repositories unread, the extractor's rows unreadable, left in another namespace or linked
+    """1 when the run could not go ahead (no document, a copy of a rolling source, no
+    chunks, no usable model, model calls held for the org, which stops the run where it
+    is and retires nothing, an unknown --repo or a namespace it may not use, --into
+    without --repo or source on another repository's namespace, a --repo with no remote
+    to tag rows with, the dashboard's repositories unread, the extractor's rows
+    unreadable, left in another namespace or linked
     to another repository, or in a dry run without their lineage edge yet, a PR's missing
     lineage edge not written, no window read),
     2 when a write, or a read it needed (a window or its support check the model could not

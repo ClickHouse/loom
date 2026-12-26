@@ -5,7 +5,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { setViewParam, urlParam, useStore } from "../../lib/state";
+import { useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import {
   adminSettingReset,
@@ -86,10 +86,8 @@ export function DeploymentSettings() {
   const [clickhouse, setClickhouse] = useState<ClickHouseFloor | null | undefined>(undefined);
   const [changes, setChanges] = useState<SettingChange[]>([]);
   const [error, setError] = useState<unknown>(null);
-  // The search rides the address (`?q=`): a link to one setting opens on it, with every
-  // value shown, changed or not.
-  const [query, setQuery] = useState(() => urlParam("q") ?? "");
-  const [changedOnly, setChangedOnly] = useState(() => !urlParam("q"));
+  const [query, setQuery] = useState("");
+  const [changedOnly, setChangedOnly] = useState(true);
   const [liveOnly, setLiveOnly] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("deployment-settings");
@@ -101,6 +99,8 @@ export function DeploymentSettings() {
   // listed row is the value before the change until the list is read again. A reset on a
   // replica that lacks the setting answers no row, and so no value.
   const [warnings, setWarnings] = useState<Warned>({});
+  // What holds for a value in force whoever set it, as the list answered it.
+  const [notices, setNotices] = useState<SettingWarning[]>([]);
   const warned = (name: string, after: SettingChanged) =>
     setWarnings((all) => ({ ...all, [name]: { found: after.warnings, stored: after.setting?.value } }));
   const allowed = hasPlatformAdminClaim(whoami);
@@ -115,6 +115,7 @@ export function DeploymentSettings() {
           if (!live()) return;
           setRows(list.settings);
           setClickhouse(list.clickhouse);
+          setNotices(list.notices ?? []);
           setChanges(history);
         })
         .catch((e) => {
@@ -179,7 +180,6 @@ export function DeploymentSettings() {
             value={query}
             onChange={(v) => {
               setQuery(v);
-              setViewParam("q", v || null);
               setPage(0);
             }}
             placeholder="Filter by name or description — e.g. memory_ask_, recency…"
@@ -217,7 +217,14 @@ export function DeploymentSettings() {
       )}
       {!error && rows !== null && (
         <div className="space-y-2" aria-busy={refreshing || undefined}>
-          <SettingsTable rows={pageRows} listed={rows} warnings={warnings} warned={warned} onChanged={refresh} />
+          <SettingsTable
+            rows={pageRows}
+            listed={rows}
+            warnings={warnings}
+            notices={notices}
+            warned={warned}
+            onChanged={refresh}
+          />
           <ListPager
             label="Settings pages"
             page={page}
@@ -271,8 +278,10 @@ function ClickHouseLine({ clickhouse: { version, floor, admitted } }: { clickhou
   );
 }
 
-/** What a warning of a stored change says; "" for a code this build does not know. */
+/** What a warning of a stored change says: the server's sentence where it sends one, else
+ *  the code's; "" for a code this build does not know. */
 export function warningSentence(w: SettingWarning): string {
+  if (w.text) return w.text;
   if (w.code === "bound_shorter_than_turns") {
     const n = (w.sources?.length ?? 0) + (w.more ?? 0);
     return `${w.setting} is now shorter than the time between turns of ${n} ${n === 1 ? "source" : "sources"}:`;
@@ -297,6 +306,11 @@ export function gapWords(seconds: number): string {
     .join(" ");
 }
 
+/** The notices of setting `name` that its last change's warnings do not already show. */
+export function standing(notices: SettingWarning[], name: string, shown: SettingWarning[]): SettingWarning[] {
+  return notices.filter((n) => n.setting === name && !shown.some((w) => w.code === n.code));
+}
+
 const HEADERS = [{ label: "Setting" }, { label: "Value" }, { label: "Source" }, { label: "" }];
 
 /** The id of a row's control, so focus can land on it once it renders. */
@@ -309,12 +323,14 @@ function SettingsTable({
   rows,
   listed,
   warnings,
+  notices,
   warned,
   onChanged,
 }: {
   rows: SettingRow[];
   listed: SettingRow[];
   warnings: Warned;
+  notices: SettingWarning[];
   warned: (name: string, after: SettingChanged) => void;
   onChanged: () => void;
 }) {
@@ -432,6 +448,10 @@ function SettingsTable({
                     busy={busy}
                     onUndo={() => void undo(r, w, warnings[r.name]?.stored)}
                   />
+                ))}
+                {standing(notices, r.name, warnings[r.name]?.found ?? []).map((w) => (
+                  // A standing notice carries no value before, so it shows no Undo.
+                  <ChangeWarning key={`notice-${w.code}`} warning={w} busy={busy} onUndo={() => undefined} />
                 ))}
               </div>
             ),

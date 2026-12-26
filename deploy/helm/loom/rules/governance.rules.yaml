@@ -1,0 +1,18 @@
+# The governance journal's drain. A change commits its outbox row first and the drainer
+# appends it to the journal store within seconds; a row still waiting after 60 s means the
+# store is down, or the drainer does not run or falls behind, and a restore now would miss
+# the changes made since. With no journal store the drainer exports no reading, and
+# nothing fires.
+groups:
+  - name: loom-governance-journal
+    rules:
+      - alert: LoomGovernanceJournalFailing
+        expr: |
+          max(loom_governance_outbox_oldest_undrained_seconds{job="__JOB__"}) > 60
+        labels:
+          severity: critical
+          job: __JOB__
+        annotations:
+          summary: "A governance outbox row has waited {{ $value | humanizeDuration }} for the journal"
+          description: "Changes are served and kept in the outbox, but the journal store has not taken them. Check readiness's governance_journal reason and loom doctor."
+          runbook_url: __RUNBOOK_URL__#loomgovernancejournalfailing

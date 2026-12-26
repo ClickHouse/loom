@@ -22,12 +22,22 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Final, Literal, Union, cast, get_args, get_origin, get_type_hints
 
-from bench._gate import JudgeCalibration, parse_calibration
+from bench._gate import GOLD_PROVENANCE, GoldProvenance, JudgeCalibration, parse_calibration
 from bench.agent_arms import canonical_json
 from bench.agent_loop import RequestHead, RequestUsage
 from bench.raw_sessions import plan_sha256
 from bench.trace_decompose import COMPONENTS, QuestionRecord
+from server.core.judge_fingerprint import FINGERPRINT_RE
+from server.observability.judge_trust import (
+    TrustSnapshot,
+    TrustThresholds,
+    parse_snapshot,
+    thresholds_from,
+)
 
+# The plan shape `load_plan` reads and `bench/read_surface.py plan` writes. A plan of
+# another version is written again at the checkout that reads it.
+PLAN_VERSION: Final = 5
 RUN_FILES: Final = {
     "plan": "plan.json",  # the run's plan, copied into the folder
     "trials": "trials.jsonl",  # one TrialRecord per trial that ran
@@ -41,6 +51,9 @@ RUN_FILES: Final = {
 }
 Basis = Literal["measured", "estimated", "modelled"]
 BASES: Final = frozenset(get_args(Basis))
+# A row's hop class: a question that walks one link, two or more, or the links between items
+# that the linked multi-hop stratum walks.
+Hop = Literal["single", "multi", "linked_multi"]
 ReportKind = Literal["baseline", "replay", "after_cutover"]
 REPORT_KINDS: Final = get_args(ReportKind)
 # The broken reason of a trial the label judge could not grade: its question has gold.
@@ -88,6 +101,10 @@ class CohortPlan:
     b_offered: tuple[str, ...]  # those offered before a tool search
     b_tools_sha256: str
     systems: Mapping[str, str]  # arm -> sha256 of its system prompt (aa sends b's)
+    # The fan-out arm's listing and tools: B's without server-side fan-out; "" when the
+    # recorded listing cannot drop it.
+    fanout_listing_sha256: str = ""
+    fanout_tools_sha256: str = ""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -100,11 +117,18 @@ class Plan:
     hold_out: float
     arms: tuple[str, ...]
     arm_tags: Mapping[str, tuple[str, ...]]
+    # The cohorts the report gives cost and time verdicts whatever their share of spend.
+    goal_cohorts: tuple[str, ...]
     cohorts: tuple[CohortPlan, ...]
     judge_model: str
-    judge_fingerprint: str  # "" until the plan records one
+    judge_fingerprint: str  # the label judge's fingerprint under judge_model
+    # Who wrote or verified the gold the judge grades against; None: no person did, so
+    # every answer-quality verdict reads advisory.
+    judge_gold: GoldProvenance | None
+    trust_thresholds: TrustThresholds  # the figures the judge's trust snapshot must reach
     judge_youden_j: float | None
     time_sd_log_ratio: float | None
+    tool_calls: int  # the loop's bound on one trial's calls (the plan's `limits`)
 
     def cohort(self, name: str) -> CohortPlan:
         return next(c for c in self.cohorts if c.cohort == name)
@@ -129,9 +153,16 @@ class CallTrace:
     recording_miss: bool = False
     ignored_args: tuple[str, ...] = ()  # the reply's ignored_args
     loaded: tuple[str, ...] = ()  # a tool search's: the tool names it loaded
-    guard_refused: bool = False
-    switch_overrode: tuple[str, ...] = ()
+    guard_refused: bool = False  # the fan-out arm's guard answered it unsent
+    switch_overrode: tuple[str, ...] = ()  # the switched fields whose sent value it replaced
+    forced_field_refused: bool = False  # the server refused a field the runner set
+    # The whole records the runner read for the call's document hits, each once:
+    # {k, source_uri, hits (the positions of the hits it served), call_ids, chars,
+    # body_total, pages} each.
     expanded: tuple[Mapping[str, Any], ...] = ()
+    truncated: bool = False  # the loop cut the result the model read to its cap
+    # The decision people fields the runner removed from the reply's decision hits.
+    fields_removed: int = 0
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -168,6 +199,22 @@ class LedgerRow:
     args: Mapping[str, str]  # the row's args map
 
 
+def ledger_count(text: str | None) -> int | None:
+    """A count a ledger row's `args` holds as decimal digits; None for a value that is
+    absent or no count."""
+    return int(text) if text is not None and text.isdecimal() else None
+
+
+def row_lacks(key: str) -> str:
+    """Why a proof fails a ledger row without `key`, which it reads."""
+    return f"row lacks {key}: written by a build that does not record it"
+
+
+# A failure a proof found in one trial: the call it names (None for the trial as a
+# whole) and why.
+Failure = tuple[str | None, str]
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class Proof:
     """Whether one (cohort, arm) ran with its planned treatment, from its transcripts and
@@ -201,7 +248,7 @@ class Row:
     status: Literal["ok", "broken"]
     broken_reason: str
     stratum: str
-    hop: Literal["single", "multi", "linked_multi"]
+    hop: Hop
     tokens_uncached: int
     tokens_cache_write: int
     tokens_cache_read: int
@@ -217,6 +264,8 @@ class Row:
     first_evidence_basis: Literal["citation_map", "gold", "proxy"]
     answer_ms: int
     tool_time_critical_ms: int
+    # Per-system calls answered, plus what each live query sent upstream
+    # (`out_upstream_calls`).
     upstream_calls: int
     model_cost_usd: float
     model_cost_basis: Basis
@@ -342,6 +391,7 @@ class Manifest:
     aa_rows: tuple[Row, ...]
     proofs: Mapping[tuple[str, str], Proof]
     calibration: JudgeCalibration | None
+    trust_snapshot: TrustSnapshot | None  # the label judge's, measured from people's labels
     baseline_report: Mapping[str, Any] | None  # a stored report.json
     held_back: Mapping[str, HeldBack]
     exceptions: tuple[OwnerException, ...]
@@ -358,10 +408,28 @@ class Manifest:
 
 def load_plan(path: Path) -> Plan:
     """The run's plan (`bench/read_surface.py plan`'s JSON) as the proofs and reports
-    read it."""
+    read it. A plan of another version is refused: one written before the plan recorded
+    its judge's fingerprint and gold gives no judged verdict."""
     raw = _read_json(path)
     at = _Keys(path.name)
+    if raw.get("plan_version") != PLAN_VERSION:
+        raise ValueError(
+            f"{path.name}: the plan's version is {raw.get('plan_version')}, not {PLAN_VERSION}; "
+            "write it again at this checkout"
+        )
     gate, judge = at.obj(raw, "gate"), at.obj(raw, "judge")
+    fingerprint, gold = at.get(judge, "fingerprint", "judge"), at.get(judge, "gold", "judge")
+    if not isinstance(fingerprint, str) or not FINGERPRINT_RE.fullmatch(fingerprint):
+        raise ValueError(f"{path.name}: judge.fingerprint {fingerprint!r} is not a fingerprint")
+    if gold is not None and gold not in GOLD_PROVENANCE:
+        raise ValueError(
+            f"{path.name}: judge.gold {gold!r} is not null or one of "
+            f"{', '.join(sorted(GOLD_PROVENANCE))}"
+        )
+    try:
+        thresholds = thresholds_from(at.obj(gate, "trust_thresholds", "gate"))
+    except ValueError as e:
+        raise ValueError(f"{path.name}: gate.trust_thresholds: {e}") from e
     return Plan(
         plan_sha256=plan_sha256(raw),
         model=at.get(raw, "model"),
@@ -371,13 +439,17 @@ def load_plan(path: Path) -> Plan:
         hold_out=at.get(raw, "hold_out_share"),
         arms=tuple(at.get(raw, "arms")),
         arm_tags={k: tuple(v) for k, v in at.get(raw, "arm_tags").items()},
+        goal_cohorts=tuple(at.get(raw, "goal_cohorts")),
         cohorts=tuple(
             _cohort_plan(name, entry, at) for name, entry in at.obj(raw, "cohorts").items()
         ),
         judge_model=at.get(judge, "model", "judge"),
-        judge_fingerprint=str(judge.get("fingerprint") or ""),
+        judge_fingerprint=fingerprint,
+        judge_gold=gold,
+        trust_thresholds=thresholds,
         judge_youden_j=gate.get("judge_j"),
         time_sd_log_ratio=gate.get("time_sd_log_ratio"),
+        tool_calls=at.count(at.obj(raw, "limits"), "tool_calls", "limits"),
     )
 
 
@@ -386,6 +458,7 @@ def _cohort_plan(name: str, entry: Mapping[str, Any], at: _Keys) -> CohortPlan:
     a5 = at.obj(entry, "a5", where)
     techniques = {key: a5.get(key) or {} for key in ("tool_search", "instruction", "reduce")}
     search = techniques["tool_search"]
+    fanout = at.obj(entry, "fanout_off", where)
     return CohortPlan(
         cohort=name,
         unit=at.get(entry, "unit", where),
@@ -408,6 +481,8 @@ def _cohort_plan(name: str, entry: Mapping[str, Any], at: _Keys) -> CohortPlan:
         b_offered=tuple(at.get(entry, "b_offered", where)),
         b_tools_sha256=at.get(entry, "b_tools_sha256", where),
         systems=at.get(entry, "arm_system_sha256", where),
+        fanout_listing_sha256=str(fanout.get("listing_sha256") or ""),
+        fanout_tools_sha256=str(fanout.get("tools_sha256") or ""),
     )
 
 
@@ -548,12 +623,14 @@ def load_manifest(path: Path) -> Manifest:
     run = _run_files(at.maybe(raw, "run"), root, at)
     if kind != "baseline" and not {"plan", "rows", "proofs"} <= run.keys():
         raise ValueError(f"{path.name}: a {kind} report needs the run's plan, rows and proofs")
-    calibration = None
-    if "calibration" in run:
+    # parse_calibration's ValueError names the file and why, so it refuses the manifest as is.
+    calibration = parse_calibration(str(run["calibration"])) if "calibration" in run else None
+    snapshot = None
+    if (snapshot_path := optional("trust_snapshot")) is not None:
         try:
-            calibration = parse_calibration(str(run["calibration"]))
-        except (KeyError, TypeError, ValueError) as e:
-            raise ValueError(f"{RUN_FILES['calibration']}: not a calibration: {e}") from e
+            snapshot = parse_snapshot(snapshot_path.read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise ValueError(f"{raw['trust_snapshot']['path']}: {e}") from e
     baseline, rollup = (
         None if (p := optional(key)) is None else _read_json(p)
         for key in ("baseline_report", "rollup")
@@ -569,6 +646,7 @@ def load_manifest(path: Path) -> Manifest:
         aa_rows=tuple(read_jsonl(run["aa_rows"], Row)) if "aa_rows" in run else (),
         proofs=load_proofs(run["proofs"]) if "proofs" in run else {},
         calibration=calibration,
+        trust_snapshot=snapshot,
         baseline_report=baseline,
         held_back={
             cohort: _held_back(cohort, at.obj(held_back, cohort, "held_back"), named, questions, at)

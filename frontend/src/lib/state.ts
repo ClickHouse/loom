@@ -10,10 +10,11 @@ import {
   postDefaultNamespace,
   setSavedNamespace,
 } from "../api";
+import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
-import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
+import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
@@ -28,6 +29,7 @@ import {
 
 export type View =
   | "memories"
+  | "clean-up"
   | "recall"
   | "copy-rules"
   | "profile"
@@ -54,38 +56,11 @@ export type View =
   | "admin:users"
   | "admin:orgs"
   | "admin:settings"
-  | "admin:transfers";
+  | "admin:transfers"
+  | "admin:deployment";
 
-export const ALL_VIEWS: View[] = [
-  "memories",
-  "recall",
-  "copy-rules",
-  "profile",
-  "knowledge",
-  "skills",
-  "sharing",
-  "sessions",
-  "runs",
-  "graph",
-  "browse",
-  "code",
-  "tasks",
-  "setup",
-  "connected-accounts",
-  "worker-connect",
-  "admin:review_queue",
-  "admin:health",
-  "admin:guardrails",
-  "admin:policies",
-  "admin:legal_holds",
-  "admin:suites",
-  "admin:activity",
-  "admin:usage",
-  "admin:users",
-  "admin:orgs",
-  "admin:settings",
-  "admin:transfers",
-];
+// The registry `satisfies Record<View, …>`, so its keys are the views, each once.
+export const ALL_VIEWS = Object.keys(VIEW_LOADERS) as View[];
 
 /** A page's URL reads like its label. The view ids stay (they are the stable keys in
  *  code, tests and the ledger); a view without an entry here uses its id as its path. */
@@ -133,19 +108,23 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   graph: ["seed", "mode", "component", "severity", "issue", "path", "panel"],
   // Repositories carries the open repository and its tab (`?tab=`), the Catch up tab's area
   // and starting point (`?scope=`, `?since=`), the PR whose review brief is open (`?pr=`),
-  // and a session's timeline (`?session=`, the session it is compared with and the hours it
-  // reads).
-  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours"],
+  // and a session's timeline (`?session=`, the session it is compared with, the hours it reads
+  // and the kind of step it shows).
+  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours", "show"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
-  // The Audit log carries the filters of its Events tab: the period read, one actor and one
-  // event type. Boot rewrites the address to the keys its view owns, so a reload or a
-  // copied link keeps the filters only while they are listed here.
-  "admin:activity": ["period", "actor", "event"],
-  // Settings carries its open tab (`?tab=memory|system`) and the team vocabulary's filter
-  // (`?filter=retired`).
-  setup: ["tab", "filter"],
+  // The Audit log carries its open tab, the filters of its Events tab (the period read, one
+  // actor, one event type and one team vocabulary term, `?term=<kind>/<name>`) and its
+  // Reads tab's run filter (`?run_id=`, which a labelled output's "Reads of this run" link
+  // sets; Runs owns `run`). Boot rewrites the address to the keys its view owns, so a
+  // reload or a copied link keeps the tab and the filters only while they are listed here.
+  "admin:activity": ["tab", "period", "actor", "event", "term", "run_id"],
+  // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filters
+  // (`?filter=retired|stale`, `?origin=namespace|seed`) and the term a worklist link opens at
+  // (`?term=<kind>/<name>`), which Structure drops once the term's row has the focus. The
+  // filters mean the same in every namespace, so a switch keeps them (not in SWITCH_CLEARS).
+  setup: ["tab", "filter", "origin", "term"],
   // Health carries its open tab, or a section, which opens on its tab scrolled to it
   // (`?tab=good`, `?tab=projections`).
   "admin:health": ["tab"],
@@ -159,25 +138,36 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
+  // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
+  // `reports_view=answers` is the Reports tab's Answers view (the root address's `view`
+  // names a page), and `answer_run` the answer it is filtered to: Runs owns `run`.
   "admin:review_queue": [
     "tab",
     "key",
     "source_uri",
     "report",
     "filed",
+    "reports_view",
+    "answer_run",
     "correction",
     "for_report",
     ...STEWARDSHIP_ITEM_KEYS,
     "term",
     "check_state",
     "upstream",
+    "audit_source",
+    "audit_extractor",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays. Memories also carries the Status a link sets (`stage=proposed` is
-  // Undecided) and its tag filter (`tag`).
-  memories: ["memory", "stage", "tag"],
+  // Undecided), its tag filter (`tag`) and its Entity type (`entity_type`).
+  memories: ["memory", "stage", "tag", "entity_type"],
+  // The memory a worklist link opens Clean up at, by its key and its id, which the page
+  // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
+  // that one, and a navigation keeps the keys its destination owns.
+  "clean-up": ["clean_up_key", "clean_up_id"],
   // The Library also carries the marked section a link opens the document at (`?mark=`,
   // which the page reads once as the document opens and drops), the draft reviewed over
   // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place
@@ -185,9 +175,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
   // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
-  // once and drops), the list's date range (`from`, `to`), the filter row of its
-  // passage search (the `passage_` keys), and the tab the shown collection's settings are
-  // open on (`?settings_tab=`).
+  // once and drops), the list's date range (`from`, `to`) and the filter row and facet
+  // filters of its passage search (the `passage_` keys).
   knowledge: [
     "doc",
     "mark",
@@ -208,8 +197,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_order",
     "passage_match",
     "passage_text",
+    "passage_whole",
     "passage_folder",
-    "settings_tab",
+    "passage_source",
+    "passage_date",
+    "passage_facets",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
@@ -234,11 +226,6 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:legal_holds": ["tab", "hold", "hold_ns", "all"],
   // Usage carries its open tab (`?tab=clients`).
   "admin:usage": ["tab"],
-  // Namespaces carries the page namespace's open settings and their tab
-  // (`?settings=open&settings_tab=vector_search`).
-  browse: ["settings", "settings_tab"],
-  // Deployment settings carries its search (`?q=`), which a link to one setting fills.
-  "admin:settings": ["q"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -376,7 +363,13 @@ function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   const replace = sheetEntry();
   if (!replace)
     rememberPlace(
-      { key: s.inspectedMemoryKey, agent: s.inspectedAgent, owner: s.inspectedOwner, scope: s.inspectedScope },
+      {
+        key: s.inspectedMemoryKey,
+        agent: s.inspectedAgent,
+        owner: s.inspectedOwner,
+        scope: s.inspectedScope,
+        from: s.inspectedFrom,
+      },
       opts.focusKey,
     );
   // A navigation's entry is made in the namespace it opens: the current one unless it names
@@ -432,6 +425,8 @@ export const SWITCH_CLEARS = [
   "draft",
   "task",
   "key",
+  "clean_up_key",
+  "clean_up_id",
   "report",
   "correction",
   // The report a list of corrections is filtered to.
@@ -441,6 +436,10 @@ export const SWITCH_CLEARS = [
   "run",
   // The namespace of the open run, when it is not the page's.
   "run_namespace",
+  // The answer the Reports tab's Answers view is filtered to, and that view: another
+  // namespace's Reports opens as its own counts say.
+  "answer_run",
+  "reports_view",
   "suite",
   "agent",
   "served_key",
@@ -448,8 +447,9 @@ export const SWITCH_CLEARS = [
   "request",
   ...STEWARDSHIP_ITEM_KEYS,
   "candidate",
-  // A disputed name is one namespace's.
+  // A disputed name is one namespace's, and so is an accepted entity type.
   "term",
+  "entity_type",
   // The Library's open Checks list one namespace's findings, and how a connection of a
   // worker account ended is about one namespace's collection. Its Sources panel stays open
   // across a switch and lists the new namespace's sources.
@@ -589,6 +589,9 @@ export interface AdminBadges {
   review?: number | null;
   /** Open conflicts the role decides wait: the Review queue entry warns. */
   conflicts?: boolean;
+  /** The labelled outputs waiting for the caller's review (`LABELLED_KIND`), read for a
+   *  caller whose whoami says it reviews some; null or absent when not known. */
+  labelled?: number | null;
   overCap: boolean;
   newAgents: number;
 }
@@ -601,6 +604,16 @@ export interface SpeakerErasureStart {
   emails: string[];
   requester: string;
   reportId: string;
+}
+
+/** A turn-on of a namespace's Protected memories that waits until every server runs the
+ *  release (`lib/memoryProtection.ts`). */
+export interface ProtectionTurnOn {
+  /** Ends the wait for the next try. */
+  stop: AbortController;
+  /** Settles once it ended, after the answer of a try already sent: whether a try stored the
+   *  rule, or may have, its answer lost. */
+  done: Promise<boolean>;
 }
 
 export interface AppState {
@@ -678,6 +691,9 @@ export interface AppState {
    *  clears it. Optional, with no initial value and no line in `inspect`: the hand-off adds
    *  nothing to the index chunk. */
   inspectedSection?: "served" | { editFrom: string };
+  /** The page whose steps the inspected memory was opened from: a mark made in the drawer says
+   *  what it does not change there. */
+  inspectedFrom?: "session";
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
@@ -696,10 +712,13 @@ export interface AppState {
    *  cleared by the tab's chip. */
   recallRunFilter: string | null;
   /** What the speaker erasure page starts with when a removal request opens it: set by the
-   *  request's Start a speaker preview, taken once by the Erasures tab. Never in the
+   *  request's Preview their words and items, taken once by the Erasures tab. Never in the
    *  address, which would carry the person's email. */
   speakerErasureStart: SpeakerErasureStart | null;
   setSpeakerErasureStart: (start: SpeakerErasureStart | null) => void;
+  /** The turn-ons under way, by organization and namespace: closing the settings keeps one,
+   *  a reload drops it. Optional, with no initial value: it adds nothing to the index chunk. */
+  protectionTurnOns?: Record<string, ProtectionTurnOn>;
 
   // actions
   setAuthed: (v: boolean) => void;
@@ -752,7 +771,9 @@ export interface AppState {
       sessionId?: string;
       namespace?: string;
       exact?: boolean;
+      memoryId?: string;
       versions?: [string, string];
+      from?: "session";
     },
   ) => void;
   toggleSidebar: () => void;
@@ -863,7 +884,11 @@ export const useStore = create<AppState>((set, get) => ({
             myNamespaces:
               s.reachedNamespaces.length === 0
                 ? s.myNamespaces
-                : s.myNamespaces && s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+                : s.myNamespaces &&
+                  sameAnswer(
+                    s.myNamespaces,
+                    s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+                  ),
           };
     }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
@@ -913,8 +938,12 @@ export const useStore = create<AppState>((set, get) => ({
       sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
       arriveFocus: opts.arriveFocus ?? null,
-      // A Library address that names a document opens it, as a link to one does.
+      // A Library address that names a document, or a Conversations one that names a thread,
+      // opens it, as a link to one does.
       ...(view === "knowledge" && opts.query?.doc ? { pendingDocSourceUri: opts.query.doc } : {}),
+      ...(view === "sessions" && opts.query?.thread
+        ? { pendingConversationThread: { threadId: opts.query.thread } }
+        : {}),
     }));
   },
   bootView: (view) => {
@@ -952,6 +981,7 @@ export const useStore = create<AppState>((set, get) => ({
       inspectedAgent: inspected ? (place?.inspectedAgent ?? "") : (opened.inspectedAgent ?? ""),
       inspectedOwner: inspected ? (place?.inspectedOwner ?? null) : (opened.inspectedOwner ?? null),
       inspectedScope: inspected ? (place?.inspectedScope ?? null) : (opened.inspectedScope ?? null),
+      inspectedFrom: inspected ? place?.inspectedFrom : undefined,
     });
     addressPageNamespace();
   },
@@ -970,7 +1000,10 @@ export const useStore = create<AppState>((set, get) => ({
     const agent = opts?.agent || "";
     const owner =
       opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
-    const scope = opts?.namespace || opts?.exact ? { namespace: opts.namespace, exact: !!opts.exact } : null;
+    const scope =
+      opts?.namespace || opts?.exact || opts?.memoryId
+        ? { namespace: opts.namespace, exact: !!opts.exact, memoryId: opts.memoryId }
+        : null;
     set({
       inspectedMemoryKey,
       inspectedAgent: agent,
@@ -978,6 +1011,7 @@ export const useStore = create<AppState>((set, get) => ({
       inspectedScope: scope,
       inspectedCompare:
         inspectedMemoryKey && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
+      inspectedFrom: opts?.from,
     });
     // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
     // session it was read as and its namespace in the entry's state for a reload.

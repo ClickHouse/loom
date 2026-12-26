@@ -1,10 +1,12 @@
-"""A fail-open audit write that loses its row is counted per process: on
+"""A fail-open audit write that loses its row, and a `memory.set` receipt that was not
+acknowledged after its row was stored, are counted per process: on
 `/v1/health?include=events`, as `loom.audit.dropped` and as the health problem
 `audit_writes_dropped`, not only in a log line."""
 
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -117,6 +119,58 @@ async def test_a_strict_write_raises_and_is_not_counted(monkeypatch: pytest.Monk
     with pytest.raises(RuntimeError, match="insert refused"):
         await audit.emit_strict("skill.delete", org="o", namespace="n", actor="a")
     assert audit.stats() == {"dropped": 0, "by_event_type": {}}
+
+
+async def _set_receipt(ch: Any = None) -> None:
+    """The receipt of a `memory.set` whose row is in; a strict one is sent through `ch`."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import set_commit
+
+    await set_commit._audit_set_receipt(
+        MemorySetInput(org="o", namespace="n", agent="a", memory_key="k", value="v"),
+        ch=ch,
+        memory_id="m",
+        content_hash={"content_sha256": "h"},
+        source_class="first_party",
+        verdict="clear",
+        actor="user:ann",
+        memory_row={},
+    )
+
+
+async def test_a_memory_set_receipt_that_raised_is_counted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Under the ClickHouse authority the receipt is a strict insert after the row's: when
+    it raises the write answers 503 with its row stored, and without the count health
+    reads no lost audit row."""
+    from server.core import pg
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import set_commit
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    with (
+        caplog.at_level(logging.ERROR, logger=set_commit.log.name),
+        pytest.raises(BackendUnavailableError) as error,
+    ):
+        await _set_receipt(_Refusing())
+    assert error.value.extra["operation"] == "memory.set.audit"
+    assert audit.stats() == {"dropped": 1, "by_event_type": {"memory.set": 1}}
+    # The line the `audit_writes_dropped` problem tells an operator to read.
+    assert "memory.set: audit receipt was not acknowledged" in caplog.text
+
+
+async def test_a_fail_open_memory_set_receipt_is_counted_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the receipt is a fail-open `emit`, which counts its own
+    failure and raises nothing: the receipt's writer must not count that row again."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _refuse_inserts(monkeypatch)
+    await _set_receipt()
+    assert audit.stats() == {"dropped": 1, "by_event_type": {"memory.set": 1}}
 
 
 async def test_the_health_events_block_reports_the_audit_count(

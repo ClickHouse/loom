@@ -13,11 +13,16 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app.search import ChunkHit, HybridSearchQuery, fuse_rrf, keys_search
+from server.auth.fanout import Fanout
+from server.knowledge.app.search import ChunkHit, HybridSearchQuery, keys_search
 from server.knowledge.domain.exact_keys import MAX_QUERY_KEYS, query_keys
+from tests.unit.fusion_fake import fuse
 
 
 class StubCH:
+    """Answers `rows`, and no key to a count of the keys a filtered scan ranks the copy
+    rows of."""
+
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.rows = rows or []
@@ -29,7 +34,7 @@ class StubCH:
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         self.calls.append((" ".join(sql.split()), dict(params or {})))
-        return self.rows
+        return [{"n": 0}] if "SELECT count() AS n" in sql else self.rows
 
 
 def _q(**kw: Any) -> HybridSearchQuery:
@@ -111,7 +116,11 @@ async def test_the_keys_leg_matches_the_chunks_keys_and_reads_their_structure() 
 
     ch = Ranked()
     (hit,) = await keys_search(_q(keys=["events", "Events"]), ch=ch)
-    (ranking, ranked), (rows, read) = ch.calls
+    # The ranking, then the read of its key's row beside the key's distance, which its
+    # copy row gives.
+    (ranking, ranked), *beside = ch.calls
+    [(rows, read)] = [call for call in beside if "FROM loom.chunk_ivf" not in call[0]]
+    assert len(beside) == 2
     assert "hasAny(keys, {query_keys:Array(String)})" in ranking
     assert "ORDER BY matched_n DESC, namespace, source_uri, chunk_idx, doc_version" in ranking
     assert ranked["query_keys"] == ["events", "Events"] and ranked["org"] == "o"
@@ -126,7 +135,7 @@ async def test_the_keys_leg_matches_the_chunks_keys_and_reads_their_structure() 
 def test_fusion_gives_a_keyed_hit_its_own_term_and_keeps_its_keys() -> None:
     sem = [_hit("a", distance=0.1), _hit("b", distance=0.2)]
     keyed = [_hit("c", distance=0.5, keys=("events",)), _hit("b", keys=("server.port",))]
-    by = {h.source_uri: h for h in fuse_rrf(sem, [], top_k=10, keyed=keyed)}
+    by = {h.source_uri: h for h in fuse(semantic=sem, keys=keyed, top_k=10)}
     assert math.isclose(by["c"].score, 1 / 61)  # keyed-only: the key leg's term
     assert math.isclose(by["b"].score, 1 / 62 + 1 / 62)  # both legs
     assert by["c"].keys_matched == ("events",) and by["b"].keys_matched == ("server.port",)
@@ -146,7 +155,8 @@ async def test_the_format_and_block_type_filters_narrow_every_leg() -> None:
     await hybrid_search(_q(**filters), ch=ch)
     await lexical_search(_q(**filters, **lexical), ch=ch)
     await keys_search(_q(**filters, keys=["events"]), ch=ch)
-    assert len(ch.calls) == 3
+    # The vector leg counts the keys the filters select, then ranks their copy rows.
+    assert len(ch.calls) == 4
     for sql, params in ch.calls:
         assert "JSONExtractString(chunk_metadata, 'format') IN {formats:Array(String)}" in sql
         assert (
@@ -360,8 +370,8 @@ def test_a_private_passs_exact_key_hit_scores_on_the_public_passs_scale(
         hit = dataclasses.replace(_hit("repo://schema.sql", distance=0.75), namespace="priv")
         return [hit] if "priv" in q.namespaces else []
 
-    async def _fanout(*a: Any, **kw: Any) -> tuple[list[str], list[str]]:
-        return ["priv", "pub"], []
+    async def _fanout(org: str, *a: Any, **kw: Any) -> Fanout:
+        return Fanout(org=org, namespaces=("priv", "pub"), cap=8)
 
     async def _visibility(org: str, namespaces: list[str]) -> dict[str, str]:
         return {"priv": "private", "pub": "public"}
@@ -369,7 +379,7 @@ def test_a_private_passs_exact_key_hit_scores_on_the_public_passs_scale(
     monkeypatch.setattr("server.knowledge.app.search.hybrid_search", _sem)
     monkeypatch.setattr("server.knowledge.app.search.keys_search", _keyed)
     monkeypatch.setattr("server.knowledge.app.search.lexical_search", _lex)
-    monkeypatch.setattr(h, "namespaces_to_search", _fanout)
+    monkeypatch.setattr(h.fanout, "resolve_fanout", _fanout)
     monkeypatch.setattr(h.namespace_visibility, "visibility_map", _visibility)
     out = asyncio.run(
         h.handle_knowledge_search(

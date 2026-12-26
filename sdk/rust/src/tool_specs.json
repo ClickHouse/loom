@@ -35,6 +35,13 @@
         "source_resource_id": {
           "type": "string",
           "description": "Supporting source path, document identifier or URL."
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Namespaces the fact came from that this run did not read; [] for text from outside Loom, such as the user's words."
         }
       },
       "required": ["memory_key", "value"],
@@ -43,7 +50,7 @@
   },
   {
     "name": "loom_recall",
-    "description": "Search stored memories by meaning. Returns the closest facts with a similarity score; call before answering anything the user may have told you earlier. A result too long to return leaves out its lowest-ranked memories and counts them in omitted. Respect abstention, below_threshold, code_state and provenance; verified requires attestation. retrieval_risk and retrieval_confidence apply only to non-governed hits. A memory with stage undecided was put forward and never decided: ask the user before acting on it. A memory with an event names as unfinished a PR or issue that has since merged or closed: ask the user before relying on it, and never change one whose event.writer is set.",
+    "description": "Search stored memories by meaning. Returns the closest facts with a similarity score; call before answering anything the user may have told you earlier. A result too long to return leaves out its lowest-ranked memories and counts them in omitted. Respect abstention, below_threshold, code_state and provenance; verified requires attestation. retrieval_risk and retrieval_confidence apply only to non-governed hits. A memory with stage undecided was put forward and never decided: ask the user before acting on it. A memory with an event names as unfinished a PR or issue that has since merged or closed: ask the user before relying on it, and never change one whose event.writer is set. A memory with `fact_scope_label` holds only there, and a `private` one is this person's own: do not copy it into a team note.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -140,6 +147,13 @@
         "addition": {
           "type": "string",
           "description": "The line to add"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Namespaces the line came from that this run did not read; [] for text from outside Loom, such as the user's words."
         }
       },
       "required": ["addition"],

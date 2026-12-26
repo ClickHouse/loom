@@ -7,8 +7,9 @@ tests/integration/test_namespace_reminder.py."""
 from __future__ import annotations
 
 import json
+import math
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -48,7 +49,11 @@ class Field:
     served: dict[str, str] = field(default_factory=dict)
     waiting: dict[str, int] = field(default_factory=dict)
     fleet: int = REMINDER_MIGRATION
+    # How often a pass asked what the live replicas run.
+    fleet_reads: int = 0
     revocations_loaded: bool = True
+    # Seconds since this process read the revocation list, while it holds one.
+    revocations_age_s: float = 0.0
     audit_fails: bool = False
     busy: set[str] = field(default_factory=set)
     # What a pass did, in order: `select`, `audit:<ns>`, `attention:<ns>`.
@@ -107,18 +112,25 @@ class Field:
 
 
 @pytest.fixture
-def land(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> Iterator[Field]:  # noqa: F811
+def land(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> Field:  # noqa: F811
     held = Field(desk)
 
     async def fleet_at(_ch: object, migration: int) -> bool:
+        held.fleet_reads += 1
         return held.fleet >= migration
 
     async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
         return dict(held.waiting)
 
+    def age() -> float:
+        # Stood in: the manual clock below replaces `time.monotonic` for the whole process,
+        # and the list's read was stamped with the host's.
+        return held.revocations_age_s if held.revocations_loaded else math.inf
+
     monkeypatch.setattr(app, "fleet_at", fleet_at)
     monkeypatch.setattr(app, "get_client", lambda: object())
     monkeypatch.setattr(app.revocation, "loaded", lambda: held.revocations_loaded)
+    monkeypatch.setattr(app.revocation, "snapshot_age_seconds", age)
     monkeypatch.setattr(app.store, "named_inboxes", held.named_inboxes)
     monkeypatch.setattr(app.stewardship, "attention", held.derive)
     monkeypatch.setattr(app.curator_gates, "served", held.how_served)
@@ -127,8 +139,7 @@ def land(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> Iterator[Field]:  # noq
     monkeypatch.setattr(app, "waiting", waiting)
     monkeypatch.setattr(app.time, "monotonic", held.clock.monotonic)
     monkeypatch.setattr(app.settings, "public_base_url", "https://loom.example.com")
-    yield held
-    pass_context.clear()
+    return held
 
 
 def _outcome(**counts: int) -> dict[str, int]:
@@ -353,7 +364,45 @@ async def test_an_unloaded_revocation_list_holds_the_pass(land: Field) -> None:
     await land.add("team")
     land.revocations_loaded = False
     assert await land.run() == (_outcome(), "")
+    assert land.log == [] and land.tasks() == [] and land.fleet_reads == 0
+
+
+async def test_a_revocation_list_past_the_stale_bound_holds_the_pass(
+    land: Field, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass derives who can act from a revocation list this process last
+    read longer ago than the bound a token check trusts, when it reads the fleet before
+    it holds, when a list at the bound holds it, or when the bound is another than the
+    setting's."""
+    await land.add("team")
+    monkeypatch.setattr(app.settings, "jwt_revocation_max_stale_seconds", 900.0)
+    bound = float(app.settings.jwt_revocation_max_stale_seconds)
+    land.revocations_age_s = bound + 1
+    assert await land.run() == (_outcome(), "")
+    assert land.fleet_reads == 0
     assert land.log == [] and land.tasks() == []
+    land.revocations_age_s = bound
+    assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert land.fleet_reads == 1
+
+
+async def test_a_list_that_passes_the_bound_during_a_pass_does_not_cut_it(
+    land: Field, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass judges the revocation list again after it started: the list is
+    judged once, where a pass starts, and a pass that started runs to its end."""
+    await land.add("a")
+    await land.add("b")
+    bound = float(app.settings.jwt_revocation_max_stale_seconds)
+
+    async def derive(org: str, namespace: str, now: datetime) -> Attention:
+        land.revocations_age_s = bound + 1
+        return await land.derive(org, namespace, now)
+
+    monkeypatch.setattr(app.stewardship, "attention", derive)
+    monkeypatch.setattr(app, "_PAGE", 1)
+    assert await land.run() == (_outcome(namespaces=2, posted=2), '["", ""]')
+    assert land.fleet_reads == 1
 
 
 async def test_a_namespace_that_is_not_served_is_skipped(land: Field) -> None:

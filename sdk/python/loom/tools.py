@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any, Literal
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from loom.code_tools import CODE_TOOL_SPEC, code_request, fit_code_result
 from loom.errors import LoomError
@@ -33,6 +34,20 @@ if TYPE_CHECKING:
     from loom.agent import Agent
 
 ToolFormat = Literal["anthropic", "openai", "generic"]
+#: The longest string a verb returns to the model, unless `max_result_chars` says otherwise.
+DEFAULT_MAX_RESULT_CHARS = 8_000
+
+
+class ToolSource(Protocol):
+    """What a framework integration reads tools from: `AgentTools`, or a loaded
+    `ToolsetTools` that lists a server's MCP toolset."""
+
+    def definitions(self, fmt: ToolFormat = "generic") -> list[dict[str, Any]]: ...
+
+    def has(self, name: str) -> bool: ...
+
+    async def execute(self, name: str, args: str | Mapping[str, Any] | None) -> str: ...
+
 
 _MEMORY_INSUFFICIENT = json.dumps(
     {"insufficient": True, "metadata_omitted": True, "reason": "max_result_chars"},
@@ -78,6 +93,18 @@ _RECALL_HIT_FIELDS = (
     "derived_from",
     "event",
 )
+# How far a memory holds. Kept only when set, as most memories have none of them.
+_RECALL_MARK_FIELDS = (
+    "code_changed_since",
+    "upstream_changed",
+    "names_replaced",
+    "contradicted_by_user",
+    "protected",
+    "fact_scope_label",
+    "fact_branch",
+    "fact_scope_ended",
+    "private",
+)
 # Who said a memory and its stage ride only on an undecided one, the one that asks something
 # of the reader, as on MCP (server/transport/lean_results.py).
 _UNDECIDED_HIT_FIELDS = ("said_by", "stage")
@@ -120,6 +147,11 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "description": "Supporting source path, document identifier or URL.",
                 },
+                "labels": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Namespaces the fact came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+                },
             },
             "required": ["memory_key", "value"],
             "additionalProperties": False,
@@ -135,7 +167,9 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "retrieval_risk and retrieval_confidence apply only to non-governed hits. "
             "A memory with stage undecided was put forward and never decided: ask the user before acting on it. "
             "A memory with an event names as unfinished a PR or issue that has since merged or closed: "
-            "ask the user before relying on it, and never change one whose event.writer is set."
+            "ask the user before relying on it, and never change one whose event.writer is set. "
+            "A memory with `fact_scope_label` holds only there, and a `private` one is this person's own: "
+            "do not copy it into a team note."
         ),
         "parameters": {
             "type": "object",
@@ -226,7 +260,14 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameters": {
             "type": "object",
-            "properties": {"addition": {"type": "string", "description": "The line to add"}},
+            "properties": {
+                "addition": {"type": "string", "description": "The line to add"},
+                "labels": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Namespaces the line came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+                },
+            },
             "required": ["addition"],
             "additionalProperties": False,
         },
@@ -272,7 +313,12 @@ def tool_definitions(
         if keep is not None
         else LOOM_TOOL_SPECS
     )
-    specs = [s for s in available if keep is None or s["name"] in keep]
+    return _shaped([s for s in available if keep is None or s["name"] in keep], fmt)
+
+
+def _shaped(specs: Sequence[Mapping[str, Any]], fmt: ToolFormat) -> list[dict[str, Any]]:
+    """`{name, description, parameters}` specs in a provider's shape, each part passed
+    through as it is."""
     if fmt == "anthropic":
         return [
             {"name": s["name"], "description": s["description"], "input_schema": s["parameters"]}
@@ -295,7 +341,8 @@ def tool_definitions(
 
 
 class AgentTools:
-    """The tools bound to one Agent and scope."""
+    """The tools bound to one Agent and scope, each result capped at `max_result_chars`
+    (None: `DEFAULT_MAX_RESULT_CHARS`)."""
 
     def __init__(
         self,
@@ -305,9 +352,11 @@ class AgentTools:
         session_id: str | None = None,
         run_id: str | None = None,
         only: Iterable[str] | None = None,
-        max_result_chars: int = 8_000,
+        max_result_chars: int | None = None,
         code_namespace: str | None = None,
     ) -> None:
+        if max_result_chars is None:
+            max_result_chars = DEFAULT_MAX_RESULT_CHARS
         self.agent = agent
         self.scope: dict[str, str | None] = {
             "user_id": user_id,
@@ -367,7 +416,7 @@ class AgentTools:
                     del a["depth"]
                 else:
                     a["depth"] = _int(a, "depth")
-            op, body = code_request(a)
+            op, body = code_request(a, namespace=self.code_namespace)
             response = await self.agent.call_with_meta(
                 op,
                 {**body, "namespace": self.code_namespace},
@@ -383,6 +432,7 @@ class AgentTools:
                     "data": response.data,
                 },
                 self.max_result_chars,
+                preview_query=body["query"] if body.get("bodies") == "preview" else "",
             )
         out = await self._run(name, a)
         if name in ("loom_remember", "loom_recall", "loom_update"):
@@ -417,10 +467,14 @@ class AgentTools:
     async def _run(self, name: str, a: dict[str, Any]) -> Any:
         call = self._call
         if name == "loom_remember":
-            body: dict[str, Any] = {"memory_key": _str(a, "memory_key"), "value": _str(a, "value")}
+            body: dict[str, Any] = {
+                "memory_key": _str(a, "memory_key"),
+                "value": _str(a, "value"),
+                "wait_for_verdict": True,  # a model acts on the receipt and reads no row again
+            }
             if a.get("memory_type"):
                 body["memory_type"] = str(a["memory_type"])
-            for field in ("files", "tags"):
+            for field in ("files", "tags", "labels"):
                 if field in a and a[field] is not None:
                     body[field] = _strings(a, field)
             if a.get("source_resource_id") not in (None, ""):
@@ -448,23 +502,25 @@ class AgentTools:
                 body["if_match_sha256"] = _str(a, "if_match_sha256")
             return await call("memory.update", body)
         if name == "loom_recall":
-            # Unpinned, a large top_k serves excerpts (above 15 by default)
-            # and drops each hit's explanation.
+            # Pinned: the stored clip with no ranking terms, whatever the namespace's
+            # search defaults, and from a server a release behind too.
             body = {"query": _str(a, "query"), "bodies": "full", "explain": False}
             if a.get("top_k") not in (None, ""):  # unset: the server's default
                 body["top_k"] = _bounded("loom_recall", a, "top_k")
             r = await call("memory.search", body)
             return {
                 **{k: r[k] for k in _RECALL_FIELDS if k in r},
+                **_filled(r, ("searched",)),
                 "memories": [
                     {
                         **{k: h[k] for k in _RECALL_HIT_FIELDS if k in h},
+                        **_filled(h, _RECALL_MARK_FIELDS),
                         **_undecided_label(h),
                         "memory_key": h.get("memory_key"),
                         "content": h.get("content_excerpt"),
                         "similarity": round(float(h.get("similarity") or 0.0), 3),
                     }
-                    for h in (r.get("results") or [])
+                    for h in _with_private_notes(r)
                 ],
             }
         if name == "loom_ask":
@@ -495,9 +551,68 @@ class AgentTools:
                 "matched_lines": r.get("matched_lines"),
             }
         if name == "loom_note":
-            r = await call("working_memory.append", {"addition": _str(a, "addition")})
+            body = {"addition": _str(a, "addition")}
+            if a.get("labels") is not None:
+                body["labels"] = _strings(a, "labels")
+            r = await call("working_memory.append", body)
             return {"noted": True, "version": r.get("version"), "fill_ratio": r.get("fill_ratio")}
         raise LoomError(f"unknown tool {name}")
+
+
+def framework_tools(
+    agent: Agent,
+    tools: ToolSource | None,
+    *,
+    user_id: str | None,
+    session_id: str | None,
+    run_id: str | None,
+    only: Iterable[str] | None,
+    max_result_chars: int | None,
+) -> ToolSource:
+    """The tools a framework integration serves: `tools` as given, else Loom's verbs bound
+    to the scope (`AgentTools`). `tools` carries its own scope and limits, so naming one
+    beside it raises rather than being dropped."""
+    if tools is None:
+        return AgentTools(
+            agent,
+            user_id=user_id,
+            session_id=session_id,
+            run_id=run_id,
+            only=only,
+            max_result_chars=max_result_chars,
+        )
+    if any(v is not None for v in (user_id, session_id, run_id, only, max_result_chars)):
+        raise LoomError(
+            "user_id, session_id, run_id, only and max_result_chars apply to Loom's verbs; "
+            "tools carries its own scope and limits"
+        )
+    return tools
+
+
+def _filled(source: Mapping[str, Any], fields: Iterable[str]) -> dict[str, Any]:
+    """The `fields` of `source` that hold something: not null, false or empty."""
+    return {k: source[k] for k in fields if source.get(k)}
+
+
+def _with_private_notes(r: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The hits of a search in the server's order, with the caller's own private notes among
+    them by similarity: each before the first hit less similar than it. A governed definition
+    keeps its place: the query names its term, whatever its similarity."""
+    hits: list[Mapping[str, Any]] = list(r.get("results") or [])
+    listed = {(h.get("namespace"), h.get("memory_key")) for h in hits}
+    for note in r.get("private_results") or []:
+        row = (note.get("namespace"), note.get("memory_key"))
+        if row in listed:
+            continue
+        listed.add(row)
+        less = (i for i, h in enumerate(hits) if not h.get("governed") and _rank(h) < _rank(note))
+        hits.insert(next(less, len(hits)), {**note, "private": True})
+    return hits
+
+
+def _rank(hit: Mapping[str, Any]) -> float:
+    similarity = hit.get("similarity")
+    return -math.inf if similarity is None else float(similarity)
 
 
 def _undecided_label(hit: Mapping[str, Any]) -> dict[str, Any]:

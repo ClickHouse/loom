@@ -18,6 +18,9 @@ from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 KEYS = {
     "cli.refused",
     "cli.refused_field",
+    "cli.refused_row",
+    "cli.refused_row_user",
+    "cli.refused_row_session",
     "cli.refused_more",
     "cli.usage",
     "cli.not_supported",
@@ -38,6 +41,8 @@ KEYS = {
     "cli.location",
     "cli.location_document",
     "cli.scope_usage",
+    "cli.namespace_one",
+    "cli.namespace_none",
     "cli.stale_ahead",
     "cli.stale_refresh_hint",
     "cli.stale_refresh_refused",
@@ -99,17 +104,27 @@ KEYS = {
     "cli.files.replaced",
     "cli.files.replaced_unreadable",
     "cli.files.turns_alone",
+    "cli.files.turns_one_address",
+    "cli.files.cat_orgs",
     "cli.files.pages_alone",
     "cli.files.stopped",
     "cli.files.stopped_at",
     "cli.files.cut_short",
     "cli.files.changed",
     "cli.files.unsupported",
+    "cli.files.fresh",
+    "cli.files.fresh_rows",
+    "cli.files.fresh_rows_cut",
+    "cli.files.fresh_unavailable",
     "cli.files.no_turns",
     "cli.files.not_discussion",
     "cli.search.live_sources",
+    "cli.search.whole_alone",
     "cli.search.where_revision",
+    "cli.search.where_created",
     "cli.search.where_from",
+    "cli.search.where_from_kind",
+    "cli.search.where_authority",
     "cli.search.where_recorded",
     "cli.search.where_key",
     "cli.search.where_page",
@@ -136,7 +151,9 @@ KEYS = {
     "cli.search.skip.building",
     "cli.search.skip.merging",
     "cli.search.skip.filtered",
+    "cli.search.skip.permission",
     "cli.search.skip.page_size",
+    "cli.search.skip.version_resolved",
     "cli.search.skip.requested",
     "cli.search.skip.unverified",
     "cli.search.skip.failed",
@@ -146,6 +163,7 @@ KEYS = {
     "cli.search.not_searched",
     "cli.search.not_searched_more",
     "cli.search.more",
+    "cli.search.more_page",
     "cli.search.speakers_more",
     "cli.deleted.person",
     "cli.deleted.moved",
@@ -360,6 +378,15 @@ def test_every_command_answers_a_refusal_through_fail(
         2,
         "",
         f"loom docs {args[0]}: needs reader on team (FORBIDDEN)\n",
+    )
+
+
+def test_search_skip_words_name_every_reason_the_server_sends() -> None:
+    from server.core.vectors.index.domain import SKIP_REASONS
+
+    prefix = "cli.search.skip."
+    assert {key.removeprefix(prefix) for key in CLI_TEXT if key.startswith(prefix)} == set(
+        SKIP_REASONS
     )
 
 

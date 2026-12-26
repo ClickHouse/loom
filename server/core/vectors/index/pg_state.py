@@ -4,7 +4,7 @@ for the index's slots and the postings' slots, but for an erasure's delete of a
 namespace's rows (`server/erasure/store/steps_pg.py`). The memory index's state stays in
 ClickHouse in both modes.
 
-A slot of a namespace is one row, updated in place. Each write is one autocommit
+A slot of a namespace is one row, updated in place. Each write is one
 `INSERT ... ON CONFLICT DO UPDATE`: Postgres locks the held row and decides the version,
 a reset's condition, the times a layered write keeps and a purge window's close on the
 row's latest committed version, so no concurrent writer's fact is lost. ClickHouse's
@@ -13,7 +13,9 @@ millisecond of Postgres's clock, and at least one millisecond after the held row
 slot's versions strictly increase whatever the clock did: a build row names its reset by
 that millisecond, and a terms row its terms_reset. A reset of several namespaces locks
 their rows in the byte order of the key, as a reset of every index does, so two resets
-that share rows queue instead of deadlocking.
+that share rows queue instead of deadlocking. The method's write commits in a transaction
+of its own, so a commit whose answer was lost is reported `outcome_unknown`; a reset, a
+purge and a build's or a sweep's progress are sent alone, and their writers send them again.
 
 A detail keeps each value exactly. A string Postgres cannot store (a NUL character, a
 lone surrogate) is written as `pg.keep_text` writes it and read back: a build's cursor
@@ -31,6 +33,7 @@ Last, the module holds the Postgres side of the boot's copy of the ClickHouse ta
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Sequence
 from datetime import datetime
@@ -44,6 +47,7 @@ from server.core.vectors.index.domain import (
     GRAPH,
     GRAPH_BYTES,
     HNSW,
+    IVF,
     METHOD,
     PENDING_DETAIL,
     PURGE,
@@ -53,12 +57,15 @@ from server.core.vectors.index.domain import (
     REPORT_KINDS,
     RESET,
     SERVING,
+    SOURCE,
+    UPGRADE,
     HeldBytes,
     IndexState,
     ReportSlot,
     build_rows,
     fill_wait_ms,
     index_state,
+    writable_slot,
 )
 
 _INSERT = (
@@ -80,6 +87,14 @@ _PENDING = f"'{json.dumps(PENDING_DETAIL, sort_keys=True)}'::jsonb"
 _UNLESS_PENDING = f" WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> {_PENDING}"
 
 WRITE_METHOD = _INSERT + f"VALUES ($1, $2, '{METHOD}', $3, '{{}}', $4, {_NOW}) " + _REPLACE
+# A `method` row for each namespace that holds none, the rows locked in the key's byte
+# order; a held row stays as it is.
+WRITE_UNSET_METHODS = (
+    _INSERT
+    + f"SELECT $1, ns, '{METHOD}', $3, $4::jsonb, $5, {_NOW} "
+    + 'FROM unnest($2::text[]) AS ns ORDER BY ns COLLATE "C" '
+    + "ON CONFLICT (org, namespace, slot) DO NOTHING"
+)
 # The threshold watch's rows (`REPORT_KINDS`), their slots its parameters: a row of any
 # other slot is left out, so it writes no index slot.
 WRITE_REPORT_SLOTS = (
@@ -102,17 +117,27 @@ WRITE_RESET = (
     + _REPLACE
     + _UNLESS_PENDING
 )
+
+
+def _reset_every(*methods: str) -> str:
+    """One `reset` row for every namespace whose method is one of `methods`, the rows
+    locked in the key's byte order."""
+    listed = ", ".join(f"'{m}'" for m in methods)
+    return (
+        _INSERT
+        + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
+        + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value IN ({listed}) "
+        + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
+        + _REPLACE
+    )
+
+
+WRITE_RESET_EVERY_INDEX = _reset_every(HNSW) + _UNLESS_PENDING
 # `loom reconcile`'s reset after a restore is written over a pending drop too. Every server
-# and worker is stopped, and the build it begins drops every partition of the namespace
-# before it copies the chunks again, which is what that drop was to do.
-WRITE_RESTORE_RESET = (
-    _INSERT
-    + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
-    + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value = '{HNSW}' "
-    + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
-    + _REPLACE
-)
-WRITE_RESET_EVERY_INDEX = WRITE_RESTORE_RESET + _UNLESS_PENDING
+# and worker is stopped. An `hnsw` build it begins drops every partition of the namespace
+# before it copies the chunks again, which is what that drop was to do; an `ivf` build,
+# which waits while a drop is to come, trains again on the copy rows the erasure left.
+WRITE_RESTORE_RESET = _reset_every(HNSW, IVF)
 
 
 # A UTC time as text, in the form ClickHouse's `toString` gives a DateTime64(3), which
@@ -170,19 +195,27 @@ WRITE_PURGE_DUE = (
 )
 
 # A `build` row, not `ready`, of a build that keeps the graph it replaces serving
-# (`domain.serves_graph`), of the table aliased `b`.
-_SERVES_GRAPH = (
+# (`domain.keeps_old_graph`), of the table aliased `b`.
+_KEEPS_OLD_GRAPH = (
     f"COALESCE(b.slot = '{BUILD}' AND b.value <> '{READY}' "
     f"AND b.detail ->> '{SERVING}' = '{HNSW}' "
     f"AND jsonb_typeof(b.detail -> '{GRAPH}') = 'object', false)"
 )
-# The value of every slot of the org's namespaces, the reason its detail holds, and
-# whether it serves a graph beside a build: what the cached state holds. A `failed`
-# build row of the release before this one, which gave the reason `cache_too_small`,
-# reads as held (`domain.slot_value`).
+# A `method` row, of any scope, that the upgrade wrote (`domain.by_upgrade`), of the
+# table aliased `b`.
+_BY_UPGRADE = (
+    f"COALESCE((b.slot = '{METHOD}' OR b.slot LIKE '{METHOD}/%') "
+    f"AND b.detail ->> '{SOURCE}' = '{UPGRADE}', false)"
+)
+# The value of every slot of the org's namespaces, the reason, model and total its detail
+# holds, whether it serves a graph beside a build and whether the upgrade wrote it: what
+# the cached state holds. A `failed` build row of the release before this one, which
+# gave the reason `cache_too_small`, reads as held (`domain.slot_value`).
 STATE = (
-    f"SELECT namespace, slot, value, detail ->> 'reason' AS reason, {_SERVES_GRAPH} "
-    "AS serves_graph FROM loom.chunk_vector_state b WHERE org = $1"
+    "SELECT namespace, slot, value, detail ->> 'reason' AS reason, "
+    "detail ->> 'model' AS model, (detail ->> 'total')::bigint AS total, "
+    f"{_KEEPS_OLD_GRAPH} AS keeps_old_graph, {_BY_UPGRADE} AS by_upgrade "
+    "FROM loom.chunk_vector_state b WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
 _NOW_MS = "(SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) AS now_ms"
@@ -213,7 +246,7 @@ FILL_STARTS_ORG = _FILL_STARTS.replace("<of>", "")
 FILL_STARTS = _FILL_STARTS.replace("<of>", " AND namespace = ANY($3::text[])")
 # A build row's recorded graph bytes, of the graph that serves beside a build where one
 # does; a figure that is not a whole number counts 0.
-_FACTS = f"(CASE WHEN {_SERVES_GRAPH} THEN b.detail -> '{GRAPH}' ELSE b.detail END)"
+_FACTS = f"(CASE WHEN {_KEEPS_OLD_GRAPH} THEN b.detail -> '{GRAPH}' ELSE b.detail END)"
 _RECORDED = (
     f"CASE WHEN jsonb_typeof({_FACTS} -> '{GRAPH_BYTES}') = 'number' "
     f"AND ({_FACTS} ->> '{GRAPH_BYTES}') ~ '^[0-9]+$' "
@@ -228,7 +261,7 @@ GRAPH_BYTES_HELD = (
     f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1 AND b.namespace = $2), 0) "
     "AS namespace_bytes FROM loom.chunk_vector_state b "
     f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}' "
-    f"OR {_SERVES_GRAPH}) "
+    f"OR {_KEEPS_OLD_GRAPH}) "
     "AND EXISTS (SELECT 1 FROM loom.chunk_vector_state m WHERE m.org = b.org "
     f"AND m.namespace = b.namespace AND m.slot = '{METHOD}' AND m.value = '{HNSW}')"
 )
@@ -251,6 +284,11 @@ _SLOT_ROWS = (
 SLOT_ROWS = _SLOT_ROWS.replace("<of>", "")
 ORG_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3")
 NAMESPACE_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3 AND namespace = $4")
+# The org, namespace and detail's `model` of every row of slot $1 that holds value $2.
+MODELS_HOLDING = (
+    "SELECT org, namespace, detail ->> 'model' AS model "
+    "FROM loom.chunk_vector_state WHERE slot = $1 AND value = $2"
+)
 
 
 # --- What a detail holds ---
@@ -301,8 +339,9 @@ def _raw(records: Sequence[Any]) -> tuple[list[dict[str, Any]], int]:
 
 async def read_state(org: str) -> list[dict[str, Any]]:
     """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`,
-    and the `reason` of its detail): what a write and a search plan read of an org,
-    with no other detail."""
+    the `reason`, `model` and `total` of its detail, and the `keeps_old_graph` and
+    `by_upgrade` flags): what a write and a search plan read of an org, with no other
+    detail."""
     if pg.unstorable(org):
         return []
     return [dict(r) for r in await pg.fetch(STATE, org)]
@@ -396,11 +435,28 @@ async def read_slots(
     return _raw(await pg.fetch(NAMESPACE_SLOT_ROWS, list(slots), sample, org, namespace))
 
 
+async def models_holding(slot: str, value: str) -> list[dict[str, Any]]:
+    """The org, namespace and detail's `model` of every `slot` row of the deployment
+    that holds `value`."""
+    return [dict(r) for r in await pg.fetch(MODELS_HOLDING, slot, value)]
+
+
 async def write_method(org: str, namespace: str, value: str, *, actor: str) -> None:
     """The namespace's `method` row."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return
-    await pg.execute(WRITE_METHOD, org, namespace, value, _actor(actor))
+    await pg.execute_in_transaction(WRITE_METHOD, org, namespace, value, _actor(actor))
+
+
+async def write_unset_methods(
+    org: str, namespaces: Sequence[str], value: str, *, detail: str, actor: str
+) -> None:
+    """A `method` row saying `value` with `detail` for each of `namespaces` that holds
+    none; a name Postgres cannot store is left out."""
+    names = [n for n in set(namespaces) if not pg.unstorable(n)]
+    if not names or pg.unstorable(org):
+        return
+    await pg.execute(WRITE_UNSET_METHODS, org, names, value, encoded(detail), _actor(actor))
 
 
 async def write_report_slots(rows: Sequence[ReportSlot], *, actor: str) -> None:
@@ -458,8 +514,8 @@ async def write_reset_every_index(*, detail: str, actor: str) -> None:
 
 
 async def write_restore_reset(*, detail: str, actor: str) -> None:
-    """One `reset` row for every namespace of the deployment whose method is `hnsw`, over
-    an erasure's pending drop too."""
+    """One `reset` row for every namespace of the deployment whose method is `hnsw` or
+    `ivf`, over an erasure's pending drop too."""
     await pg.execute(WRITE_RESTORE_RESET, encoded(detail), _actor(actor))
 
 
@@ -495,6 +551,32 @@ async def write_build(
     `keep`, with Postgres's clock under each key of `stamp`."""
     await _write_layered(
         WRITE_BUILD, org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
+    )
+
+
+@functools.cache
+def _write_slot_sql(slot: str) -> str:
+    return _layered(writable_slot(slot))
+
+
+async def write_slot(
+    org: str,
+    namespace: str,
+    slot: str,
+    value: str,
+    *,
+    detail: str,
+    keep: Sequence[str] = (),
+    stamp: Sequence[str] = (),
+    actor: str,
+) -> None:
+    """The namespace's `slot` row, in the layers of `write_build`; a slot of the index's
+    own (`vi.SLOTS`) has its own writer."""
+    statement = _write_slot_sql(slot)
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return
+    await pg.execute(
+        statement, org, namespace, value, encoded(detail), list(keep), list(stamp), _actor(actor)
     )
 
 

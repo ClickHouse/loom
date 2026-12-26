@@ -42,8 +42,8 @@ class _Directory:
     async def trunk_of(self, org: str, namespace: str) -> str:
         return ""  # no branch takes a trunk's readers
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-        return ()
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
 
 
 class _CH:
@@ -80,8 +80,8 @@ class _CH:
                     "kind": "",
                 }
             ]
-        if "groupArray((namespace, rank))" in sql:  # the grant map (`grant_cache`)
-            grants = [(TEAM, 1)] if params.get("sub") == CREATOR else []
+        if "groupArray((namespace, rank, classes))" in sql:  # the grant map (`grant_cache`)
+            grants = [(TEAM, 1, [])] if params.get("sub") == CREATOR else []
             return [{"grants": grants, "spellings": [params.get("sub")]}]
         if "namespace_grants" in sql:
             if params.get("ns") not in (None, TEAM):

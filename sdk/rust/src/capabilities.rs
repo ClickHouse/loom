@@ -6,7 +6,7 @@ use std::{
 use crate::{
     token::{claim_allows, role_on},
     wire_models::{NAMESPACE_HINT_EXCLUSIONS, OP_POLICIES},
-    OpCapability, OpsCapabilitiesOutput, TokenClaims,
+    OpCapability, OpsCapabilitiesOutput, OpsCapabilitiesOutputWriteLabels, TokenClaims,
 };
 
 pub(crate) fn supports_namespace_hint(op: &str) -> bool {
@@ -56,6 +56,9 @@ pub struct Capabilities {
     pub schema_version: String,
     /// The bearer token's payload; `None` when it is not a decodable JWT.
     pub claims: Option<TokenClaims>,
+    /// `Enforced` once every replica stores a write under the label of what it was
+    /// derived from.
+    pub write_labels: OpsCapabilitiesOutputWriteLabels,
     fetched_at: Instant,
 }
 
@@ -75,6 +78,7 @@ impl Capabilities {
             build_commit: output.build_commit,
             schema_version: output.schema_version,
             claims,
+            write_labels: output.write_labels,
             fetched_at: Instant::now(),
         }
     }

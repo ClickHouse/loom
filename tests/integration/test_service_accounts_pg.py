@@ -22,6 +22,7 @@ import jwt
 import pytest
 
 from server.auth import (
+    bot_flags,
     machines,
     pg_machines,
     pg_service_accounts,
@@ -151,33 +152,20 @@ def _bot(org: str, name: str, **row: Any) -> dict[str, Any]:
         "max_agents": 1000,
         "platform_admin": 0,
         "max_access_token_s": 3600,
-        **_NO_FLAGS,
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
         **row,
     }
 
 
-# A bot's flag columns at their defaults (server/auth/bot_flags.py), and every one set.
-_NO_FLAGS: dict[str, Any] = {
-    "read_only": False,
-    "grants_only": False,
-    "grants_only_max_role": "",
-    "acting_for": "",
-    "require_audience": False,
-    "companion_writer": "",
-    "declares_derivation": False,
-    "delegation": "",
-    "public_client": False,
-    "client_id_url": "",
-    "redirect_uris": [],
-    "reads_as": [],
-    "audience_groups": [],
-}
+# A bot's flag columns with every one set (server/auth/bot_flags.py).
 _EVERY_FLAG: dict[str, Any] = {
     "read_only": True,
     "grants_only": True,
     "grants_only_max_role": "writer",
     "acting_for": "strict",
     "require_audience": True,
+    "companion_writer": "writer-bot",
+    "declares_derivation": True,
     "delegation": "consented",
     "public_client": True,
     "client_id_url": "https://bot.example.com/client.json",
@@ -453,11 +441,17 @@ async def test_a_revocation_pass_reads_two_indexes_on_a_million_tokens(admin: An
 async def test_a_bot_replaced_into_another_org_leaves_one_row_its_issuer_finds(
     admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first, second = unique_org("bot-a"), unique_org("bot-b")
+    first, second, third = unique_org("bot-a"), unique_org("bot-b"), unique_org("bot-c")
     name = f"bot-{uuid.uuid4().hex[:8]}"
     bot = _machine(_bot(first, name))
     await machines.save(bot, by="cli:test", active=True)
-    await machines.save({**bot, "org": second}, by="cli:test", active=True)
+    await machines.save({**bot, "org": second}, by="cli:test", active=True, replaces=first)
+    rows = await admin.fetch("SELECT org FROM loom.machine_identities WHERE name = $1", name)
+    assert [r["org"] for r in rows] == [second]
+    # A save that read the name in no org, or in one it has left, deletes nothing.
+    for read in (None, first):
+        with pytest.raises(machines.Moved, match="moved to another org"):
+            await machines.save({**bot, "org": third}, by="cli:test", active=True, replaces=read)
     rows = await admin.fetch("SELECT org FROM loom.machine_identities WHERE name = $1", name)
     assert [r["org"] for r in rows] == [second]
     found = await machines.get(name)
@@ -492,8 +486,6 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
     """Fails when a flag saved under the Postgres authority reads back unset on any read
     path, or is dropped by a writer that reads the bot before it saves it: the bot would
     then be served wider."""
-    from server.auth import bot_flags
-
     org = unique_org("bot-flags")
     name = f"bot-{uuid.uuid4().hex[:8]}"
     bot = _machine(_bot(org, name, ns_roles=[("triage", "writer"), ("docs", "viewer")]))
@@ -501,7 +493,7 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
 
     def flags_of(row: dict[str, Any] | None) -> dict[str, Any]:
         assert row is not None
-        return {c: row[c] for c in pg_machines.FLAG_COLUMNS}
+        return {c: row[c] for c in bot_flags.COLUMNS}
 
     assert flags_of(await machines.get(name)) == _EVERY_FLAG  # type: ignore[arg-type]
     assert [flags_of(r) for r in await pg_machines.of_issuer(bot["issuer"])] == [_EVERY_FLAG]
@@ -515,6 +507,8 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
         "grants_only_max_role": "writer",
         "acting_for": "strict",
         "require_audience": True,
+        "companion_writer": "writer-bot",
+        "declares_derivation": True,
     }
 
     assert await machines.forget_namespace(org, "docs", ch=ch) == [name]
@@ -526,20 +520,26 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
 
 
 async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
-    """A flagged ClickHouse row reads back flagged once the upgrade's step copied it."""
-    from server.auth import bot_flags
+    """A flagged ClickHouse row reads back flagged once the upgrade's step copied it, and
+    the token `/oauth/token`'s client-credentials grant issues the copied bot carries its
+    narrowing flags."""
+    from server.auth import claims, oauth
     from server.operations.base import Role
 
     org = unique_org("bot-flag-copy")
     name = f"bot-{uuid.uuid4().hex[:8]}"
+    private, public = machines.generate_key()
     flags = {
         "read_only": 1,
         "grants_only": 1,
         "grants_only_max_role": "writer",
+        "companion_writer": "writer-bot",
+        "declares_derivation": 1,
         "reads_as": ["support"],
         "redirect_uris": ["https://bot.example.com/back"],
     }
-    row = {**_bot(org, name), **flags, "version": time.time_ns()}
+    keyed = _bot(org, name, public_keys=machines.public_jwks(public))
+    row = {**keyed, **flags, "version": time.time_ns()}
     await ch.insert("loom.machine_identities", [row], settings={"async_insert": 0})
     assert await _boot(ch, machines) >= 1
     copied = await machines.get(name)
@@ -548,13 +548,34 @@ async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
         read_only=True,
         grants_only=True,
         grants_only_max_role=Role.WRITER,
+        companion_writer="writer-bot",
+        declares_derivation=True,
         reads_as=("support",),
         redirect_uris=("https://bot.example.com/back",),
     )
-    assert bot_flags.to_claim(bot_flags.from_row(copied)) == {
+
+    # The bot's namespace is active, so the grant names it in the token, and the sign-in
+    # state is copied, as on a booted replica: the grant spends the assertion's id there.
+    ns_row = {"org": org, "namespace": "triage", "owner_email": "", "tags": [], "active": True}
+    await register_rows(ch, [ns_row])
+    await admin.execute(
+        "INSERT INTO loom.mode_step_passes (step, passed_at) VALUES ($1, now())", claims.STEP
+    )
+    endpoint, now = "https://loom.example.com/oauth/token", int(time.time())
+    proof = {"iss": name, "sub": name, "aud": endpoint, "iat": now, "exp": now + 120}
+    form = {
+        "client_id": name,
+        "client_assertion_type": machines.ASSERTION_TYPE,
+        "client_assertion": jwt.encode({**proof, "jti": uuid.uuid4().hex}, private, "ES256"),
+    }
+    issued = await oauth._client_credentials_grant(form, [endpoint])
+    minted = jwt.decode(issued["access_token"], options={"verify_signature": False})
+    assert minted[bot_flags.CLAIM] == {
         "read_only": True,
         "grants_only": True,
         "grants_only_max_role": "writer",
+        "companion_writer": "writer-bot",
+        "declares_derivation": True,
     }
 
 
@@ -611,6 +632,8 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
                 "role": "admin",
                 "granted_by": "test",
                 "granted_at": _now(),
+                "expires_at": None,
+                "reason": "",
             }
         ]
     )

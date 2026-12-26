@@ -6,26 +6,22 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from server.core.datetimes import to_naive_utc
-from server.memory.api.models_common import _Identity
-from server.memory.api.models_labels import (
-    DERIVED_FROM_REFS_MAX,
-    DerivedRef,
-    LabelFields,
-    LabelReply,
-)
+from server.core.datetimes import to_naive_utc_second
+from server.memory.api.models_common import RecordTime, _Identity
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.memory_import import Note, Outcome, Reason
 from server.memory.domain.sensitivity import Sensitivity
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD
 
 # The most entries one call takes; the bulk write conflict-checks every one of them,
 # whatever LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES caps a memory.bulk_set at.
 MAX_IMPORT_ENTRIES = 200  # not a setting: a wire bound the request schema publishes
 # The longest item text, in characters, a bound on what one row stores. Only the first
-# 1,200 characters of its JSON encoding (`excerpt.EXCERPT_LIMIT`) are embedded and indexed.
+# 1,200 characters of its JSON, non-ASCII characters as themselves (`excerpt.EXCERPT_LIMIT`),
+# are embedded and indexed.
 MAX_IMPORT_VALUE_CHARS = 30_000  # not a setting: a wire bound
 # The most tags one item carries, and the longest tag.
 MAX_IMPORT_TAGS = 64  # not a setting: a wire bound
@@ -42,8 +38,12 @@ class _MemoryImportEntry(LabelFields):
     tags: list[Annotated[str, Field(max_length=MAX_IMPORT_TAG_CHARS)]] = Field(
         default_factory=list, max_length=MAX_IMPORT_TAGS
     )
-    # When the source system first knew the item, stored as `valid_at`; None = unknown.
-    valid_at: datetime | None = None
+    # When the source system first knew the item, stored as `valid_at`, between 1970 and
+    # 2106; None = unknown.
+    valid_at: RecordTime | None = None
+    # When the item stops being true, stored as `valid_to` as memory.set stores it: reads
+    # drop the item past it. After `valid_at`, between 1970 and 2106; None = open.
+    valid_to: RecordTime | None = None
     # The item's id or path in the source system; '' stores its key instead.
     source_trace: str = Field(default="", max_length=MAX_IMPORT_TRACE_CHARS)
     # A category the namespace registered to link the item's key to; '' = none (the
@@ -51,27 +51,28 @@ class _MemoryImportEntry(LabelFields):
     category: str = Field(default="", max_length=MAX_IMPORT_CATEGORY_CHARS)
     # Sensitivity tier; '' = detect from the value, as memory.bulk_set does.
     sensitivity: Sensitivity = ""
-    derived_from: list[DerivedRef] | None = Field(
-        default=None,
-        max_length=DERIVED_FROM_REFS_MAX,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Items this entry was derived from, as memory:<namespace>/<key> or "
-            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the "
-            "entry's label. Default none."
-        ),
-    )
+    derived_from: DerivedFrom = None
 
     @field_validator("source_trace")
     @classmethod
     def _source_trace(cls, v: str) -> str:
         return caller_trace(v)
 
-    @field_validator("valid_at")
+    @field_validator("valid_at", "valid_to")
     @classmethod
-    def _naive_utc(cls, v: datetime | None) -> datetime | None:
-        # As stored, so equal times compare equal however the client wrote the zone.
-        return to_naive_utc(v)
+    def _as_stored(cls, v: datetime | None) -> datetime | None:
+        # Naive UTC to the second, as the columns hold it, so times the store holds as one
+        # compare equal however the client wrote the zone or the fraction.
+        return None if v is None else to_naive_utc_second(v)
+
+    @field_validator("valid_to")
+    @classmethod
+    def _ends_after_start(cls, v: datetime | None, info: ValidationInfo) -> datetime | None:
+        # An interval empty once stored would be dropped by every read.
+        start = info.data.get("valid_at")
+        if v is not None and start is not None and v <= start:
+            raise ValueError("must be after valid_at")
+        return v
 
 
 class MemoryImportInput(_Identity):
@@ -85,9 +86,11 @@ class MemoryImportInput(_Identity):
     """
 
     # The items to import, 1 to 200: each one's text, and optionally its tags, the time
-    # the source first knew it, its source pointer, a category, a sensitivity tier and
-    # what it was derived from. Validation stops at the first invalid entry.
-    entries: list[_MemoryImportEntry] = Field(
+    # the source first knew it, the time it stops being true, its source pointer, a
+    # category, a sensitivity tier and what it was derived from. They are written through
+    # `memory.bulk_set`, where an entry can keep a stored row's level, so the ledger row
+    # keeps only their length. Validation stops at the first invalid entry.
+    entries: Annotated[list[_MemoryImportEntry], LEDGER_WITHHELD] = Field(
         ..., min_length=1, max_length=MAX_IMPORT_ENTRIES, fail_fast=True
     )
     # Make every check and answer each entry's outcome; no memory, link or audit row is written.
@@ -122,6 +125,10 @@ class _MemoryImportResult(LabelReply):
     # namespace records passing results under with knowledge.suites.submit_results,
     # after which the same entry is written; '' otherwise.
     content_sha256: str = ""
+    # Why a refused entry was refused, as its write words it: the label refusal's text,
+    # or for `write_refused` the code and why (an invalid field named first, as `field:
+    # message`); '' for any other outcome.
+    message: str = ""
     # Why the entry's category is not linked to its key, listed in the same section;
     # '' when it is linked.
     note: Note = ""
@@ -146,6 +153,13 @@ class MemoryImportOutput(BaseModel):
     # True for a dry run: each outcome is what the import would do; no memory, link or audit
     # row was written.
     dry_run: bool = False
+    # Entries written with a `valid_to` (on a dry run, that would be). Null from a server
+    # that does not read `valid_to`.
+    valid_to_written: int | None = None
+    # The keys of the entries refused with reason `memory_protected`: a person pinned or
+    # verified the memory they would change, and the namespace's `memory_protection` lets
+    # only a person change one.
+    skipped_protected: list[str] = Field(default_factory=list)
     # How many entries sent `labels` and had their label computed from them, on a dry run
     # too; a server that does not take per-entry labels answers none.
     labels_applied: int = 0

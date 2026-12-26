@@ -8,9 +8,10 @@ the ones on the staging table that every plane shares
 (`server/core/vectors/index/staging.py`).
 
 A version takes a value row, and a key row when its key vector has the build's width
-too; key rows are written, by a write and by a walk, once every live process runs the
-key leg's migration (`key_leg`), so no build of the release before counts one as a
-second row of its key.
+too. A write sends key rows once every live process runs the key leg's migration
+(`key_leg`), so no build of the release before counts one as a second row of its key. A
+build's walk always copies both legs: no build moves on while such a process is live
+(`MEMORY_INDEX.migration`).
 
 Every insert into `loom.memory_vectors` carries `materialize_skip_indexes_on_insert =
 0`: the part is written without its graph, so the statement costs what the embeddings
@@ -23,6 +24,11 @@ The source is read `FINAL`, and its row predicate is a `WHERE` term, which Click
 applies after the versions collapse: the statements set `optimize_move_to_prewhere_if_final
 = 0` and `use_skip_indexes_if_final = 0`, so no profile moves it before the collapse,
 where it would pick an older version under a deleted head.
+
+Every row carries its search document's `created_at` and retention stamps, and both
+tables take the TTL of `loom.memory_embeddings`, so a row expires with its source. In a
+namespace whose rows expire, the build copies no head past its expiry and counts the
+rows a TTL merge left past it.
 """
 
 from __future__ import annotations
@@ -38,7 +44,6 @@ from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_writes import partition_blocks
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
-from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import staging
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index import warm as warm_replicas
@@ -48,10 +53,11 @@ from server.core.vectors.index.domain import (
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     FILTER_COUNT_SECONDS,
-    HNSW,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
-    SEARCH_READ_MARGIN_SECONDS,
+    UNEXPIRED_SQL,
+    count_columns,
+    expiry_params,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
@@ -127,48 +133,47 @@ BATCH_END = (
 )
 
 
-def _missing_rows(table: str, legs: Sequence[Leg]) -> str:
-    """The rows of a range's servable heads that `table` lacks, of the legs of `legs` a
-    head takes, each leg under `leg_name`: one read of the source, whose heads ARRAY JOIN
-    expands to their legs, and one set of the rows `table` holds. One head per key: FINAL
-    leaves a key's head alone."""
-    taken = (
-        f"arrayFilter(l -> l = 'value' OR ({_KEY_WIDTH}), ['value', 'key'])"
-        if "key" in legs
-        else "['value']"
-    )
+def _missing_rows(table: str, expiring: bool) -> str:
+    """The rows of a range's servable heads that `table` lacks, of each leg a head takes,
+    the leg under `leg_name`, and with `expiring` only those of heads not past their
+    expiry, whose row would expire on arrival: one read of the source, whose heads ARRAY
+    JOIN expands to their legs, and one set of the rows `table` holds. One head per key:
+    FINAL leaves a key's head alone."""
+    unexpired = f" AND {UNEXPIRED_SQL}" if expiring else ""
     return (
-        f"FROM loom.memory_embeddings FINAL ARRAY JOIN {taken} AS leg_name "
-        f"WHERE {_OF_SOURCE} AND {_RANGE} AND {_INDEXABLE} AND ({_VERSION}, leg_name) NOT IN ("
+        "FROM loom.memory_embeddings FINAL ARRAY JOIN "
+        f"arrayFilter(l -> l = 'value' OR ({_KEY_WIDTH}), ['value', 'key']) AS leg_name "
+        f"WHERE {_OF_SOURCE} AND {_RANGE} AND {_INDEXABLE}{unexpired} "
+        f"AND ({_VERSION}, leg_name) NOT IN ("
         f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
     )
 
 
-def _missing(table: str, legs: Sequence[Leg]) -> str:
-    return f"SELECT count() AS n {_missing_rows(table, legs)}"
+def _missing(table: str, expiring: bool) -> str:
+    return f"SELECT count() AS n {_missing_rows(table, expiring)}"
 
 
 # The fill: the rows of at most `rows` of those heads, copied inside ClickHouse, each
-# with its leg's vector. The rows keep their source's retention stamps: a copy within one
-# (org, namespace). The vector goes under a name of its own: `embedding` would shadow the
-# column the statement's filters read.
+# with its leg's vector. The rows keep their source's time and retention stamps: a copy
+# within one (org, namespace). The vector goes under a name of its own: `embedding` would
+# shadow the column the statement's filters read. A fill reads both vector columns of its
+# range's heads and writes up to two rows a head: up to twice the vector bytes and rows of
+# a fill of the value leg alone.
 _PLAIN = ", ".join(c for c in (*COPIED_COLUMNS, *STAMP_COLUMNS) if c != "embedding")
 
 
-def _fill(table: str, legs: Sequence[Leg]) -> str:
-    vector = (
-        "if(leg_name = 'key', memory_key_embedding, embedding)" if "key" in legs else "embedding"
-    )
+def _fill(table: str, expiring: bool) -> str:
     return (
-        f"INSERT INTO {table} ({_PLAIN}, embedding, leg) SELECT {_PLAIN}, {vector} AS vector, "
-        f"leg_name {_missing_rows(table, legs)} LIMIT {{rows:UInt32}}"
+        f"INSERT INTO {table} ({_PLAIN}, embedding, leg) SELECT {_PLAIN}, "
+        "if(leg_name = 'key', memory_key_embedding, embedding) AS vector, "
+        f"leg_name {_missing_rows(table, expiring)} LIMIT {{rows:UInt32}}"
     )
 
 
-MISSING = _missing(_INDEX, LEGS)
-FILL = _fill(_INDEX, LEGS)
-MISSING_STAGING = _missing(_STAGING, LEGS)
-FILL_STAGING = _fill(_STAGING, LEGS)
+MISSING = _missing(_INDEX, False)
+FILL = _fill(_INDEX, False)
+MISSING_STAGING = _missing(_STAGING, False)
+FILL_STAGING = _fill(_STAGING, False)
 # The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {
     **INDEX_INSERT_SETTINGS,
@@ -177,22 +182,28 @@ FILL_SETTINGS: dict[str, Any] = {
 }
 
 
-def _counts(span: str) -> str:
+def _counts(span: str, expiring: bool) -> str:
     """The index rows of a range, their distinct keys (a version's value row and key row
-    are two), and their dead rows: those whose version is not the servable head of its
-    key."""
+    are two), their dead rows: those whose version is not the servable head of its key,
+    and with `expiring` the rows `{grace}` seconds past their expiry, the time a TTL
+    merge may take to remove them, which are never dead (`COUNT_NAMES`)."""
+    dead = f"({_VERSION}) NOT IN (SELECT {_VERSION} FROM {_SOURCE} AND {span} AND {_SERVABLE})"
     return (
-        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf(({_VERSION}) NOT IN ("
-        f"SELECT {_VERSION} FROM {_SOURCE} AND {span} AND {_SERVABLE})) AS dead "
+        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, {count_columns(dead, expiring)} "
         f"FROM loom.memory_vectors WHERE {_OF_INDEX} AND {span}"
     )
 
 
 # A walk counts the index one batch of the cursor at a time, so no statement reads the
-# whole partition.
-COUNTS = _counts(_RANGE)
-# Past the last cursor that holds a source row: the rows of keys that are gone lie there.
-COUNTS_TAIL = _counts(_AFTER)
+# whole partition. Past the last cursor that holds a source row: the rows of keys that
+# are gone lie there. By whether the range has an end and whether the namespace's rows
+# expire.
+_COUNTS: Final = {
+    (tail, expiring): _counts(_AFTER if tail else _RANGE, expiring)
+    for tail in (False, True)
+    for expiring in (False, True)
+}
+COUNTS, COUNTS_TAIL = _COUNTS[False, False], _COUNTS[True, False]
 COUNTS_SETTINGS: dict[str, Any] = {**SOURCE_SETTINGS, "max_execution_time": FILL_TIME_LIMIT_SECONDS}
 
 
@@ -353,57 +364,63 @@ CANDIDATES = (
     "ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 )
 
-# The settings of a search's filter counts (`head_counts`, `kept_count`): the source's,
-# the text index's direct read off as on the fact statement, for the same FINAL read,
-# and a time limit past which a count fails rather than stop where it is. They go in the
-# statement's text: a search's client sends no settings of its own.
-FILTER_COUNT_SETTINGS: dict[str, Any] = {
-    **SOURCE_SETTINGS,
-    "query_plan_direct_read_from_text_index": 0,
+# The time limit of a search's counts (`scope_rows`, `kept_count`), past which a count
+# fails rather than stop where it is.
+_COUNT_TIME: dict[str, Any] = {
     "max_execution_time": FILTER_COUNT_SECONDS,
     "timeout_overflow_mode": "throw",
 }
-_FILTER_COUNT_CLAUSE = "SETTINGS " + ", ".join(
-    f"{name} = {value!r}" for name, value in FILTER_COUNT_SETTINGS.items()
+# The settings of a search's filter count (`kept_count`): the source's, the text index's
+# direct read off as on the fact statement, whose identity `PREWHERE` it shares, and the
+# time limit. They go in the statement's text, as `scope_rows`'s do: a search's client
+# sends no settings of its own.
+FILTER_COUNT_SETTINGS: dict[str, Any] = {
+    **SOURCE_SETTINGS,
+    "query_plan_direct_read_from_text_index": 0,
+    **_COUNT_TIME,
+}
+
+
+def _settings_clause(values: Mapping[str, Any]) -> str:
+    return "SETTINGS " + ", ".join(f"{name} = {value!r}" for name, value in values.items())
+
+
+# The value rows of one scope's partition of the index table, dead ones included until
+# the audit: one a version, the rows its graph proposes keys from, which a search weighs
+# the share its narrowing terms keep against. It reads the partition's `leg` column
+# alone, where a count of the scope's heads would read the scope's rows through FINAL.
+SCOPE_ROWS = (
+    f"SELECT count() AS n FROM {_INDEX} WHERE {_OF_INDEX} AND scope = {{scope:String}} "
+    f"AND leg = 'value' {_settings_clause(_COUNT_TIME)}"
+)
+# The rows a namespace's graph of a model and width holds once built: a value row for
+# each servable head, and a key row beside it for a key vector of that width, in both
+# scopes. A dry run of `hnsw` prices the graph by them.
+GRAPH_ROWS = f"SELECT count() + countIf({_KEY_WIDTH}) AS n FROM {_SOURCE} AND {_INDEXABLE}"
+
+
+# The build's statements that read or fill the index table, and those of its staging
+# table, and the same in a namespace whose rows expire: a walk's read of missing rows
+# and its fill leave out the heads past their expiry (`_reads`).
+_INDEX_READS: Final = staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE)
+_STAGING_READS: Final = staging.BuildReads(
+    _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
+)
+_WALK_READS: Final = staging.WalkReads(
+    {False: _INDEX_READS, True: _STAGING_READS},
+    {
+        staged: reads._replace(missing=_missing(reads.table, True), fill=_fill(reads.table, True))
+        for staged, reads in ((False, _INDEX_READS), (True, _STAGING_READS))
+    },
 )
 
 
-class HeadCounts(NamedTuple):
-    """A scope's servable heads, which a search weighs the share its narrowing terms keep
-    against."""
-
-    # Those its label removals keep; all of them with none.
-    readable: int
-    # All of them.
-    n: int
+def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
+    """The build's statements on the staging table with `staged`, else the index table's,
+    in a namespace whose rows expire `days` after their `created_at` (0: never)."""
+    return _WALK_READS.of(staged, days)
 
 
-# The build's statements that read or fill one table, by whether it is the staging
-# table, the walk's on both legs.
-_BUILD_READS: Final = {
-    False: staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
-    True: staging.BuildReads(
-        MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
-    ),
-}
-# The same while a process below the key leg's migration is live: the walk's on the
-# value leg alone.
-_VALUE_READS: Final = {
-    False: _BUILD_READS[False]._replace(
-        missing=_missing(_INDEX, ("value",)), fill=_fill(_INDEX, ("value",))
-    ),
-    True: _BUILD_READS[True]._replace(
-        missing=_missing(_STAGING, ("value",)), fill=_fill(_STAGING, ("value",))
-    ),
-}
-# The namespaces whose `method` row says `hnsw` in the index worker's own name
-# (`actor`): the rows a build of the index that chose its own namespaces wrote, which no
-# admin chose. An admin's row carries the admin's actor.
-SELECTED = (
-    "SELECT org, namespace FROM loom.memory_vector_state FINAL "
-    f"WHERE slot = '{METHOD}' AND value = '{HNSW}' AND actor = {{actor:String}} "
-    "ORDER BY org, namespace"
-)
 # The namespaces that hold a row of the index table and no `method` row.
 ORPHANS = (
     "SELECT org, namespace FROM "
@@ -424,46 +441,50 @@ async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None 
         await client.insert("loom.memory_vectors", block, settings=INDEX_INSERT_SETTINGS)
 
 
-# The model and width each namespace of an org takes index rows of, by org.
-Targets = dict[str, dict[str, tuple[str, int]]]
+class Targets(NamedTuple):
+    """Where a batch's index rows go: the model and width each namespace of an org takes
+    index rows of, by org, and whether a version takes its key row beside its value row
+    (`key_leg`)."""
+
+    orgs: dict[str, dict[str, tuple[str, int]]]
+    key_leg: bool = False
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index targets of the orgs of a batch of `loom.memory_embeddings` rows, from
-    each org's cached state (`index_state.index_targets`), the orgs read concurrently.
-    An org whose state cannot be read takes none: the build's walk copies its rows.
-    With the index turned off for the deployment no statement is sent. A caller that
-    holds locks to write the batch reads these once before it takes them, to warm the
-    cache, and again inside them right before the index insert."""
+    each org's cached state (`index_state.index_targets`), the orgs read concurrently,
+    and, when one takes rows, the key leg's gate (`key_leg`). An org whose state cannot
+    be read takes none: the build's walk copies its rows. With the index turned off for
+    the deployment no statement is sent. A caller that holds locks to write the batch
+    reads these once before it takes them, to warm both caches, and again inside them
+    right before the index insert, which reads no state of its own."""
     if switched_off():
-        return {}
+        return Targets({})
     orgs = sorted({str(r["org"]) for r in rows})
     found = await asyncio.gather(*(index_state.index_targets(MEMORY_INDEX, org) for org in orgs))
-    return {org: targets for org, targets in zip(orgs, found, strict=True) if targets}
+    targets = {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
+    return Targets(targets, await key_leg()) if targets else Targets({})
 
 
 async def write_index_rows(
     rows: Sequence[dict[str, Any]], targets: Targets, *, ch: _CHClient | None = None
 ) -> None:
     """The index rows of a batch of `loom.memory_embeddings` rows, sent before the batch
-    itself: every row that meets the row predicate, of a namespace `targets` names
-    (`read_targets`, `vector_index.index_rows`), with its key row once every live
-    process runs the key leg's migration (`key_leg`)."""
-    if not targets:
-        return
-    client = ch or _default_client()
-    keys = await key_leg()
+    itself: every row that meets the row predicate, of a namespace `targets` names, with
+    its key row when `targets` takes the key leg (`read_targets`,
+    `vector_index.index_rows`)."""
     out: list[dict[str, Any]] = []
-    for org, of_org in targets.items():
-        out += index_rows((r for r in rows if r["org"] == org), targets=of_org, key_leg=keys)
+    for org, of_org in targets.orgs.items():
+        of_rows = (r for r in rows if r["org"] == org)
+        out += index_rows(of_rows, targets=of_org, key_leg=targets.key_leg)
     if out:
-        await insert_index_rows(out, ch=client)
+        await insert_index_rows(out, ch=ch)
 
 
 async def key_leg() -> bool:
-    """Whether a version's key row may be written: every live process of every
-    deployment sharing the store runs the key leg's migration (`instances.fleet_at_cached`).
-    A fleet that cannot be read writes no key row; a walk copies the rows a write left
+    """Whether a write sends a version's key row: every live process of every deployment
+    sharing the store runs the key leg's migration (`instances.fleet_at_cached`). A fleet
+    that cannot be read writes no key row; a build's walk copies the rows a write left
     out."""
     return await instances.fleet_at_cached(KEY_LEG_MIGRATION)
 
@@ -493,7 +514,7 @@ async def batch_end(
 
 
 def _range_params(
-    org: str, namespace: str, model: str, dim: int, after: str, upto: str
+    org: str, namespace: str, model: str, dim: int, after: str, upto: str, days: int
 ) -> dict[str, Any]:
     return {
         "org": org,
@@ -502,17 +523,8 @@ def _range_params(
         "dim": dim,
         "after": _cursor(after),
         "upto": _cursor(upto),
+        **expiry_params(days),
     }
-
-
-# Whether the walk's count of a range that lacked rows took the key leg, by (org,
-# namespace, staged, after, upto). The fill of that range, which follows the count by a
-# state read and a write, copies the same legs. Read again, a key-leg gate that opened
-# between the two would copy a batch of both legs in no set order, and rows of the
-# counted leg it left out would stay out as the cursor moves past them.
-_counted: TtlCache[tuple[str, str, bool, str, str], bool] = TtlCache(
-    FILL_TIME_LIMIT_SECONDS, name="memory.walk_legs", maxsize=1_000
-)
 
 
 async def missing(
@@ -524,21 +536,19 @@ async def missing(
     after: str,
     upto: str,
     staged: bool = False,
+    days: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
-    """The index rows a range lacks, or rows of the staging table with `staged`: a
-    servable head's value row, and its key row once every live process runs the key
-    leg's migration. The fill of the range takes the legs this count took."""
-    client = ch or _default_client()
-    keys = await key_leg()
-    sql = (_BUILD_READS if keys else _VALUE_READS)[staged].missing
-    rows = await client.query_all(
-        sql, _range_params(org, namespace, model, dim, after, upto), settings=SOURCE_SETTINGS
+    """The index rows a range lacks, or rows of the staging table with `staged`: each
+    servable head's value row, and its key row for a key vector of the width; in a
+    namespace whose rows expire `days` after their `created_at`, those of heads not past
+    it."""
+    rows = await (ch or _default_client()).query_all(
+        _reads(staged, days).missing,
+        _range_params(org, namespace, model, dim, after, upto, days),
+        settings=SOURCE_SETTINGS,
     )
-    n = int(rows[0]["n"] or 0) if rows else 0
-    if n:
-        _counted.put((org, namespace, staged, after, upto), keys)
-    return n
+    return int(rows[0]["n"] or 0) if rows else 0
 
 
 async def fill(
@@ -551,23 +561,18 @@ async def fill(
     upto: str,
     rows: int,
     staged: bool = False,
+    days: int = 0,
     ch: _CHClient | None = None,
 ) -> None:
     """Copy at most `rows` of those index rows into the index table, or the staging
     table with `staged`, inside ClickHouse: no vector passes through the process, and
     the part is written without its graph. The statement runs at the `background`
-    traffic class's priority, below every read a request makes. The legs are those the
-    walk's count of the range took (`missing`), or the gate's when no count of it is
-    kept."""
-    client = ch or _default_client()
-    keys = _counted.pop((org, namespace, staged, after, upto))
-    if keys is None:
-        keys = await key_leg()
-    sql = (_BUILD_READS if keys else _VALUE_READS)[staged].fill
+    traffic class's priority, below every read a request makes."""
+    params = _range_params(org, namespace, model, dim, after, upto, days)
     with statement_timeout(FILL_SECONDS):
-        await client.execute(
-            sql,
-            params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
+        await (ch or _default_client()).execute(
+            _reads(staged, days).fill,
+            params={**params, "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
 
@@ -579,17 +584,26 @@ async def counts(
     model: str,
     after: str,
     upto: str | None,
+    days: int = 0,
+    grace_s: int = 0,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """The index rows of the cursors after `after` up to `upto`, or of every cursor
-    after `after` for None: how many (`n`), their distinct keys (`keys`) and the dead
-    rows among them (`dead`)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    after `after` for None: how many (`n`), their distinct keys (`keys`), the dead rows
+    among them (`dead`) and, in a namespace whose rows expire `days` after their
+    `created_at`, those past it by `grace_s` too (`expired`)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "model": model,
+        "after": _cursor(after),
+        **expiry_params(days, grace_s),
+    }
+    if upto is not None:
+        params["upto"] = _cursor(upto)
     with statement_timeout(FILL_TIME_LIMIT_SECONDS):
         rows = await (ch or _default_client()).query_all(
-            COUNTS_TAIL if upto is None else COUNTS,
-            params=params if upto is None else {**params, "upto": _cursor(upto)},
-            settings=COUNTS_SETTINGS,
+            _COUNTS[upto is None, days > 0], params=params, settings=COUNTS_SETTINGS
         )
     return {name: int(rows[0][name]) for name in COUNT_NAMES}
 
@@ -600,11 +614,12 @@ async def _scopes(
     """The scope of each of the namespace's partitions of `model` in the index table, or
     the staging table with `staged`, by partition id, read under the namespace's own
     predicate and checked to be hexadecimal before it names a partition."""
+    reads = _reads(staged)
     rows = await ch.query_all(
-        _BUILD_READS[staged].partition_ids, params={"org": org, "ns": namespace, "model": model}
+        reads.partition_ids, params={"org": org, "ns": namespace, "model": model}
     )
     scopes = {str(r["partition_id"]): str(r["scope"]) for r in rows}
-    staging.checked_ids(_STAGING if staged else _INDEX, scopes)
+    staging.checked_ids(reads.table, scopes)
     return scopes
 
 
@@ -667,7 +682,7 @@ async def stored_key(
     """The key of one stored vector of the index, or of the staging table with
     `staged`; None when it holds none."""
     row = await (ch or _default_client()).query_one(
-        _BUILD_READS[staged].sample_one, {"org": org, "ns": namespace, "model": model}
+        _reads(staged).sample_one, {"org": org, "ns": namespace, "model": model}
     )
     return _key(row) if row else None
 
@@ -699,7 +714,7 @@ def _distances(rows: list[dict[str, Any]]) -> dict[Key, float]:
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-def _search_settings(candidate_list: int, seconds: float) -> dict[str, Any]:
+def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
     return {
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": candidate_list,
@@ -756,17 +771,16 @@ async def candidates(
     vector: Sequence[float],
     count: int,
     candidate_list: int,
-    seconds: float,
+    seconds: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The memory keys of the scope's `count` index rows nearest to `vector`, nearest
     first, each with its exact distance and its rows among them (`n`): a search's read
-    through the scope's graph. The read has `seconds` in ClickHouse, and
-    `SEARCH_READ_MARGIN_SECONDS` more in this process, so the server's limit ends a slow
-    read. ClickHouse reads no graph for a `LIMIT` above
+    through the scope's graph. The read has `seconds`, in ClickHouse and in this
+    process. ClickHouse reads no graph for a `LIMIT` above
     `max_limit_for_vector_search_queries` and scans instead, so the read allows its
     own."""
-    with statement_timeout(seconds + SEARCH_READ_MARGIN_SECONDS):
+    with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(
             CANDIDATES,
             params={
@@ -784,50 +798,19 @@ async def candidates(
         )
 
 
-def _count_sql(select: str, names: str, terms: Sequence[str]) -> str:
-    """A count of the scope's servable heads of the model under the namespace term
-    `names` that `terms` keep, as the fact statement reads them: identity in `PREWHERE`,
-    row state and `terms` after FINAL. The primary key still narrows the read to a sort-key
-    term among them (the agent, the user, the session), which every version of a key
-    shares. It fails past `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key
-    leads with those columns, so a count stopped part way would hold the rows of the
-    agents and users that sort first."""
-    where = " AND ".join([_SERVABLE, "embedding_dim > 0", *terms])
-    return (
-        f"SELECT {select} FROM loom.memory_embeddings AS e FINAL "
-        f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
-        f"WHERE {where} {_FILTER_COUNT_CLAUSE}"
-    )
-
-
-async def _count(sql: str, params: dict[str, Any], ch: _Reads | None) -> dict[str, Any]:
-    """The row of a count statement; {} when it returned none."""
+async def _count(sql: str, params: dict[str, Any], ch: _Reads | None) -> int:
+    """The `n` of a count statement; 0 when it returned no row."""
     with statement_timeout(1):
         rows = await (ch or _default_client()).query_all(sql, params)
-    return rows[0] if rows else {}
+    return int(rows[0].get("n") or 0) if rows else 0
 
 
-async def head_counts(
-    org: str,
-    *,
-    scope: str,
-    model: str,
-    names: str,
-    removals: str | None,
-    params: Mapping[str, Any],
-    ch: _Reads | None = None,
-) -> HeadCounts:
-    """How many servable heads of `model` the scope holds under the namespace term
-    `names`, and how many of them a search's label `removals` keep, with the `params`
-    they name: the base of the shares of every set of filters searched under those
-    removals."""
-    readable = f"countIf({removals})" if removals else "count()"
-    row = await _count(
-        _count_sql(f"{readable} AS readable, count() AS n", names, ()),
-        {**params, "org": org, "scope": scope, "model": model},
-        ch,
-    )
-    return HeadCounts(*(int(row.get(name) or 0) for name in HeadCounts._fields))
+async def scope_rows(
+    org: str, namespace: str, *, model: str, scope: str, ch: _Reads | None = None
+) -> int:
+    """The value rows of the scope's partition of the index table (`SCOPE_ROWS`)."""
+    params = {"org": org, "ns": namespace, "model": model, "scope": scope}
+    return await _count(SCOPE_ROWS, params, ch)
 
 
 async def kept_count(
@@ -840,14 +823,35 @@ async def kept_count(
     params: Mapping[str, Any],
     ch: _Reads | None = None,
 ) -> int:
-    """How many of those heads every one of a search's narrowing `terms` keeps, with
-    the `params` they name."""
-    row = await _count(
-        _count_sql("count() AS kept", names, terms),
-        {**params, "org": org, "scope": scope, "model": model},
-        ch,
+    """How many servable heads of `model` the scope holds under the namespace term
+    `names` that every one of a search's narrowing `terms` keeps, with the `params` they
+    name: identity in `PREWHERE`, row state and `terms` on each key's head, which FINAL
+    keeps here and the fact statement's head test there (`fact_sql.head_test_sql`). The
+    primary key still narrows the read to a sort-key term among them (the agent, the
+    user, the session), which every version of a key shares. It fails past
+    `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key leads with those
+    columns, so a count stopped part way would hold the rows of the agents and users
+    that sort first."""
+    where = " AND ".join([_SERVABLE, "embedding_dim > 0", *terms])
+    sql = (
+        "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL "
+        f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
+        f"WHERE {where} {_settings_clause(FILTER_COUNT_SETTINGS)}"
     )
-    return int(row.get("kept") or 0)
+    return await _count(sql, {**params, "org": org, "scope": scope, "model": model}, ch)
+
+
+async def graph_rows(
+    org: str, namespace: str, *, model: str, dim: int, ch: _CHClient | None = None
+) -> int:
+    """The rows the namespace's graph of `model` at `dim` holds once built
+    (`GRAPH_ROWS`)."""
+    rows = await (ch or _default_client()).query_all(
+        GRAPH_ROWS,
+        {"org": org, "ns": namespace, "model": model, "dim": dim},
+        settings=SOURCE_SETTINGS,
+    )
+    return int(rows[0]["n"] or 0) if rows else 0
 
 
 async def staging_load_probe(
@@ -920,10 +924,4 @@ async def staging_exact_neighbours(
 async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
     """Every (org, namespace) that holds a row of the index table and no `method` row."""
     rows = await (ch or _default_client()).query_all(ORPHANS)
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
-
-
-async def selected(*, actor: str, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """Every (org, namespace) whose `method` row says `hnsw` in `actor`'s name."""
-    rows = await (ch or _default_client()).query_all(SELECTED, params={"actor": actor})
     return [(str(r["org"]), str(r["namespace"])) for r in rows]

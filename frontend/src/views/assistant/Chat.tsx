@@ -1,14 +1,23 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
+import { CopyButton } from "../../components/CopyButton";
 import { IconButton } from "../../components/IconButton";
+import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Alert, Chip, Unavailable } from "../../components/ui";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { fieldError } from "../../components/ui/fieldError";
+import { type AnswerLabel, type Completion, submitAnswerFeedback } from "../../api/assistantChat";
 import { chatOff, useDock } from "../../lib/assistantDock";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
+import { fmtDuration } from "../../lib/duration";
+import { ApiError } from "../../lib/errors";
+import { fmtCount } from "../../lib/format";
 import { useStore } from "../../lib/state";
+import { usd } from "../../lib/usd";
+import { ANSWER_READ_HOME_ONLY, ANSWER_SET_UNREAD, homeKind } from "../../lib/answerSetWords";
 import { AnswerText, citationKey, citationNumbers, numberedCitations } from "./AnswerText";
+import { CodeBlock } from "./CodeBlock";
 import {
   CITE_SOURCES,
   ask,
@@ -17,12 +26,16 @@ import {
   editLast,
   lastAskedOf,
   latestStep,
+  readSteps,
   retry,
   sentQuestion,
+  setFeedback,
   stop,
   useChat,
   type Turn,
 } from "./chatStore";
+import { AnswerSetPicker } from "./AnswerSetPicker";
+import type { Sent } from "./FeedbackDialog";
 import { Sources } from "./Sources";
 import { MAX_MESSAGE_CHARS, contextLength, pageContext, withContext } from "./pageContext";
 
@@ -31,26 +44,71 @@ export const KEPT_HERE = "Chats are kept in this browser for 30 days.";
 
 // A starter's card and its reads: a chunk of their own, loaded when a conversation shows one.
 const Card = lazy(() => import("./cards/Card").then((m) => ({ default: m.Card })));
+// An answer's charts and the lines for those it left out: one chunk, loaded when an answer
+// holds either.
+const AnswerChart = lazy(() => import("./AnswerChart").then((m) => ({ default: m.AnswerChart })));
+const DroppedCharts = lazy(() => import("./AnswerChart").then((m) => ({ default: m.DroppedCharts })));
+
+/** What a turn says of charts its stored copy left out to fit. */
+const notKeptLine = (n: number) =>
+  n === 1 ? "1 chart was not kept in this browser." : `${n} charts were not kept in this browser.`;
+
+// The feedback dialog: a chunk of its own, loaded on a thumbs-down.
+const FeedbackDialog = lazy(() => import("./FeedbackDialog").then((m) => ({ default: m.FeedbackDialog })));
 
 /** Whether Retry is offered on a turn that is the last one: an answer that ended, was
  *  stopped, or failed in a way the same question sent again may pass. */
 const retryOffered = (t: Turn) =>
   t.state === "done" || t.state === "stopped" || ((t.state === "failed" || t.state === "refused") && !!t.retryable);
 
-/** "What it read (n)"'s list: the answer's tool calls, a disclosure under it once it ends.
- *  A call that failed or was refused is muted, not an error: the answer may still stand. */
+/** What an answer cost and how long it took: "Cost $0.0123 · Took 4s", the cost marked
+ *  "(estimated)" when part of it is, and "Cost unknown" when Loom could not price it. */
+function completionLine(c: Completion): string {
+  const cost =
+    c.costUsd === null ? "Cost unknown" : `Cost ${usd(c.costUsd)}${c.costStatus === "estimated" ? " (estimated)" : ""}`;
+  return `${cost} · Took ${fmtDuration(c.durationMs)}`;
+}
+
+/** "What it read (n)"'s list: the labels of the answer's steps, a disclosure under it once
+ *  it ends, opened by the answer's cost and time. A step that failed is muted, not an
+ *  error: the answer may still stand. An `insights.query` or `knowledge.query` step shows
+ *  the statement it ran under its label, as written, in a box of capped height that
+ *  scrolls, with its copy button outside the box; nothing here runs it again. */
 function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }) {
-  const steps = turn.steps ?? [];
+  const steps = readSteps(turn);
   return (
-    <ol id={id} hidden={!open} className="mt-1 space-y-0.5 text-xs" data-testid="assistant-steps">
-      {steps.map((step, i) => (
-        // A step's words repeat when the answer made one call twice: keyed by place.
-        <li key={i} className={step.ok ? "text-text" : "text-text-muted"} data-ok={step.ok ? "" : undefined}>
-          {step.text}
-        </li>
-      ))}
-      {turn.stepsCut && <li className="text-text-muted">and more</li>}
-    </ol>
+    <div id={id} hidden={!open}>
+      {turn.completion && <p className="mt-1 text-xs text-text-muted">{completionLine(turn.completion)}</p>}
+      <ol className="mt-1 space-y-0.5 text-xs" data-testid="assistant-steps">
+        {steps.map((step, i) => (
+          // A step's words repeat when the answer made one call twice: keyed by place.
+          <li key={i} className={step.ok ? "text-text" : "text-text-muted"} data-ok={step.ok ? "" : undefined}>
+            {step.label}
+            {step.statement && (
+              <div className="mt-1 space-y-1">
+                {/* Each name holds the step's place: an answer can run several statements. */}
+                <CopyButton
+                  text={step.statement}
+                  label="Copy statement"
+                  ariaLabel={`Copy statement of step ${i + 1}`}
+                  className=""
+                />
+                <section
+                  aria-label={`Statement of step ${i + 1}`}
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: the statement scrolls in this box, and the keyboard scrolls it only once it has focus
+                  tabIndex={0}
+                  data-testid="assistant-step-statement-region"
+                  className="max-h-80 overflow-auto rounded-lg"
+                >
+                  <CodeBlock testId="assistant-step-statement">{step.statement}</CodeBlock>
+                </section>
+              </div>
+            )}
+          </li>
+        ))}
+        {turn.stepsCut && <li className="text-text-muted">and more</li>}
+      </ol>
+    </div>
   );
 }
 
@@ -82,26 +140,161 @@ function CopyAnswer({ text, answer }: { text: string; answer: number }) {
   );
 }
 
-/** One finished answer's row under it: "What it read" at the start, Copy and Ask again at
- *  the end, then the steps the disclosure shows. */
+/** The run a label names and the characters its note may hold. */
+interface LabelledRun {
+  runId: string;
+  noteChars: number;
+}
+
+/** The run of an answer that takes a label: one that ended, whose run the server says it
+ *  recorded. A turn from a server that predates labels, or whose record was not kept, has
+ *  none, so no thumb is offered that can only fail. With the chat off a conversation is
+ *  read-only and keeps no label, so none is offered there either. */
+function labelledRun(turn: Turn): LabelledRun | null {
+  const c = turn.completion;
+  return !chatOff() && turn.state === "done" && c?.runId && c.feedbackRecorded === true
+    ? { runId: c.runId, noteChars: c.feedbackNoteChars ?? 0 }
+    : null;
+}
+
+const CANT_TAKE = "This answer can't take feedback.";
+
+/** The bound a refusal for the note's length names (the setting was lowered since the
+ *  answer); null for any other failure. */
+function noteLimitOf(e: unknown): number | null {
+  if (!(e instanceof ApiError) || e.status !== 422 || e.detail.reason !== "note_too_long") return null;
+  return typeof e.detail.limit === "number" ? e.detail.limit : null;
+}
+
+/** Every failure but the note's length: a run the server no longer holds has its own line;
+ *  any other is said in the server's words with the request id, so a refusal a retry
+ *  cannot fix says why. */
+function failFeedback(e: unknown): void {
+  if (e instanceof ApiError && e.status === 404 && e.code === "RESOURCE_NOT_FOUND") toastErrorLine(CANT_TAKE, e);
+  else toastError("Not recorded", e);
+}
+
+/** What a stored label says, with how many cited items a Wrong flagged for review. */
+function sentWords(label: AnswerLabel | "retracted", drafts: number): string {
+  if (label === "retracted") return "Label removed.";
+  return drafts > 0 ? `Sent. ${fmtCount(drafts, "cited item")} flagged for review.` : "Sent.";
+}
+
+/** The thumbs under an answer that takes a label. A thumbs-up stores `correct`; a
+ *  thumbs-down stores `unsure` before the dialog opens, so closing it keeps that label.
+ *  Pressing the pressed thumbs-up withdraws the label; pressing the pressed thumbs-down
+ *  reopens the dialog and sends nothing, since a send replaces the stored label and its
+ *  note. Only their own save stops them: a label names the run, so whatever keeps a
+ *  question from being asked does not. */
+function AnswerThumbs({
+  turn,
+  run,
+  org,
+  namespace,
+  answer,
+}: {
+  turn: Turn;
+  run: LabelledRun;
+  org: string;
+  namespace: string;
+  answer: number;
+}) {
+  const [busy, setBusy] = useState(false);
+  // The label the dialog opened over: null on a first thumbs-down, the stored one on a re-press.
+  const [dialog, setDialog] = useState<{ reopened: AnswerLabel | null } | null>(null);
+  const down = turn.feedback !== undefined && turn.feedback !== "correct";
+  const send = async (label: AnswerLabel | "retracted", note = ""): Promise<Sent> => {
+    setBusy(true);
+    try {
+      const out = await submitAnswerFeedback({ org, run_id: run.runId, label, ...(note ? { note } : {}) });
+      setFeedback(run.runId, label === "retracted" ? null : label);
+      // A thumb pressed with no note says it was stored by staying pressed.
+      if (note || (label !== "correct" && label !== "unsure")) toast(sentWords(label, out.drafts_opened ?? 0));
+      return { ok: true };
+    } catch (e) {
+      const noteLimit = noteLimitOf(e);
+      if (noteLimit !== null) return { ok: false, noteLimit };
+      failFeedback(e);
+      return { ok: false };
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reason = busy ? "Saving…" : null;
+  return (
+    <>
+      <GatedIconButton
+        icon="thumbs-up"
+        label={`Good answer, answer ${answer}`}
+        tooltip="Good answer"
+        aria-pressed={turn.feedback === "correct"}
+        reason={reason}
+        onClick={() => void send(turn.feedback === "correct" ? "retracted" : "correct")}
+      />
+      <GatedIconButton
+        icon="thumbs-down"
+        label={`Bad answer, answer ${answer}`}
+        tooltip="Bad answer"
+        aria-pressed={down}
+        reason={reason}
+        onClick={async () => {
+          if (down) setDialog({ reopened: turn.feedback ?? null });
+          else if ((await send("unsure")).ok) setDialog({ reopened: null });
+        }}
+      />
+      {dialog && (
+        <Suspense fallback={null}>
+          <FeedbackDialog
+            turn={turn}
+            org={org}
+            namespace={namespace}
+            noteChars={run.noteChars}
+            reopened={dialog.reopened}
+            onSend={async (label, note) => {
+              const sent = await send(label, note);
+              if (sent.ok) setDialog(null);
+              return sent;
+            }}
+            onRemove={async () => {
+              if ((await send("retracted")).ok) setDialog(null);
+            }}
+            onClose={() => setDialog(null)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+/** One finished answer's row under it: "What it read" at the start, the thumbs, Copy and
+ *  Ask again at the end, then the steps the disclosure shows. An answer that read nothing
+ *  has its cost and time in the row itself. */
 function AnswerActions({
   turn,
   answer,
   canCopy,
   askAgain,
   blocked,
+  org,
+  namespace,
 }: {
   turn: Turn;
   answer: number;
   canCopy: boolean;
   /** Ask again, offered on the last turn; absent elsewhere. */
   askAgain?: () => void;
+  /** Why nothing can be asked now: it holds Ask again, never the thumbs. */
   blocked: string | null;
+  org: string;
+  namespace: string;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  const steps = turn.state === "done" && (turn.steps?.length ?? 0) > 0;
-  if (!steps && !canCopy && !askAgain) return null;
+  const read = readSteps(turn).length;
+  const steps = turn.state === "done" && read > 0;
+  const ran = turn.state === "done" && !steps ? turn.completion : undefined;
+  const run = labelledRun(turn);
+  if (!steps && !ran && !canCopy && !askAgain && !run) return null;
   return (
     <div className="mt-1">
       <div className="flex flex-wrap items-center gap-1">
@@ -114,10 +307,12 @@ function AnswerActions({
             aria-controls={id}
             onClick={() => setOpen((v) => !v)}
           >
-            {`What it read (${turn.steps?.length}${turn.stepsCut ? "+" : ""})`}
+            {`What it read (${read}${turn.stepsCut ? "+" : ""})`}
           </Button>
         )}
+        {ran && <span className="text-xs text-text-muted">{completionLine(ran)}</span>}
         <span className="ml-auto inline-flex items-center gap-1">
+          {run && <AnswerThumbs turn={turn} run={run} org={org} namespace={namespace} answer={answer} />}
           {canCopy && <CopyAnswer text={turn.answer} answer={answer} />}
           {askAgain && (
             <GatedIconButton
@@ -161,6 +356,7 @@ export function AssistantChat({
   const draft = useDock((s) => s.draft);
   const focusField = useDock((s) => s.focusField);
   const view = useStore((s) => s.view);
+  const org = useStore((s) => s.identity?.org ?? "");
   const item = useDock((s) => s.item);
   const pageOff = useDock((s) => s.pageOff);
   const context = pageContext(view, item, pageOff);
@@ -290,6 +486,22 @@ export function AssistantChat({
                       <div className="px-3" aria-busy={t.state === "answering" || undefined}>
                         <p className="section-label">Ask AI</p>
                         {t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />}
+                        {t.charts?.length ? (
+                          <Suspense fallback={null}>
+                            {t.charts.map((c, k) => (
+                              // An answer's charts never change order: keyed by place.
+                              <AnswerChart key={k} chart={c} />
+                            ))}
+                          </Suspense>
+                        ) : null}
+                        {t.state === "done" && t.chartsDropped?.length ? (
+                          <Suspense fallback={null}>
+                            <DroppedCharts dropped={t.chartsDropped} />
+                          </Suspense>
+                        ) : null}
+                        {t.chartsNotKept ? (
+                          <p className="mt-1 text-xs text-text-muted">{notKeptLine(t.chartsNotKept)}</p>
+                        ) : null}
                         {/* The working line: the latest step while the answer reads, never blank. */}
                         {t.state === "answering" && (!t.answer || latestStep(t)) && (
                           <p className={t.answer ? "text-xs text-text-muted" : "text-sm text-text-muted"}>
@@ -306,6 +518,8 @@ export function AssistantChat({
                             support={t.support}
                             checkLost={t.checkLost}
                             unknownNames={t.unknownNames ?? []}
+                            scope={t.scope}
+                            coverage={t.coverage}
                             answer={i + 1}
                             blocked={blocked}
                             askAgain={canAskWithSources ? () => askAgain(t, true) : undefined}
@@ -313,6 +527,13 @@ export function AssistantChat({
                             idPrefix={rowPrefix}
                             namespace={namespace}
                           />
+                        )}
+                        {/* What the answer's namespace set left unread, never named. */}
+                        {listed && (t.unreadCount ?? 0) > 0 && (
+                          <p className="mt-2 text-xs text-text-muted">{ANSWER_SET_UNREAD}</p>
+                        )}
+                        {listed && t.homeOnly && (
+                          <p className="mt-2 text-xs text-text-muted">{ANSWER_READ_HOME_ONLY(homeKind(namespace))}</p>
                         )}
                         {t.state === "stopped" && <p className="text-xs text-text-muted mt-1">Stopped.</p>}
                         {t.error && (
@@ -347,6 +568,8 @@ export function AssistantChat({
                           canCopy={canCopy}
                           askAgain={canRetry && !t.error ? () => askAgain(t) : undefined}
                           blocked={blocked}
+                          org={org}
+                          namespace={namespace}
                         />
                       </div>
                     )}
@@ -369,17 +592,24 @@ export function AssistantChat({
           }}
         >
           <div className="assistant-column space-y-2">
-            {context && (
-              <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="assistant-page-chip">
-                <Chip
-                  label={`Includes: ${context.chip}`}
-                  tip="Your question names this page; × leaves it out"
-                  removeLabel="Don't include this page"
-                  onRemove={() => {
-                    useDock.setState({ pageOff: true, item: null });
-                    field.current?.focus();
-                  }}
-                />
+            {/* The namespaces the answer reads, while it can ask, then the page the question
+                names. */}
+            {(!blocked || context) && (
+              <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="assistant-chip-row">
+                {!blocked && <AnswerSetPicker home={namespace} />}
+                {context && (
+                  <span className="contents" data-testid="assistant-page-chip">
+                    <Chip
+                      label={`Includes: ${context.chip}`}
+                      tip="Your question names this page; × leaves it out"
+                      removeLabel="Don't include this page"
+                      onRemove={() => {
+                        useDock.setState({ pageOff: true, item: null });
+                        field.current?.focus();
+                      }}
+                    />
+                  </span>
+                )}
               </div>
             )}
             {edited && (

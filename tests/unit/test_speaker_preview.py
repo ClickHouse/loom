@@ -11,19 +11,23 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from loom.erasure import speaker_request_from_preview
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app import person_rows
+from server.core import instances, keyed_hash
 from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
+from server.core.label_scope import ItemRef
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.store import speaker_items
+from server.erasure.store import derived_rows, outside_rows, speaker_items
 from server.knowledge.app import legal_holds, person_directory, source_retirements
 from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
@@ -32,13 +36,17 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import paragraph_turn_map
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
+from server.memory.app import labels as label_state
 from server.memory.app.speaker_decisions import FoundDecision
+from server.memory.domain.decision_verdicts import Judged
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.operations.base import Role
 from server.settings import settings
 
 ORG = "acme"
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
+JUDGE_KEYS = speaker_decisions.judge_keys  # the real one, which a test puts back
 RESERVED = "acl-0123456789abcdef01234567"
 MIRROR = "acl-0123456789abcdef0123abcd"
 
@@ -167,6 +175,8 @@ class World:
     holds_fail: bool = False
     tags_fail: bool = False
     decisions: list[FoundDecision] = field(default_factory=list)
+    # A decision's judgement over its versions by its memory key; otherwise its pages' own.
+    judged: dict[str, Judged] = field(default_factory=dict)
     sources: docs.SpeakerSources = field(
         default_factory=lambda: docs.SpeakerSources(ORG, (), {}, frozenset())
     )
@@ -189,6 +199,13 @@ class World:
     # the change-history rows by login as stored: ns -> [(login, row)]
     stored: list[docs.StoredId] = field(default_factory=list)
     stored_cut: set[str] = field(default_factory=set)
+    # S10's rows: chat member ids by email, and other upstream ids; the namespaces past
+    # its bound, and the person keys -> email each read bound; an unloadable entity hash key
+    identified: list[docs.StoredId] = field(default_factory=list)
+    identified_upstream: list[docs.IdentifiedId] = field(default_factory=list)
+    identified_cut: set[str] = field(default_factory=set)
+    identified_keys: list[dict[str, str]] = field(default_factory=list)
+    key_unavailable: bool = False
     directory: dict[str, person_directory.MemberNames | Exception] = field(default_factory=dict)
     spaces: list[docs.SlackSpace] = field(default_factory=list)
     names_asked: list[tuple[str, list[str]]] = field(default_factory=list)
@@ -197,6 +214,22 @@ class World:
     elsewhere: dict[str, tuple[str, str]] = field(default_factory=dict)
     code_namespaces_asked: list[list[str]] = field(default_factory=list)
     code_rows: dict[str, list[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
+    # The rows earlier erasures left outside their reach, by namespace, and the
+    # (namespaces, person hashes) each count was asked for
+    outside: dict[str, list[outside_rows.Listed]] = field(default_factory=dict)
+    outside_asked: list[tuple[list[str] | None, list[str]]] = field(default_factory=list)
+    # Whether every live process runs a migration, and each one asked
+    fleet_ready: bool = True
+    fleet_asked: list[int] = field(default_factory=list)
+    # (namespace, origin) -> store id -> the keys of the record a source's identity stream
+    # keyed by it; each read as (namespace, origin, store ids); a failing read
+    linked: dict[tuple[str, str], dict[str, tuple[str, ...]]] = field(default_factory=dict)
+    linked_asked: list[tuple[str, str, list[str]]] = field(default_factory=list)
+    linked_fail: bool = False
+    # namespace -> the decision keys a stored record of which holds the person's keys; the
+    # person keys each people-field read and each judgement took
+    holding: dict[str, list[Any]] = field(default_factory=dict)
+    keys_read: list[frozenset[str]] = field(default_factory=list)
 
     def live(self, ns: str) -> list[Doc]:
         return [d for d in self.docs if d.ns == ns and not d.deleted]
@@ -359,6 +392,21 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         rows = [r for r in w.stored if r.namespace in namespaces and r.email in emails]
         return rows, frozenset(w.stored_cut & set(namespaces))
 
+    async def identified_ids(org: str, namespaces: Any, keyed: Any) -> docs.IdentifiedIds:
+        w.reads.append(("S10", ""))
+        w.identified_keys.append(dict(keyed))
+        emails = set(keyed.values())
+        return docs.IdentifiedIds(
+            tuple(r for r in w.identified if r.namespace in namespaces and r.email in emails),
+            tuple(u for u in w.identified_upstream if u.namespace in namespaces),
+            frozenset(w.identified_cut & set(namespaces)),
+        )
+
+    async def ensure_entity_key() -> None:
+        if w.key_unavailable:
+            raise keyed_hash.EntityKeyUnavailable("the entity hash key is being drawn; retry")
+        keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+
     async def member_names(
         space: docs.SlackSpace, ids: Any, *, deadline: float
     ) -> person_directory.MemberNames:
@@ -401,6 +449,17 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def citing_counts(org: str, ns: str, uris: Any, *, excluding: Any) -> dict[str, int]:
         return {}
 
+    async def judge_keys(org: str, keys: Any, quoted_of: Any, **kw: Any) -> dict[Any, Judged]:
+        w.keys_read.append(frozenset(kw["person_keys"]))
+        out: dict[Any, Judged] = {}
+        for k in keys:
+            found = [f for f in w.decisions if f.key == k]
+            quoting = any(f.quoting for f in found)
+            naming = any(f.naming for f in found)
+            judged = "quoting" if quoting else "naming" if naming else ""
+            out[k] = w.judged.get(k[4], Judged(judged))
+        return out
+
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
     monkeypatch.setattr(speaker_items, "write_preview", write_preview)
@@ -425,8 +484,11 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         "top_labels": top_labels,
         "label_counts": label_counts,
         "stored_ids": stored_ids,
+        "identified_ids": identified_ids,
     }.items():
         monkeypatch.setattr(docs, name, fn)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    monkeypatch.setattr(entity_key, "ensure", ensure_entity_key)
     monkeypatch.setattr(person_directory, "member_names", member_names)
     monkeypatch.setattr(person_rows, "authors_by_namespace", authors_by_namespace)
     monkeypatch.setattr(person_rows, "rows_of", rows_of)
@@ -437,6 +499,63 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
     monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
+    monkeypatch.setattr(speaker_decisions, "judge_keys", judge_keys)
+
+    async def linked_keys(org: str, scope: Any, store_ids: Any) -> dict[str, tuple[str, ...]]:
+        w.linked_asked.append((scope.namespace, scope.origin, list(store_ids)))
+        if w.linked_fail:
+            raise RuntimeError("the records read failed")
+        found = w.linked.get((scope.namespace, scope.origin), {})
+        return {i: found[i] for i in store_ids if i in found}
+
+    async def holding_pages(org: str, ns: str, person_keys: Any, *, limit: int) -> Any:
+        w.keys_read.append(frozenset(person_keys))
+        if keys := w.holding.get(ns, []):
+            yield keys
+
+    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str]]:
+        return {k: (k[4].removeprefix("decision."), "the outcome", "") for k in keys}
+
+    monkeypatch.setattr(sp, "linked_keys", linked_keys)
+    monkeypatch.setattr(speaker_decisions, "holding_pages", holding_pages)
+    monkeypatch.setattr(speaker_decisions, "served_outcomes", served_outcomes)
+
+    async def no_derived(*_a: Any, **_kw: Any) -> list[Any]:
+        # No document or memory records a derived_from link here (test_derived_preview).
+        return []
+
+    for name in ("documents_from", "memory_edges", "memory_heads", "links_into"):
+        monkeypatch.setattr(derived_rows, name, no_derived)
+
+    async def no_sets(*_a: Any, **_kw: Any) -> dict[Any, Any]:
+        # No label set carries one of the person's copies behind a mirror line here.
+        return {}
+
+    monkeypatch.setattr(label_state, "sets_carrying", no_sets)
+
+    async def fleet_at_cached(migration: int) -> bool:
+        w.fleet_asked.append(migration)
+        return w.fleet_ready
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+
+    async def outside_counts(org: str, nss: Any, person: Any, **_: Any) -> dict[str, int]:
+        w.outside_asked.append((None if nss is None else list(nss), sorted(person)))
+        return {
+            ns: len(rows) for ns, rows in w.outside.items() if rows and (nss is None or ns in nss)
+        }
+
+    async def outside_listed(
+        org: str, nss: Any, person: Any, *, kinds: Any, limit: int, after: Any = None, **_: Any
+    ) -> list[outside_rows.Listed]:
+        rows = sorted(
+            (r for ns in nss for r in w.outside.get(ns, []) if r.kind in kinds),
+            key=lambda r: (r.namespace, r.row_key),
+        )
+        return [r for r in rows if after is None or (r.namespace, r.row_key) > after][:limit]
+
+    monkeypatch.setattr(outside_rows, "counts", outside_counts)
+    monkeypatch.setattr(outside_rows, "listed", outside_listed)
     return w
 
 
@@ -458,6 +577,16 @@ def _ana(ns: str = "eng", uri: str = "zoom://1/a", **kw: Any) -> Doc:
 
 async def _preview(world: World, caller: AuthInfo | None = NS_ADMIN, **kw: Any) -> Any:
     return await sp.speaker_preview(_input(**kw), caller=caller)
+
+
+def built_uid_hashes(identifiers: dict[str, Any], answer: Any) -> list[str]:
+    """The upstream id hashes of the request `speaker_request_from_preview` builds from
+    the answer to a preview of `identifiers`: what the confirmation of it judges the
+    copies earlier erasures left by. ValueError when it names the person by nothing."""
+    preview = {"request": {"identifiers": identifiers}, "answer": answer.model_dump(mode="json")}
+    body = speaker_request_from_preview(preview, requester="ops@acme.com")
+    uids = json.loads(body["scope_value"])["identifiers"].get("upstream_ids") or []
+    return sorted(person_hash(ORG, "uid", u) for u in uids)
 
 
 # ============================================================
@@ -579,6 +708,68 @@ async def test_unknown_restricted_namespaces_refuse_the_org_wide_view(world: Wor
         await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
 
 
+async def test_a_view_a_failed_read_cut_refuses_the_preview_as_the_servers(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a view a failed sharing read cut is answered as whole: a named collection
+    it leaves out is refused with no mark, and `["*"]` searches fewer namespaces than the
+    caller reads and answers. Both refuse as for a view that cannot be told, marked the
+    server's; a named namespace the cut view reaches is still previewed, unmarked."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed
+
+    collection = f"{COLLECTION_PREFIX}team"
+    marks: list[None] = []
+
+    async def cut(auth: Any, org: str) -> list[str]:
+        fail_closed.note_unreadable()  # `sharing.readable` failed: the own collection alone
+        return []
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(sp, "note_answered_unverified", lambda: marks.append(None))
+    monkeypatch.setattr(sharing, "readable", cut)
+    world.admin_of = set()
+    world.docs = [_ana("eng")]
+    out = await _preview(world, caller=ORG_ADMIN, namespaces=["eng"])
+    assert [b.namespace for b in out.namespaces] == ["eng"] and marks == []
+    with pytest.raises(AuthInsufficientError, match=f"needs admin on '{collection}'"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["eng", collection])
+    assert len(marks) == 1
+    world.discussion = ["eng", collection]
+    with pytest.raises(AuthInsufficientError, match="your view of its namespaces cannot be read"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    assert len(marks) == 2
+
+
+async def test_an_org_scope_a_failed_read_cut_refuses_a_star_preview_as_the_servers(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `["*"]` searches an org scope a failed read cut, though the view read
+    whole: the scope reads the restricted namespaces, the repositories and the shares again,
+    and would search fewer namespaces than the caller reads. It refuses as a cut view does,
+    marked the server's."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed
+
+    marks: list[None] = []
+
+    async def cut_scope(org: str) -> auth_context.OrgScopeFilter:
+        fail_closed.note_unreadable()  # a read the scope needs failed
+        return auth_context.OrgScopeFilter(accessible=True, where="", params={}, hidden=())
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(sp, "note_answered_unverified", lambda: marks.append(None))
+    monkeypatch.setattr(auth_context, "every_namespace_scope", cut_scope)
+    world.admin_of = set()
+    world.discussion = ["eng"]
+    world.docs = [_ana("eng")]
+    with pytest.raises(AuthInsufficientError, match="your view of its namespaces cannot be read"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    assert len(marks) == 1
+
+
 async def test_a_namespace_admin_reads_no_org_wide_view(world: World) -> None:
     await _preview(world)
     assert world.hidden_asked == 0
@@ -681,10 +872,264 @@ async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world
         "sources": ["Team Drive", "Wiki"],
         "retiring": ["Wiki"],
         "count": None,
+        "derived": None,
     }
     world.admin_of = {"eng"}
     out = await _preview(world, caller=PLATFORM_ADMIN)
-    assert out.namespaces[0].mirrors[0].count == 37
+    assert (out.namespaces[0].mirrors[0].count, out.namespaces[0].mirrors[0].derived) == (37, 0)
+
+
+def _mirrored_world(world: World, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """A block with no item of its own whose mirror line keeps one of Ana's copies, a copy
+    naming only Ben, and one S1 still lists that is gone when loaded; each read of the
+    rows built from copies, by statement."""
+    asked: dict[str, list[Any]] = {"documents_from": [], "sets_carrying": []}
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        asked["documents_from"].append(list(items))
+        return []
+
+    async def sets_carrying(org: str, items: Any) -> dict[Any, Any]:
+        asked["sets_carrying"].append(sorted(items))
+        return {}
+
+    s1 = docs.candidate_uris
+
+    async def candidate_uris(org: str, ns: str, keys: Any, *, limit: int) -> list[str]:
+        found = await s1(org, ns, keys, limit=limit)
+        return sorted([*found, "zoom://m/gone"])[:limit] if ns == MIRROR else found
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    monkeypatch.setattr(label_state, "sets_carrying", sets_carrying)
+    monkeypatch.setattr(docs, "candidate_uris", candidate_uris)
+    world.sources = docs.SpeakerSources(
+        ORG, (), {}, frozenset(), mirrors={"eng": {MIRROR: ("Team Drive",)}}
+    )
+    other = Doc(MIRROR, "zoom://m/other", "Standup", [("Ben", "ben@acme.com", "")], [])
+    world.docs = [_ana(ns=MIRROR, uri="zoom://m/1"), other]
+    return asked
+
+
+async def test_the_persons_copies_behind_a_mirror_line_are_searched_from_and_kept_out(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rows built from the person's copies behind a mirror line are not
+    looked for from the copies whose turn map names them (here in a block with no item of
+    its own), are looked for from a copy that does not, a matched copy is not recorded
+    under its mirror with the runs of the person's words there (which a confirmation
+    judges a row built from it on), one that does not match is, or the line or the block
+    says anything of them to a namespace admin."""
+    asked = _mirrored_world(world, monkeypatch)
+    before = await _preview(world)
+    copy = (MIRROR, "zoom://m/1")
+    assert asked == {"documents_from": [[copy]], "sets_carrying": [[ItemRef(*copy)]]}
+    assert world.fleet_asked == [PERSON_PER_ITEM_MIGRATION]
+    assert _rows(world, speaker_items.PREVIEW_DOC)[copy] == {"state": speaker_items.MIRROR_STATE}
+    said = [w for s, _r, w in _ana().turns if s.startswith("Ana")]
+    assert _rows(world, speaker_items.PREVIEW_RUNS)[copy] == {
+        "runs": sorted(sm.text_run_hashes(ORG, said))
+    }
+    assert sorted(k[1:] for k in world.record if k[2] == MIRROR) == [
+        (speaker_items.PREVIEW_DOC, MIRROR, copy[1]),
+        (speaker_items.PREVIEW_RUNS, MIRROR, copy[1]),
+    ]
+    [block] = before.namespaces
+    assert (block.documents, block.derived_rows, block.derived_more) == ([], [], 0)
+    assert before.truncated is False
+    world.docs = world.docs[1:]
+    after = await _preview(world)
+    assert after.namespaces[0].mirrors == block.mirrors
+
+
+async def test_a_copy_that_names_the_person_by_a_name_alone_is_neither_recorded_nor_searched(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy behind a mirror line whose turn map names Ana by a name alone,
+    which the mirror's rewrite leaves since another person may share the name, is recorded
+    with the runs of that speaker's words or searched from: a row quoting a namesake would
+    be listed and erased with an included line."""
+    asked = _mirrored_world(world, monkeypatch)
+    words = "the budget review moves to thursday"
+    namesake = Doc(MIRROR, "zoom://m/namesake", "Offsite", [("Ana Ruiz", "", "")], [])
+    namesake.turns = [("Ana Ruiz", 0, words)]
+    world.docs.append(namesake)
+    ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
+    await _preview(world, identifiers=ids)
+    copy = (MIRROR, "zoom://m/1")
+    assert ("S1", MIRROR) in world.reads
+    assert asked == {"documents_from": [[copy]], "sets_carrying": [[ItemRef(*copy)]]}
+    assert {key for (_id, _k, ns, key) in world.record if ns == MIRROR} == {copy[1]}
+
+
+async def test_the_copies_are_searched_only_once_every_process_checks_their_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a live process runs a build before PERSON_PER_ITEM_MIGRATION, whose export
+    would serve a row built from a copy to any admin of its namespace, no copy is read or
+    recorded and no row is found through one."""
+    asked = _mirrored_world(world, monkeypatch)
+    world.fleet_ready = False
+    out = await _preview(world)
+    assert asked == {"documents_from": [], "sets_carrying": []}
+    assert ("S1", MIRROR) not in world.reads
+    assert not [key for key in world.record if key[2] == MIRROR]
+    assert world.fleet_asked == [PERSON_PER_ITEM_MIGRATION]
+    assert out.namespaces[0].mirrors[0].model_dump()["sources"] == ["Team Drive"]
+
+
+async def test_copies_past_the_bound_cut_the_answer_for_a_platform_admin_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirror holding more of the person's copies than the search reads sets
+    `truncated` for a requester who sees the line's count, and for no one else, whom it
+    would tell how many copies the person has there."""
+    asked = _mirrored_world(world, monkeypatch)
+    world.docs.append(_ana(ns=MIRROR, uri="zoom://m/2"))
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 2)
+    assert (await _preview(world)).truncated is False
+    assert (await _preview(world, caller=PLATFORM_ADMIN)).truncated is True
+    # The copy past the bound is not read.
+    assert asked["documents_from"][-1] == [(MIRROR, "zoom://m/1"), (MIRROR, "zoom://m/2")]
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 3)
+    assert (await _preview(world, caller=PLATFORM_ADMIN)).truncated is False
+
+
+async def test_a_copy_past_the_bound_goes_with_its_line_as_one_within_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two documents of the mirror behind the block's line are built from its listed
+    item and quote Ana there. One is a copy of hers past the bound the search from the
+    line reads: it goes with its line, as a copy within the bound does, and is never a
+    derived row. The other's turn map names only Ben: it is a derived row stored in the
+    mirror, counted on the line for a platform admin."""
+    _mirrored_world(world, monkeypatch)
+    listed, past = _ana(), _ana(ns=MIRROR, uri="zoom://m/2")
+    said = listed.turns[0][2]
+    recap = Doc(MIRROR, "zoom://m/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
+    recap.turns = [("Ben", 1, f"Ana said {said}")]
+    world.docs += [listed, past, recap]
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 1)
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        built = [] if ("eng", listed.uri) not in items else [past.uri, recap.uri]
+        return [derived_rows.DocumentLink(MIRROR, uri, "eng", listed.uri) for uri in built]
+
+    async def derived_heads(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
+        return {d.uri: d.row() for d in world.live(ns) if d.uri in uris}
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    out = await _preview(world, caller=PLATFORM_ADMIN)
+    derived = [k for _p, kind, _ns, k in world.record if kind == speaker_items.PREVIEW_DERIVED]
+    assert derived == [derived_rows.document_key(MIRROR, recap.uri)]
+    assert out.namespaces[0].mirrors[0].derived == 1
+
+
+def _built_in_mirror(world: World, monkeypatch: pytest.MonkeyPatch, *built: Doc) -> Doc:
+    """Ana's listed item in the block's namespace, and the documents of the mirror behind
+    its line built from it (`built`), as the derived-row reads find them."""
+    listed = _ana()
+    world.docs += [listed, *built]
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        found = [d.uri for d in built] if ("eng", listed.uri) in items else []
+        return [derived_rows.DocumentLink(MIRROR, uri, "eng", listed.uri) for uri in found]
+
+    async def derived_heads(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
+        return {d.uri: d.row() for d in world.live(ns) if d.uri in uris}
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    return listed
+
+
+def _derived_keys(world: World) -> list[str]:
+    return [k for _p, kind, _ns, k in world.record if kind == speaker_items.PREVIEW_DERIVED]
+
+
+async def test_a_copy_found_as_a_derived_row_goes_with_its_line_while_the_search_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a live process runs a build before PERSON_PER_ITEM_MIGRATION, the search from
+    the line reads no copy; a copy of Ana's behind it that a link from her listed item
+    finds is still no derived row, as it goes with its line. A document there whose turn
+    map names only Ben is one, counted on the line for a platform admin."""
+    _mirrored_world(world, monkeypatch)
+    world.fleet_ready = False
+    copy = _ana(ns=MIRROR, uri="zoom://m/2")
+    recap = Doc(MIRROR, "zoom://m/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
+    recap.turns = [("Ben", 1, f"Ana said {_ana().turns[0][2]}")]
+    _built_in_mirror(world, monkeypatch, copy, recap)
+    out = await _preview(world, caller=PLATFORM_ADMIN)
+    assert ("S1", MIRROR) not in world.reads
+    assert _derived_keys(world) == [derived_rows.document_key(MIRROR, recap.uri)]
+    assert out.namespaces[0].mirrors[0].derived == 1
+
+
+async def test_a_mirror_document_naming_the_person_by_a_name_alone_stays_a_derived_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document behind the line, built from Ana's listed item and quoting her
+    there, whose turn map names her by a name alone (a namesake's words, as far as the
+    erasure knows, so no copy of hers the line's rewrite takes), is dropped from the
+    derived rows: no confirmation would judge or erase it, whatever lines it includes."""
+    _mirrored_world(world, monkeypatch)
+    said = _ana().turns[0][2]
+    namesake = Doc(MIRROR, "zoom://m/namesake", "Recap", [("Ana Ruiz", "", "")], [])
+    namesake.turns = [("Ana Ruiz", 0, f"as noted, {said}")]
+    _built_in_mirror(world, monkeypatch, namesake)
+    ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
+    out = await _preview(world, caller=PLATFORM_ADMIN, identifiers=ids)
+    assert _derived_keys(world) == [derived_rows.document_key(MIRROR, namesake.uri)]
+    assert (
+        _rows(world, speaker_items.PREVIEW_DERIVED)[
+            ("eng", derived_rows.document_key(MIRROR, namesake.uri))
+        ]["basis"]
+        == "quotes"
+    )
+    assert out.namespaces[0].mirrors[0].derived == 1
+
+
+async def test_a_document_linked_past_the_bound_is_hidden_from_a_namespace_admin_too(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document of the block's namespace built from its listed item, quoting Ana there,
+    also links to a copy of hers past the bound the search from the line reads. A
+    namespace admin, whom the answer does not tell the search was cut, is not shown it,
+    nor is a platform admin, for whom it counts on the line. Linked to no document of the
+    mirror, it is listed."""
+    _mirrored_world(world, monkeypatch)
+    listed, past = _ana(), _ana(ns=MIRROR, uri="zoom://m/2")
+    recap = Doc("eng", "wiki://acme/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
+    recap.turns = [("Ben", 1, f"Ana said {listed.turns[0][2]}")]
+    world.docs += [listed, past, recap]
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 1)
+    links = [derived_rows.DocumentLink("eng", recap.uri, MIRROR, past.uri)]
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        built = [recap.uri] if ("eng", listed.uri) in items else []
+        return [derived_rows.DocumentLink("eng", uri, "eng", listed.uri) for uri in built]
+
+    async def links_into(org: str, documents: Any, mirrors: Any, **_: Any) -> list[Any]:
+        return [
+            link
+            for link in links
+            if (link.namespace, link.source_uri) in documents and link.item_namespace in mirrors
+        ]
+
+    async def derived_heads(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
+        return {d.uri: d.row() for d in world.live(ns) if d.uri in uris}
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    monkeypatch.setattr(derived_rows, "links_into", links_into)
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    out = await _preview(world)
+    [block] = out.namespaces
+    assert (block.derived_rows, block.derived_more, out.truncated) == ([], 0, False)
+    admin = await _preview(world, caller=PLATFORM_ADMIN)
+    assert admin.namespaces[0].derived_rows == [] and admin.namespaces[0].mirrors[0].derived == 1
+    links.clear()
+    assert [r.key for r in (await _preview(world)).namespaces[0].derived_rows] == [recap.uri]
 
 
 async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_checked(
@@ -1073,7 +1518,7 @@ async def test_an_empty_selection_lists_the_document_left_out(world: World) -> N
 
 def _decision(memory_id: str, ns: str, *, quoting: bool, frozen_by: str = "") -> FoundDecision:
     return FoundDecision(
-        key=(ns, "agent", "-", "-", f"decision.{memory_id}"),
+        key=(ns, EXTRACTOR_AGENT, "-", "-", f"decision.{memory_id}"),
         memory_id=memory_id,
         outcome="ship on friday",
         source_uri="zoom://1/a",
@@ -1096,6 +1541,107 @@ async def test_decisions_quoting_and_naming_are_listed_apart(world: World) -> No
     assert [d.memory_id for d in block.decisions_naming] == ["m2"]
 
 
+async def test_a_copied_decision_names_its_class_so_its_outcome_is_fenced(world: World) -> None:
+    """A decision copied from outside Loom names its class on the preview, quoting or
+    naming the person, so the MCP fence wraps its outcome; any other decision names none."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    world.docs = [_ana()]
+    world.decisions = [
+        replace(_decision("m1", "eng", quoting=True), source_class="external"),
+        replace(_decision("m2", "eng", quoting=False), source_class="imported"),
+        _decision("m3", "eng", quoting=True),
+    ]
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.source_class) for d in block.decisions_quoting] == [
+        ("m1", "external"),
+        ("m3", ""),
+    ]
+    assert [(d.memory_id, d.source_class) for d in block.decisions_naming] == [("m2", "imported")]
+    answer = block.model_dump(mode="json")
+    fenced, count = fence_untrusted(answer, "0123abcd")
+    copied, written = fenced["decisions_quoting"]
+    assert copied["outcome"].startswith("<<data outcome 0123abcd>>")
+    assert fenced["decisions_naming"][0]["outcome"].startswith("<<data outcome 0123abcd>>")
+    assert written == answer["decisions_quoting"][1] and count == 2
+
+
+async def test_each_decision_is_listed_once_by_its_judgement_over_its_versions(
+    world: World,
+) -> None:
+    """Fails when a decision whose earlier versions alone quote the person is listed as one
+    an erasure deletes, when a decision linked by its people fields loses `by_field`, or when
+    a decision no version quotes or names is listed at all."""
+    world.docs = [_ana()]
+    world.decisions = [
+        _decision("m1", "eng", quoting=True),
+        _decision("m2", "eng", quoting=True),
+        _decision("m3", "eng", quoting=False),
+        _decision("m4", "eng", quoting=False),
+    ]
+    world.judged = {
+        "decision.m2": Judged("scrub_only", scrub={"r1": (1,)}),
+        "decision.m3": Judged("naming", by_field=True, clear=True),
+        "decision.m4": Judged(""),
+    }
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.scrub_only) for d in block.decisions_quoting] == [
+        ("m1", False),
+        ("m2", True),
+    ]
+    assert [(d.memory_id, d.by_field) for d in block.decisions_naming] == [("m3", True)]
+
+
+async def test_another_writers_decision_is_listed_as_one_an_erasure_keeps(world: World) -> None:
+    """Only the extractor's decisions are deleted whole: another writer's, judged quoting
+    or naming, is listed as `kept`, so no count deletes it, and a quoting one is not
+    `scrub_only`, since its current version still quotes the person. Fails when the
+    preview counts as deleted a decision the confirmation keeps and changes, or tells a
+    client that a kept decision's current version no longer quotes the person."""
+    world.docs = [_ana()]
+    written = replace(
+        _decision("m1", "eng", quoting=True), key=("eng", "planner", "-", "-", "decision.m1")
+    )
+    world.decisions = [written, _decision("m2", "eng", quoting=True)]
+    world.holding["eng"] = [
+        ("eng", "planner", "-", "-", "decision.m3"),
+        _decision("m4", "eng", quoting=False).key,
+    ]
+    world.judged = {
+        "decision.m3": Judged("naming", by_field=True, clear=True),
+        "decision.m4": Judged("naming", by_field=True, clear=True),
+    }
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.scrub_only, d.kept) for d in block.decisions_quoting] == [
+        ("m1", False, True),
+        ("m2", False, False),
+    ]
+    assert [(d.memory_id, d.by_field, d.kept) for d in block.decisions_naming] == [
+        ("m3", True, True),
+        ("m4", True, False),
+    ]
+
+
+@pytest.mark.parametrize("documents", [True, False])
+async def test_a_decision_its_people_fields_alone_name_is_listed_by_field(
+    world: World, documents: bool
+) -> None:
+    """A stored record of the decision, of any status, holds the person's keys as its
+    owner: no page finds it, and the block lists it among the naming decisions with
+    `by_field` and records it, also a block no document of which names the person. Fails
+    when a namespace the confirmation reads people fields in lists none, so the naming
+    count leaves out a decision `include_naming_decisions` deletes."""
+    world.docs = [_ana()] if documents else []
+    owned = ("eng", "agent", "-", "-", "decision.m5")
+    world.holding["eng"] = [owned]
+    world.judged = {"decision.m5": Judged("naming", by_field=True, clear=True)}
+    [block] = (await _preview(world)).namespaces
+    assert bool(block.documents) is documents
+    assert [(d.memory_id, d.by_field) for d in block.decisions_naming] == [("m5", True)]
+    derived = _rows(world, speaker_items.PREVIEW_DERIVED)
+    assert derived[("eng", speaker_items.key_text(owned))]["state"] == "listed"
+
+
 async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoting_only(
     world: World,
 ) -> None:
@@ -1106,6 +1652,34 @@ async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoti
     block = (await _preview(world)).namespaces[0]
     assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
     assert block.decisions_naming == []
+
+
+async def test_a_decision_with_no_record_version_is_listed_as_its_pages_judged_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over a decision no record version holds, the real `judge_keys` answers nothing to
+    list: the pages' judgement lists it, quoting when any page found it quoting, also
+    after a page that found it naming."""
+
+    async def no_versions(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        return {}
+
+    async def none_held(*_a: Any, **_kw: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(speaker_decisions, "judge_keys", JUDGE_KEYS)
+    monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", no_versions)
+    monkeypatch.setattr(speaker_decisions.purge_store, "holding_of", none_held)
+    world.docs = [_ana(uri=f"zoom://1/{i:02d}") for i in range(sp.PAGE + 1)]
+    first, last = "zoom://1/00", f"zoom://1/{sp.PAGE:02d}"
+    world.decisions = [
+        replace(_decision("m1", "eng", quoting=False), versioned=False, source_uri=first),
+        replace(_decision("m1", "eng", quoting=True), versioned=False, source_uri=last),
+        replace(_decision("m2", "eng", quoting=False), versioned=False, source_uri=first),
+    ]
+    block = (await _preview(world)).namespaces[0]
+    assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
+    assert [d.memory_id for d in block.decisions_naming] == ["m2"]
 
 
 async def test_a_decision_outside_the_callers_namespaces_is_only_counted(world: World) -> None:
@@ -1317,10 +1891,17 @@ async def test_the_record_keeps_addresses_and_hashes_under_the_answers_id(world:
     assert (value["rev"], value["deleted"], value["held"]) == (1, False, False)
     assert value["matched"] == sorted(sm.label_hash(ORG, n) for n in doc.matched_names)
     assert [t["hash"] for t in value["turns"]] == doc.turn_sha256s
-    # The run hashes are a row of their own, which no confirmation reads.
+    # Each turn's identity is a short hash, never the link or time it is made from.
+    assert all(len(t["id"]) in (0, sm.IDENTITY_CHARS) for t in value["turns"])
+    # The run hashes are a row of their own, which a confirmation reads only for a passage
+    # gone from its document: every run of the person's words, each turn's by index.
     said = [w for s, _r, w in _ana().turns if s.startswith("Ana")]
     runs = _rows(world, speaker_items.PREVIEW_RUNS)[("eng", "zoom://1/a")]
-    assert runs == {"runs": sorted(sm.quote_run_hashes(ORG, sm.quote_runs(said)))}
+    assert runs["runs"] == sorted(sm.quote_run_hashes(ORG, sm.quote_runs(said)))
+    assert set(runs["by_turn"]) <= set(doc.turn_sha256s)
+    assert {runs["runs"][i] for picks in runs["by_turn"].values() for i in picks} == set(
+        runs["runs"]
+    )
     dumped = json.dumps(list(world.record.values()))
     assert "ana" not in dumped.lower() and "billing" not in dumped and "@" not in dumped
 
@@ -1353,15 +1934,22 @@ async def test_each_page_hands_its_rows_to_the_writer_before_the_next_page_loads
 async def test_a_namespace_answered_with_nothing_listed_keeps_its_marker(world: World) -> None:
     out = await _preview(world)
     assert out.namespaces[0].documents == []
-    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_NAMESPACE, "eng", "")]
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_NAMESPACE, "eng", ""),
+        (speaker_items.PREVIEW_PERSON, "", ""),
+        (speaker_items.PREVIEW_PERSON_KEYS, "", ""),
+    ]
 
 
-async def test_a_namespace_left_unchecked_writes_no_record(world: World) -> None:
+async def test_a_namespace_left_unchecked_writes_only_the_person_rows(world: World) -> None:
     world.docs = [_ana()]
     world.owed_too_many = {"eng"}
     out = await _preview(world)
     assert out.unchecked_namespaces == ["eng"]
-    assert world.record == {}
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_PERSON, "", ""),
+        (speaker_items.PREVIEW_PERSON_KEYS, "", ""),
+    ]
 
 
 async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(
@@ -1379,17 +1967,17 @@ async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(
     derived = _rows(world, speaker_items.PREVIEW_DERIVED)
     states = {key: (v["state"], v["basis"], v["namespace"]) for (_ns, key), v in derived.items()}
     assert states == {
-        speaker_items.key_text(("eng", "agent", "-", "-", "decision.m1")): (
+        speaker_items.key_text(("eng", EXTRACTOR_AGENT, "-", "-", "decision.m1")): (
             "listed",
             "quotes",
             "eng",
         ),
-        speaker_items.key_text(("eng", "agent", "-", "-", "decision.m2")): (
+        speaker_items.key_text(("eng", EXTRACTOR_AGENT, "-", "-", "decision.m2")): (
             "past_cap",
             "quotes",
             "eng",
         ),
-        speaker_items.key_text(("repo", "agent", "-", "-", "decision.m9")): (
+        speaker_items.key_text(("repo", EXTRACTOR_AGENT, "-", "-", "decision.m9")): (
             "outside",
             "names",
             "repo",

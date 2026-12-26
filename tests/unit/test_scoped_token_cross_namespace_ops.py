@@ -43,6 +43,7 @@ from server.memory import store as memory_repo
 from server.memory.store import MemoryRow
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.join_fake import JoinCH, directory_row, wire_join
 
 ORG = "o"
@@ -125,7 +126,8 @@ def _memory(namespace: str) -> MemoryRow:
 
 @pytest.fixture
 def copies(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The memory rows the copies write; every source namespace holds the memory."""
+    """The memory rows the copies write; every source namespace holds the memory. Each copy
+    is unlabelled: a copy's label is `test_copy_labels.py`'s."""
     written: list[dict[str, Any]] = []
 
     async def _by_key(identity: Any, key: str, **_: Any) -> MemoryRow | None:
@@ -147,6 +149,7 @@ def copies(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _insert)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", _none)
     monkeypatch.setattr("server.observability.audit.emit", _none)
+    unlabelled_copies(monkeypatch)
     return written
 
 
@@ -288,6 +291,9 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
     async def _grant_rows(rows: list[dict[str, Any]], **_: Any) -> None:
         world.written.append(("loom.namespace_grants", rows))
 
+    async def _an_account(org: str, person: str) -> str:
+        return person  # every owner the cases name is an email verified for an account
+
     for module in (registry, namespace_snapshot):
         monkeypatch.setattr(module, "get_client", lambda: world)
         monkeypatch.setattr(module, "account_change", _held)
@@ -296,6 +302,7 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
     monkeypatch.setattr(grants_repo, "held_by_others", _nobody_else)
     monkeypatch.setattr(grants_repo, "insert_rows", _grant_rows)
     monkeypatch.setattr(registry, "subject_aliases", _alone)
+    monkeypatch.setattr(registry, "verified_owner", _an_account)
     monkeypatch.setattr("server.auth.directory.directory", _Names)
     monkeypatch.setattr("server.observability.audit.emit_strict", _none)
     return world
@@ -363,7 +370,7 @@ def test_a_new_name_takes_writer_by_the_gate_s_check(
     async def _admin_elsewhere(*_: Any, **__: Any) -> Role:
         return Role.ADMIN
 
-    monkeypatch.setattr(authz, "_creator_grant", _no_grant)
+    monkeypatch.setattr(authz, "creator_grant", _no_grant)
     monkeypatch.setattr("server.auth.delegation.creator_account_active", _active)
     monkeypatch.setattr("server.auth.delegation.creator_best_grant", _admin_elsewhere)
     for token in (

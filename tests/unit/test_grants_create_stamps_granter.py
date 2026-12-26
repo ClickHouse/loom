@@ -86,7 +86,7 @@ async def test_an_accepted_invitation_is_granted_by_its_maker(
 @pytest.mark.asyncio
 async def test_store_grant_answers_the_subject_it_wrote(inserted: list[dict[str, Any]]) -> None:
     """A verified email is written under its account's handle, and named so."""
-    _, stored = await grants_mod.store_grant(_create(subject="bob@x.example"))
+    stored = (await grants_mod.store_grant(_create(subject="bob@x.example"))).subject
     assert stored == inserted[0]["subject"] == "bob"
     out = await grants_mod.create_grant(_create(subject="bob@x.example"))
     assert out.subject == "bob@x.example"  # `grants.create` answers as typed

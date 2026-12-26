@@ -27,7 +27,7 @@ from server.core.invisible_chars import strip_invisible
 from server.core.listed_names import quoted_name
 from server.knowledge.api.models_legal_holds import HoldTargetInput
 from server.memory.api.models_apply import ApplyTarget
-from server.observability.audit import is_credential
+from server.observability.audit import is_credential, marks_credential
 from server.operations.arguments import IDENTITY_KEYS
 from server.operations.base import EXAMPLE_HIDDEN
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -98,6 +98,35 @@ def test_a_synonym_counts_only_where_the_op_has_the_field() -> None:
 def test_containment_needs_a_single_candidate() -> None:
     assert arg_check.closest_field("id", ["task_id", "run_id_x"]) is None
     assert arg_check.closest_field("block", ["block_key", "separator"]) == "block_key"
+
+
+@pytest.mark.parametrize("name", ["memory.update", "memory.update_by_id"])
+@pytest.mark.parametrize("pinned", [True, False])
+@pytest.mark.parametrize("typo", [True, False])
+def test_an_update_cannot_silently_drop_a_pin_change(
+    monkeypatch: pytest.MonkeyPatch, name: str, pinned: bool, typo: bool
+) -> None:
+    op = dataclasses.replace(OPERATIONS_BY_NAME[name], handler=_never_run)
+    transports = wire(monkeypatch, [op])
+    address = {"memory_key": "test"} if name == "memory.update" else {"memory_id": "a"}
+    args = {**IDENT, **address, "value": "changed", "pinned": pinned}
+    if typo:
+        args["tag"] = ["billing"]
+    http = transports.post(op, args, key="pin-http")
+    assert http.status_code == 422, http.text
+    detail = http.json()["detail"]
+    assert detail["code"] == "UNKNOWN_ARGUMENT"
+    assert detail["ignored_args"] == (["pinned", "tag"] if typo else ["pinned"])
+    if typo:
+        assert detail["did_you_mean"] == {"tag": "tags"}
+        assert "'tag' → 'tags'" in detail["message"]
+    else:
+        assert "did_you_mean" not in detail
+    assert "memory.pin" in detail["message"] and "memory.unpin" in detail["message"]
+    mcp = transports.call(op, args, key="pin-mcp")
+    assert mcp["isError"] is True
+    assert mcp["structuredContent"] == {**detail, "op": name}
+    assert not transports.hashed
 
 
 def test_the_silent_working_memory_delete_is_now_refused() -> None:
@@ -606,7 +635,7 @@ def test_the_line_about_a_hidden_value_follows_only_an_example_that_hides_one() 
         "addition: Field required [missing]\n"
         "unknown 'text' — did you mean 'addition'?\n"
         "required: addition\n"
-        "optional: block_key, separator\n"
+        "optional: labels, block_key, separator\n"
         'example: {"addition": "hello"}'
     )
 
@@ -703,9 +732,9 @@ def test_a_call_too_long_to_show_is_not_read_to_its_end(monkeypatch: pytest.Monk
 
     def _named(name: str) -> bool:
         read.append(name)
-        return is_credential(name)
+        return marks_credential(name)
 
-    monkeypatch.setattr("server.transport.arg_feedback.is_credential", _named)
+    monkeypatch.setattr("server.transport.arg_feedback.marks_credential", _named)
     op = probe("probe.rotate", _RotateInput, _RotateOutput, _never_run)
     config = {f"k{n}": n for n in range(5_000)}
     arguments = {**IDENT, "password": _SECRET, "config": config}
@@ -722,9 +751,9 @@ def test_a_name_longer_than_an_example_is_not_read(monkeypatch: pytest.MonkeyPat
 
     def _named(name: str) -> bool:
         read.append(name)
-        return is_credential(name)
+        return marks_credential(name)
 
-    monkeypatch.setattr("server.transport.arg_feedback.is_credential", _named)
+    monkeypatch.setattr("server.transport.arg_feedback.marks_credential", _named)
     op = probe("probe.rotate", _RotateInput, _RotateOutput, _never_run)
     arguments = {**IDENT, "password": _SECRET, "config": {"aB" * 161: _SECRET}}
     with pytest.raises(ValidationError) as refused:
@@ -754,9 +783,10 @@ def test_the_example_keeps_a_value_that_is_no_credential() -> None:
     assert masked(model, kept) == kept
 
 
-# A key as long as an error's path holds one, of the characters whose escaped forms are
-# the longest, with a line break.
-_WIDE_KEY = "\U0001f600" * 63 + "\n"
+# A key of the characters whose escaped forms are the longest, with a line break: 170 of
+# them, the most a listed name holds, since each takes 12 bytes as JSON with ASCII escapes
+# (`\ud83d\ude00`) and the line break and the quotes 4 more, within 2,046.
+_WIDE_KEY = "\U0001f600" * 170 + "\n"
 
 
 @pytest.mark.parametrize(
@@ -767,6 +797,12 @@ _WIDE_KEY = "\U0001f600" * 63 + "\n"
         (("filter", "a\nb"), "Field required", "filter.'a\\nb': Field required"),
         (("rules",), "no rule a\r\nb", "rules: 'no rule a\\r\\nb'"),
         (("filter", _WIDE_KEY), "Field required", f"filter.{_WIDE_KEY!r}: Field required"),
+        # One character more is past the bound: the key is not shown.
+        (
+            ("filter", "\U0001f600" + _WIDE_KEY),
+            "Field required",
+            "filter.(name not shown): Field required",
+        ),
         (("rules",), "é" * 499 + "\n", "rules: (name not shown)"),
         (
             ("filter", "team\u3164al\ufe0fpha"),
@@ -780,7 +816,8 @@ _WIDE_KEY = "\U0001f600" * 63 + "\n"
         "a-printable-key",
         "a-line-break-in-a-key",
         "a-line-break-in-the-message",
-        "a-key-at-its-length-bound",
+        "a-key-of-wide-characters",
+        "a-key-past-the-listed-bound",
         "a-message-that-cannot-be-listed",
         "a-key-that-renders-as-nothing",
         "a-message-that-renders-as-nothing",
@@ -1283,6 +1320,58 @@ def test_an_unknown_argument_is_named_as_a_quoted_name(key: str, written: str) -
     assert refused["did_you_mean"] == {key: "value"}
 
 
+_RECORD_CALL: dict[str, Any] = {
+    "org": "o",
+    "namespace": "n",
+    "agent": "a",
+    "category": "deploy",
+    "scenario": "Roll back the image?",
+    "reasoning": "The fix is untested.",
+    "outcome": "rollback",
+}
+
+
+@pytest.mark.parametrize("key", ["decision_maker_basis", "owner_basis", "due_basis"])
+def test_a_discarded_argument_is_served_and_named_with_no_guess(key: str) -> None:
+    """Fails when a write declaring a key in `discarded_args` refuses a call carrying it
+    as a close match of a field, or stops naming it in `ignored_args`, or guesses a field
+    for it in `did_you_mean`; a close match of a field beside it is still guessed."""
+    op = OPERATIONS_BY_NAME["decision.record"]
+    assert key in op.discarded_args
+    block = arg_check.ignored_block(op, {**_RECORD_CALL, key: "stated"})
+    assert block == {"ignored_args": [key]}
+    assert arg_check.refusal(op, block) is None
+    typo = arg_check.ignored_block(op, {**_RECORD_CALL, key: "stated", "ownr": "Ana"})
+    assert typo["did_you_mean"] == {"ownr": "owner"}
+    assert arg_check.refusal(op, typo) is not None
+
+
+def test_a_key_another_op_discards_still_refuses_as_a_close_match() -> None:
+    """Fails when a key one op discards is served unread by a write that does not declare
+    it: `memory.set` reads `value_basis` as a misspelled `value` and refuses the call."""
+    op = OPERATIONS_BY_NAME["memory.set"]
+    assert "value_basis" not in op.discarded_args
+    refused = arg_check.refusal(op, arg_check.ignored_block(op, {**_SET_CALL, "value_basis": 1}))
+    assert refused is not None
+    assert refused["did_you_mean"] == {"value_basis": "value"}
+
+
+def test_the_feedback_guesses_no_field_for_a_discarded_argument() -> None:
+    """Fails when a refused call's feedback guesses a field for a key its op discards, or
+    its example call moves that key's value into the field: `owner_basis` is named as
+    unknown with no guess, and the example corrects `outcom` alone."""
+    op = OPERATIONS_BY_NAME["decision.record"]
+    arguments = {**_RECORD_CALL, "owner_basis": "stated", "outcom": "rollback"}
+    del arguments["outcome"]
+    with pytest.raises(Exception) as ei:
+        op.input_model.model_validate(arguments)
+    message, data = feedback(op, arguments, validation_errors(ei.value))
+    assert data["unknown"] == {"outcom": "outcome", "owner_basis": None}
+    assert "did you mean 'owner'" not in message
+    assert data["example"]["outcome"] == "rollback"
+    assert not {"owner", "owner_basis"} & data["example"].keys()
+
+
 def test_an_unknown_argument_too_long_to_quote_is_not_shown() -> None:
     """Fails when the refusal of a write holds an unknown key whose quoted form is past
     the bound on a listed name, or when `ignored_args` stops holding the key as sent."""
@@ -1308,7 +1397,7 @@ def test_help_rows_carry_optional_args() -> None:
         if r["op"] == "working_memory.append"
     )
     assert row["required"] == ["addition"]
-    assert row["optional"] == ["block_key", "separator"]
+    assert row["optional"] == ["labels", "block_key", "separator"]
 
 
 def test_a_help_row_shows_a_nested_args_shape() -> None:
@@ -1341,15 +1430,15 @@ def test_an_empty_top_level_list_stays_a_list() -> None:
     assert lean_result({"note": "", "meta": {}}, {}) == {}
 
 
-def test_a_set_with_the_removed_await_verdict_is_served_and_names_it() -> None:
+@pytest.mark.parametrize("name", ["memory.set", "memory.pin"])
+def test_a_write_with_the_removed_await_verdict_is_served_and_names_it(name: str) -> None:
     """`await_verdict` waited for the per-write judge, which is gone: a client that still
-    sends it is served, never refused, and told the argument was ignored."""
-    from server.memory.api.models_crud import MemorySetInput
-
-    op = OPERATIONS_BY_NAME["memory.set"]
+    sends it to `memory.set` or `memory.pin` (which takes set's input) is served, never
+    refused, and told the argument was ignored."""
+    op = OPERATIONS_BY_NAME[name]
     args = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k", "value": "v"}
     args["await_verdict"] = True
     assert arg_check.named_argument_error(op, args) is None
-    MemorySetInput.model_validate(args)
+    op.input_model.model_validate(args)
     body = arg_check.response_body(op, args, {"version": 1})
     assert body["ignored_args"] == ["await_verdict"] and "did_you_mean" not in body

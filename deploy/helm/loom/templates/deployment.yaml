@@ -125,8 +125,14 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- include "loom.waitForDevClickhouse" . | nindent 6 }}
+      {{- with include "loom.faultProxyHostAliases" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- include "loom.initContainers" (dict "root" .) | nindent 6 }}
       containers:
-        {{- include "loom.container" (dict "root" . "serves" true "resources" .Values.resources "resourcesPath" "resources") | nindent 8 }}
+        {{- include "loom.container" (dict "root" . "serves" true "resources" .Values.resources "resourcesPath" "resources" "faultProxy" true) | nindent 8 }}
       volumes:
         {{- include "loom.volumes" (dict "root" . "workers" false) | nindent 8 }}
+        {{- with include "loom.faultProxyVolume" . }}
+        {{- . | nindent 8 }}
+        {{- end }}

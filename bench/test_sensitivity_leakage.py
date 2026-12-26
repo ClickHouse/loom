@@ -74,4 +74,4 @@ def test_a_fresh_bench_namespace_consents_to_capture_at_registration() -> None:
     body = consent_body("clickhouse", "leak-abc123")
     assert body["capture_generation_io"] is True
     assert body["org"] == "clickhouse" and body["namespace"] == "leak-abc123"
-    assert body["owner_email"]  # namespace.register requires an owner
+    assert body["owner_email"] == ""  # no owner: the token that registers it is its admin

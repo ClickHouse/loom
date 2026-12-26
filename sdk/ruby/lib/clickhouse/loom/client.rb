@@ -16,6 +16,7 @@ require_relative "retry_policy"
 require_relative "operations"
 require_relative "pagination"
 require_relative "generated/errors"
+require_relative "refusals"
 require_relative "generated/ops"
 require_relative "not_applied"
 
@@ -49,6 +50,10 @@ module ClickHouse
     # What memory.delete answers. +found+ is false when no live row of the key exists
     # in the namespace; +tombstoned+ is true when a tombstone was written over one.
     DeleteResult = Struct.new(:found, :tombstoned, :version, keyword_init: true)
+
+    # How long a client built with require_write_labels keeps a "pending" answer before it
+    # reads ops.capabilities again.
+    WRITE_LABELS_PENDING_S = 30.0
 
     # Calls every Loom operation as one org, namespace and agent.
     #
@@ -85,9 +90,12 @@ module ClickHouse
       # for each level, and a value that holds itself recurses to the bound before it is
       # refused.
       WRITE_DEPTH_LIMIT = 256
+      # Why a client built with require_write_labels holds a write back.
+      WRITE_LABELS_PENDING_TEXT = "this server stores writes unlabelled until every replica runs the label release"
       # What the refusal of a key or of a provider's token says after naming where it came from.
       NOT_PRINTABLE_ASCII = "must be printable ASCII: it holds a line break or another character outside printable ASCII"
-      private_constant :UNCHECKED, :BYTE_ORDER_MARK, :WRITE_DEPTH_LIMIT, :NOT_PRINTABLE_ASCII
+      private_constant :UNCHECKED, :BYTE_ORDER_MARK, :WRITE_DEPTH_LIMIT, :NOT_PRINTABLE_ASCII,
+                       :WRITE_LABELS_PENDING_TEXT
 
       # The bound identity sent with every call ("org", "namespace", "agent"; blank ones left out).
       attr_reader :identity
@@ -118,11 +126,23 @@ module ClickHouse
       # has a ClickHouse::Loom.configure default: a store belongs to one conversation. A
       # declaration that is not true or false, a store without read and mark, and the
       # declaration without a store each raise ArgumentError.
+      #
+      # +require_write_labels+ true (nil reads ClickHouse::Loom.configure's value, false by
+      # default) sends an op that stores content (Generated::STORES_CONTENT, the writes
+      # that compute a label) only once ops.capabilities reads write_labels
+      # "enforced". Until then such a call raises NotAppliedError (fields ["write_labels"],
+      # stored false) and sends nothing. "enforced" is kept for the client's life and
+      # "pending" for WRITE_LABELS_PENDING_S seconds.
       def initialize(base_url: nil, api_key: nil, token_provider: nil, org: nil, namespace: nil, agent: nil,
                      open_timeout: nil, read_timeout: nil, retry_policy: nil, rate_limit_max_wait: nil, logger: nil,
-                     log_level: nil, sleeper: nil, session_protection: nil, declare_session_protection: false)
+                     log_level: nil, sleeper: nil, session_protection: nil, declare_session_protection: false,
+                     require_write_labels: nil)
         bind_session_protection(session_protection, declare_session_protection)
         config = Loom.configuration
+        @require_write_labels = (require_write_labels.nil? ? config.require_write_labels : require_write_labels) == true
+        # The server's write_labels and until when it is kept; a copy bound to a run shares it.
+        @write_labels = { value: nil, until: 0.0 }
+        @write_labels_lock = Mutex.new
         @base_url = first_non_blank(base_url, config.base_url, ENV.fetch("LOOM_BASE_URL", nil),
                                     DEFAULT_BASE_URL).sub(%r{/+\z}, "").freeze
         check_base_url
@@ -193,6 +213,7 @@ module ClickHouse
         # One frozen plain copy: the name that is checked is the name every attempt sends.
         op = String.new(op).freeze if op.is_a?(String)
         check_op_name!(op)
+        require_labelled_writes(op) if @require_write_labels && Generated::STORES_CONTENT.include?(op)
         spec = Generated::OPS[op]
         identity = Generated::EVERY_AGENT_OPS.include?(op) ? @identity.merge("agent" => "*") : @identity
         sent = identity.merge((input || {}).transform_keys(&:to_s))
@@ -513,6 +534,8 @@ module ClickHouse
       def reauthenticate?(response, error, state)
         return false unless @token_provider && response.code.to_i == 401
         return false if state[:bearer].to_s.empty? || state[:reauthed]
+        # A consent only the person gives: no fresh token passes it.
+        return false if error.is_a?(DelegationRequired)
 
         state[:reauthed] = true
         state[:refused] = state[:bearer]
@@ -534,6 +557,24 @@ module ClickHouse
         return if asked.empty?
 
         raise PastTimeNotAnswered.new(op, asked, block, status: 200, request_id: request_id)
+      end
+
+      # Raises NotAppliedError for +op+, naming write_labels with nothing stored, unless the
+      # server reports write_labels "enforced", read from ops.capabilities once the kept
+      # answer lapsed. A server that answers no such key, or another value, reads as "pending".
+      def require_labelled_writes(op)
+        value, kept_until = @write_labels_lock.synchronize { @write_labels.values_at(:value, :until) }
+        unless value == "enforced" || (value && now < kept_until)
+          answer = call("ops.capabilities", {})
+          value = answer.is_a?(Hash) && answer["write_labels"] == "enforced" ? "enforced" : "pending"
+          @write_labels_lock.synchronize do
+            @write_labels.update(value: value, until: now + WRITE_LABELS_PENDING_S)
+          end
+        end
+        return if value == "enforced"
+
+        raise NotAppliedError.new(op, ["write_labels"], false, status: 0, request_id: nil,
+                                                               text: "#{op}: #{WRITE_LABELS_PENDING_TEXT}")
       end
 
       # Raises NotAppliedError when the answer shows a field the request sent was not
@@ -591,6 +632,8 @@ module ClickHouse
         status = response.code.to_i
         return wait_out_rate_limit(response, state) if status == 429
         return false unless policy.statuses.include?(status) && !NEVER_RETRIED.key?(error.code)
+        # A consent only the person gives: no resend passes it.
+        return false if error.is_a?(DelegationRequired)
         # Only the server's configuration class stops a resend; retryable false alone does
         # not (an INTERNAL_ERROR on an idempotent op is worth one).
         return false if error.detail["category"] == "configuration"

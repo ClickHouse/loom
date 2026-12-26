@@ -27,7 +27,9 @@ from server.settings._file import SettingsFileSource
 from server.settings._loaded import LOADING, Recorded
 from server.settings.catalog import (
     BUILTIN_COHERE,
+    BUILTIN_LOCAL,
     RECHECK,
+    RERANK_JOINED_LIVE,
     AssistantSettings,
     AuthSettings,
     ClickHouseSettings,
@@ -48,14 +50,19 @@ from server.settings.catalog import (
     ObservabilitySettings,
     ProviderSettings,
     RateLimitSettings,
+    RerankEndpoint,
     RuntimeSettings,
     StorageSettings,
     TaskSettings,
     TrackerSettings,
+    Transmitter,
     is_builtin_cohere,
     local_rerank_alias,
     local_rerank_refusal,
     local_rerank_unserved,
+    rerank_endpoint_map,
+    rerank_endpoints,
+    rerank_unmatched,
 )
 
 
@@ -83,12 +90,33 @@ FULL_SYNC_INTERVAL_SETTING = "knowledge_source_sync_full_interval_seconds"
 MAX_DOCUMENTS_SETTING = "knowledge_source_max_documents"
 
 # The setting whose `enforce` waits for every live process to run the outbound host check
+# and, while the implicit listing is off, to read that setting
 # (`server.insights.app.setting_gates`).
 OUTBOUND_HOSTS_MODE_SETTING = "outbound_hosts_mode"
+# The setting whose `false` waits for every live process to read it: an older one keeps
+# listing the hosts below beside the allowlist (`server.insights.app.setting_gates`).
+OUTBOUND_HOSTS_IMPLICIT_SETTING = "outbound_hosts_implicit"
+# The setting whose last entry, taken away under `enforce`, waits as that `false` does: an
+# older process leaves a stored `enforce` out beside an empty list.
+OUTBOUND_HOSTS_ALLOWLIST_SETTING = "outbound_hosts_allowlist"
+
+# The documents class's default vector search method, whose `ivf` waits for every live
+# process to run the centroids' migration (`server.insights.app.setting_gates`).
+DOCUMENTS_METHOD_DEFAULT_SETTING = "vector_method_default_documents"
+
+# The memory class's default vector search method, whose `hnsw` waits for every live
+# process to run the memory key leg's migration (`server.insights.app.setting_gates`).
+MEMORY_METHOD_DEFAULT_SETTING = "vector_method_default_memory"
 
 # The bound on the people one namespace keeps out after person erasures, whose override
 # above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
 KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
+
+# Which reads commit their receipts before the reply: a value other than "off" waits for the
+# fleet (`server.insights.app.setting_gates`), and Deployment settings, `loom settings set`
+# and `loom doctor` warn of it on a two-replica ClickHouse
+# (`server.insights.app.setting_notices`).
+AUDIT_READS_REQUIRED_SETTING = "audit_reads_required"
 
 # The cap on a mirrored source's permission bound, which the refusal of a larger bound and
 # `loom doctor`'s count of the sources read at the cap name.
@@ -98,10 +126,15 @@ PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
 # (`server.auth.alias_rows.refusal`).
 ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
 
-# The settings that name a destination a checked sender calls: the outbound host check
-# lists the host of every URL in them (`server.core.hosts.configured_hosts`). A URL in
-# any other setting (a browser origin or redirect, Loom's own address, a span filter)
-# lists nothing, so it never widens the operator's list.
+# The bound on the nodes one link filter of a search reads, which a refusal past it names
+# (`server.knowledge.app.link_filters`).
+LINK_NODES_MAX_SETTING = "knowledge_links_traverse_max_nodes"
+
+# The settings that name a destination a checked sender calls: while
+# `outbound_hosts_implicit` is true the outbound host check lists the host of every URL
+# in them (`server.core.hosts.configured_hosts`). A URL in any other setting (a browser
+# origin or redirect, Loom's own address, a span filter) lists nothing, so it never
+# widens the operator's list.
 ENDPOINT_SETTINGS = frozenset(
     {
         # model, embedding and rerank providers, and the gateway's token endpoint
@@ -123,8 +156,10 @@ ENDPOINT_SETTINGS = frozenset(
         "cell_router_url",
         "router_upstream_probe_url",
         "router_upstream_url",
-        # repositories, the coverage source and Langfuse
+        # repositories and the proxy their git goes through, the coverage source and
+        # Langfuse
         "code_coverage_source_url",
+        "code_git_proxy_url",
         "code_git_remote",
         "code_repos_json",
         "langfuse_url",
@@ -139,6 +174,14 @@ VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
 VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
 VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
 VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
+
+# The chunks from which a namespace's documents graph pays off, which a dry run's
+# `below_min_size` warning names (`server.knowledge.domain.vector_method_reference`).
+VECTOR_MIN_CHUNKS_SETTING = "knowledge_vector_index_min_chunks"
+
+# The share of a scope's searches a graph does not serve past which it reads as not
+# helping, which a dry run's `rarely_served` warning names.
+VECTOR_NOT_HELPING_SETTING = "vector_method_not_helping_share"
 
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
@@ -268,6 +311,18 @@ class Settings(
             "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default.strip(),
         }
 
+    def rerank_default_refusal(self) -> str:
+        """Why the server refuses to start on a search default reranker
+        (`boot.require_local_rerank_package`), as `<variable>=<name>: <why>` for the first
+        that cannot rerank here (`local_rerank_refusal`); "" when none. The load refuses an
+        alias that is not pinned or not served, so what is left is a missing fastembed,
+        which `/v1/health` and `loom doctor` grade the local embedder's problem by."""
+        served = self.local_reranker_aliases()
+        for env, name in self.rerank_defaults().items():
+            if refusal := local_rerank_refusal(name, served):
+                return f"{env}={name}: {refusal}"
+        return ""
+
     def loaded_from(self, source: str) -> frozenset[str]:
         """The fields `source` (env, env_file, env_copied_from_env_file, settings_file,
         env_copied_from_settings_file) supplied when this object loaded."""
@@ -276,16 +331,52 @@ class Settings(
     @model_validator(mode="after")
     def _resolve_conflict_resolver(self) -> Settings:
         """Unset, the conflict resolver is on unless the LLM provider or its model's
-        provider is `fake`; an explicit value is never overridden. A missing key does
-        not turn it off: writes are still marked, and the worker judges them once the
-        key is there."""
+        provider is `fake` or `none`; over an environment that sets `none` it follows a
+        Models & keys configuration (`follow_llm_configuration`). An explicit value is
+        never overridden. A missing key does not turn it off: writes are still marked, and
+        the worker judges them once the key is there. Under `none` an explicit true refuses
+        to load: writes would be marked for a judge that never runs."""
         if "memory_conflict_resolver_enabled" not in self.model_fields_set:
-            self.memory_conflict_resolver_enabled = "fake" not in (
-                self.llm_provider,
-                self.conflict_resolver_provider(),
-            )
+            self.memory_conflict_resolver_enabled = self._conflict_resolver_default()
             self._inferred_fields |= {"memory_conflict_resolver_enabled"}
+        elif self.memory_conflict_resolver_enabled and self.llm_disabled():
+            raise ValueError(
+                "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true needs an LLM, and "
+                "LOOM_LLM_PROVIDER=none runs no server-side LLM job: unset one of them"
+            )
         return self
+
+    def _conflict_resolver_default(self) -> bool:
+        """The conflict resolver's switch when no source sets it."""
+        return not {"fake", "none"} & {self.llm_provider, self.conflict_resolver_provider()}
+
+    def follow_llm_configuration(self, environment_provider: str) -> None:
+        """Resolve the conflict resolver's switch again by the load's rule
+        (`_conflict_resolver_default`) for the LLM a runtime configuration put in force,
+        when no source set it and the environment's provider is `none`: the saved
+        configuration is applied after the load, whose answer would keep it off."""
+        if (
+            environment_provider == "none"
+            and "memory_conflict_resolver_enabled" in self._inferred_fields
+        ):
+            self.memory_conflict_resolver_enabled = self._conflict_resolver_default()
+
+    def conflict_resolver_waits_for_llm(self) -> bool:
+        """Whether the conflict resolver's switch is off only until an LLM is in force: no
+        source set it and LOOM_LLM_PROVIDER=none is, so an LLM coming into force turns it
+        on (`follow_llm_configuration`)."""
+        return self.llm_disabled() and "memory_conflict_resolver_enabled" in self._inferred_fields
+
+    def conflict_resolver_left_off(self) -> bool:
+        """Whether the conflict resolver is off though a load of the LLM in force would turn
+        it on: no source set its switch, the environment named no real LLM, and a saved
+        configuration moves the switch only over LOOM_LLM_PROVIDER=none
+        (`follow_llm_configuration`)."""
+        return (
+            not self.memory_conflict_resolver_enabled
+            and "memory_conflict_resolver_enabled" in self._inferred_fields
+            and self._conflict_resolver_default()
+        )
 
     def ch_users_per_statement(self) -> bool:
         """Whether a statement can run as a ClickHouse user other than Loom's own (the
@@ -515,7 +606,9 @@ def log_unknown_env_keys() -> None:
 
 __all__ = [
     "ALIAS_MAX_SETTING",
+    "AUDIT_READS_REQUIRED_SETTING",
     "BUILTIN_COHERE",
+    "BUILTIN_LOCAL",
     "COPY_MAX_AGE_SETTING",
     "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",
@@ -524,12 +617,20 @@ __all__ = [
     "EndUserIssuer",
     "FULL_SYNC_INTERVAL_SETTING",
     "KEEP_OUT_MAX_SETTING",
+    "LINK_NODES_MAX_SETTING",
     "MAX_DOCUMENTS_SETTING",
+    "OUTBOUND_HOSTS_ALLOWLIST_SETTING",
+    "OUTBOUND_HOSTS_IMPLICIT_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "PERMISSION_LAG_CAP_SETTING",
+    "RERANK_JOINED_LIVE",
+    "RerankEndpoint",
     "Settings",
+    "Transmitter",
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
+    "VECTOR_MIN_CHUNKS_SETTING",
+    "VECTOR_NOT_HELPING_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",
@@ -538,5 +639,8 @@ __all__ = [
     "local_rerank_refusal",
     "local_rerank_unserved",
     "log_unknown_env_keys",
+    "rerank_endpoint_map",
+    "rerank_endpoints",
+    "rerank_unmatched",
     "settings",
 ]

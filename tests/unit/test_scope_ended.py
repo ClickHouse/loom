@@ -20,6 +20,7 @@ from server.auth.jwt import AuthInfo
 from server.clients import forgejo, github
 from server.code.workers.pr_history import pr_rows
 from server.core import ttl_cache
+from server.core.ascii_case import ascii_lower
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
@@ -63,7 +64,7 @@ def _run(
 
 def _head(sql: str) -> str:
     """A rows read's statement up to where the label condition or the read scope goes in."""
-    return sql.split("/*names*/")[0].split("{scope}")[0]
+    return sql.split("/*label*/")[0].split("{scope}")[0]
 
 
 class World(NS):
@@ -96,7 +97,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             if inside:
                 newest = max(inside, key=lambda r: r["last_at"])
                 active = sum(r["active"] for r in inside)
-                out.append({"sid": fact_scope.ascii_lower(s), **newest, "active": active})
+                out.append({"sid": ascii_lower(s), **newest, "active": active})
         return out
 
     def merges(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -273,6 +274,48 @@ async def test_merged_branch_out_of_line_on_branch(
     assert len(world.ch.statements("FROM loom.code_pr_history")) == 1
 
 
+@pytest.mark.parametrize("branch", ["fix/#12", "Feature/Retry"])
+async def test_merged_branch_whose_tag_names_no_branch_reads_merged(
+    world: World, branch: str
+) -> None:
+    """A hand-tagged branch row whose `branch:` tag is no branch name in a line's form is
+    served no `fact_branch`, but the merge read matches its tag lowercased: once that
+    branch's pull request merged, its label says merged without naming the branch."""
+    world.merges[ascii_lower(branch)] = NOW - timedelta(days=2)
+    tags = ["scope:branch", f"branch:{branch}", REPO_TAG]
+    hit = _hit("hand_tagged", tags, created_at="2026-12-09T09:00:00")
+    assert (hit.fact_scope, hit.fact_branch) == ("branch", "")
+    serve_line.mark_hits("o", [hit], LINE)
+    assert hit.fact_scope_label == "(applies to one branch)"
+    await _mark([hit])
+    assert hit.fact_scope_ended and hit.fact_scope_label == "(branch merged)"
+
+
+@pytest.mark.parametrize(
+    ("merged", "ended", "label"),
+    [
+        ("feat/y", True, "(branch feat/y merged)"),
+        ("feat/x", False, "(branch feat/y only)"),
+    ],
+)
+async def test_a_row_with_two_branch_tags_ends_by_the_branch_its_label_names(
+    world: World, merged: str, ended: bool, label: str
+) -> None:
+    """A hand-tagged branch row whose first `branch:` tag is in no line's form serves the
+    second as its branch: the merge that ends it is that branch's, so a merged label never
+    names a branch whose pull request was not the one read. Fails when the merge is read
+    for the first tag, lowercased: `feat/x` merging would then label the row
+    `(branch feat/y merged)`."""
+    world.merges[merged] = NOW - timedelta(days=2)
+    tags = ["scope:branch", "branch:Feat/X", "branch:feat/y", REPO_TAG]
+    hit = _hit("two_tags", tags, created_at="2026-12-09T09:00:00")
+    assert (hit.fact_scope, hit.fact_branch) == ("branch", "feat/y")
+    off_line = ServeLine(lineage="s-here", repo=REPO, branch="feat/w")
+    serve_line.mark_hits("o", [hit], off_line)
+    await _mark([hit], off_line)
+    assert (hit.fact_scope_ended, hit.fact_scope_label) == (ended, label)
+
+
 async def test_branch_of_an_unreadable_repository_never_merges(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -372,7 +415,7 @@ async def test_head_ref_from_github_and_forgejo(monkeypatch: pytest.MonkeyPatch)
         pr = await client._hydrate_pr("o/r", "t", _pr(7), merged, None)
         assert pr.head_ref == "feat/x" and pr.target_branch == "main"
         # The PR history worker stores it.
-        (row,) = await pr_rows(None, "o", "code-ns", [pr], repository="o/r")
+        (row,), _ = await pr_rows(None, "o", "code-ns", [pr], repository="o/r")
         assert row["head_ref"] == "feat/x"
 
 
@@ -383,7 +426,7 @@ async def test_fork_pr_ends_nothing(world: World, monkeypatch: pytest.MonkeyPatc
     assert github.pr_head_ref({"head": {"ref": "feat/x"}}) == ""
     monkeypatch.setattr(forgejo, "pr_files", _no_files)
     fork = await forgejo._hydrate_pr("o/r", "t", _pr(8), NOW, None)
-    (row,) = await pr_rows(None, "o", "code-ns", [fork], repository="o/r")
+    (row,), _ = await pr_rows(None, "o", "code-ns", [fork], repository="o/r")
     assert row["head_ref"] == ""
     # The merge read asks for the row's branch by name, which a row with no head branch
     # never matches: the branch stays served.
@@ -467,6 +510,48 @@ async def test_weekly_keys_are_distinct(world: World, monkeypatch: pytest.Monkey
     out = await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7))
     assert out is not None and out.count == 3
     assert out.keys == ["test_policy_this_session", "release_notes"]
+
+
+@pytest.mark.parametrize(("merged", "counted"), [("feat/y", ["two_tags"]), ("feat/x", [])])
+async def test_the_weekly_count_ends_a_row_with_two_branch_tags_by_its_labelled_branch(
+    world: World, monkeypatch: pytest.MonkeyPatch, merged: str, counted: list[str]
+) -> None:
+    """The startup pack counts a row tagged `branch:Feat/X` and then `branch:feat/y` as
+    ended once `feat/y`, the branch its label quotes, merged, as `mark_ended` labels it.
+    Fails when the count reads the merge of its first tag: `feat/x` merging would then
+    count a row whose label names `feat/y`."""
+    world.merges[merged] = NOW - timedelta(days=2)
+    tags = ["scope:branch", "branch:Feat/X", "branch:feat/y", REPO_TAG]
+    world.memory = [
+        {
+            "memory_key": "two_tags",
+            "session_id": "s-x",
+            "lineage": "s-x",
+            "tags": tags,
+            "created_at": NOW - timedelta(days=3),
+        }
+    ]
+    monkeypatch.setattr(scope_ended, "session_owner", lambda: "human:dana@example.com")
+    out = await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7))
+    assert out is not None and out.keys == counted
+    (prs,) = world.ch.statements("FROM loom.code_pr_history")
+    assert prs.params["names"] == ["feat/y"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_ended_lines_read_a_row_by_its_labelled_branch() -> None:
+    """`applies="ended"` looks up the merge of the tag a branch row's label quotes: for a
+    row tagged `branch:Feat/X` and then `branch:feat/y`, `feat/y`. Fails when the lines
+    statement takes the first tag."""
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, memory_key, memory_id, session_id, tags,"
+        " created_at) VALUES ('o', 'ns', 'two', generateUUIDv4(), 's-x',"
+        f" ['scope:branch', 'branch:Feat/X', 'branch:feat/y', '{REPO_TAG}'],"
+        " '2026-12-01 09:00:00')",
+    )
+    (line,) = await store.scoped_lines("o", "ns", WHOLE_NAMESPACE, ch=ch)
+    assert (line.repo_tag, line.branch_tag, line.is_session) == (REPO_TAG, "branch:feat/y", False)
 
 
 async def test_applies_ended_params(world: World) -> None:
@@ -683,7 +768,7 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     assert memory_list.handler.__wrapped__ is query.handle_memory_list_op  # type: ignore[attr-defined]
     then = entry.model_copy(update={"verdict": "value"})
 
-    async def listed_by(_input: MemoryListInput) -> MemoryListOutput:
+    async def listed_by(_input: MemoryListInput, *, code_states: bool) -> MemoryListOutput:
         return MemoryListOutput(entries=[entry, then], truncated=False)
 
     monkeypatch.setattr(query, "handle_memory_list", listed_by)
@@ -696,7 +781,7 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     other = entry.model_copy(update={"memory_key": "other_session", "session_id": "s-other"})
     calls = len(world.ch.calls)
 
-    async def ended_only(_input: MemoryListInput) -> MemoryListOutput:
+    async def ended_only(_input: MemoryListInput, *, code_states: bool) -> MemoryListOutput:
         return MemoryListOutput(entries=[other], truncated=False)
 
     monkeypatch.setattr(query, "handle_memory_list", ended_only)
@@ -728,7 +813,7 @@ async def test_search_op_reader_block_says_ended(
         found = MemorySearchOutput(results=hits, embedding_model="fake")
         found._reader_rows = tuple(hits)
         found._settled_input = settled
-        found.reader_block = output._reader_block(hits, settled)
+        output._render_reader_block(found, settled)
         assert "(branch feat/x only)" in found.reader_block
         return found
 

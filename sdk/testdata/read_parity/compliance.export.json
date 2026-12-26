@@ -1,0 +1,13 @@
+{
+  "op": "compliance.export",
+  "request": {
+    "org": "acme",
+    "since": "2026-01-01T00:00:00Z",
+    "until": "2026-02-01T00:00:00Z"
+  },
+  "refusal": {
+    "status": 403,
+    "code": "AUTH_INSUFFICIENT",
+    "why": "Planning an org's evidence pack needs an org admin, and every leg of the test reads with a viewer token of the namespace."
+  }
+}

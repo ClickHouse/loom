@@ -8,14 +8,15 @@ from typing import Annotated
 from pydantic import Field
 
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.identity.api.models_namespace_catalog import _OntologyKind, _OntologyRef
+from server.identity.api.models_namespace_catalog import OntologyKind, _OntologyRef
 from server.identity.domain.vocabulary import CODE_REFS_MAX
+from server.operations.arguments import PerItemInput
 
-# what the confirmation's note holds at most
+# not a setting: the wire's bound on a confirmation's note
 CONFIRM_NOTE_MAX = 300
 
 
-class NamespaceConfirmOntologyInput(AudienceInput):
+class NamespaceConfirmOntologyInput(PerItemInput, AudienceInput):
     """Record that a possibly stale vocabulary entry still matches its code: its changed
     refs are re-baselined at the commits you read, and the entry stops being flagged.
     Refused when a ref changed at a commit you did not read, or a ref is Missing."""
@@ -23,7 +24,7 @@ class NamespaceConfirmOntologyInput(AudienceInput):
     org: str
     namespace: str
     # The entry's kind and name.
-    kind: _OntologyKind
+    kind: OntologyKind
     name: str = Field(min_length=1, max_length=200)
     # Every commit you read a change at (7 to 40 hex each), as `namespace.list_ontology`
     # shows them in the stale refs' `commit`: one per stale ref at most, in any order.
