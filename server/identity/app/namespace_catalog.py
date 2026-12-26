@@ -606,6 +606,7 @@ async def handle_namespace_search_categories(
         vector=q_vec,
         limit=int(input.top_k),
         run=category_rows,
+        ch=ch,
     )
     return NamespaceSearchCategoriesOutput(
         results=[

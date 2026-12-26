@@ -29,9 +29,9 @@ aggregate function included):
 | `other`         | `categories.embedding`, `query_nodes.embedding`                                                                                                                                |
 
 Excluded: the graph tables `chunk_vectors`, `memory_vectors` and each class's
-`<class>_hnsw`, and their staging tables (copies of a class's column), `embedding_cache` (provider embeddings kept by
-text, which no search ranks), `vector_centroids.centroid` (the means of a clustered
-copy's vectors, read whole into the process to route a query),
+`<class>_hnsw`, and their staging tables (copies of a class's column), `embedding_cache`
+(provider embeddings kept by text, which no search ranks), `vector_centroids.centroid`
+(the means of a clustered copy's vectors, read whole into the process to route a query),
 `knowledge_catalog_index.embedding` (catalogue card lines, compared whole),
 `events.embedding` (the request telemetry stream, whose rows record that a call ran; no
 writer fills the column and no search ranks it), and lists of scores or confidences that
@@ -52,7 +52,9 @@ class whose tables carry no codec. A set answers the method it resolved to in `a
 (`field` `method`, `requested` `brute_force`, `served` the scan). `default` clears a
 scope's override: its row then holds the word `default`, and the scope follows the class
 default, a later change of it included. A method a class does not serve is refused
-(`method_unavailable`).
+(`method_unavailable`), and so is `hnsw` on an agent's conversations scope: one build
+fills every agent's partition of the namespace's graph, and none fills one agent's alone,
+so the graph is set on the whole namespace and an agent's scope takes a scan.
 
 Each class has a default method, the live platform setting
 `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`: `hnsw` for documents and `codes_first` for every
@@ -68,10 +70,9 @@ scopes](memory-architecture.md#vector-methods-of-memory-scopes)); an `exact` mem
 default also turns the codes-first read of a memory search's main fact leg off. A search
 of another class ranks a scope with no `method` row by its class's default, and `hnsw`
 there by the class's scan ([the class graph tables](clickhouse.md#the-class-graph-tables)).
-Only a platform admin changes
-a default (`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that
-names the setting as a platform setting, and so is one who asks to change the memory
-budget, the org share or any other deployment setting.
+Only a platform admin changes a default (`/v1/admin/settings.set`); an org admin who asks
+is refused with a 403 that names the setting as a platform setting, and so is one who
+asks to change the memory budget, the org share or any other deployment setting.
 
 ## Scopes and their state rows
 
@@ -84,10 +85,16 @@ the Postgres authority, its Postgres table), `memory_vector_state` for memory, a
 scope of a class keeps the bare names the builds write (`method`, `build`, `reset`,
 `purge`, `purge_due`, `size`); every other scope is `<kind>/<class>/<scope>`, and a kind
 a class holds once is `<kind>/<class>`, such as the org's `upgrade/documents` row under
-the namespace `''` ([below](#the-upgrade)). A scope can
-hold `/` (a branch name), so a name is looked up whole; the status, which lists a
-namespace's scopes, cuts one only after its kind and class, which hold none. The
-`vector_class` column (default `documents`) lets a read filter one class.
+the namespace `''` ([below](#the-upgrade)). A scope can hold `/` (a branch name), so a
+name is looked up whole; the status, which lists a namespace's scopes, cuts one only
+after its kind and class, which hold none. The `vector_class` column (default
+`documents`) lets a read filter one class.
+
+A code namespace indexes one branch of a repository, so its whole-namespace scope is that
+branch's. Both ops take the branch as their `namespace`, spelled
+`<repository>@<branch>` as a code op takes it
+(`server/transport/namespace_resolve.py`, `BRANCH_NAMED_OPS`), and the status labels the
+scope with that name (`label`), which the CLI prints in place of `whole namespace`.
 
 `methods.method_for` resolves a scope's method from those rows: a scope with no row of
 its own takes the namespace-wide row, a stored `default` is the class default with no
@@ -154,13 +161,13 @@ verified reads the viewer's status.
 `documents`), `scope` (default `''`), `method` and `dry_run`. It refuses, in this order,
 and writes nothing on a refusal:
 
-| Status | `reason`                                | When                                                                                                                                                                                                                                                                        |
-| ------ | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                         |
-| 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                         |
-| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read |
-| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                     |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows (a write only)                                                                                          |
+| Status | `reason`                                | When                                                                                                                                                                                                                                                                            |
+| ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                             |
+| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                  |
+| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read     |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                         |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows, and for code, conversations, entities, tracker and other, the one that creates their tables (a write only) |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -180,7 +187,10 @@ starts a rebuild at the next hourly audit.
 
 A memory graph's figures are those of the rows its build copies: a value row for each
 servable head of the namespace's two scopes, and a key row beside each whose key vector
-has the build's width.
+has the build's width. So are a graph's of the classes code, conversations, entities,
+tracker and other: each of the class's indexed base tables' live rows of the build's
+width in the namespace, every agent's of a conversation
+([the class graph tables](clickhouse.md#the-class-graph-tables)).
 
 A write runs `methods.plan`, which reads the scope's rows now with sequential
 consistency, so a row another replica wrote a moment ago is in them, then
@@ -190,7 +200,7 @@ consistency, so a row another replica wrote a moment ago is in them, then
    or `ivf`, it writes the scope's `build` row `queued` with the method and what serves
    meanwhile. A build reads the `method` row as written, so this row comes first: no pass
    finds the new method beside a `ready` row an earlier build left, which vouches for
-   none of the rows written while the method was another. A graph of the documents
+   none of the rows written while the method was another. A graph of a class's
    whole-namespace scope writes a `reset` before it: a pass that read the graph `ready`
    before the change may still write `ready` over the queued row, and that row then
    names an older reset, so the next pass builds again ([the

@@ -412,24 +412,29 @@ start empty, and every search of those classes reads the scan it read before. No
 class build begins while a process below migration 452 is live
 ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 909).
 
-No operation writes a class's `method` row, and a class default of `hnsw` builds no
-graph. For a namespace's reads of a class to use a graph, an operator writes its `hnsw`
-row in the class's state table, here the code class of `webapp` in the org `acme`; the
-worker `code_vector_index` then builds the graph, and searches read it once the build
-is ready:
+A namespace admin moves a namespace's class to a graph with `knowledge.vector_search_set`,
+as for documents, here the code class of the namespace that indexes the branch `main` of
+`acme/webapp`. A dry run prints what the graph costs, and `--apply` writes the
+namespace's `hnsw` row in the class's state table; the worker `code_vector_index` then
+builds the graph, and searches read it once the build is ready:
 
-```sql
-INSERT INTO loom.code_vector_state
-    (org, namespace, slot, value, detail, actor, written_at)
-SELECT 'acme', 'webapp', 'method', 'hnsw', '{}', 'operator',
-       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
-FROM loom.code_vector_state FINAL
-WHERE org = 'acme' AND namespace = 'webapp' AND slot = 'method'
+```bash
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main --apply
 ```
 
-The same row with `codes_first` or `exact` turns the namespace back to the scan, and the
-build then drops its partitions. A conversation's graph serves the reads of one agent;
-a read across agents scans.
+A class default of `hnsw` builds no graph. A set to `codes_first` or `exact` turns the
+namespace back to the scan, and the build then drops its partitions. A conversation's
+graph holds a partition for each agent and serves the reads of one agent; a read across
+agents scans, and an agent's scope takes a scan alone.
+
+A build below migration 452 kept these classes' `method` and `build` rows in
+`loom.chunk_vector_state`, under `method/<class>/<scope>` and `build/<class>/<scope>`,
+and no step copies them into the class state tables. A scan override set there is not
+read once the upgrade is done: the scope reads its class default until an admin sets it
+again. List the overrides with `loom knowledge vector-search status` before the upgrade,
+and set each again with `loom knowledge vector-search set` once every process runs the
+new build.
 
 ## Session search's word indexes and statistics
 

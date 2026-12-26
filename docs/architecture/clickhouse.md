@@ -2709,12 +2709,15 @@ and no row that the erasure of another namespace deletes. At the publication of 
 embedding rebuild the tables are emptied and declared for the new width.
 
 **Which namespaces get an index.** One whose `method` row in the class's state table
-says `hnsw`, which an operator writes
+says `hnsw`, which a namespace admin writes with `knowledge.vector_search_set` after a
+dry run priced the graph by the rows its build copies
 ([upgrades](../operations/upgrades.md#class-graph-indexes)); a class default of `hnsw`
-builds no graph. The builds take build slots and count against the vector index memory
-budget beside the document and memory indexes, and a budget of `0` turns them off and
-drops every partition. No class build begins while a process below migration 452 is
-live ([rolling upgrades rule 909](rolling-upgrades.md#the-rules)).
+builds no graph. An agent's conversations scope takes a scan alone, since one build
+fills every agent's partition of the namespace. The builds take build slots and count
+against the vector index memory budget beside the document and memory indexes, and a
+budget of `0` turns them off and drops every partition. No class build begins, and no
+set queues one, while a process below migration 452 is live
+([rolling upgrades rule 909](rolling-upgrades.md#the-rules)).
 
 ## Text indexes and lexical search
 

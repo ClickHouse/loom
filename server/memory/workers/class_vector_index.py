@@ -3,7 +3,6 @@
 the class is `hnsw`: one worker per class. A pass with no such namespace and none left
 to drop is one read of the class's state table."""
 
-from server.core.ch import set_query_tag
 from server.core.vectors.index.build import MAX_PASS_SECONDS as MAX_PASS_SECONDS
 from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.memory.app.class_index_build import run_once
@@ -12,8 +11,8 @@ from server.workers.status import record_pass
 
 
 async def _run_pass(cls: VectorClass) -> dict[str, int]:
+    """One pass of the class's worker. The supervisor tags the worker's statements."""
     worker = CLASS_INDEXES[cls].worker
-    set_query_tag(f"worker.{worker}")
     with record_pass(worker, trace_pass=False) as rec:
         outcome = await run_once(cls)
         rec.outcome = dict(outcome)

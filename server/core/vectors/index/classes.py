@@ -425,7 +425,7 @@ def version_of(base: str, row: Mapping[str, Any]) -> int:
     at: datetime | None = as_aware_utc(value)
     if at is None:
         return 0
-    seconds = int(at.timestamp() // 1)
+    seconds = int(at.timestamp())
     if spec.version_unit == "s":
         return seconds
     return seconds * 1000 + at.microsecond // 1000

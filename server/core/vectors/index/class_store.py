@@ -127,16 +127,31 @@ def _live(spec: BaseSpec) -> str:
     )
 
 
-def _missing_rows(spec: BaseSpec, table: str, lower: bool, upper: bool) -> str:
-    """The live heads of a range, of the build's width, that `table` holds no row of
-    under their scope, key and version. One head per key: FINAL leaves a key's head
-    alone."""
+def _indexable(spec: BaseSpec) -> str:
+    """The live heads of the build's width: the rows a build copies. One head per key:
+    FINAL leaves a key's head alone."""
     return (
         f"{_live(spec)} AND embedding_dim = {{dim:UInt16}} "
-        f"AND length({spec.column}) = {{dim:UInt16}}{_source_range(spec, lower, upper)} "
+        f"AND length({spec.column}) = {{dim:UInt16}}"
+    )
+
+
+def _missing_rows(spec: BaseSpec, table: str, lower: bool, upper: bool) -> str:
+    """The live heads of a range, of the build's width, that `table` holds no row of
+    under their scope, key and version."""
+    return (
+        f"{_indexable(spec)}{_source_range(spec, lower, upper)} "
         f"AND ({_row_key(spec)}) NOT IN (SELECT scope, item_key, version FROM {table} "
         f"WHERE {_of_base(spec)}{_index_range(lower, upper)})"
     )
+
+
+@cache
+def graph_rows_sql(cls: VectorClass) -> str:
+    """The rows a build of the class's graph copies in a namespace, one count of each of
+    its base tables summed in one read."""
+    counts = " + ".join(f"(SELECT count() {_indexable(spec)})" for spec in bases_of(cls))
+    return f"SELECT {counts} AS n"
 
 
 @cache
@@ -336,7 +351,8 @@ def _stored_params(org: str, namespace: str, model: str, of: Key) -> dict[str, A
 class ClassIndexStore:
     """The build's `IndexStore` of one class's shared graph index. A class's index rows
     carry no TTL, so a walk's `days` and `grace_s` are 0 (`class_index_build.py`) and its
-    statements take neither: a row whose base row expired counts as a dead row."""
+    statements take neither: a row whose base row expired counts as a dead row. `fill`,
+    `missing` and `counts` accept the two for the protocol alone and ignore them."""
 
     def __init__(self, cls: VectorClass, *, ch: _CHClient | None = None) -> None:
         self.cls = cls
@@ -514,6 +530,16 @@ class ClassIndexStore:
             **{name: int(row[name] or 0) for name in names},
             "part_rows": [int(n) for n in row["part_rows"] or ()],
         }
+
+    async def graph_rows(self, org: str, namespace: str, *, model: str, dim: int) -> int:
+        """The rows the namespace's graph holds once built at `model` and `dim`
+        (`graph_rows_sql`)."""
+        rows = await self.client.query_all(
+            graph_rows_sql(self.cls),
+            {"org": org, "ns": namespace, "model": model, "dim": dim},
+            settings=SOURCE_SETTINGS,
+        )
+        return int(rows[0]["n"] or 0) if rows else 0
 
     async def stored_key(
         self, org: str, namespace: str, *, model: str, staged: bool = False

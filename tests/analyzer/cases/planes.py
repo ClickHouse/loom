@@ -1240,8 +1240,9 @@ async def _class_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of one class's index (`cls`): the build's walk of each base table
     with no bound, a lower, an upper or both, its counts, the fill of the graph table and
     the staging table, the partitions, parts and samples, the recall check's reads, the
-    read that loads the graphs, the orphans, a search's candidates of each base, and a
-    user erasure's delete of the `build` rows of the namespaces whose index it drops."""
+    read that loads the graphs, the orphans, a search's candidates of each base, the
+    rows a dry run prices a graph by, and a user erasure's delete of the `build` rows of
+    the namespaces whose index it drops."""
     from server.core.vectors.index import class_store
     from server.core.vectors.index.classes import CLASS_INDEXES, bases_of
     from server.erasure.store import steps_ledgers
@@ -1264,6 +1265,7 @@ async def _class_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.partition_ids(ORG, NS, model="m", staged=staged)
         await store.stored_key(ORG, NS, model="m", staged=staged)
     await store.parts(ORG, NS, model="m")
+    await store.graph_rows(ORG, NS, model="m", dim=8)
     await store.staging_sample(ORG, NS, model="m", vectors=30)
     own = (bases[0].table, "", _class_key(bases[0].table), 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}

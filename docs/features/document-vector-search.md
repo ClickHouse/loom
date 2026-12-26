@@ -347,17 +347,20 @@ A code, conversation or session-digest search, an entity boost, a tracker simila
 read and a category search each rank a namespace with no `method` row of their class by
 the class's default, and an `hnsw` default by the class's scan, since a graph is built
 only for a namespace whose own `method` row says `hnsw`
-([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)).
-A default is changed by a platform administrator (`/v1/admin/settings.set`; an org admin
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). A set
+of `hnsw` for one of these classes writes that row, after a dry run priced the graph by
+the class's rows in the namespace; a code branch is named `<repository>@<branch>`
+(`loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main`). A
+default is changed by a platform administrator (`/v1/admin/settings.set`; an org admin
 is refused with a sentence that names it a platform setting), and a method this release
 does not serve for the class is refused.
 
 A namespace whose stored method is `ivf` is read through its clusters
 ([below](#namespaces-read-through-clusters)). A later release can store a method this
-one does not serve. This release ranks a namespace whose stored method it does not serve by the class's scan, so
-while a fleet runs both releases a search returns the same rows from either. A set to
-`brute_force` over such a stored method writes the class's scan. The documents
-default `ivf` is refused while a server below this release is live.
+one does not serve. This release ranks a namespace whose stored method it does not serve
+by the class's scan, so while a fleet runs both releases a search returns the same rows
+from either. A set to `brute_force` over such a stored method writes the class's scan.
+The documents default `ivf` is refused while a server below this release is live.
 
 ## Namespaces the upgrade kept on their scan
 

@@ -155,6 +155,7 @@ async def _ann_entity_boosts(
                         run=edge_rows,
                         size=entities,
                         enough=enough,
+                        ch=ch,
                     )
                 else:
                     rows = await edge_rows(None, top_entities, codes=True)

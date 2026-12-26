@@ -190,7 +190,9 @@ class ScopeStatus(BaseModel):
 
     # '' for the whole namespace; agent:<agent>, read by a viewer as agent#<n>.
     scope: str
-    # A display name where the scope id does not say it; '' otherwise.
+    # A display name where the scope id does not say it: `<repository>@<branch>` for the
+    # code class's whole-namespace scope of a namespace that indexes a branch; ''
+    # otherwise.
     label: str = ""
     # The method chosen (the override, or the class default), and the one searches use
     # now.

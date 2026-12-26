@@ -7,6 +7,10 @@ A class's index is built for a namespace whose `method` row in the class's state
 says `hnsw`, and fills every base table and scope of the class at once: one build of a
 namespace fills each agent's partition of a conversation. Each class has a worker of its
 own, so every class's ready indexes are vouched for within their stamp's freshness.
+
+Every class's build lives here, beside the memory index's: its hooks are the erasure
+saga's steps and the embedder, which core may not import, and it counts every index of
+the deployment against the memory budget (`INDEX_SPECS`), which this package lists.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from collections.abc import Collection, Mapping
 from typing import Final
 
 from server.core.vectors.index import build
+from server.core.vectors.index import state as index_state
 from server.core.vectors.index.class_store import ClassIndexStore, parse_key
 from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import READY_AT, IndexState
@@ -29,6 +34,7 @@ from server.knowledge.domain.vector_index import (
 )
 from server.memory.domain.vector_index import INDEX_SPECS
 from server.observability import audit
+from server.settings import settings
 from server.workers import pass_context
 
 
@@ -84,6 +90,16 @@ def _plane(cls: VectorClass) -> build.Plane:
 
 
 PLANES: Final[Mapping[VectorClass, build.Plane]] = {cls: _plane(cls) for cls in CLASS_INDEXES}
+
+
+async def graph_rows(cls: VectorClass, org: str, namespace: str) -> int:
+    """The rows the namespace's graph of the class holds once built, at the model and the
+    width a build takes (the embedder's model, the width the graph table declares): what
+    `knowledge.vector_search_set` prices a class graph by."""
+    spec = CLASS_INDEXES[cls]
+    dim = await index_state.declared_width(spec) or settings.embedding_dim
+    store = ClassIndexStore(cls)
+    return await store.graph_rows(org, namespace, model=_model(), dim=dim)
 
 
 async def run_once(cls: VectorClass) -> dict[str, int]:
