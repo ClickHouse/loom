@@ -5,7 +5,8 @@ residue, then flattens a chain, heals a join the gate refuses with an entry, joi
 spelling variants, and a second sweep writes no map row. `memory.health` then reads the
 namespace as swept. The repair judges links by every join version stored by its start,
 a flipped and a lazily healed one included, and none written after it; the residue
-counts a key by its served head, whichever of its versions is still stored. A link
+counts a key by its served head, whichever of its versions is still stored. A copied
+type vote keeps when it was typed, so a re-typed name keeps its label. A link
 written without its row's key is judged by its value, read by id. A value a
 later value of a single-valued relation superseded stays superseded under the name the
 repair gives it, also when that close is still queued as the pass reads, and a value the
@@ -109,21 +110,23 @@ async def _seed(ch: Any, org: str) -> dict[str, Any]:
         [triple_row_link(org, NS, mid, sha, ("beta", "meet", "gamma"), key=key)],
         settings=async_insert_settings(),
     )
+    typed = {
+        "org": org,
+        "namespace": NS,
+        "entity": "beta",
+        "memory_id": mid,
+        "user_id": key.user_id,
+        "content_sha256": sha,
+        "agent": key.agent,
+        "session_id": key.session_id,
+        "memory_key": key.memory_key,
+    }
+    # Typed, cleared, then typed again: the latest typing of the value is `person`.
     await entity_type_rows.insert_rows(
         ch,
         [
-            {
-                "org": org,
-                "namespace": NS,
-                "entity": "beta",
-                "entity_type": "person",
-                "memory_id": mid,
-                "user_id": key.user_id,
-                "content_sha256": sha,
-                "agent": key.agent,
-                "session_id": key.session_id,
-                "memory_key": key.memory_key,
-            }
+            {**typed, "entity_type": t, "typed_at": datetime(2026, 5, 1, 0, 0, s)}
+            for s, t in enumerate(("team", "", "person"), start=1)
         ],
     )
     return row
@@ -185,8 +188,15 @@ async def test_the_pass_keys_repairs_and_sweeps_a_namespace(ch: Any, monkeypatch
     assert work.progress.waiting == ""
     assert await _links(ch, org) == {("alpha", "gamma")}
     assert await _triples(ch, org) == {("alpha", "meet", "gamma")}
-    # The type vote is copied to the re-derived name; the old name's vote stays.
-    assert await _types(ch, org) == {("alpha", "person"), ("beta", "person")}
+    # The type votes are copied to the re-derived name with when each was typed, so the
+    # re-type stays the latest typing and the label holds; the old name's votes stay.
+    assert await _types(ch, org) == {
+        (name, t) for name in ("alpha", "beta") for t in ("team", "", "person")
+    }
+    labels = await entity_type_rows.entity_types(
+        ch, org=org, namespace=NS, entities=["alpha", "beta"], accepted=("person", "team")
+    )
+    assert labels == {"alpha": "person", "beta": "person"}
     summary = await names.pass_summary(ch, org=org, namespace=NS)
     assert summary is not None and Summary.parse(summary.reason) == Summary(2, 0, 1)
 

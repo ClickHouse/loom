@@ -71,8 +71,9 @@ _PROBE_REPOSITORY_PAGES = 3  # not a setting: a bound on one probe's requests in
 # sample is read from the first repository that is public or attested, as a turn reads
 # them, so it shows no title of a private repository no attestation covers.
 GITHUB_ATTESTED = "attested"
-# A github probe's config key: whether the source has board rules, which need the
-# installation's organization projects read as an item's `boards` do.
+# A github probe's config key: whether the source has board rules, or boards on items the
+# probe does not read, which need the installation's organization projects read as an
+# item's `boards` do.
 GITHUB_BOARD_RULES = "board_rules"
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
@@ -164,13 +165,14 @@ class Probe:
     checks: list[CheckLine] = field(default_factory=list)
     # What the dry run's transcription projection reads instead of asking again, never
     # answered: for a recording source read by scope the meetings of the newest window it
-    # listed, as the store listed them, and whether its page bound cut that listing; for
-    # an id list its listing items; and for one read by scope up to `PROJECTION_USERS` of
-    # the people it reads, in the order the probe read them, the first the one `listed` is
-    # of.
+    # listed, as the store listed them, and whether its page bound cut that listing, and
+    # up to `PROJECTION_USERS` of the people it reads, in the order the probe read them,
+    # the first the one `listed` is of; for an id list the ids of the instances it listed,
+    # the newest first.
     listed: list[dict[str, Any]] = field(default_factory=list)
     listed_cut: bool = False
     scope_users: list[str] = field(default_factory=list)
+    listed_ids: list[str] = field(default_factory=list)
     # The event-loop time the probe's bound ends (`probe`): what is left of it bounds the
     # projection. 0, already past, for a probe made another way.
     deadline: float = 0.0
@@ -573,7 +575,7 @@ async def _probe_recording(
         lost: list[str] = []
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
-            listed = recording.Listing(found, cut=False)  # its items, read whole
+            listed = recording.Listing([], cut=False)  # its items are `found`, read whole
         elif rs.scope == "users":
             unknown = await _look_up(session.token, read[:PROBE_USERS])
             found, listed = await _probe_users(session.token, read, rs.backfill_days)
@@ -619,6 +621,7 @@ async def _probe_recording(
         listed=listed.meetings,
         listed_cut=listed.cut,
         scope_users=[u for _, u in read[:PROJECTION_USERS]] if scoped else [],
+        listed_ids=[] if scoped else [str(r["id"]) for r in found],
     )
 
 
@@ -689,10 +692,13 @@ async def _probe_users(
     if not read:
         return [], none
     window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
-    pages = -(-PROBE_DOCUMENTS // recording.RECORDINGS_PAGE) + 1
     try:
         listing = await recording.user_recordings(
-            token, read[0][1], start=window[0], end=window[1], max_pages=pages
+            token,
+            read[0][1],
+            start=window[0],
+            end=window[1],
+            max_pages=recording.recordings_pages(PROBE_DOCUMENTS),
         )
     except recording.UserGone:
         return [], none  # unknown to the store: each sync pass counts the user

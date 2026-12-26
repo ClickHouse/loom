@@ -1978,6 +1978,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:labels_applied"
     );
     assert_eq!(
+        encoded["types_resolved"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.bulk_set:types_resolved"
+    );
+    assert_eq!(
         encoded["stage_ms"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.bulk_set:stage_ms"
@@ -2079,6 +2084,11 @@ fn memory_append_batch() {
         encoded["labels_applied"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.append_batch:labels_applied"
+    );
+    assert_eq!(
+        encoded["types_resolved"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.append_batch:types_resolved"
     );
     assert_eq!(
         encoded["stage_ms"],
@@ -2977,6 +2987,11 @@ fn memory_get_by_id() {
         encoded["use_guidance"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:use_guidance"
+    );
+    assert_eq!(
+        encoded["entity_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:entity_types"
     );
 }
 #[test]
@@ -12293,6 +12308,16 @@ fn assistant_ask() {
         "assistant.ask:history_used"
     );
     assert_eq!(
+        encoded["charts"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.ask:charts"
+    );
+    assert_eq!(
+        encoded["charts_dropped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.ask:charts_dropped"
+    );
+    assert_eq!(
         encoded["completion"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:completion"
@@ -12323,6 +12348,31 @@ fn assistant_feedback_submit() {
     let value: clickhouse_loom::AssistantFeedbackSubmitOutput = serde_json::from_str("{\"run_id\":\"sample\",\"label\":\"correct\",\"labeler_kind\":\"person\",\"recorded_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn assistant_feedback_list() {
+    let value: clickhouse_loom::AssistantFeedbackListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AssistantFeedbackListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.feedback.list:audience"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.feedback.list:items"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "assistant.feedback.list:next_cursor"
+    );
 }
 #[test]
 fn decision_record() {

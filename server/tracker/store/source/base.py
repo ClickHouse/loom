@@ -140,6 +140,13 @@ class SourceGate(Protocol):
 _gate: SourceGate | None = None
 
 
+def require_live_serve() -> None:
+    """Refuse a tracker read while the kill switch `tracker_live_serve` is off: every read
+    of a namespace (`SourceBase._bind`) and of a whole binding over Loom's store."""
+    if not bool(settings.tracker_live_serve):
+        raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
+
+
 def install_gate(gate: SourceGate) -> None:
     global _gate
     _gate = gate
@@ -354,8 +361,7 @@ class SourceBase:
         store this process's snapshot names. Nothing here reads the store itself. Raises
         `TrackerUnavailable` when the binding is not configured or cannot be read, to every
         reader of the request: the next request reads it again."""
-        if not bool(settings.tracker_live_serve):
-            raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
+        require_live_serve()
         await self._look_up()
         if self.cfg is None:
             raise self._unconfigured_refusal()

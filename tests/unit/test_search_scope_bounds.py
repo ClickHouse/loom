@@ -1597,14 +1597,12 @@ async def test_bulk_set_flags_its_namespace_when_it_stores_a_row(
         conflict_check_cap=3,
         reinforce=False,
         strict_append=True,
-        entity_types={"k": {"billing api": "service"}},
     )
     assert passed[-1] == {
         "dry_run": True,
         "conflict_check_cap": 3,
         "reinforce": False,
         "strict_append": True,
-        "entity_types": {"k": {"billing api": "service"}},
     }
 
 

@@ -1105,8 +1105,9 @@ _LEFT_BEHIND = (
     # Each regression suite, its drafts and results with it; skills are counted apart
     # (`_SKILL_ACTS`).
     ("suites", _SUITES, "true"),
-    # A model gave them, so nothing rebuilds them; those of live values.
-    ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
+    # A writer or a model gave them, so nothing rebuilds them; those of live values. A clear
+    # row (type '') gives no type.
+    ("entity_types", "loom.entity_type_rows FINAL", f"entity_type != '' AND {_TYPED_LIVE_VALUE}"),
     # The entity summaries search reads, which no module writes: the only copy.
     ("entity_summaries", "loom.entity_summaries FINAL", "tombstoned_at IS NULL"),
     # The relations a write stated beside its value or its extraction gave, each by its

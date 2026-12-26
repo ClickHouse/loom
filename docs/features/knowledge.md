@@ -5493,11 +5493,14 @@ retells them, so a meeting whose speakers, participants or topic name the person
 summary copied either, counted `summary_withheld`, and its stored summary is retired. A
 stored transcript names the person no more, so its meeting is judged by the turns the
 erasure left as `[A turn was removed]` and by the participants the store gives for it then.
-A summary stored before the erasure rewrote its transcript is retired within an hour, by
-the source's first turn that looks (its next full turn with summaries off), when the
-person spoke in the meeting, and otherwise judged with the store's participants at the
-next full listing. One whose meeting names the person nowhere Loom can read (a person
-who never spoke, and no participant scope) stays; exclude its address to retire it.
+A summary stored before the erasure rewrote its transcript is retired when the person
+spoke in the meeting, and otherwise judged with the store's participants at the next full
+listing. The source's next full turn finds every such summary; with summaries on, another
+turn looks at most once an hour and judges up to 100 of them a look, the latest rewrites
+first, so an erasure that rewrote more transcripts of one source takes an hour for each
+further 100 unless a full turn comes first. One whose meeting names the person nowhere
+Loom can read (a person who never spoke, and no participant scope) stays; exclude its
+address to retire it.
 
 Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` entry for
 each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the
@@ -5545,7 +5548,10 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   move. At the same revision, `too_long` and `too_large` are tried again once the
   operator raises that bound; `no_speech`, `corrupt`, `format_mismatch`, `secret_refused`
   and `write_refused` never are; any other code, a meeting's `source_changed` included,
-  is tried again at a full listing 24 hours after its job ended.
+  is tried again at a full listing 24 hours after its job ended. Ended jobs expire, while
+  the source's sync state keeps the code the item was given up with: a code never tried
+  again keeps it given up with no job, and any other, `too_long` and `too_large`
+  whatever the bound, is queued again at the next full listing once its job expired.
 - **Held by a required suite.** A copy whose text a
   [required regression suite](../architecture/regression-suites.md#every-write-of-a-document)
   holds ends its job `checks_required`. The next listing that names the item (for an
@@ -5595,22 +5601,24 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   cost at `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes:
   `local`, `remote`, `unpriced` (a remote route with no price, whose jobs end
   `stt_unpriced`), `none` (no route takes it, or not every Loom process transcribes a
-  source's media yet) or `unread` (the route's capabilities could not be read). The count
-  runs within what is left of the probe's time bound and starts from what the probe read.
-  A Drive file counts its video length, else its size at 128 kbit/s (`estimated`), and a
-  file the source's retention or an exclusion rule keeps out of its turns counts nothing
-  (a dry run of the add judges by the retention and rules it sets). A recording source
-  counts each meeting without a finished transcript in the newest month of up to 20
-  people of its scope, the first of them as the probe listed it, and scales their hours
-  to every person it reads. A rolling Drive source transcribes each file
-  each time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before
-  the window ends, and never before half of the window less 24 hours. A 28-day window at
-  the default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
+  source's media yet) or `unread` (the route's capabilities, or the deployment's processes,
+  could not be read). The count runs within what is left of the probe's time bound and
+  starts from what the probe read. A Drive file counts its video length, else its size at
+  128 kbit/s (`estimated`); a file the source's retention or an exclusion rule keeps out
+  of its turns counts nothing (a dry run of the add judges by the retention and rules it
+  sets), and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
+  longer than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS`, which no job transcribes. A recording
+  source read by scope counts each meeting without a finished transcript in the newest
+  month of up to 20 people of its scope, the first of them as the probe listed it, and
+  scales their hours to every person it reads; one with an id list counts each instance
+  its probe listed, read one at a time. A rolling Drive source transcribes each file each
+  time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the
+  window ends, and never before half of the window less 24 hours. A 28-day window at the
+  default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
   hours, 4 times. A job the quota holds waits until the copy is its window less 24 hours
   old, so `fits` is true when the quota transcribes every file within that span; the
   window then transcribes no more than the quota does in it, which bounds its
-  `audio_hours_per_window` and cost. A
-  recording source keeping the store's own meeting
+  `audio_hours_per_window` and cost. A recording source keeping the store's own meeting
   transcripts (`transcripts: all`, with the credential's scope for them) answers
   `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
   written from that transcript and not transcribed, so its hours are at most the figure
@@ -6104,9 +6112,11 @@ source's details: its title, status (`ok`, `pending`, `no_permission`, `no_acces
 `too_large` or `failed`), when its last complete listing started, its carried fields'
 names by id, the counts, and the withheld items by repository. A board approved since
 the last turn is no longer proposed. A board whose links the link writer refuses reads
-`failed`, its error naming the reasons: a namespace's own `member_of` that declares
-attributes of its own is served as registered, so it must declare `status` and
-`field.*` as well for board links to be written under it.
+`failed`, its error naming the reasons. A namespace's own `member_of` that sets any
+relation field (an inverse, a direction, an authority class, endpoint types, attributes
+or aliases) is served as registered, without the seed's attributes, so it must declare
+`status` and `field.*` as well for board links to be written under it: one registered
+with endpoint types alone fails every board with `attribute_unknown`.
 
 In the dashboard, Edit items shows a **Boards** field on each repository: its selected
 boards with their titles and statuses, the boards proposed for its owner, and **Another
@@ -6336,8 +6346,9 @@ unchanged record is left as it is. The first row of a key wins; a later one is c
 `duplicate_key`.
 
 A failed run is recorded with its code: more rows than the bound (`row_cap`), a read cut short
-of it by a bound of the operation's own, such as a mapped operation's `max_rows`
-(`operation_cap`), an answer past a size bound, the live answer's or a mapped operation's
+of it by a bound of the operation's own, such as a mapped operation's `max_rows`, or its rows
+trimmed to its `max_result_bytes` by its source worker (`operation_cap`), an answer whose body
+was past a size bound as it was read, the live answer's or a mapped operation's
 `max_result_bytes` (`too_large`), more than 1,000 partitions, counting those the
 [removal guard](#a-held-partition) holds (`too_many_partitions`), an upstream refusal or a row
 estimate past the operation's `estimate_max_rows` (`refused`), an operation the upstream no

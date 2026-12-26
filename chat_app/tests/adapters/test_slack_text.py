@@ -8,10 +8,14 @@ from typing import Any
 
 import httpx
 import pytest
-from loom_chat_app import inventory, threads
+from loom.assistant import AssistantCitation
+from loom_chat_app import inventory, sources, threads
 from loom_chat_app.adapters.base import THREAD_MAX, MessageRef, ThreadRef
-from loom_chat_app.adapters.slack import events, text
+from loom_chat_app.adapters.slack import blocks, events, text
 from loom_chat_app.adapters.slack.calls import PlatformError
+from loom_chat_app.config import UiConfig
+from loom_chat_app.loom_client import AnswerResult
+from loom_chat_app.renderer import compose, ir, split
 
 from adapters.test_slack_adapter import DM, OWN_BOT, Api, adapter, ok
 
@@ -64,18 +68,45 @@ async def test_each_form_of_the_platform_s_syntax_reads_as_plain_text(
 
 def _answer_item(header: tuple[Any, ...] = ()) -> dict[str, Any]:
     """The app's answer post with two sources, as the thread read returns it."""
-    vars = {
-        "answer": "Deploys freeze on Fridays [1] & holidays [2].",
-        "omitted": "",
-        "sources": "[1] Deploy handbook (Mar 2026)\n[2] Holiday calendar",
-    }
-    body = inventory.render(adapter(Api()), "answer", vars, header=header).body
-    payload = {"run_id": "run-1", "turn_id": "turn-1", "part": "answer"}
+    cited = (
+        AssistantCitation(
+            "doc",
+            "[doc:a]",
+            True,
+            ref="a",
+            title="Deploy handbook",
+            date="2026-03-02",
+            link="https://wiki.example.com/a",
+        ),
+        AssistantCitation(
+            "doc",
+            "[doc:b]",
+            True,
+            ref="b",
+            title="Holiday calendar",
+            link="https://wiki.example.com/b",
+        ),
+    )
+    answer = AnswerResult(
+        "Deploys freeze on **Fridays** [doc:a] & [holidays](https://wiki.example.com/b) [doc:b].",
+        "run-1",
+        "ok",
+        cited,
+        support="supported",
+    )
+    numbered_text, numbered = sources.number(answer.text, answer.citations)
+    parsed = compose.parse(answer, numbered_text, UiConfig())
+    body, tail = compose.answer_document(
+        answer, parsed, numbered, ui=UiConfig(), home="handbook", header=header
+    )
+    [part], _ = split.parts(body, tail, blocks.LIMITS, omission=lambda chars: ir.Rule())
+    [rendered] = inventory.render_parts(adapter(Api()), "answer", [part], {})
+    payload = {"run_id": "run-1", "turn_id": "turn-1", "part": "answer", "seq": "1/1"}
     return {
         "ts": "171.2",
         "bot_id": OWN_BOT,
-        "blocks": body["blocks"],
-        "text": body["text"],
+        "blocks": rendered.body["blocks"],
+        "text": rendered.body["text"],
         "metadata": {"event_type": "loom_answer", "event_payload": payload},
     }
 
@@ -87,7 +118,7 @@ async def test_the_app_s_answer_reads_as_its_text_and_its_sources_titles(header:
     found = await text.render("D1", _answer_item(lines), NAMES)
     assert found is not None
     assert found.text == (
-        "Deploys freeze on Fridays [1] & holidays [2].\n"
+        "Deploys freeze on *Fridays* [1] & holidays (https://wiki.example.com/b) [2].\n"
         "Sources: Deploy handbook (Mar 2026); Holiday calendar"
     )
     assert (found.is_self, found.from_bot, found.meta_part, found.author_name) == (

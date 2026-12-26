@@ -2400,9 +2400,8 @@ async def owned_ends(
     label columns and serves none of them, and the closure readers (`closing._closure`)
     serve rows owned under `code:closing/`, which carry no label columns and where a
     caller's write stores no document (`document_review.refuse_reserved_address`). `limit`
-    rows at most
-    in all. ValueError for an empty class or an empty entry of one, which would read other
-    writers' rows."""
+    rows at most in all. ValueError for an empty class or an empty entry of one, which
+    would read other writers' rows."""
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
     if not prefixes or not all(prefixes):
         raise ValueError("owned_ends: an empty asserter class reads other writers' rows")
