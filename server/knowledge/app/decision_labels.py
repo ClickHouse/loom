@@ -83,7 +83,7 @@ from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store import documents
 from server.knowledge.store.discussion_turns import turn_maps_many
-from server.knowledge.store.documents import RevisionHead
+from server.knowledge.store.documents import DocumentRow, RevisionHead
 from server.memory.app.decision_sample import ReviewOutcome, review_outcomes
 from server.memory.domain.trust import subject_of
 
@@ -411,17 +411,36 @@ def _asked(pairs: Iterable[_Pair]) -> set[tuple[str, ds.Span]]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _Text:
+    """An item's text as its spans count it: `served`, the text a read serves, without
+    the passages it leaves out, for a span of the whole text; `blanked`, the stored text
+    with those passages read as blanks, for a span in a turn, whose turn map's offsets
+    index the stored text. Both '' for a document gone or a copy the reads withhold."""
+
+    served: str = ""
+    blanked: str = ""
+
+    def of(self, span: ds.Span) -> str:
+        """The text `span` counts characters of."""
+        return self.blanked if span.turn else self.served
+
+
+_NO_TEXT: Final = _Text()
+
+
 def _named(
     items: Mapping[str, Mapping[str, Any]],
     maps: Mapping[_Address, TurnMap],
-    texts: Mapping[_Address, str],
+    texts: Mapping[_Address, _Text],
 ) -> Callable[[str, ds.Span], str]:
     """Who a span of one of `items` names, by its turn map at the pinned revision and its
     text."""
 
     def person(item: str, span: ds.Span) -> str:
         address = _address(items[item])
-        return ds.person_named(span, texts.get(address, ""), _turns(maps.get(address)))
+        text = texts.get(address, _NO_TEXT).of(span)
+        return ds.person_named(span, text, _turns(maps.get(address)))
 
     return person
 
@@ -432,7 +451,7 @@ class _Standing:
     precision item's review, and whether each item's two labels disagree."""
 
     maps: dict[_Address, TurnMap]
-    texts: dict[_Address, str]
+    texts: dict[_Address, _Text]
     reviews: dict[tuple[str, str], ReviewOutcome]
     disputes: dict[str, bool]  # item id -> its two labels disagree
 
@@ -470,33 +489,25 @@ class _Standing:
         self.disputes[item_id] = ds.disputed(pair, person=_named(s.items, self.maps, self.texts))
 
 
-async def _texts(org: str, addresses: Collection[_Address]) -> dict[_Address, str]:
-    """The text a read serves of each address's live document, as its labellers were shown
-    it and their spans index it: without the passages a read leaves out, and '' for one
-    gone or whose copy the reads withhold, which is not read (`copy_freshness.served`).
-    One read per namespace."""
+def _text_of(d: DocumentRow) -> _Text:
+    served = hidden_text.served(d.content, d.hidden_json, d.hidden_visible)
+    return _Text(served.text, hidden_text.blank_ranges(d.content, served.cuts))
+
+
+async def _texts(org: str, addresses: Collection[_Address]) -> dict[_Address, _Text]:
+    """The text of each address's live document as its spans count it (`_Text`): no
+    passage a read leaves out is read into a name, and a copy the reads withhold is not
+    read at all (`copy_freshness.kept_at`). One read of the withhold state, and one of the
+    documents per namespace."""
     # served: hidden_text.served
     by_namespace: dict[str, list[str]] = defaultdict(list)
-    for ns, uri in sorted(addresses):
+    for ns, uri in await copy_freshness.kept_at(org, sorted(addresses)):
         by_namespace[ns].append(uri)
-    served = await asyncio.gather(
-        *(copy_freshness.served(org, ns, uris) for ns, uris in by_namespace.items())
-    )
     found = await asyncio.gather(
-        *(
-            documents.get_many_by_uris(org, ns, uris)
-            for ns, uris in zip(by_namespace, served, strict=True)
-            if uris
-        )
+        *(documents.get_many_by_uris(org, ns, uris) for ns, uris in by_namespace.items())
     )
-    read = {
-        (d.namespace, d.source_uri): hidden_text.served(
-            d.content, d.hidden_json, d.hidden_visible
-        ).text
-        for docs in found
-        for d in docs
-    }
-    return dict.fromkeys(addresses, "") | read
+    read = {(d.namespace, d.source_uri): _text_of(d) for docs in found for d in docs}
+    return dict.fromkeys(addresses, _NO_TEXT) | read
 
 
 async def _standing(call: _Call, sets: Mapping[str, _Set], *, turns: bool = True) -> _Standing:
@@ -818,7 +829,8 @@ async def release(call: _Call) -> DecisionLabelOutput:
 
 async def _set_items(call: _Call, s: _Set, standing: _Standing) -> dict[str, ds.Item]:
     """The set's items as the gold check reads them, at their pinned revisions: an item
-    with no turn map by its text's length, read unless the standing read it."""
+    with no turn map by the length of the text a read serves of it, read unless the
+    standing read it."""
     await standing.read_texts(
         call.org, (r for r in s.items.values() if standing.turn_map(r) is None)
     )
@@ -829,7 +841,7 @@ async def _set_items(call: _Call, s: _Set, standing: _Standing) -> dict[str, ds.
             set_id=s.set_id,
             scope=item_id if row["per_item"] else str(row["item_namespace"]),
             turns=_turns(standing.turn_map(row)),
-            text_chars=len(standing.texts.get(_address(row), "")),
+            text_chars=len(standing.texts.get(_address(row), _NO_TEXT).served),
         )
         for item_id, row in s.items.items()
     }

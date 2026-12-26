@@ -564,8 +564,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.maps_read += keys
         return {k: w.maps[k] for k in keys if k in w.maps}
 
-    async def served(org: str, ns: str, uris: Iterable[str]) -> list[str]:
-        return [u for u in uris if (ns, u) not in w.withheld]
+    async def kept_at(org: str, pairs: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [pair for pair in pairs if pair not in w.withheld]
 
     async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
         w.texts_read += [(ns, u) for u in uris]
@@ -615,7 +615,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(app, "review_outcomes", review_outcomes)
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "labeller_of", labeller_of)
-    monkeypatch.setattr(app.copy_freshness, "served", served)
+    monkeypatch.setattr(app.copy_freshness, "kept_at", kept_at)
     monkeypatch.setattr(documents, "get_many_by_uris", get_many_by_uris)
     monkeypatch.setattr(record_writes, "claim", claim)
     monkeypatch.setattr(record_writes, "refuse_erased", refuse_erased)
@@ -1408,8 +1408,9 @@ async def test_two_labels_naming_both_people_at_other_spans_agree(linked: World)
 
 
 async def test_a_withheld_copys_text_is_never_read_for_a_label(linked: World) -> None:
-    """The plain document d3's copy is withheld: its text is not read, so a label holds
-    no span of it."""
+    """The plain document d3's copy is withheld after the recheck admitted it (the
+    case's `admitted` reads no withhold): its text is not read, so a label holds no span
+    of it."""
     linked.withheld.add((NS, "doc://d3"))
     linked.texts_read.clear()
     plain = {"ref": "d1", "support": [{"start": 0, "end": 5}]}
@@ -1433,7 +1434,10 @@ async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> 
     world.texts[(NS, "doc://i1")] = stored
     world.hidden[(NS, "doc://i1")] = hidden_text.spans_json([span], checked=True)
     served = "Ana ships.\n\nAna owns it."
-    assert await app._texts(ORG, [(NS, "doc://i1")]) == {(NS, "doc://i1"): served}
+    blanked = stored.replace("\n\nCy, quietly.", "\n\n" + " " * len(passage))
+    assert await app._texts(ORG, [(NS, "doc://i1")]) == {
+        (NS, "doc://i1"): app._Text(served, blanked)
+    }
     for who in (ANA, BO):
         await _call(who, "claim")
     past = {"ref": "d1", "support": [{"start": 0, "end": len(served) + 1}]}
@@ -1445,6 +1449,32 @@ async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> 
     for who, at in ((ANA, 0), (BO, served.rindex("Ana"))):
         owner = {"start": at, "end": at + 3}
         decision = {"ref": "d1", "support": [{"start": 0, "end": 10}], "owner": owner}
+        out = await _call(who, "label", item_id="i1", decisions=[decision])
+    assert _states(out) == {"i1": "agreed"}
+
+
+async def test_a_name_in_a_turn_is_read_at_the_turn_maps_offsets(world: World) -> None:
+    """A hidden comment in Ana's turn comes before Bo's turn, where Ana marks the owner at
+    the first "Ana" and Bo at the second. The turn map's offsets index the stored text,
+    so both are read there, with the comment read as blanks."""
+    stored = "Ana: see <!-- draft --> plan\nBo: Ana owns it. Ana ships."
+    comment = "<!-- draft -->"
+    start = stored.index(comment)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(comment), "markup_comment", "", start, start + len(comment)
+    )
+    world.add(_item_row("i1", origin="chat"))
+    world.maps[(NS, "doc://i1", 3)] = _turn_map(_turn(1, "Ana", 0, 28), _turn(2, "Bo", 29, 56))
+    world.texts[(NS, "doc://i1")] = stored
+    world.hidden[(NS, "doc://i1")] = hidden_text.spans_json([span], checked=True)
+    (text,) = (await app._texts(ORG, [(NS, "doc://i1")])).values()
+    assert comment not in text.served and comment not in text.blanked
+    assert text.blanked == stored.replace(comment, " " * len(comment))
+    for who in (ANA, BO):
+        await _call(who, "claim")
+    for who, at in ((ANA, 4), (BO, 17)):
+        owner = {"turn": 2, "start": at, "end": at + 3}
+        decision = {"ref": "d1", "support": [{"turn": 2}], "owner": owner}
         out = await _call(who, "label", item_id="i1", decisions=[decision])
     assert _states(out) == {"i1": "agreed"}
 
