@@ -69,12 +69,14 @@ from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.store import steps_index_vectors
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.app import vector_method_move
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
@@ -103,6 +105,8 @@ WALKS = {
 FILLS = {reads.fill: key for key, reads in WALKS.items()}
 MISSINGS = {reads.missing: key for key, reads in WALKS.items()}
 COUNTS = {sql: key for key, sql in repo._COUNTS.items()}
+# The class indexes' state reads a pass makes for the budget: no class has a graph here.
+_CLASS_BUILD_STATES = {index_state.sql(spec).build_states for spec in CLASS_INDEXES.values()}
 # The staging statements every plane shares, as the document index sends them.
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
 REPLACE = staging.replace_sql(DOCUMENT_INDEX)
@@ -346,6 +350,8 @@ class _CH:
             return [self._shown(s) for s in sorted(self.rows)]
         if sql == index_state.sql(MEMORY_INDEX).build_states:
             return list(self.memory_states)
+        if sql in _CLASS_BUILD_STATES:
+            return []
         if sql == S.build_state:
             return [self._shown(scope)] if scope in self.rows else []
         if sql == repo.INDEXED_NAMED:
@@ -3614,6 +3620,49 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     assert len(ch.statements(repo.INDEXED_NAMED)) == 4
 
 
+@pytest.mark.parametrize("method", [vi.EXACT, vi.CODES_FIRST])
+async def test_a_class_scan_word_turns_the_index_off(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A class's scan words take its namespace off the graph as `brute_force` does: the
+    class build checks no move, so once every writer and search read the method, the
+    pass drops the ready graph's partitions and writes `off`."""
+    plane = class_index_build.PLANES["code"]
+    held = vi.IndexState(
+        ORG, NS, method, 3_600_000, 0, False, vi.READY, 3_600_000, {}, {vi.READY_AT: 3_600_000}
+    )
+    dropped: list[tuple[str, str]] = []
+    written: list[tuple[str, str]] = []
+
+    async def build_states(spec: vi.IndexSpec, **_: Any) -> list[vi.IndexState]:
+        assert spec == plane.spec
+        return [held]
+
+    async def fill_wait_seconds(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
+        written.append((value, kw["detail"]))
+
+    async def drop(org: str, ns: str) -> int:
+        dropped.append((org, ns))
+        return 1
+
+    async def no_org_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    monkeypatch.setattr(index_state, "write_build", write_build)
+    monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
+    hooks = replace(plane.hooks, drop=drop, check_stop=lambda: None)
+    plane = replace(plane, hooks=replace(hooks, resume_cursor=lambda: "9e99"))
+
+    assert await engine.run_once(plane) == {vi.OFF: 1}
+    assert dropped == [(ORG, NS)] and written == [(vi.OFF, "{}")]
+
+
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(
     ch: _CH,
 ) -> None:
@@ -4391,8 +4440,8 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
     assert governance_journal.bypasses() == []
     assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
         table
-        for p in (build.DOCUMENTS, memory_build.MEMORY)
-        for table in (p.spec.index_table, p.spec.staging_table, p.spec.state_table)
+        for spec in (build.DOCUMENTS.spec, memory_build.MEMORY.spec, *CLASS_INDEXES.values())
+        for table in (spec.index_table, spec.staging_table, spec.state_table)
     }
 
 

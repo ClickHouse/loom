@@ -46,7 +46,8 @@ from server.knowledge.store import decision_strata as strata_store
 from server.knowledge.store import documents
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
-from server.memory.domain.review_state import ReviewRecord
+from server.memory.app.decision_sample import Review
+from server.memory.domain.review_state import ReviewOutcome, ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
 
 ORG, NS, TASK = "acme", "policies", "t1"
@@ -407,7 +408,7 @@ class World:
     texts: dict[tuple[str, str], str] = field(default_factory=dict)
     hidden: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> hidden_json
     withheld: set[tuple[str, str]] = field(default_factory=set)  # copies the reads withhold
-    reviews: dict[tuple[str, str], str] = field(default_factory=dict)
+    reviews: dict[tuple[str, str], ReviewOutcome] = field(default_factory=dict)
     statements: list[str] = field(default_factory=list)
     texts_read: list[tuple[str, str]] = field(default_factory=list)
     maps_read: list[tuple[str, str, int]] = field(default_factory=list)
@@ -553,12 +554,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         lost = w.unread.get(_WHO.get(), set())
         return {str(r["item_id"]) for r in items if r["item_id"] not in lost}
 
-    async def live_heads(org: str, rows: Iterable[Mapping[str, Any]]) -> dict:
-        return {
-            (r["namespace"], r["source_uri"]): RevisionHead(w.live[key], 1, 100)
-            for r in rows
-            if (key := (r["namespace"], r["source_uri"])) in w.live
-        }
+    async def live_heads(org: str, at: Iterable[tuple[str, str]]) -> dict:
+        return {a: RevisionHead(w.live[a], 1, 100) for a in at if a in w.live}
 
     async def turn_maps_many(org: str, keys: Sequence[tuple[str, str, int]]) -> dict:
         w.maps_read += keys
@@ -573,6 +570,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             SimpleNamespace(
                 namespace=ns,
                 source_uri=u,
+                revision=w.live.get((ns, u), 0),
                 content=w.texts[(ns, u)],
                 hidden_json=w.hidden.get((ns, u), ""),
                 hidden_visible=[],
@@ -581,8 +579,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             if (ns, u) in w.texts
         ]
 
-    async def review_outcomes(org: str, refs: Iterable[tuple[str, str]]) -> dict:
-        return {ref: w.reviews.get(ref, "pending") for ref in refs}
+    async def reviews(org: str, refs: Iterable[tuple[str, str]]) -> dict:
+        return {ref: Review(w.reviews.get(ref, "pending")) for ref in refs}
 
     async def require_fleet() -> None:
         w.statements.append("fleet")
@@ -610,12 +608,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     }.items():
         monkeypatch.setattr(app.store, name, fake)
     monkeypatch.setattr(app, "admitted", admitted)
-    monkeypatch.setattr(app, "live_heads", live_heads)
+    monkeypatch.setattr(strata_app, "live_heads", live_heads)
     monkeypatch.setattr(app, "turn_maps_many", turn_maps_many)
-    monkeypatch.setattr(app, "review_outcomes", review_outcomes)
+    monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "labeller_of", labeller_of)
-    monkeypatch.setattr(app.copy_freshness, "kept_at", kept_at)
+    monkeypatch.setattr(strata_app.copy_freshness, "kept_at", kept_at)
     monkeypatch.setattr(documents, "get_many_by_uris", get_many_by_uris)
     monkeypatch.setattr(record_writes, "claim", claim)
     monkeypatch.setattr(record_writes, "refuse_erased", refuse_erased)
@@ -1420,6 +1418,31 @@ async def test_a_withheld_copys_text_is_never_read_for_a_label(linked: World) ->
     assert linked.texts_read == []
 
 
+@pytest.mark.parametrize("target", ["d3", "s1"], ids=["plain document", "meeting"])
+async def test_a_pointer_to_a_drifted_item_answers_item_changed_naming_it(
+    linked: World, target: str
+) -> None:
+    """Ana labelled the plain document d3 and the meeting s1 before both moved to revision
+    4, so they drift at their pinned 3, which no read serves: a pointer to either is
+    refused as changed, naming it, whatever its turn map."""
+    await _call(
+        ANA, "label", item_id="d3", decisions=[{"ref": "d1", "support": [{"start": 0, "end": 5}]}]
+    )
+    await _call(ANA, "label", item_id="s1", decisions=[_decision()])
+    linked.live |= {(NS, "doc://d3"): 4, (NS, "doc://s1"): 4}
+    assert _states(await _call(ANA, "list")) == {
+        "s1": "drifted",
+        "c2": "claimed",
+        "d3": "drifted",
+    }
+    span = {"turn": 1, "start": 0, "end": 5} if target == "s1" else {"start": 2, "end": 9}
+    pointer = {"item_id": target, "span": span}
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(ANA, "label", item_id="c2", decisions=[_decision(same_as=[pointer])])
+    assert (e.value.extra["reason"], e.value.extra["items"]) == ("item_changed", [target])
+    assert linked.of("label", "c2", ANA) == []
+
+
 async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> None:
     """A hidden passage stands between the two places the plain document names Ana. Ana
     marks the owner at the first, Bo at the second, each by where the served text,
@@ -1430,13 +1453,14 @@ async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> 
     span = hidden_text.HiddenSpan(
         hidden_text.passage_sha256(passage), "vanish", "", start, start + len(passage)
     )
-    world.add(_item_row("i1"))
+    row = _item_row("i1")
+    world.add(row)
     world.texts[(NS, "doc://i1")] = stored
     world.hidden[(NS, "doc://i1")] = hidden_text.spans_json([span], checked=True)
     served = "Ana ships.\n\nAna owns it."
     blanked = stored.replace("\n\nCy, quietly.", "\n\n" + " " * len(passage))
-    assert await app._texts(ORG, [(NS, "doc://i1")]) == {
-        (NS, "doc://i1"): app._Text(served, blanked)
+    assert await strata_app.item_texts(ORG, [row]) == {
+        (NS, "doc://i1"): ds.ItemText(served, blanked)
     }
     for who in (ANA, BO):
         await _call(who, "claim")
@@ -1463,11 +1487,12 @@ async def test_a_name_in_a_turn_is_read_at_the_turn_maps_offsets(world: World) -
     span = hidden_text.HiddenSpan(
         hidden_text.passage_sha256(comment), "markup_comment", "", start, start + len(comment)
     )
-    world.add(_item_row("i1", origin="chat"))
+    row = _item_row("i1", origin="chat")
+    world.add(row)
     world.maps[(NS, "doc://i1", 3)] = _turn_map(_turn(1, "Ana", 0, 28), _turn(2, "Bo", 29, 56))
     world.texts[(NS, "doc://i1")] = stored
     world.hidden[(NS, "doc://i1")] = hidden_text.spans_json([span], checked=True)
-    (text,) = (await app._texts(ORG, [(NS, "doc://i1")])).values()
+    (text,) = (await strata_app.item_texts(ORG, [row])).values()
     assert comment not in text.served and comment not in text.blanked
     assert text.blanked == stored.replace(comment, " " * len(comment))
     for who in (ANA, BO):
@@ -1606,6 +1631,8 @@ async def test_a_sampled_decisions_review_reads_from_its_standing_records(
     monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
     monkeypatch.setattr(decision_sample.decision_reviews, "records_of", records_of)
     refs = [(stored[m], m) for m in ids]
-    out = await decision_sample.review_outcomes(ORG, refs)
-    assert out == {(stored[m], m): outcome for m, outcome in ids.items()}
+    out = await decision_sample.reviews(ORG, refs)
+    assert {ref: r.outcome for ref, r in out.items()} == {
+        (stored[m], m): outcome for m, outcome in ids.items()
+    }
     assert read == [refs], "one read of the records, whichever namespace stores each"

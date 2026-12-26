@@ -1336,7 +1336,8 @@ async def _insert_revision(
     outcome. The version row goes in only over `existing`, the head it was built from:
     every column it does not set is that head's, so over another head it would bury a
     write or sit below one. A moved head raises `ContendedBeforeCommitError`, and a
-    refused memory insert publishes no search document."""
+    refused memory insert publishes no search document. A document whose row was deleted
+    before the document was in is retired."""
     import server.memory.store as memory_repo
 
     try:
@@ -1356,7 +1357,11 @@ async def _insert_revision(
     if retire_vectors:
         version = int(memory_row["version"])
         writes.append(memory_repo.tombstone_vectors_of(existing, version=version, ch=ch))
-    return [None, *await asyncio.gather(*writes, return_exceptions=True)]
+    done = [None, *await asyncio.gather(*writes, return_exceptions=True)]
+    if emb_rows:
+        # A deletion after the version row can have read the key's vectors before these.
+        await memory_repo.retire_copies_under_unembedded_heads(emb_rows, ch=ch, sequential=True)
+    return done
 
 
 async def _commit_revision(

@@ -265,8 +265,13 @@ async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
         where += f" AND {term}"
     for term in entity_type_where(_etype(c), params):
         where += f" AND {term}"
-    fn = key_match_component_sql if c["component"] else key_match_sql
-    await ch.query_all(fn(where, label_scope.key_sql(label, params)), params)
+    names_only = label_scope.key_sql(label, params)
+    if c["component"]:
+        # The search fills the component's label columns (`key_match._key_match_rows`).
+        sql = label_scope.fill(key_match_component_sql(where, names_only), label, params)
+    else:
+        sql = key_match_sql(where, names_only)
+    await ch.query_all(sql, params)
 
 
 async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -1444,8 +1444,9 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
     action other than `list` while the namespace has no open task, or naming a closed
     one; `"item_changed"` for a label of an item whose document changed after it was
-    labelled, or, with each pinned revision by item in `revisions`, of an item the label
-    is read from that is pinned at another revision than the one it was read at;
+    labelled, or with a pointer to such an item, each named in `items`, or, with each
+    pinned revision by item in `revisions`, of an item the label is read from that is
+    pinned at another revision than the one it was read at;
     `"stale"`, with the current `label_version`, for an `if_version` of another version;
     `"both_labelled"` for a label that would replace one once the item's other label is
     in; `"not_disputed"` for an adjudication of an item whose labels agree; and
@@ -2297,7 +2298,8 @@ class OverloadedError(LoomServerError):
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
     preview record holds a derived document, memory or shadow row, and a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`); a live source's add, rotate or remove while another change of
+    (`delegation.revoke`), and a `content.screen_terms.set` while a live replica lacks the
+    outbound screen's terms table; a live source's add, rotate or remove while another change of
     the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
@@ -2493,6 +2495,8 @@ class BackendUnavailableError(LoomServerError):
     moved again after the read had read the directory a second time, and a namespace's
     writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
     restored: resend the call.
+    `memory.instructions_plan` answers it when each of its two passes read a memory
+    that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
@@ -2675,6 +2679,11 @@ class BackendUnavailableError(LoomServerError):
     "audience_directory_unread"` and `retryable: true` when the namespace directory or the
     repositories' audience grants, which decide the repositories the audience reads, could
     not be read: nothing was served, so resend the read.
+
+    `content.screen` answers it with `reason: "screen_unavailable"` and a 5 s wait when
+    the outbound screen could not run: the org's terms could not be read, they are more
+    than `outbound_screen_terms_max`, the screen outlasted `outbound_screen_timeout_ms`,
+    or the classifier gave no clear verdict. Post nothing; resend, or ask an org admin.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
